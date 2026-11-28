@@ -4,7 +4,7 @@
 
 import { fileURLToPath } from 'node:url';
 import { dirname, join, resolve } from 'node:path';
-import { writeFileSync, unlinkSync, existsSync, mkdirSync, readdirSync, rmSync } from 'node:fs';
+import { writeFileSync, unlinkSync, existsSync, mkdirSync, readdirSync, rmSync, mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
@@ -54,6 +54,66 @@ const results = {
 let TriggerEngine = null;
 
 // 测试用例
+// 占位卡清退的真实 handler 集成探针：用临时 CARLOS_FLOW_HOME 拉起真实 MCP 工具实现，
+// 不 mock 门禁状态层、不伪造 lstat。
+function runRetireProbe({ seed, message, execute = true, sessionId, home: sharedHome, recentMessages = [], advanceMs = 0 }) {
+  const home = sharedHome || mkdtempSync(join(tmpdir(), 'carlos-retire-'));
+  const sid = sessionId || 'retire-' + Date.now() + '-' + Math.random().toString(16).slice(2, 8);
+  const seedLine = seed
+    ? `saveState(sid, { ...defaultState(), ...${JSON.stringify(seed)} });`
+    : '// 不播种：只读现有状态';
+  const probe = `
+import { TOOLS } from ${JSON.stringify(pathToFileURL(join(REPO_ROOT, 'src', 'handlers', 'infra.js')).href)};
+import { loadState, saveState, defaultState } from ${JSON.stringify(pathToFileURL(join(REPO_ROOT, 'src', 'state.js')).href)};
+const sid = ${JSON.stringify(sid)};
+${seedLine}
+// 仅在隔离子进程推进测试时钟，不重置真实触发历史或放宽冷却。
+const realNow = Date.now;
+Date.now = () => realNow() + ${JSON.stringify(advanceMs)};
+const tool = TOOLS.find((t) => t.name === 'flow_trigger_check');
+const response = await tool.handler({ sessionId: sid, message: ${JSON.stringify(message)}, recentMessages: ${JSON.stringify(recentMessages)}, execute: ${JSON.stringify(execute)}, cwd: process.cwd() });
+const out = JSON.parse(response.content.find((part) => part.type === 'text').text);
+if (out.ok !== true) throw new Error('真实 handler 返回失败：' + JSON.stringify(out));
+const after = loadState(sid);
+process.stdout.write(JSON.stringify({
+  out,
+  after: {
+    hasCard: !!after.card,
+    card_ts: after.card_ts,
+    activation_pending: after.activation_pending,
+    activation_source: after.activation_source,
+  },
+}));
+`;
+  const r = spawnSync(process.execPath, ['--input-type=module', '-e', probe], {
+    env: { ...process.env, CARLOS_FLOW_HOME: home },
+    encoding: 'utf8',
+    cwd: REPO_ROOT,
+  });
+  if (!sharedHome) { try { rmSync(home, { recursive: true, force: true }); } catch { /* ignore */ } }
+  if (!r.stdout || !r.stdout.trim()) {
+    return { error: (r.stderr || '').slice(0, 400) };
+  }
+  try {
+    return JSON.parse(r.stdout.trim().split('\n').pop());
+  } catch (e) {
+    return { error: 'bad json: ' + String(r.stdout).slice(0, 200) };
+  }
+}
+
+const RETIRE_MSG = '提交并发布，走门禁流程，审计复核任务卡派发';
+const expiredPlaceholderSeed = () => ({
+  card: { goal: '占位', quote: RETIRE_MSG, scope: [], acceptance: [], confirmed: false },
+  card_ts: Date.now() - 10 * 60 * 1000,
+  dispatch_count: 0,
+  write_files: 0,
+  claimed: false,
+  claimed_role: null,
+  activation_pending: ['scope', 'acceptance', 'verify.cmd'],
+  activation_activated: true,
+  activation_source: 'auto_trigger',
+});
+
 const testCases = [
   // DynamicTriggerManager 测试
   {
@@ -632,6 +692,107 @@ const testCases = [
       console.log(`  [DEBUG] reset 前=${before} 文件, 后=${after} 文件`);
       return after < before || after === 0;
     }
+  },
+  {
+    name: '清退矩阵: 证据齐全的过期自动占位卡 → 下次检查清退并记审计',
+    test: () => {
+      const r = runRetireProbe({ seed: expiredPlaceholderSeed(), message: RETIRE_MSG });
+      if (r.error) { console.log(`  [DEBUG] ${r.error}`); return false; }
+      console.log(`  [DEBUG] out=${JSON.stringify(r.out && { activated: r.out.activated, retired: r.out.retired_placeholder })} after=${JSON.stringify(r.after)}`);
+      return !!(r.out && r.out.activated === false && r.out.retired_placeholder && r.after.hasCard === false);
+    },
+  },
+  {
+    name: '清退矩阵: 未过期/已确认/已认领/已写入/已派发/缺来源 均不清退',
+    test: () => {
+      const variants = [
+        ['未过期', { card_ts: Date.now() - 1000 }],
+        ['已确认', { confirmed: true }],
+        ['卡已确认', { card: { goal: 'g', quote: RETIRE_MSG, scope: [], acceptance: [], confirmed: true } }],
+        ['已认领', { claimed: true, claimed_role: 'executor' }],
+        ['已写入', { write_files: 1 }],
+        ['已派发', { dispatch_count: 1 }],
+        ['缺来源', { activation_source: undefined }],
+        ['未来时间', { card_ts: Date.now() + 3600000 }],
+      ];
+      for (const [label, over] of variants) {
+        const seed = { ...expiredPlaceholderSeed(), ...over };
+        if (over.activation_source === undefined) delete seed.activation_source;
+        const r = runRetireProbe({ seed, message: RETIRE_MSG });
+        if (r.error) { console.log(`  [DEBUG] ${label}: ${r.error}`); return false; }
+        const retired = !!(r.out && r.out.retired_placeholder);
+        const stillHasCard = r.after && r.after.hasCard === true;
+        if (retired || !stillHasCard) {
+          console.log(`  [DEBUG] ${label} 误清退: ${JSON.stringify(r.out && r.out.retired_placeholder)} after=${JSON.stringify(r.after)}`);
+          return false;
+        }
+      }
+      return true;
+    },
+  },
+  {
+    name: '清退矩阵: execute=false 纯评分不清退、不改任务状态',
+    test: () => {
+      const seed = expiredPlaceholderSeed();
+      const r = runRetireProbe({ seed, message: RETIRE_MSG, execute: false });
+      if (r.error) { console.log(`  [DEBUG] ${r.error}`); return false; }
+      return !!(r.out && r.out.activated === false && !r.out.retired_placeholder &&
+        r.after.hasCard === true && r.after.card_ts === seed.card_ts);
+    },
+  },
+  {
+    name: '清退矩阵: 同一会话清退不重建，冷却内拒触，冷却后可重新触发',
+    test: () => {
+      const home = mkdtempSync(join(tmpdir(), 'carlos-retire-same-session-'));
+      const sessionId = 'same-retire-session';
+      try {
+        const first = runRetireProbe({ seed: expiredPlaceholderSeed(), message: RETIRE_MSG, home, sessionId });
+        if (first.error || !first.out.retired_placeholder || first.after.hasCard !== false) return false;
+        const cooling = runRetireProbe({ seed: null, message: RETIRE_MSG, home, sessionId });
+        if (cooling.error || cooling.out.decision !== 'throttled' || cooling.after.hasCard !== false) return false;
+        const second = runRetireProbe({ seed: null, message: RETIRE_MSG, home, sessionId, advanceMs: 10 * 60 * 1000 });
+        return !second.error && second.out.activated === true && second.after.hasCard === true;
+      } finally {
+        rmSync(home, { recursive: true, force: true });
+      }
+    },
+  },
+  {
+    name: '真实触发入口: 纯短追问仅在当前会话提供失败上下文时激活',
+    test: () => {
+      const plain = runRetireProbe({ seed: {}, message: 'Why???' });
+      const contextual = runRetireProbe({ seed: {}, message: 'Why???', recentMessages: ['Did you change anything?', 'Still broken.'] });
+      return !plain.error && !contextual.error && plain.out.activated === false && plain.after.hasCard === false &&
+        contextual.out.activated === true && contextual.after.hasCard === true;
+    },
+  },
+  {
+    name: '清退矩阵: 跨会话隔离（A 的过期占位卡只在检查 A 时清退）',
+    test: () => {
+      const home = mkdtempSync(join(tmpdir(), 'carlos-retire-shared-'));
+      const seedA = expiredPlaceholderSeed();
+      try {
+        const a1 = runRetireProbe({ seed: seedA, message: '今天天气怎么样', execute: false, sessionId: 'sess-A', home });
+        const b1 = runRetireProbe({ seed: {}, message: RETIRE_MSG, sessionId: 'sess-B', home });
+        const a2 = runRetireProbe({ seed: null, message: '今天天气怎么样', execute: false, sessionId: 'sess-A', home });
+        if (a1.error || b1.error || a2.error) {
+          console.log(`  [DEBUG] ${a1.error || b1.error || a2.error}`);
+          return false;
+        }
+        const bOpened = !!(b1.out && b1.out.activated === true && !b1.out.retired_placeholder && b1.after.hasCard === true);
+        const aUntouched = !!(a2.after && a2.after.hasCard === true && a2.after.card_ts === seedA.card_ts);
+        if (!bOpened || !aUntouched) {
+          console.log(`  [DEBUG] b1=${JSON.stringify(b1.after)} a2=${JSON.stringify(a2.after)}`);
+          return false;
+        }
+        // 同一 HOME 下检查 A，才轮到 A 被清退
+        const a3 = runRetireProbe({ seed: null, message: RETIRE_MSG, sessionId: 'sess-A', home });
+        if (a3.error) { console.log(`  [DEBUG] a3 ${a3.error}`); return false; }
+        return !!(a3.out && a3.out.retired_placeholder && a3.after.hasCard === false);
+      } finally {
+        try { rmSync(home, { recursive: true, force: true }); } catch { /* ignore */ }
+      }
+    },
   },
 ];
 

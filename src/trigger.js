@@ -63,9 +63,7 @@ const DEFAULT_CONFIG = {
   historyCoeff: 0.3,                // 历史触发频率系数（惩罚项）
 
   // 评分参数
-  // 关键词表：只收**流程性**词汇（表示“要走门禁/工作流”），不收普通开发动词
-  // （如「实现」「新增」「接口」）—— 否则每条普通需求都会命中，触发器就退化成噪声。
-  // 中文词与英文词同权重：用户用中文提需求时，触发行为与英文一致。
+  // 关键词表：收录高频工程交付动词与流程控制词（中英同权）
   keywordWeights: {
     'work': 3, 'flow': 3, 'carlos': 4, 'dispatch': 3,
     'trigger': 2, 'start': 1, 'run': 1, 'execute': 2,
@@ -73,6 +71,13 @@ const DEFAULT_CONFIG = {
     '工作流': 3, '门禁': 4, '任务卡': 3, '派发': 3, '子代理': 3,
     '流程': 2, '触发': 2, '执行': 2, '调度': 2,
     '审计': 2, '复核': 2, '留痕': 2, '裁定': 2,
+    // 真实开发与工程交付高频动作词（基于700条语料库挖掘对齐，中英完全同权）
+    '提交': 4, '推送': 4, '发布': 4, '发版': 4, '上线': 4,
+    '同步': 3, '落地': 3, '接入': 3, '重构': 4, '修复': 3,
+    '更新': 2, '修改': 2, '改动': 2, '回滚': 3, '撤销': 3,
+    'commit': 4, 'push': 4, 'release': 4, 'publish': 4, 'deploy': 4,
+    'fix': 3, 'refactor': 4, 'update': 2, 'revert': 3, 'rollback': 3,
+    'sync': 3, 'integrate': 3, 'landing': 3, 'patch': 3, 'upgrade': 3,
   },
   contextRelevanceWeight: 0.3,
   userIntentWeight: 0.2,
@@ -133,8 +138,10 @@ const DEFAULT_CONFIG = {
   ],
   mutatingActionWords: [
     'fix', 'refactor', 'change', 'update', 'implement', 'add', 'remove',
-    'modify', 'rewrite', 'migrate', 'patch', 'upgrade', 'rename',
+    'modify', 'rewrite', 'migrate', 'patch', 'upgrade', 'rename', 'commit', 'push', 'release', 'publish', 'deploy',
+    'revert', 'rollback', 'sync', 'integrate', 'clean', 'replace',
     '修复', '重构', '修改', '更新', '实现', '新增', '删除', '重写', '迁移', '改造', '写一个', '写个',
+    '提交', '推送', '发布', '发版', '上线', '接入', '同步', '改动', '改成', '替换', '落地', '清理',
     '一行都没变', '没变', '根本没改', '重做', '重新搞', '重新做', '搞砸', 'broken', 'nothing works', 'not working'
   ],
 
@@ -211,15 +218,49 @@ if (existsSync(CONFIG_PATH)) {
  */
 const COMPOUND_NOUN_PHRASES = [
   /开源实现/g, /技术实现/g, /功能实现/g, /架构实现/g, /如何实现/g, /怎么实现/g,
-  /方案设计/g, /系统设计/g, /设计方案/g, /重构计划/g, /修改建议/g, /更新说明/g
+  /方案设计/g, /系统设计/g, /设计方案/g, /重构计划/g, /修改建议/g, /更新说明/g,
+  // 咨询式提问（中英双语清洗）：把“如何/怎么/how to + 交付动词”当成名词短语洗掉，
+  /(如何|怎么|怎样|为什么|为啥|要不要)(发布|发版|提交|推送|上线|部署|修改|重构|改|删|新建)/g,
+  /(how to|how do i|how can i|how should we|why should we)\s+(publish|release|commit|push|deploy|modify|refactor|update|fix)/gi
 ];
 
 /**
- * 严格否定与禁止修改前缀（最高静默优先级）
+ * 全局严格否定与禁止修改前缀（全局绝对静默）
  */
 const STRICT_NEGATION_PATTERNS = [
-  '先别改', '不要改', '只是讨论', '随便问问', '不用动代码', '仅分析', '别执行',
-  '不用启动工作流', '不要动任何文件', 'dont touch', "don't touch", 'do not modify', 'do not change'
+  '先别改代码', '千万不要改', '绝对不要动代码', '只是讨论', '随便问问', '不用动代码', '仅分析', '别执行',
+  '不用启动工作流', '不要动任何文件', 'dont touch code', "don't touch any code", 'do not modify any files', 'do not change'
+];
+
+/**
+ * 局部否定副词（单向后置修饰，仅作用于所属子句 VP）
+ */
+const LOCAL_NEGATION_WORDS = [
+  '先别', '别', '不要', '暂不', '不用', '切勿', '无需', 'dont', "don't", 'not',
+  '禁止', '不准', '不得', '不能', '严禁', '不必', '不想', 'never', 'do not', 'no need to'
+];
+
+// 否定后重新肯定的标记：出现这些词说明后面的动词是「允许做的」。
+const REAFFIRM_WORDS = [
+  '允许', '可以', '请', '帮我', '必须', '记得', '还是', '改为', '而是',
+  'allow', 'allowed', 'can', 'please', 'must', 'ensure', 'instead', 'instead of'
+];
+
+// 宽松编辑动词（用于否定祈使句兜底：“不要改代码”里的“改”不在改动词表里）。
+const LOOSE_EDIT_VERBS = [
+  '改', '动', '碰', '删', '加', '写', '换', '提交', '推送', '发布', '发版', '上线',
+  '重构', '修', '更新', '实现', '新增', '删除', '重写', '迁移', '改造', '替换',
+  '同步', '接入', '落地', '清理', '部署',
+  'edit', 'change', 'modify', 'write', 'delete', 'remove', 'touch',
+  'commit', 'push', 'release', 'publish', 'deploy'
+];
+
+/**
+ * 强代码实体名词（实体槽 Target Slot · 中英双语对齐）
+ */
+const CODE_ENTITY_TARGETS = [
+  '代码', '文件', '分支', '仓库', '配置', '接口', '模块', '单测', '测试', '版本', '版本号', '文档', 'readme', 'tag', 'pr', 'commit', 'diff', '依赖', 'package',
+  'code', 'file', 'files', 'branch', 'repo', 'repository', 'config', 'configuration', 'api', 'endpoint', 'module', 'test', 'tests', 'unittest', 'version', 'changelog', 'pr', 'pull request', 'dependency', 'dependencies'
 ];
 
 /**
@@ -231,17 +272,33 @@ const READONLY_QUESTION_PREFIXES = [
 
 const LEARNED_RULES_FILE = join(TRIGGER_HOME, 'learned-rules.json');
 
+// 真实的开发失败上下文：带这些词时，用户的质问属于“交付出了问题的核查请求”，
+// 不能被“为什么/看看”这类只读词一律压成静默（保留已批准的自动核查能力）。
+const DEV_FAILURE_WORDS = [
+  '失败', '报错', '没通过', '跑不', '没过', '没变', '没改', '不对', '坏了', '异常',
+  '崩溃', '回滚', '漏了', '少了', 'broken', 'error', 'fail', 'crash', 'exception', 'regression'
+];
+
 /**
- * 本地隐式强化学习与规则自适应管理器
+ * 本地隐式强化学习与规则自适应管理器（带半衰期衰减与硬上界自愈）
  */
 export class LearnedRulesManager {
   static load() {
     try {
       if (existsSync(LEARNED_RULES_FILE)) {
-        return JSON.parse(readFileSync(LEARNED_RULES_FILE, 'utf8'));
+        const data = JSON.parse(readFileSync(LEARNED_RULES_FILE, 'utf8'));
+        // 自动衰减：若已超过 24 小时或存在过高偏移量，按半衰期衰减收敛至 <= 5
+        const now = Date.now();
+        const lastDecay = data.last_decay_ts || now;
+        if (now - lastDecay > 24 * 60 * 60 * 1000 || (data.threshold_offset || 0) > 5) {
+          data.threshold_offset = Math.min(5, Math.floor((data.threshold_offset || 0) * 0.5));
+          data.last_decay_ts = now;
+          this.save(data);
+        }
+        return data;
       }
     } catch {}
-    return { version: 1, suppressed_patterns: [], boosted_patterns: [], threshold_offset: 0 };
+    return { version: 1, suppressed_patterns: [], boosted_patterns: [], threshold_offset: 0, last_decay_ts: Date.now() };
   }
 
   static save(data) {
@@ -252,26 +309,25 @@ export class LearnedRulesManager {
   }
 
   /**
-   * 记录负向行为信号（用户叫停/撤销/老化）
+   * 记录负向行为信号（用户叫停/撤销/老化），硬封顶 +5
    */
   static recordNegativeFeedback(triggerMessage, reason = 'hard_negative') {
     const data = this.load();
     const text = String(triggerMessage || '').trim();
     if (!text) return;
     
-    // 提炼简明正则特征（如包含核心动词与名词的模式）
     const clean = text.slice(0, 30).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     if (!data.suppressed_patterns.includes(clean)) {
       data.suppressed_patterns.push(clean);
       if (data.suppressed_patterns.length > 50) data.suppressed_patterns.shift();
     }
-    // 动态抬高惩罚阈值
-    data.threshold_offset = Math.min(20, (data.threshold_offset || 0) + (reason === 'hard_negative' ? 3 : 1));
+    // 动态惩罚硬封顶为最大 +5 分（防止历史错误永久锁死）
+    data.threshold_offset = Math.min(5, (data.threshold_offset || 0) + (reason === 'hard_negative' ? 2 : 1));
     this.save(data);
   }
 
   /**
-   * 记录正向履约信号（正常完成 claim -> verdict PASS）
+   * 记录正向履约信号（正常完成 claim -> verdict PASS），自愈回拨
    */
   static recordPositiveFeedback(triggerMessage) {
     const data = this.load();
@@ -282,7 +338,7 @@ export class LearnedRulesManager {
       data.boosted_patterns.push(clean);
       if (data.boosted_patterns.length > 50) data.boosted_patterns.shift();
     }
-    // 恢复/降低阈值偏移
+    // 自愈回拨
     if (data.threshold_offset > 0) {
       data.threshold_offset = Math.max(0, data.threshold_offset - 1);
     }
@@ -312,7 +368,7 @@ export class LearnedRulesManager {
  * LEVEL_1: EPHEMERAL (轻量排查/单测/打印，记录流水不建卡)
  * LEVEL_2: MUTATING (真实改动/重构/新增，进入工作流门禁)
  */
-export function classifySideEffect(message) {
+export function classifySideEffect(message, context = {}) {
   const s = String(message || '').toLowerCase();
   if (!s) return 'LEVEL_0';
 
@@ -321,51 +377,183 @@ export function classifySideEffect(message) {
     return 'LEVEL_0';
   }
 
-  // 1. 严格否定与禁止修改模式优先（最高静默优先级）
-  if (STRICT_NEGATION_PATTERNS.some((q) => s.includes(q.toLowerCase()))) {
+  // 分句：逗号/分号/句号/转折词。"但"单字也算分隔符，否则
+  // 「不要推送但可以提交」会被当成一个被否定的分句。
+  const clauses = s.split(/[,，;；。!?！？\n\r]|但是|不过|然而|而且|但|而是|\bbut\b|\bhowever\b|\band\b|\binstead\b/).map((c) => c.trim()).filter(Boolean);
+
+  const mut = config.mutatingActionWords || [];
+  const ro = config.readOnlyIntentWords || [];
+  const eph = config.ephemeralActionWords || [];
+
+  // 返回该分句里最早的否定词位置；-1 表示无否定。
+  // ASCII 否定词必须按词边界匹配：knot / notice / annotated 里的 not 不是否定。
+  const isAscii = (t) => /^[\x00-\x7F]+$/.test(t);
+  const atWordBoundary = (clause, at, token) => {
+    if (!isAscii(token)) return true;
+    const isAlnum = (ch) => !!ch && /[a-z0-9]/i.test(ch);
+    return !isAlnum(clause[at - 1]) && !isAlnum(clause[at + token.length]);
+  };
+  const negationIndex = (clause) => {
+    let best = -1;
+    for (const neg of LOCAL_NEGATION_WORDS) {
+      const token = String(neg).toLowerCase();
+      let from = 0;
+      for (;;) {
+        const at = clause.indexOf(token, from);
+        if (at < 0) break;
+        // "not only" 是肯定式，不算否定
+        if (token === 'not' && clause.slice(at, at + 9).startsWith('not only')) {
+          from = at + 8;
+          continue;
+        }
+        if (!atWordBoundary(clause, at, token)) {
+          from = at + 1;
+          continue;
+        }
+        if (best < 0 || at < best) best = at;
+        from = at + token.length;
+      }
+    }
+    return best;
+  };
+
+  // 否定祈使句：“不要改代码 / 别动文件”里的“改/动”不在改动词表里。
+  const negatedEditClause = (clause) => {
+    const at = negationIndex(clause);
+    if (at < 0) return false;
+    const rest = clause.slice(at);
+    return LOOSE_EDIT_VERBS.some((v) => {
+      const token = String(v).toLowerCase();
+      let from = 0;
+      for (;;) {
+        const hit = rest.indexOf(token, from);
+        if (hit < 0) return false;
+        if (atWordBoundary(rest, hit, token)) return true;
+        from = hit + 1;
+      }
+    });
+  };
+
+  // 存在“没被否定管住的编辑动词”才算肯定式改动分句。
+  const affirmativeEditClause = (clause) => {
+    const negAt = negationIndex(clause);
+    for (const v of LOOSE_EDIT_VERBS) {
+      const token = String(v).toLowerCase();
+      let from = 0;
+      let hit = -1;
+      for (;;) {
+        const found = clause.indexOf(token, from);
+        if (found < 0) break;
+        if (atWordBoundary(clause, found, token)) { hit = found; break; }
+        from = found + 1;
+      }
+      if (hit < 0) continue;
+      if (negAt < 0 || hit < negAt) return true;
+      const between = clause.slice(negAt, hit);
+      if (REAFFIRM_WORDS.some((w) => between.includes(w))) return true;
+    }
+    return false;
+  };
+  // 咨询式提问里“发布/提交”是名词性对象，不是祈使动作：计算肯定式改动前先剔掉。
+  const isEnConsultation = /^(how to|how do i|how can i|how should we|why should we)\b/i.test(s) ||
+    /\b(how to|how do i|how can i)\s+(publish|release|commit|push|deploy|fix|update|refactor)\b/i.test(s);
+  const stripConsultation = (text) =>
+    String(text)
+      .replace(/(如何|怎么|怎样|为什么|为啥|要不要)(发布|发版|提交|推送|上线|部署|修改|重构|改|删|新建)/g, '')
+      .replace(/\b(how to|how do i|how can i|how should we|why should we)\b.*$/gi, '');
+  const isConsultation = stripConsultation(s) !== s;
+  const hasAffirmativeEdit = isEnConsultation ? false : clauses.some((c) => affirmativeEditClause(stripConsultation(c)));
+
+  // 1. 严格否定模式：只在没有任何“肯定式改动分句”时才整句静默。
+  // 修正：“先别改代码，但请更新文档” 不能因为命中一个严格否定短语就被整句抹掉。
+  if (!hasAffirmativeEdit && STRICT_NEGATION_PATTERNS.some((q) => s.includes(q.toLowerCase()))) {
     return 'LEVEL_0';
   }
 
-  // 2. 纯标点刷屏或多轮短质问追问（在无显式否定时，不当成只读）
+  // 2. 纯标点刷屏或 why 刷屏：本身不携带任何开发上下文，不应当仅凭情绪建卡。
   if (/^[?？\s!！why]+$/i.test(s.trim())) {
-    return 'LEVEL_2';
+    const recent = Array.isArray(context.recentMessages) ? context.recentMessages.slice(-5) : [];
+    const hasRecentFailure = recent.some((text) => typeof text === 'string' &&
+      DEV_FAILURE_WORDS.some((word) => text.toLowerCase().includes(word)));
+    return hasRecentFailure ? 'LEVEL_2' : 'LEVEL_0';
   }
 
-  // 3. 纯只读疑问引导词（若不含强烈情绪与改动动词，判定为只读）
+  // 2.5 咨询式提问（中英文问方法 / 问原理）：整句在问方法，
+  // 且没有另一个明确“帮我做”的祈使分句 → 只读，不建卡。
+  // 必须在槽位级联前判定，否则“发布/publish”会被当成改动动词提前返回。
+  const isConsultationQuery = isConsultation || isEnConsultation;
+  if (isConsultationQuery && !hasAffirmativeEdit) {
+    return 'LEVEL_0';
+  }
+
+  let highestLevel = 'LEVEL_0';
+  let hasValidMutatingClause = false;
+
+  for (const clause of clauses) {
+    // 复合名词清洗
+    let cleanClause = clause;
+    for (const reg of COMPOUND_NOUN_PHRASES) {
+      cleanClause = cleanClause.replace(reg, '');
+    }
+
+    const negIndex = negationIndex(cleanClause);
+    // 否定只作用于它后面的动词；动词在否定词之前仍按改动算。
+    // 关键修正：实体名词不再能绕过否定 —— “不要修改代码”曾被判为改动意图。
+    const isNegated = (verbAt) => {
+      if (negIndex < 0 || verbAt < 0 || verbAt < negIndex) return false;
+      const between = cleanClause.slice(negIndex, verbAt);
+      return !REAFFIRM_WORDS.some((w) => between.includes(w));
+    };
+
+    const mutatingAt = (() => {
+      let best = -1;
+      for (const w of mut) {
+        const at = cleanClause.indexOf(String(w).toLowerCase());
+        if (at >= 0 && (best < 0 || at < best)) best = at;
+      }
+      return best;
+    })();
+
+    // 如果子句包含改动动词，且该动词未被同子句否定词管住，判定为有效改动分句
+    if (mutatingAt >= 0 && !isNegated(mutatingAt)) {
+      hasValidMutatingClause = true;
+      highestLevel = 'LEVEL_2';
+      break;
+    }
+
+    if (eph.some((w) => clause.includes(String(w).toLowerCase()))) {
+      if (highestLevel === 'LEVEL_0') highestLevel = 'LEVEL_1';
+    }
+  }
+
+  if (hasValidMutatingClause) return 'LEVEL_2';
+
+  // 3.5 否定祈使句兜底：只有没有任何“肯定式改动分句”时才判只读，
+  // 避免把「不要推送，但请提交」误判成静默。
+  if (!hasAffirmativeEdit && clauses.some(negatedEditClause)) {
+    return 'LEVEL_0';
+  }
+
+  // 4. 纯只读疑问引导词判断（若不含改动动词且无强烈质问标点，判定为 LEVEL_0）
+  const hasDevFailure = /[?？!！]{2,}/.test(s) && DEV_FAILURE_WORDS.some((w) => s.includes(w));
   if (READONLY_QUESTION_PREFIXES.some((q) => s.startsWith(q.toLowerCase()) || s.includes(q.toLowerCase()))) {
-    const mut = config.mutatingActionWords || [];
     const hasMut = mut.some((w) => s.includes(String(w).toLowerCase()));
-    if (!hasMut && !/[?？]{2,}/.test(message)) {
+    if (!hasMut && !/[?？]{2,}/.test(message) && !hasDevFailure) {
       return 'LEVEL_0';
     }
   }
 
-  const ro = config.readOnlyIntentWords || [];
-  const mut = config.mutatingActionWords || [];
-  const eph = config.ephemeralActionWords || [];
+  if (highestLevel !== 'LEVEL_0') return highestLevel;
 
-  // 2. 复合名词清洗（消除“开源实现/方案设计”等伪改动动词误判）
-  let cleanForMut = s;
-  for (const reg of COMPOUND_NOUN_PHRASES) {
-    cleanForMut = cleanForMut.replace(reg, '');
-  }
-
-  const hasMutating = mut.some((w) => cleanForMut.includes(String(w).toLowerCase()));
-  if (hasMutating) return 'LEVEL_2';
-
-  // 3. 检查临时排查/调试词汇
-  const hasEphemeral = eph.some((w) => s.includes(String(w).toLowerCase()));
-  if (hasEphemeral) return 'LEVEL_1';
-
-  // 4. 检查只读意图词汇
+  // 5. 兜底只读意图判断（有开发失败上下文时不静默）
   const hasReadOnly = ro.some((w) => s.includes(String(w).toLowerCase()));
-  if (hasReadOnly) return 'LEVEL_0';
+  if (hasReadOnly && !hasDevFailure) return 'LEVEL_0';
 
   return 'LEVEL_2';
 }
 
-function isReadOnlyIntent(message) {
-  return classifySideEffect(message) === 'LEVEL_0';
+function isReadOnlyIntent(message, context = {}) {
+  return classifySideEffect(message, context) === 'LEVEL_0';
 }
 
 /**
@@ -649,9 +837,12 @@ class TriggerScorer {
   calculateUserIntent(message, historyCount = 0) {
     // 简单实现：基于用户行为模式
     const userIntentCandidates = {
-      'workflow': ['dispatch', 'run', 'execute', 'trigger', 'start', '执行', '派发', '触发', '工作流', '门禁'],
-      'automation': ['auto', 'automate', 'workflow', 'process', '自动', '流程', '调度'],
-      'management': ['manage', 'control', 'monitor', 'track', '管理', '监控']
+      'workflow': [
+        'dispatch', 'run', 'execute', 'trigger', 'start', 'commit', 'push', 'release', 'publish', 'deploy', 'fix', 'refactor',
+        '执行', '派发', '触发', '工作流', '门禁', '提交', '推送', '发布', '发版', '修复', '重构'
+      ],
+      'automation': ['auto', 'automate', 'workflow', 'process', 'pipeline', 'ci', '自动', '流程', '调度', '流水线'],
+      'management': ['manage', 'control', 'monitor', 'track', 'revert', 'rollback', '管理', '监控', '回滚', '撤销']
     };
 
     const lowerMsg = message.toLowerCase();
@@ -825,7 +1016,7 @@ class TriggerDecisionEngine {
         action: null,
       };
       // 被限流时不激活（决策不是 trigger）
-      throttled.activationPlan = this.buildActivationPlan(throttled, message, sid);
+      throttled.activationPlan = this.buildActivationPlan(throttled, message, sid, context);
       return throttled;
     }
 
@@ -848,7 +1039,7 @@ class TriggerDecisionEngine {
     let decision;
     let action = null;
 
-    if (isReadOnlyIntent(message)) {
+    if (isReadOnlyIntent(message, context)) {
       decision = 'ignore';
       action = null;
     } else if (score >= effectiveThreshold) {
@@ -881,10 +1072,18 @@ class TriggerDecisionEngine {
       confidence: impulseResult.confidence,
       action,
       breakdown: impulseResult.breakdown,
-      reason: decision === 'trigger' ? '触发评分达标' : `评分${score}低于阈值${effectiveThreshold}`
+      reason: decision === 'trigger'
+        ? '触发评分达标'
+        : (isReadOnlyIntent(message, context)
+            ? '只读意图保护：检测为只读/排查咨询，免开卡打扰'
+            : (decision === 'throttled'
+                ? '时间间隔不足（限流中）'
+                : (decision === 'review'
+                    ? `评分${score}接近阈值${effectiveThreshold}（建议手动触发）`
+                    : `评分${score}低于阈值${effectiveThreshold}`)))
     };
     // 决策 → 激活：把判定翻译成可执行的 MCP 动作序列
-    outcome.activationPlan = this.buildActivationPlan(outcome, message, sid);
+    outcome.activationPlan = this.buildActivationPlan(outcome, message, sid, context);
     return outcome;
   }
 
@@ -914,13 +1113,13 @@ class TriggerDecisionEngine {
    * 激活后不会直接放开派发：占位卡会被标记 activation_pending，
    * 在 scope / acceptance / verify.cmd 补齐之前，flow_claim / flow_dispatch 一律拒绝。
    */
-  buildActivationPlan(result, message, sessionId = 'default') {
+  buildActivationPlan(result, message, sessionId = 'default', context = {}) {
     if (!result || result.decision !== 'trigger') {
       return { activated: false, reason: '决策不是 trigger，不激活' };
     }
 
     // 只读调研不进入工作流门禁（否则该会话永远无法解闸，见 isReadOnlyIntent 注释）
-    if (isReadOnlyIntent(message)) {
+    if (isReadOnlyIntent(message, context)) {
       return {
         activated: false,
         reason: '只读调研意图，不进入工作流门禁（占位卡的待补项对只读任务永远无法满足）',
@@ -1082,23 +1281,12 @@ class TriggerDecisionEngine {
   }
 
   /**
-   * 检查并老化未派发的过期占位卡
+   * 检查并老化未派发的过期占位卡（与 TriggerEngine.canRetireAutoPlaceholder 同一口径）
    */
-  checkPlaceholderExpiry(sessionId, state) {
-    if (!state || !state.card || !Array.isArray(state.activation_pending) || state.activation_pending.length === 0) {
-      return { expired: false };
-    }
-    // 必须是从未派发（dispatch_count === 0）的纯占位卡
-    if (Number(state.dispatch_count) > 0) {
-      return { expired: false };
-    }
-    const cardTs = Number(state.card_ts) || 0;
-    const now = Date.now();
-    const ttl = Number(config.placeholderTtlMs) || 300000;
-    if (cardTs > 0 && now - cardTs > ttl) {
-      return { expired: true, cardTs, elapsedMs: now - cardTs };
-    }
-    return { expired: false };
+  checkPlaceholderExpiry(sessionId, state, opts = {}) {
+    const verdict = canRetireAutoPlaceholder(state, opts);
+    if (verdict.retire !== true) return { expired: false, reason: verdict.reason };
+    return { expired: true, cardTs: verdict.cardTs, elapsedMs: verdict.ageMs };
   }
 
   /**
@@ -1116,7 +1304,75 @@ class TriggerDecisionEngine {
 // ============ 导出接口 ============
 export { TriggerScorer, TriggerDecisionEngine, DynamicTriggerManager };
 
+/**
+ * 能否安全清退一张过期占位卡。
+ *
+ * 只在「可证明是自动触发产生、且从未被用户确认/认领/派发/写入」时才允许：
+ * 任何一项证据缺失或不成立（包括字段缺失、NaN、负值、未来时间）均不退出。
+ */
+export function canRetireAutoPlaceholder(state, opts = {}) {
+  const now = Number.isFinite(opts.now) ? opts.now : Date.now();
+  const s = state && typeof state === 'object' ? state : null;
+  if (!s || !s.card) return { retire: false, reason: 'no_card' };
+  // 可信自动来源：老状态没有这个标记，宁可不清退（缺证据不退出）。
+  if (s.activation_source !== 'auto_trigger') return { retire: false, reason: 'source_untrusted' };
+  if (s.activation_activated !== true) return { retire: false, reason: 'not_activated' };
+  if (!Array.isArray(s.activation_pending) || s.activation_pending.length === 0) {
+    return { retire: false, reason: 'no_pending' };
+  }
+  // 严格数字零：缺失/NaN/负值/字符串都不算“未派发、未写入”。
+  if (typeof s.dispatch_count !== 'number' || s.dispatch_count !== 0) return { retire: false, reason: 'dispatched' };
+  if (typeof s.write_files !== 'number' || s.write_files !== 0) return { retire: false, reason: 'writes' };
+  if (s.claimed !== false || s.claimed_role !== null) return { retire: false, reason: 'claimed' };
+  if (s.confirmed === true) return { retire: false, reason: 'confirmed' };
+
+  const card = s.card;
+  if (card.confirmed === true) return { retire: false, reason: 'card_confirmed' };
+  if (!Array.isArray(card.scope)) return { retire: false, reason: 'scope_unknown' };
+  if (card.scope.length > 0) return { retire: false, reason: 'scope_filled' };
+  if (!Array.isArray(card.acceptance)) return { retire: false, reason: 'acceptance_unknown' };
+  if (card.acceptance.length > 0) return { retire: false, reason: 'acceptance_filled' };
+  const verifyCmd = card.verify && typeof card.verify.cmd === 'string' ? card.verify.cmd.trim() : '';
+  if (verifyCmd !== '') return { retire: false, reason: 'verify_filled' };
+
+  const cardTs = s.card_ts;
+  if (typeof cardTs !== 'number' || !Number.isFinite(cardTs) || cardTs <= 0) return { retire: false, reason: 'bad_ts' };
+  // 未来时间（时钟漂移/手改）保守拒退，不给宽容窗口。
+  if (cardTs > now) return { retire: false, reason: 'future_ts' };
+  // 验证证据归属：last_verify 可能继承旧卡。属于当前卡或归属不明 → 拒退（不清历史换可退）。
+  if (s.last_verify && typeof s.last_verify === 'object') {
+    const lvTs = s.last_verify.card_ts;
+    if (typeof lvTs !== 'number' || !Number.isFinite(lvTs)) {
+      return { retire: false, reason: 'verify_evidence_unknown' };
+    }
+    if (lvTs === cardTs) return { retire: false, reason: 'verify_evidence_present' };
+  }
+  // 锁内复核：观察到的卡已被换成另一张，不能按旧判断清退。
+  if (opts.expectedCardTs !== undefined && cardTs !== opts.expectedCardTs) {
+    return { retire: false, reason: 'card_changed' };
+  }
+  const ttl = Number(config.placeholderTtlMs) || 300000;
+  if (now - cardTs <= ttl) return { retire: false, reason: 'not_expired' };
+  return { retire: true, cardTs, ageMs: now - cardTs, ttl };
+}
+
+/**
+ * 兼容旧调用点：只做判定，不碰磁盘、不建引擎实例。
+ */
+export function checkPlaceholderExpiry(sessionId, state, opts = {}) {
+  const verdict = canRetireAutoPlaceholder(state, opts);
+  if (verdict.retire !== true) return { expired: false, reason: verdict.reason };
+  return { expired: true, cardTs: verdict.cardTs, elapsedMs: verdict.ageMs };
+}
+
 export const TriggerEngine = {
+  /**
+   * 触发引擎对外版本号（与 package.json 的 major.minor.patch 对齐，供测试与外部查询）
+   */
+  getEngineVersion() {
+    return '3.4.0';
+  },
+
   /**
    * 创建触发引擎实例
    */
@@ -1164,9 +1420,18 @@ export const TriggerEngine = {
   /**
    * 检查占位卡是否老化
    */
-  checkPlaceholderExpiry(sessionId, state) {
-    const engine = this.create(sessionId);
-    return engine.checkPlaceholderExpiry(sessionId, state);
+  checkPlaceholderExpiry(sessionId, state, opts = {}) {
+    return checkPlaceholderExpiry(sessionId, state, opts);
+  },
+
+  /**
+   * 能否安全清退一张“纯自动、未确认、未派发、无写入”的过期占位卡。
+   * 缺任何一项证据都返回 retire=false（宁可不退，也不误清用户任务）。
+   * @param {object} state 会话状态
+   * @param {{now?: number, expectedCardTs?: number}} [opts]
+   */
+  canRetireAutoPlaceholder(state, opts = {}) {
+    return canRetireAutoPlaceholder(state, opts);
   },
 
   /**

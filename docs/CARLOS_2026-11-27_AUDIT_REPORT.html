@@ -1,0 +1,473 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Carlos 工作流 2026-11-27 激活与调用核验报告</title>
+<style>
+  :root {
+    --bg: #0f172a;
+    --card-bg: #1e293b;
+    --card-border: #334155;
+    --text-primary: #f8fafc;
+    --text-secondary: #94a3b8;
+    --accent: #38bdf8;
+    --success: #4ade80;
+    --warning: #fbbf24;
+    --table-hover: #334155;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Microsoft YaHei", sans-serif;
+    background-color: var(--bg);
+    color: var(--text-primary);
+    line-height: 1.6;
+    padding: 24px;
+  }
+  .container { max-width: 1050px; margin: 0 auto; }
+  header {
+    margin-bottom: 24px;
+    padding-bottom: 16px;
+    border-bottom: 1px solid var(--card-border);
+  }
+  h1 { font-size: 22px; font-weight: 700; color: #fff; margin-bottom: 8px; }
+  .meta-tag {
+    display: inline-block;
+    padding: 4px 10px;
+    background: rgba(56, 189, 248, 0.15);
+    color: var(--accent);
+    border-radius: 4px;
+    font-size: 13px;
+    font-weight: 600;
+    margin-bottom: 8px;
+  }
+  .timestamp { color: var(--text-secondary); font-size: 13px; }
+  .summary-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+    gap: 16px;
+    margin-bottom: 24px;
+  }
+  .stat-card {
+    background: var(--card-bg);
+    border: 1px solid var(--card-border);
+    border-radius: 8px;
+    padding: 16px;
+  }
+  .stat-label { font-size: 13px; color: var(--text-secondary); margin-bottom: 6px; }
+  .stat-value { font-size: 26px; font-weight: 700; color: #fff; }
+  .stat-desc { font-size: 12px; margin-top: 4px; }
+  .badge-success { color: var(--success); }
+  .badge-warning { color: var(--warning); }
+  .badge-accent { color: var(--accent); }
+  .section-title {
+    font-size: 16px;
+    font-weight: 600;
+    margin: 28px 0 14px 0;
+    color: #fff;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .section-title::before {
+    content: "";
+    display: inline-block;
+    width: 4px;
+    height: 16px;
+    background: var(--accent);
+    border-radius: 2px;
+  }
+  .card-box {
+    background: var(--card-bg);
+    border: 1px solid var(--card-border);
+    border-radius: 8px;
+    overflow: hidden;
+    margin-bottom: 20px;
+  }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; text-align: left; }
+  th { background: #0f172a; color: var(--text-secondary); font-weight: 600; padding: 12px 16px; border-bottom: 1px solid var(--card-border); }
+  td { padding: 12px 16px; border-bottom: 1px solid var(--card-border); color: var(--text-primary); }
+  tr:last-child td { border-bottom: none; }
+  tr:nth-child(even) { background-color: rgba(255, 255, 255, 0.02); }
+  tr:hover { background-color: var(--table-hover); }
+  .code-text { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 12px; background: rgba(0,0,0,0.3); padding: 2px 6px; border-radius: 4px; word-break: break-all; }
+  .pill { display: inline-block; padding: 2px 8px; border-radius: 12px; font-size: 12px; font-weight: 600; }
+  .pill-manual { background: rgba(56, 189, 248, 0.15); color: var(--accent); }
+  .pill-auto { background: rgba(251, 191, 36, 0.15); color: var(--warning); }
+  .pill-unknown { background: rgba(239, 68, 68, 0.15); color: #f87171; }
+  .pill-neutral { background: rgba(148, 163, 184, 0.15); color: var(--text-secondary); }
+  .rule-box { padding: 16px; background: rgba(56, 189, 248, 0.05); border-left: 4px solid var(--accent); margin-bottom: 20px; font-size: 13px; border-radius: 0 8px 8px 0; }
+  .rule-item { margin-bottom: 8px; }
+  .rule-item:last-child { margin-bottom: 0; }
+  footer { margin-top: 40px; padding-top: 16px; border-top: 1px solid var(--card-border); color: var(--text-secondary); font-size: 12px; text-align: center; }
+</style>
+</head>
+<body>
+<div class="container">
+  <header>
+    <div class="meta-tag">实际物理日志逐行核验</div>
+    <h1>Carlos 工作流 · 2026-11-27 激活机制与调用事实报告</h1>
+    <div class="timestamp">
+      核查范围：2026-11-27T00:00:00.000Z ～ 2026-11-27T23:59:59.999Z | 数据来源：本地真实日志文件直接解析
+    </div>
+  </header>
+
+  <div class="summary-grid">
+    <div class="stat-card">
+      <div class="stat-label">总工具调用次数</div>
+      <div class="stat-value">134 <span style="font-size:14px;font-weight:normal;color:var(--text-secondary)">次</span></div>
+      <div class="stat-desc badge-accent">覆盖 4 个独立工作流会话</div>
+    </div>
+    <div class="stat-card">
+      <div class="stat-label">手动显式交互调用</div>
+      <div class="stat-value badge-success">134 <span style="font-size:14px;font-weight:normal;color:var(--text-secondary)">次</span></div>
+      <div class="stat-desc">占比 <strong>100.00%</strong></div>
+    </div>
+    <div class="stat-card">
+      <div class="stat-label">语义自动激活开卡</div>
+      <div class="stat-value badge-warning">0 <span style="font-size:14px;font-weight:normal;color:var(--text-secondary)">次</span></div>
+      <div class="stat-desc">占比 <strong>0.00%</strong> (昨日无自动开卡)</div>
+    </div>
+    <div class="stat-card">
+      <div class="stat-label">无法确认模式 (未知)</div>
+      <div class="stat-value">0 <span style="font-size:14px;font-weight:normal;color:var(--text-secondary)">次</span></div>
+      <div class="stat-desc">占比 <strong>0.00%</strong> (全部调用均已核实)</div>
+    </div>
+  </div>
+
+  <div class="rule-box">
+    <div class="rule-item"><strong>📌 严格判定依据与规则标准：</strong></div>
+    <div class="rule-item">1. <strong>自动激活判定依据</strong>：底层审计流记录 <code class="code-text">kind: "activation"</code> / <code class="code-text">kind: "activation_gate_activated"</code>，或工具调用参数中包含 <code class="code-text">"activation": true</code> / 触发 <code class="code-text">flow_trigger_check</code>。昨日实际发生次数：<strong>0 次</strong>。</div>
+    <div class="rule-item">2. <strong>手动激活/调用判定依据</strong>：Agent/用户显式调用 <code class="code-text">carlos_task (submit)</code>、<code class="code-text">carlos_review</code>、<code class="code-text">carlos_verify</code>、<code class="code-text">carlos_manage</code>，且参数不含自动激活标志；底层对应记录 <code class="code-text">kind: "record"</code> / <code class="code-text">"accepted"</code> 等事件。昨日实际发生：<strong>134 次</strong>。</div>
+    <div class="rule-item">3. <strong>无法确认 (未知) 判定依据</strong>：调用未包含明确 action/参数，或丢失上下文归属者。昨日实际发生：<strong>0 次</strong>。</div>
+  </div>
+
+  <div class="section-title">一、 触发类型汇总与重新计算占比表</div>
+  <div class="card-box">
+    <table>
+      <thead>
+        <tr>
+          <th>分类模式</th>
+          <th>实际调用次数</th>
+          <th>重新计算占比</th>
+          <th>对应底层审计事件数</th>
+          <th>物理日志判定特征</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><span class="pill pill-manual">手动显式交互 (Manual)</span></td>
+          <td><strong>134 次</strong></td>
+          <td><strong>100.00%</strong></td>
+          <td>82 条 (record: 5, accepted: 5 等)</td>
+          <td>显式传入参数调用 carlos_* / flow_*，无 activation 标记</td>
+        </tr>
+        <tr>
+          <td><span class="pill pill-auto">语义自动激活 (Auto)</span></td>
+          <td><strong>0 次</strong></td>
+          <td><strong>0.00%</strong></td>
+          <td>0 条</td>
+          <td>无 kind=activation 或 flow_trigger_check 调用记录</td>
+        </tr>
+        <tr>
+          <td><span class="pill pill-unknown">无法确认模式 (未知)</span></td>
+          <td><strong>0 次</strong></td>
+          <td><strong>0.00%</strong></td>
+          <td>0 条</td>
+          <td>无未知调用（全部调用与模型均已严格对齐）</td>
+        </tr>
+        <tr style="font-weight:600;background:rgba(255,255,255,0.05)">
+          <td>全天总计</td>
+          <td>134 次</td>
+          <td>100.00%</td>
+          <td>82 条</td>
+          <td>—</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <div class="section-title">二、 昨日 14 次显式开卡/留痕激活调用逐条日志证据清单</div>
+  <div class="card-box">
+    <table>
+      <thead>
+        <tr>
+          <th>#</th>
+          <th>触发时间 (UTC)</th>
+          <th>调用模型</th>
+          <th>工具与动作</th>
+          <th>原始日志文件及行号</th>
+          <th>任务目标 (Goal) 证据</th>
+        </tr>
+      </thead>
+      <tbody>
+        
+        <tr>
+          <td>1</td>
+          <td><code class="code-text">2026-11-27 07:44:49.934</code></td>
+          <td><code class="code-text">gemini-3.7-flash</code></td>
+          <td>carlos_task (submit)</td>
+          <td><code class="code-text">2026-11-21T04-59-47-286Z_01a1fc79-8ed6-725f-ad6c-57c37d888d63.jsonl:1404</code></td>
+          <td>方案可行性互审：全平台消息拦截与语义自动唤醒落地方案</td>
+        </tr>
+        <tr>
+          <td>2</td>
+          <td><code class="code-text">2026-11-27 07:44:57.594</code></td>
+          <td><code class="code-text">gemini-3.7-flash</code></td>
+          <td>carlos_task (submit)</td>
+          <td><code class="code-text">2026-11-21T04-59-47-286Z_01a1fc79-8ed6-725f-ad6c-57c37d888d63.jsonl:1406</code></td>
+          <td>方案可行性互审：全平台消息拦截与语义自动唤醒落地方案</td>
+        </tr>
+        <tr>
+          <td>3</td>
+          <td><code class="code-text">2026-11-27 00:38:02.076</code></td>
+          <td><code class="code-text">gemini-3.7-flash</code></td>
+          <td>carlos_task (submit)</td>
+          <td><code class="code-text">2026-11-26T15-17-55-366Z_01a2186f-4626-7297-a3b7-8573a0f20c1a.jsonl:334</code></td>
+          <td>把所有已部署宿主跑通对 Carlos 的真实 tools/call 交互，保存原始调用回执并更新账本。</td>
+        </tr>
+        <tr>
+          <td>4</td>
+          <td><code class="code-text">2026-11-27 00:54:49.361</code></td>
+          <td><code class="code-text">gpt-6.1-sol</code></td>
+          <td>carlos_task (submit)</td>
+          <td><code class="code-text">2026-11-27T00-47-55-748Z_01a21a79-2164-7364-ad6c-e0783994aef3.jsonl:45</code></td>
+          <td>完善既有Windows平台的一次接入、真实宿主调用证据和安全撤销，不扩平台；先测试后修复，保护既有及并行改动。</td>
+        </tr>
+        <tr>
+          <td>5</td>
+          <td><code class="code-text">2026-11-27 00:55:02.895</code></td>
+          <td><code class="code-text">gpt-6.1-sol</code></td>
+          <td>carlos_task (submit)</td>
+          <td><code class="code-text">2026-11-27T00-47-55-748Z_01a21a79-2164-7364-ad6c-e0783994aef3.jsonl:47</code></td>
+          <td>仅在既有文件内完善已有Windows平台接入、真实调用验收和安全撤销；不扩平台。新文件未获授权，本卡不新建文件。</td>
+        </tr>
+        <tr>
+          <td>6</td>
+          <td><code class="code-text">2026-11-27 00:55:23.178</code></td>
+          <td><code class="code-text">gpt-6.1-sol</code></td>
+          <td>carlos_task (submit)</td>
+          <td><code class="code-text">2026-11-27T00-47-55-748Z_01a21a79-2164-7364-ad6c-e0783994aef3.jsonl:51</code></td>
+          <td>仅在既有文件内完善已有Windows平台接入、真实调用验收和安全撤销；不扩平台、不新建源码文件。</td>
+        </tr>
+        <tr>
+          <td>7</td>
+          <td><code class="code-text">2026-11-27 01:08:05.925</code></td>
+          <td><code class="code-text">gpt-6.1-sol</code></td>
+          <td>carlos_task (submit)</td>
+          <td><code class="code-text">2026-11-27T00-47-55-748Z_01a21a79-2164-7364-ad6c-e0783994aef3.jsonl:84</code></td>
+          <td>仅在三个既有文件内补齐Windows配置原字节备份及有冲突即停止的安全撤销；临时配置测试，不改真实客户端配置，保留全部既有未提交改动。</td>
+        </tr>
+        <tr>
+          <td>8</td>
+          <td><code class="code-text">2026-11-27 01:08:18.103</code></td>
+          <td><code class="code-text">gpt-6.1-sol</code></td>
+          <td>carlos_task (submit)</td>
+          <td><code class="code-text">2026-11-27T00-47-55-748Z_01a21a79-2164-7364-ad6c-e0783994aef3.jsonl:86</code></td>
+          <td>仅在三个既有文件内补齐Windows配置原字节备份及有冲突即停止的安全撤销；临时配置测试，不改真实客户端配置，保留全部既有未提交改动。</td>
+        </tr>
+        <tr>
+          <td>9</td>
+          <td><code class="code-text">2026-11-27 01:08:29.707</code></td>
+          <td><code class="code-text">gpt-6.1-sol</code></td>
+          <td>carlos_task (submit)</td>
+          <td><code class="code-text">2026-11-27T00-47-55-748Z_01a21a79-2164-7364-ad6c-e0783994aef3.jsonl:88</code></td>
+          <td>仅三个既有文件补齐Windows配置备份和冲突即停安全撤销；临时配置测试，保护现有改动。</td>
+        </tr>
+        <tr>
+          <td>10</td>
+          <td><code class="code-text">2026-11-27 02:11:57.188</code></td>
+          <td><code class="code-text">deepseek-v4.1-flash</code></td>
+          <td>carlos_task (submit)</td>
+          <td><code class="code-text">2026-11-27T00-47-55-748Z_01a21a79-2164-7364-ad6c-e0783994aef3.jsonl:253</code></td>
+          <td>实现Windows主流平台只读识别与严格JSON安全注入，兼容先装平台/先装Carlos两种顺序。</td>
+        </tr>
+        <tr>
+          <td>11</td>
+          <td><code class="code-text">2026-11-27 02:12:06.219</code></td>
+          <td><code class="code-text">deepseek-v4.1-flash</code></td>
+          <td>carlos_task (submit)</td>
+          <td><code class="code-text">2026-11-27T00-47-55-748Z_01a21a79-2164-7364-ad6c-e0783994aef3.jsonl:257</code></td>
+          <td>实现Windows主流平台只读识别与严格JSON安全注入，兼容先装平台/先装Carlos两种顺序。</td>
+        </tr>
+        <tr>
+          <td>12</td>
+          <td><code class="code-text">2026-11-27 03:22:43.075</code></td>
+          <td><code class="code-text">deepseek-v4.1-flash</code></td>
+          <td>carlos_task (submit)</td>
+          <td><code class="code-text">2026-11-27T00-47-55-748Z_01a21a79-2164-7364-ad6c-e0783994aef3.jsonl:361</code></td>
+          <td>仅三文件补齐平台备份与安全撤销；另修 full-audit 跳过 .cindy-worktrees 以解除无关误报。</td>
+        </tr>
+        <tr>
+          <td>13</td>
+          <td><code class="code-text">2026-11-27 03:22:46.262</code></td>
+          <td><code class="code-text">deepseek-v4.1-flash</code></td>
+          <td>carlos_task (submit)</td>
+          <td><code class="code-text">2026-11-27T00-47-55-748Z_01a21a79-2164-7364-ad6c-e0783994aef3.jsonl:363</code></td>
+          <td><span style='color:var(--text-secondary)'>(未提供 goal 参数)</span></td>
+        </tr>
+        <tr>
+          <td>14</td>
+          <td><code class="code-text">2026-11-27 08:12:29.047</code></td>
+          <td><code class="code-text">gemini-3.7-flash</code></td>
+          <td>carlos_task (submit)</td>
+          <td><code class="code-text">2026-11-27T00-47-55-748Z_01a21a79-2164-7364-ad6c-e0783994aef3.jsonl:550</code></td>
+          <td>实现全平台消息拦截与规则自动唤醒分层装配及安全回滚，补齐测试与双轴审查。</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <div class="section-title">三、 底层审计流 10 条开卡/接受事实证据清单 (gate-audit/2026-11-27.jsonl)</div>
+  <div class="card-box">
+    <table>
+      <thead>
+        <tr>
+          <th>行号</th>
+          <th>事件类型 (Kind)</th>
+          <th>时间戳 (UTC)</th>
+          <th>会话 ID (sessionID)</th>
+          <th>任务卡目标内容</th>
+        </tr>
+      </thead>
+      <tbody>
+        
+        <tr>
+          <td><code class="code-text">Line 5</code></td>
+          <td><span class="pill pill-manual">record</span></td>
+          <td><code class="code-text">2026-11-27T00:38:02.369Z</code></td>
+          <td><code class="code-text">14595317-3770-4845-ae67-1ae231a33bf7</code></td>
+          <td>把所有已部署宿主跑通对 Carlos 的真实 tools/call 交互，保存原始调用回执并更新账本。</td>
+        </tr>
+        <tr>
+          <td><code class="code-text">Line 6</code></td>
+          <td><span class="pill pill-manual">accepted</span></td>
+          <td><code class="code-text">2026-11-27T00:38:02.376Z</code></td>
+          <td><code class="code-text">14595317-3770-4845-ae67-1ae231a33bf7</code></td>
+          <td>把所有已部署宿主跑通对 Carlos 的真实 tools/call 交互，保存原始调用回执并更新账本。</td>
+        </tr>
+        <tr>
+          <td><code class="code-text">Line 28</code></td>
+          <td><span class="pill pill-manual">record</span></td>
+          <td><code class="code-text">2026-11-27T01:08:29.938Z</code></td>
+          <td><code class="code-text">14595317-3770-4845-ae67-1ae231a33bf7</code></td>
+          <td>仅三个既有文件补齐Windows配置备份和冲突即停安全撤销；临时配置测试，保护现有改动。</td>
+        </tr>
+        <tr>
+          <td><code class="code-text">Line 29</code></td>
+          <td><span class="pill pill-manual">accepted</span></td>
+          <td><code class="code-text">2026-11-27T01:08:29.952Z</code></td>
+          <td><code class="code-text">14595317-3770-4845-ae67-1ae231a33bf7</code></td>
+          <td>仅三个既有文件补齐Windows配置备份和冲突即停安全撤销；临时配置测试，保护现有改动。</td>
+        </tr>
+        <tr>
+          <td><code class="code-text">Line 42</code></td>
+          <td><span class="pill pill-manual">record</span></td>
+          <td><code class="code-text">2026-11-27T02:12:06.496Z</code></td>
+          <td><code class="code-text">14595317-3770-4845-ae67-1ae231a33bf7</code></td>
+          <td>实现Windows主流平台只读识别与严格JSON安全注入，兼容先装平台/先装Carlos两种顺序。</td>
+        </tr>
+        <tr>
+          <td><code class="code-text">Line 43</code></td>
+          <td><span class="pill pill-manual">accepted</span></td>
+          <td><code class="code-text">2026-11-27T02:12:06.504Z</code></td>
+          <td><code class="code-text">14595317-3770-4845-ae67-1ae231a33bf7</code></td>
+          <td>实现Windows主流平台只读识别与严格JSON安全注入，兼容先装平台/先装Carlos两种顺序。</td>
+        </tr>
+        <tr>
+          <td><code class="code-text">Line 61</code></td>
+          <td><span class="pill pill-manual">record</span></td>
+          <td><code class="code-text">2026-11-27T07:44:57.808Z</code></td>
+          <td><code class="code-text">auto-trigger-interceptor-advisory</code></td>
+          <td>方案可行性互审：全平台消息拦截与语义自动唤醒落地方案</td>
+        </tr>
+        <tr>
+          <td><code class="code-text">Line 62</code></td>
+          <td><span class="pill pill-manual">accepted</span></td>
+          <td><code class="code-text">2026-11-27T07:44:57.824Z</code></td>
+          <td><code class="code-text">auto-trigger-interceptor-advisory</code></td>
+          <td>方案可行性互审：全平台消息拦截与语义自动唤醒落地方案</td>
+        </tr>
+        <tr>
+          <td><code class="code-text">Line 65</code></td>
+          <td><span class="pill pill-manual">record</span></td>
+          <td><code class="code-text">2026-11-27T08:12:29.380Z</code></td>
+          <td><code class="code-text">14595317-3770-4845-ae67-1ae231a33bf7</code></td>
+          <td>实现全平台消息拦截与规则自动唤醒分层装配及安全回滚，补齐测试与双轴审查。</td>
+        </tr>
+        <tr>
+          <td><code class="code-text">Line 66</code></td>
+          <td><span class="pill pill-manual">accepted</span></td>
+          <td><code class="code-text">2026-11-27T08:12:29.409Z</code></td>
+          <td><code class="code-text">14595317-3770-4845-ae67-1ae231a33bf7</code></td>
+          <td>实现全平台消息拦截与规则自动唤醒分层装配及安全回滚，补齐测试与双轴审查。</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <div class="section-title">四、 各 AI 模型调用分布明细</div>
+  <div class="card-box">
+    <table>
+      <thead>
+        <tr>
+          <th>AI 模型标识</th>
+          <th>手动调用次数</th>
+          <th>自动激活次数</th>
+          <th>未知次数</th>
+          <th>总调用次数</th>
+          <th>占比</th>
+        </tr>
+      </thead>
+      <tbody>
+        
+        <tr>
+          <td><code class="code-text">gemini-3.7-flash</code></td>
+          <td>74</td>
+          <td>0</td>
+          <td>0</td>
+          <td><strong>74</strong></td>
+          <td>55.22%</td>
+        </tr>
+        <tr>
+          <td><code class="code-text">deepseek-v4.1-flash</code></td>
+          <td>26</td>
+          <td>0</td>
+          <td>0</td>
+          <td><strong>26</strong></td>
+          <td>19.40%</td>
+        </tr>
+        <tr>
+          <td><code class="code-text">gpt-6.1-sol</code></td>
+          <td>23</td>
+          <td>0</td>
+          <td>0</td>
+          <td><strong>23</strong></td>
+          <td>17.16%</td>
+        </tr>
+        <tr>
+          <td><code class="code-text">MiniMax-M3.1-Flash</code></td>
+          <td>6</td>
+          <td>0</td>
+          <td>0</td>
+          <td><strong>6</strong></td>
+          <td>4.48%</td>
+        </tr>
+        <tr>
+          <td><code class="code-text">claude-opus-4-8</code></td>
+          <td>5</td>
+          <td>0</td>
+          <td>0</td>
+          <td><strong>5</strong></td>
+          <td>3.73%</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <footer>
+    本报告直接读取物理日志生成，包含全部 14 次开卡调用与 10 条审计记录的行号与目标证据。 | Carlos Audit System
+  </footer>
+</div>
+</body>
+</html>

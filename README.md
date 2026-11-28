@@ -1,7 +1,7 @@
 # Carlos 工作流 (Carlos-Flow)
 
 [![Build Status](https://img.shields.io/badge/build-passing-brightgreen)](https://github.com/skyer-now/carlos-flow)
-[![Version](https://img.shields.io/badge/version-3.4.0-blue)](https://www.npmjs.com/package/carlos-flow)
+[![Version](https://img.shields.io/badge/version-3.3.3-blue)](https://www.npmjs.com/package/carlos-flow)
 [![Glama](https://glama.ai/mcp/servers/skyer-now/carlos-flow/badge)](https://glama.ai/mcp/servers/skyer-now/carlos-flow)
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
@@ -26,14 +26,7 @@
 
 ---
 
-## 🌟 核心特性与亮点 (v3.4.0)
-
-### 0. 平台双向接入：先装哪个都能接上 (v3.4.0 新增)
-* **一条命令看清家底**：`carlos-flow init --discover` 列出本机 13 个主流编程平台的配置位置、是否已装、什么格式、能否自动写入。全程只读，不建目录、不改文件；
-* **两种安装顺序都兼容**：先装编程平台后装 Carlos，用 `--discover` + `--all` 扫描接入；先装 Carlos 后装编程平台，装好后跑一次 `--target <平台>` 即可；
-* **增量追加，不覆盖你原有配置**：复用安全合并管线，只追加 `carlos-flow` 条目，你原有的其他 MCP 服务完整保留，重复执行幂等；
-* **非严格格式绝不乱写**：VS Code / Cursor 的 `settings.json`（JSONC，带注释）、Codex（TOML）、OpenCode（自有结构）只输出可直接粘贴的片段，**原文件零改动**；
-* **不猜路径、不建目录**：平台未安装就报 `not_installed` 并退回通用导出，绝不凭空创建平台配置目录。
+## 🌟 核心特性与亮点 (v3.3.3)
 
 ### 1. 情绪与怀疑度感知引擎 (v3.3.0 ~ v3.3.2)
 * **多维度态度捕获与中英双语对齐**：灵敏识别用户强烈否定、不满质问、反问句式（*“你不是说改好了吗？为什么代码没变？”*）、中英夹杂（*“You told me it was fixed, 但根本不对！”*）以及连续标点（`???`/`!!!`）；
@@ -85,38 +78,15 @@
 npm install -g carlos-flow
 ```
 
-### 2. 接入你的编程平台（两种安装顺序都支持）
-
+### 2. 针对你的开发平台初始化
 ```bash
-# 先装编程平台、后装 Carlos：先只读看清本机装了哪些平台（零写入）
-carlos-flow init --discover
-
-# 接入单个已装平台：按其真实配置路径增量追加，保留你原有的其他 MCP 服务
-carlos-flow init --target claude-desktop
-
-# 扫描本机已装平台并逐个接入（已装的严格 JSON 平台才会写）
-carlos-flow init --all
-
-# 通用导出 / 自定义文件
 carlos-flow init --target generic
 carlos-flow init --target custom-file --file ./host.json --container mcpServers
 # 等价别名：custom-path / --path；未知容器、JSONC、坏JSON和链接路径拒写
+carlos-flow init --all
 ```
 
-| 你的顺序 | 做法 |
-| --- | --- |
-| 先装编程平台，后装 Carlos | `init --discover` 先看清，再 `init --all` 或 `init --target <平台>` 接入 |
-| 先装 Carlos，后装编程平台 | 装好平台后跑一次 `init --target <平台>`，自动定位它已有的配置 |
-
-可自动写入的平台（严格 JSON + 标准 `{command,args}` 结构）：Cursor（全局）、Claude Desktop、Windsurf / Devin、WorkBuddy、Trae / Trae CN、Qoder、VS Code（`mcp.json` 的 `servers` 容器）、Cline。
-
-**只提示、不改写的平台**：VS Code / Cursor 的 `settings.json`（JSONC，含注释与尾逗号，按 JSON 重写会破坏原格式）、Codex（TOML）、OpenCode（自有 `mcp` 结构）。这些会输出可直接粘贴的片段，原文件零改动。
-
-**不会猜路径、不会建目录**：平台未安装时返回 `not_installed` 并退回通用导出，绝不创建平台配置目录。
-
-生成的 `carlos-mcp.json` 使用标准 stdio：`command` 为当前 Node 可执行文件，`args` 直接指向包内 `src/index.js`，不是 Bridge 入口。`init` 不启动 Bridge、不生成令牌、不静默改写全部宿主配置；已有 `carlos-flow` 条目与 Markdown 规则文件保留原字节。仅接受严格 JSON 的显式 `mcpServers` / `servers` 容器；不能据此推断任意宿主原生 schema。规则文件只是提示，不保证所有工具自动加载。
-
-**写入条目 ≠ 平台可用**：配置就位只代表 MCP 条目已存在；平台是否加载、能否真正调用仍需逐项实测。未完成真实宿主验收的平台，不宣称完全支持。
+生成的 `carlos-mcp.json` 使用标准 stdio：`command` 为当前 Node 可执行文件，`args` 直接指向包内 `src/index.js`，不是 Bridge 入口。`init` 不启动 Bridge、不生成令牌、不写全局宿主配置；已有 `carlos-flow` 条目与 Markdown 规则文件保留原字节。仅接受严格 JSON 的显式 `mcpServers` / `servers` 容器；不能据此推断任意宿主原生 schema。`--all` 只对已存在的可靠标记（目前为 `.cursor` 普通目录）尝试合并，否则仅通用导出。规则文件只是提示，不保证所有工具自动加载。
 
 Qoder 与通义灵码是不同产品；Claude Desktop 与 Claude Code 也是不同客户端。`claude` 等旧目标目前降级通用导出，不等同原生安装。停止写入 Cindy 旧 `.cindy/ghosts`、OpenCode 旧 `plugin` 目录。未逐一进行真实宿主安装、连接、调用验收的平台，不宣称完全支持。
 
@@ -138,8 +108,9 @@ Cindy 插件采用高效的两段式目录：
 - `list_tools` —— 查看 5 大类目（门禁主链、真实验证、双轴审查与流水、状态·协议·还原、智能触发；默认对外收敛为 4 个门面，`legacy` 面可查看全部 25 个底层操作）；
 - `call_tool` —— 执行具体门禁门面或底层操作，参数填错或缺失时自动下发大白话自纠指引。
 
-### 在 OpenCode / Cursor / VS Code 等平台中调用
-直接使用标准 MCP 协议，通过对话让 AI 助手调用门禁工具链。
+### 平台支持声明
+* **已确认支持并经实测验收**：**Cindy** 与 **OpenCode**。
+* **其余客户端与编辑器**（如 Cursor、VS Code、Claude Desktop、Claude Code、Kimi Code、WorkBuddy、Codex CLI、Trae、Qoder 等）：未完成逐一真实实测前，坚决不宣称原生兼容，也不下发特定侵入式脚本；支持使用标准 `init --target generic` 导出通用 Stdio MCP 配置，由宿主作为标准 MCP 服务挂载。
 
 ---
 

@@ -34,9 +34,9 @@ When using AI coding assistants (like OpenCode, Claude Code, Cursor, VS Code, or
 
 ---
 
-## 🌟 Highlights & New Features in v3.4.0
+## 🌟 Highlights & New Features in v3.3.3
 
-### 0. Two-Way Platform Onboarding: Either Install Order Works (new in v3.4.0)
+### 0. Two-Way Platform Onboarding: Either Install Order Works (new in v3.3.3)
 * **See what you have in one command**: `carlos-flow init --discover` lists 13 mainstream AI coding platforms — config location, whether installed, file format, and whether it can be written safely. Read-only: no directories created, no files touched.
 * **Both install orders supported**: platform first then Carlos — use `--discover` + `--all`; Carlos first then platform — run `--target <platform>` once after installing it.
 * **Append-only, never clobbers your setup**: reuses the safe merge pipeline, adds only the `carlos-flow` entry, keeps all your other MCP servers intact, and stays idempotent on repeat runs.
@@ -96,32 +96,12 @@ When using AI coding assistants (like OpenCode, Claude Code, Cursor, VS Code, or
 npm install -g carlos-flow
 ```
 
-### 2. Connect Your Coding Platform (both install orders supported)
-```bash
-# Platform installed first, Carlos second: read-only look at what is installed (zero writes)
-carlos-flow init --discover
-
-# Connect one installed platform: appends to its real config path, keeps your other MCP servers
-carlos-flow init --target claude-desktop
-
-# Scan installed platforms and connect each (only strict-JSON ones are written)
-carlos-flow init --all
-
-# Generic export / custom file
-carlos-flow init --target generic
-carlos-flow init --target custom-file --file ./host.json --container mcpServers
-```
-
-| Your order | What to run |
-| --- | --- |
-| Platform first, Carlos second | `init --discover` to see, then `init --all` or `init --target <platform>` |
-| Carlos first, platform second | After installing the platform, run `init --target <platform>` once |
-
-Writable platforms (strict JSON with standard `{command,args}`): Cursor (global), Claude Desktop, Windsurf / Devin, WorkBuddy, Trae / Trae CN, Qoder, VS Code (`servers` in `mcp.json`), Cline.
-
-**Detected but never rewritten**: VS Code / Cursor `settings.json` (JSONC — rewriting as JSON would destroy comments and formatting), Codex (TOML), OpenCode (own `mcp` shape). These only print a paste-ready snippet; the original file stays untouched.
-
-**No path guessing, no directory creation**: when a platform is not installed the command reports `not_installed` and falls back to the generic export.
+### 2. Platform Support & Setup
+- **Confirmed and Measured Supported Platforms**: **Cindy** and **OpenCode**.
+- **Other Platforms & Editors** (such as Cursor, VS Code, Claude Desktop, Claude Code, Kimi Code, WorkBuddy, Codex CLI, Trae, Qoder, etc.):
+  - Not measured or validated individually with runtime hooks;
+  - Do not claim native support or install invasive platform scripts;
+  - Please use the standard generic Stdio MCP export: `carlos-flow init --target generic` or `init --target custom-file`.
 
 This section corrects earlier platform claims: the standard stdio export is `carlos-mcp.json`, built from the current `process.execPath` plus the packaged `src/index.js`, never through the Bridge. `custom-path` / `--path` are file aliases; you must name the `mcpServers` or `servers` container explicitly. Malformed JSON, JSONC, container conflicts, unknown containers and file/parent-directory links are all rejected, while existing entries and rule files keep their original bytes. Rule files are hints only; no guarantee that every host auto-loads them.
 
@@ -151,6 +131,14 @@ Returning `"ok": true` confirms the gate service is ready.
 (PASS / Revert Plan)    ←  (Standards & Spec)   ←  (Spawn Real Test Suite)
 ```
 *(💡 Use `carlos_task(action: "pipeline_start")` to execute steps 1–3 in one call)*
+
+---
+
+## Automatic Placeholder Retirement
+
+A placeholder created by automatic triggering may be retired only when it is still empty, unconfirmed, unclaimed, undispatched, has no writes or current verification evidence, and is older than five minutes. Retirement is checked on a subsequent eligible `flow_trigger_check` call, not by a background timer. `execute=false` does not retire a card. Missing or invalid evidence keeps the gate closed. The retirement call does not immediately create a replacement card; later requests are evaluated again under normal trigger limits.
+
+This change adds the previously missing MCP production wiring. The caller may supply up to five recent messages from the same session through `recentMessages` (up to 2,000 characters each). They inform trigger decisions, not write authorization; omitted history is not fetched from other conversations. Wiring this input does not prove that every host supplies it. Historical descriptions of automatic five-minute cancellation were premature. The CLI retirement path is not wired, and other host integrations or real-world zero false-trigger rates are not claimed. Retirement updates gate state, archives, and audit records; it does not restore or rewrite project files.
 
 ---
 

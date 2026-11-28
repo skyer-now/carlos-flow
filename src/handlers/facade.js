@@ -6,6 +6,7 @@ const TOOLS = [
     name: 'carlos_task',
     description:
       '【高阶复合门面】统一管理任务的留痕、开卡、认领与派发流程。' +
+      '【规范铁律】在修改代码或执行开发前，必须首先调用 action:"start" 开卡登记目标、范围(scope)与验收标准；' +
       '支持 action: "submit"（提交卡片）/ "claim"（认领角色）/ "dispatch"（派发执行）/ "start"（留痕并直接开卡）。',
     inputSchema: {
       type: 'object',
@@ -211,7 +212,8 @@ const TOOLS = [
     name: 'carlos_verify',
     description:
       '【高阶复合门面】统一执行真实验证命令、反向负对照证伪与越界自查。' +
-      '支持 action: "run"（执行验证）/ "falsify"（负对照证伪）/ "check_scope"（越界检查）。',
+      '【规范铁律】在收到用户开发需求时可先调 action:"trigger_check" 评估意图；改动代码后必须调用 action:"run" 验证；' +
+      '支持 action: "run"（执行验证）/ "falsify"（负对照证伪）/ "check_scope"（越界检查）/ "trigger_check"（意图与触发检查）。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -223,6 +225,12 @@ const TOOLS = [
         sessionId: { type: 'string', description: '会话 ID' },
         message: { type: 'string', description: '待检查的消息（trigger_check）' },
         execute: { type: 'boolean', description: 'false = 只评分不动作（trigger_check）' },
+        recentMessages: {
+          type: 'array',
+          maxItems: 5,
+          items: { type: 'string', maxLength: 2000 },
+          description: '当前会话最近五条真实消息；仅供触发判断，不作为修改授权',
+        },
         complexity: { type: 'number', description: '复杂度数值（trigger_check）' },
         paths: { type: 'array', items: { type: 'string' }, description: '待查路径列表' },
         timeoutMs: { type: 'integer', minimum: 1000, maximum: 600000, description: '超时毫秒数' },

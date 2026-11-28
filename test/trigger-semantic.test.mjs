@@ -74,31 +74,102 @@ describe('智能向导与触发引擎进阶特性验证', () => {
     });
   });
 
-  describe('3. 占位卡 5 分钟无派发自动老化 (Auto-Discard)', () => {
-    it('未派发的占位卡超时后判定为 expired: true', () => {
-      const sid = 'test-expiry-' + Date.now();
-      const state = {
-        card: { goal: '测试占位' },
-        card_ts: Date.now() - 360000, // 6分钟前
-        dispatch_count: 0,
-        activation_pending: ['scope', 'acceptance'],
-      };
-
-      const res = TriggerEngine.checkPlaceholderExpiry(sid, state);
-      assert.equal(res.expired, true);
+  describe('3. 纯自动占位卡过期清退判定 (Auto-Discard)', () => {
+    const baseState = (over = {}) => ({
+      card: { goal: '测试占位', scope: [], acceptance: [], confirmed: false },
+      card_ts: Date.now() - 360000, // 6 分钟前
+      dispatch_count: 0,
+      write_files: 0,
+      claimed: false,
+      claimed_role: null,
+      confirmed: false,
+      activation_pending: ['scope', 'acceptance', 'verify.cmd'],
+      activation_activated: true,
+      activation_source: 'auto_trigger',
+      ...over,
     });
 
-    it('已有真实派发的卡片不被静默老化 (保持门禁严肃性)', () => {
-      const sid = 'test-no-expiry-' + Date.now();
-      const state = {
-        card: { goal: '已开工任务' },
-        card_ts: Date.now() - 360000,
-        dispatch_count: 1, // 已派发
-        activation_pending: [],
-      };
+    it('全部证据成立且已过期：允许清退', () => {
+      const res = TriggerEngine.canRetireAutoPlaceholder(baseState());
+      assert.equal(res.retire, true);
+      assert.equal(res.reason, undefined);
+    });
 
-      const res = TriggerEngine.checkPlaceholderExpiry(sid, state);
-      assert.equal(res.expired, false);
+    it('未过期不清退', () => {
+      const res = TriggerEngine.canRetireAutoPlaceholder(baseState({ card_ts: Date.now() - 1000 }));
+      assert.equal(res.retire, false);
+      assert.equal(res.reason, 'not_expired');
+    });
+
+    it('缺可信来源（旧状态无 activation_source）不清退', () => {
+      const s = baseState();
+      delete s.activation_source;
+      assert.equal(TriggerEngine.canRetireAutoPlaceholder(s).reason, 'source_untrusted');
+      assert.equal(TriggerEngine.canRetireAutoPlaceholder(baseState({ activation_source: 'manual' })).reason, 'source_untrusted');
+    });
+
+    it('已派发 / 已写入 / 已认领 / 已确认均不清退', () => {
+      assert.equal(TriggerEngine.canRetireAutoPlaceholder(baseState({ dispatch_count: 1 })).reason, 'dispatched');
+      assert.equal(TriggerEngine.canRetireAutoPlaceholder(baseState({ dispatch_count: NaN })).reason, 'dispatched');
+      assert.equal(TriggerEngine.canRetireAutoPlaceholder(baseState({ dispatch_count: -1 })).reason, 'dispatched');
+      assert.equal(TriggerEngine.canRetireAutoPlaceholder(baseState({ dispatch_count: '0' })).reason, 'dispatched');
+      assert.equal(TriggerEngine.canRetireAutoPlaceholder(baseState({ write_files: 2 })).reason, 'writes');
+      assert.equal(TriggerEngine.canRetireAutoPlaceholder(baseState({ claimed: true })).reason, 'claimed');
+      assert.equal(TriggerEngine.canRetireAutoPlaceholder(baseState({ claimed_role: 'executor' })).reason, 'claimed');
+      // claimed 与 card.confirmed 是两件事，分别检查
+      assert.equal(TriggerEngine.canRetireAutoPlaceholder(baseState({ confirmed: true })).reason, 'confirmed');
+      assert.equal(
+        TriggerEngine.canRetireAutoPlaceholder(baseState({ card: { goal: 'g', scope: [], acceptance: [], confirmed: true } })).reason,
+        'card_confirmed',
+      );
+    });
+
+    it('卡片已被补齐（scope/acceptance/verify）不清退', () => {
+      assert.equal(
+        TriggerEngine.canRetireAutoPlaceholder(baseState({ card: { goal: 'g', scope: ['src/a.js'], acceptance: [], confirmed: false } })).reason,
+        'scope_filled',
+      );
+      assert.equal(
+        TriggerEngine.canRetireAutoPlaceholder(baseState({ card: { goal: 'g', scope: [], acceptance: ['ok'], confirmed: false } })).reason,
+        'acceptance_filled',
+      );
+      assert.equal(
+        TriggerEngine.canRetireAutoPlaceholder(baseState({ card: { goal: 'g', scope: [], acceptance: [], verify: { cmd: 'npm test' }, confirmed: false } })).reason,
+        'verify_filled',
+      );
+    });
+
+    it('未来/损坏时间与验证证据归属不明时保守拒退', () => {
+      assert.equal(TriggerEngine.canRetireAutoPlaceholder(baseState({ card_ts: Date.now() + 60000 })).reason, 'future_ts');
+      assert.equal(TriggerEngine.canRetireAutoPlaceholder(baseState({ card_ts: NaN })).reason, 'bad_ts');
+      assert.equal(TriggerEngine.canRetireAutoPlaceholder(baseState({ card_ts: '123' })).reason, 'bad_ts');
+      // last_verify 继承旧卡：归属不明不得当作“可退”
+      assert.equal(
+        TriggerEngine.canRetireAutoPlaceholder(baseState({ last_verify: { ok: true } })).reason,
+        'verify_evidence_unknown',
+      );
+      // last_verify 属于当前卡 → 有验证证据，不得清退
+      const withVerify = baseState();
+      withVerify.last_verify = { ok: true, card_ts: withVerify.card_ts };
+      assert.equal(TriggerEngine.canRetireAutoPlaceholder(withVerify).reason, 'verify_evidence_present');
+    });
+
+    it('锁内复核：卡片已换成另一张（card_ts 不同）不得按旧判断清退', () => {
+      const s = baseState();
+      assert.equal(
+        TriggerEngine.canRetireAutoPlaceholder(s, { expectedCardTs: s.card_ts + 1 }).reason,
+        'card_changed',
+      );
+      assert.equal(TriggerEngine.canRetireAutoPlaceholder(s, { expectedCardTs: s.card_ts }).retire, true);
+    });
+
+    it('兼容入口 checkPlaceholderExpiry 与判定同口径', () => {
+      const sid = 'test-expiry-' + Date.now();
+      assert.equal(TriggerEngine.checkPlaceholderExpiry(sid, baseState()).expired, true);
+      assert.equal(
+        TriggerEngine.checkPlaceholderExpiry(sid, baseState({ dispatch_count: 1 })).expired,
+        false,
+      );
     });
   });
 
@@ -114,6 +185,13 @@ describe('智能向导与触发引擎进阶特性验证', () => {
 
       const t3 = translateGateError('ERROR: executor 角色无权落定 PASS 裁定');
       assert.ok(t3.includes('写代码的角色不能自己给自己批作业'));
+    });
+  });
+
+  describe('5. 引擎版本对外可查', () => {
+    it('TriggerEngine.getEngineVersion() 返回 3.4.0', () => {
+      assert.equal(typeof TriggerEngine.getEngineVersion, 'function');
+      assert.equal(TriggerEngine.getEngineVersion(), '3.4.0');
     });
   });
 });

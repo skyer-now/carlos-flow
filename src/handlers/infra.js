@@ -675,6 +675,12 @@ const TOOLS = [
           type: 'string',
           description: '用户本轮消息原文（必须是真实原话，用于 quote 锚点）',
         },
+        recentMessages: {
+          type: 'array',
+          maxItems: 5,
+          items: { type: 'string', maxLength: 2000 },
+          description: '当前会话最近五条真实消息；仅供触发判断，不作为修改授权',
+        },
         complexity: { type: 'number', description: '任务复杂度系数，默认 1.0' },
         execute: {
           type: 'boolean',
@@ -702,6 +708,9 @@ const TOOLS = [
         const { TriggerEngine } = await import('../trigger.js')
         const result = TriggerEngine.processUserMessage(message, {
           sessionId,
+          recentMessages: Array.isArray(a.recentMessages)
+            ? a.recentMessages.filter((text) => typeof text === 'string').slice(-5).map((text) => text.slice(0, 2000))
+            : [],
           complexity: typeof a.complexity === 'number' ? a.complexity : 1.0,
         })
 
@@ -752,9 +761,11 @@ const TOOLS = [
             note:
               result.decision === 'throttled'
                 ? '被限流：本轮不触发（已如实返回真实评分）'
-                : result.decision === 'review'
-                  ? '接近阈值：建议手动启动门禁，未自动激活'
-                  : '未达触发阈值：不激活',
+                : (result.reason && result.reason.includes('只读')
+                    ? '只读意图保护：不激活门禁'
+                    : (result.decision === 'review'
+                        ? '接近阈值：建议手动启动门禁，未自动激活'
+                        : '未达触发阈值：不激活')),
           })
         }
 
@@ -785,10 +796,63 @@ const TOOLS = [
         //   · 只执行 auto 步骤；needsFill 步骤交回 Agent 补齐
         const existing = readAuditState(sessionId)
         if (existing.card) {
+          // 安全退出：只清退「可证明是自动触发产生、且从未确认/认领/派发/写入」的过期占位卡。
+          // 缺证据、未过期、或用户本轮显式提交的卡一律不清退。
+          const observed = TriggerEngine.canRetireAutoPlaceholder(existing)
+          if (observed.retire !== true) {
+            return ok({
+              ...base,
+              activated: false,
+              note: '会话已有任务卡，跳过自动开卡（不覆盖用户已有任务）',
+            })
+          }
+          const observedCardTs = observed.cardTs
+          // 锁内重读复查：等锁期间可能出现新提交的显式卡，绝不能用锁外的旧判断删掉它。
+          const retiredCardTs = await withStateLock(sessionId, () => {
+            const latest = loadState(sessionId)
+            const recheck = TriggerEngine.canRetireAutoPlaceholder(latest, {
+              expectedCardTs: observedCardTs,
+            })
+            if (recheck.retire !== true) return null
+            if (latest.card_ts !== observedCardTs) return null
+            bindAuditVersion(sessionId, latest)
+            archiveCardAudit(latest)
+            latest.card = null
+            latest.card_ts = 0
+            delete latest.audit_scope_ancestors
+            latest.activation_pending = []
+            latest.activation_activated = false
+            delete latest.activation_source
+            latest.claimed = false
+            latest.claimed_role = null
+            latest.dispatch_count = 0
+            latest.write_files = 0
+            latest.verdict = null
+            latest.completed_ok = false
+            latest.stale = false
+            saveState(sessionId, latest)
+            return observedCardTs
+          })
+          if (retiredCardTs === null || retiredCardTs === undefined) {
+            return ok({
+              ...base,
+              activated: false,
+              note: '会话已有任务卡，跳过自动开卡（不覆盖用户已有任务）',
+            })
+          }
+          audit('run', sessionId, {
+            kind: 'activation_placeholder_retired',
+            card_ts: retiredCardTs,
+            source: 'auto_trigger',
+            reason: 'pure-auto placeholder expired',
+          })
           return ok({
             ...base,
             activated: false,
-            note: '会话已有任务卡，跳过自动开卡（不覆盖用户已有任务）',
+            retired_placeholder: { card_ts: retiredCardTs },
+            note:
+              '已清退过期的自动占位卡（未确认、未认领、未派发、无写入）。' +
+              '本次不自动开卡；若仍需门禁，请重新提出该需求，下一次检查会重新判定。',
           })
         }
 
@@ -877,6 +941,8 @@ const TOOLS = [
                 // 幂等派生：待补项由当前卡片内容算出，落盘状态自洽
                 activation_pending: ['scope', 'acceptance', 'verify.cmd'],
                 activation_activated: true,
+                // 可信来源标记：只有自动触发写下的占位卡才能被安全清退。
+                activation_source: 'auto_trigger',
               }
               delete state.audit_scope_ancestors
               saveState(sessionId, state)

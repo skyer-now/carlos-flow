@@ -28,29 +28,6 @@ const BRIDGE_SCRIPT = [
 const MCP_SERVER = ROOT_ABS + "/src/index.js";
 // PID 文件按端口区分：多 Bridge 并存（测试用独立端口）时不会互相覆盖
 const PID_FILE = ROOT_ABS + "/bridge-" + BRIDGE_PORT + ".pid";
-
-// ===== 平台接入注册表（仅 Windows 实测路径）=====
-// format 决定能否直接写入：
-//   strict — 严格 JSON，且容器内是标准 {command,args} 结构，可安全增量合并
-//   jsonc  — 允许注释/尾逗号，按 JSON 重写会破坏原格式，只提示不写
-//   toml   — 非 JSON，不能按 JSON 写入
-//   other  — 自有 schema（如 OpenCode 的 type/command 数组），与标准结构不同
-const appDataDir = () => process.env.APPDATA || join(os.homedir(), "AppData", "Roaming");
-const PLATFORM_REGISTRY = [
-  { id: "cursor", label: "Cursor（全局）", path: () => join(os.homedir(), ".cursor", "mcp.json"), container: "mcpServers", format: "strict" },
-  { id: "claude-desktop", label: "Claude Desktop", path: () => join(appDataDir(), "Claude", "claude_desktop_config.json"), container: "mcpServers", format: "strict" },
-  { id: "windsurf", label: "Windsurf / Devin", path: () => join(os.homedir(), ".codeium", "windsurf", "mcp_config.json"), container: "mcpServers", format: "strict" },
-  { id: "workbuddy", label: "WorkBuddy", path: () => join(os.homedir(), ".workbuddy", "mcp.json"), container: "mcpServers", format: "strict" },
-  { id: "trae", label: "Trae", path: () => join(appDataDir(), "Trae", "User", "mcp.json"), container: "mcpServers", format: "strict" },
-  { id: "trae-cn", label: "Trae CN", path: () => join(appDataDir(), "Trae CN", "User", "mcp.json"), container: "mcpServers", format: "strict" },
-  { id: "qoder", label: "Qoder", path: () => join(appDataDir(), "Qoder", "User", "mcp.json"), container: "mcpServers", format: "strict" },
-  { id: "vscode", label: "VS Code（mcp.json）", path: () => join(appDataDir(), "Code", "User", "mcp.json"), container: "servers", format: "strict" },
-  { id: "cline", label: "Cline（VS Code 扩展）", path: () => join(appDataDir(), "Code", "User", "globalStorage", "saoudrizwan.claude-dev", "settings", "cline_mcp_settings.json"), container: "mcpServers", format: "strict" },
-  { id: "vscode-settings", label: "VS Code settings.json", path: () => join(appDataDir(), "Code", "User", "settings.json"), format: "jsonc", reason: "VS Code settings.json 允许注释与尾逗号（JSONC），按 JSON 重写会破坏原格式" },
-  { id: "cursor-settings", label: "Cursor settings.json", path: () => join(appDataDir(), "Cursor", "User", "settings.json"), format: "jsonc", reason: "Cursor settings.json 同属 JSONC，按 JSON 重写会破坏原格式" },
-  { id: "codex", label: "Codex CLI", path: () => join(os.homedir(), ".codex", "config.toml"), format: "toml", reason: "Codex 使用 TOML 配置，不能按 JSON 写入" },
-  { id: "opencode", label: "OpenCode", path: () => join(os.homedir(), ".config", "opencode", "opencode.json"), format: "other", reason: "OpenCode 使用自有 mcp 结构（type + command 数组），与标准 mcpServers 不同" },
-];
 // 实际使用的 bridge 端口：pickBridgePort 选定后写入，后续 callMCP 一律用它。
 // 早先 callMCP 写死 BRIDGE_PORT，而 bridge 可能起在别的端口 → 连不上。
 let ACTIVE_PORT = BRIDGE_PORT;
@@ -234,7 +211,8 @@ if (toolName === "clean") {
 if (!toolName) {
   console.error("用法: node carlos.js <工具名> [json参数]");
   console.error("      node carlos.js clean [--apply] [--older-than 7]   清理测试残留会话（默认只列不删）");
-  console.error("      node carlos.js init --target cindy|opencode|cursor|cline|vscode|claude|workbuddy|codex|trae|qoder");
+  console.error("      node carlos.js init --target generic|custom-file|custom-path");
+  console.error("      已确认支持并实测接入的平台：cindy、opencode（其余平台请使用通用 stdio 导出）");
   console.error("");
   console.error("最常用的三个工具（其余见 flow_protocol）：");
   console.error("  flow_status     看当前进度：有没有任务卡、走到哪一步、下一步该做什么");
@@ -296,14 +274,25 @@ async function checkTrigger(message = '') {
       if (!step.auto) continue;
 
       // 安全约束：会话已有卡片时，不自动开卡（避免覆盖用户已有任务）
+      // 若已有卡片是符合条件的纯自动过期占位卡，则安全清退它（由服务端处理或本地跳过）
       if (step.tool === 'flow_submit_requirement') {
         const st = await callMCP('tools/call', { name: 'flow_status', arguments: { sessionId } });
         const statusText = st.result?.content?.[0]?.text || '';
         let hasCard = false;
-        try { hasCard = JSON.parse(statusText).has_card === true; } catch {}
+        let cardState = null;
+        try {
+          const parsed = JSON.parse(statusText);
+          hasCard = parsed.has_card === true;
+          cardState = parsed.state || parsed;
+        } catch {}
         if (hasCard) {
-          console.error('[Carlos Trigger] 会话已有任务卡，跳过自动开卡（不覆盖已有任务）');
-          break;
+          const retireCheck = TriggerEngine && typeof TriggerEngine.canRetireAutoPlaceholder === 'function'
+            ? TriggerEngine.canRetireAutoPlaceholder(cardState)
+            : { retire: false };
+          if (!retireCheck.retire) {
+            console.error('[Carlos Trigger] 会话已有任务卡，跳过自动开卡（不覆盖已有任务）');
+            break;
+          }
         }
       }
 
@@ -547,9 +536,6 @@ function runInit() {
   for (let i = 0; i < args.length; i++) {
     const key = args[i];
     if (key === '--all') { opts.all = true; continue; }
-    if (key === '--discover') { opts.discover = true; continue; }
-    if (key === '--hooks') { opts.hooks = true; continue; }
-    if (key === '--unhook') { opts.unhook = true; continue; }
     if (!['--target', '--file', '--path', '--container'].includes(key) || !args[i + 1] || args[i + 1].startsWith('--') || Object.hasOwn(opts, key)) throw new Error('未知、重复或缺值参数：' + key);
     opts[key] = args[++i];
   }
@@ -685,149 +671,6 @@ function runInit() {
     }
     return value;
   };
-  // 规则文件与钩子部署定义（各平台原生规范）
-  const TRIGGER_PLUGIN_SRC = join(ROOT_ABS, "plugins", "carlos-flow-trigger.js");
-  const OPENCODE_PLUGIN_DIR = () => join(os.homedir(), ".config", "opencode", "plugins");
-  const OPENCODE_HOOK_FILE = () => join(OPENCODE_PLUGIN_DIR(), "carlos-flow-trigger.js");
-
-  const WORKSPACE_RULES = [
-    { name: ".cursorrules", label: "Cursor 规则" },
-    { name: ".traerules", label: "Trae 规则" },
-    { name: join(".github", "copilot-instructions.md"), label: "VS Code / Copilot 规则" },
-    { name: join(".qoder", "rules", "carlos-flow.md"), label: "Qoder 规则" },
-    { name: "CLAUDE.md", label: "Claude Code / Desktop 规则" },
-    { name: "AGENTS.md", label: "通用 Agent 约束规则" },
-    { name: "AI-DEV-CONSTRAINTS.md", label: "通用 AI 约束规则" },
-  ];
-
-  const RULES_CONTENT = `# Carlos Flow AI 编程卫士规则
-
-本工作区受 Carlos Flow 机械门禁保护：
-1. 【自动唤醒与意图留痕】：重大代码改动、重构、修复或发版前，必须先声明目标与范围；
-2. 【真实执行验证】：必须运行实际测试命令验证改动，严禁伪造测试绿灯；
-3. 【写改分离与复核】：修改代码后需执行双轴审查（代码规范 + 验收标准忠实度）；
-4. 【未经授权不提交】：未经用户明确指示，不自动提交 Git、不打 Tag、不公开发布。
-`;
-
-  const deployHooksAndRules = (options = {}) => {
-    const results = [];
-    const root = options.cwd || process.cwd();
-
-    // 1. OpenCode 消息拦截插件部署 (仅当 OpenCode 目录存在或明确指定时)
-    const opencodeDir = join(os.homedir(), ".config", "opencode");
-    let opencodeExists = false;
-    try { opencodeExists = lstatSync(opencodeDir).isDirectory(); } catch {}
-
-    if (opencodeExists || options.forceOpenCode) {
-      const hookFile = OPENCODE_HOOK_FILE();
-      let exists = false;
-      try { exists = lstatSync(hookFile).isFile(); } catch {}
-      if (!exists) {
-        try {
-          mkdirSync(OPENCODE_PLUGIN_DIR(), { recursive: true });
-          const content = readFileSync(TRIGGER_PLUGIN_SRC, "utf8");
-          publish(hookFile, content);
-          results.push({ target: "opencode-hook", path: hookFile, status: "deployed" });
-        } catch (e) {
-          results.push({ target: "opencode-hook", path: hookFile, status: "failed", error: e.message });
-        }
-      } else {
-        results.push({ target: "opencode-hook", path: hookFile, status: "kept_existing" });
-      }
-    }
-
-    // 2. 工作区原生规则文件部署 (仅新建，绝不覆盖已有用户规则)
-    for (const rule of WORKSPACE_RULES) {
-      const targetPath = join(root, rule.name);
-      let exists = false;
-      try { exists = lstatSync(targetPath).isFile(); } catch {}
-      if (!exists) {
-        try {
-          publish(targetPath, RULES_CONTENT);
-          results.push({ target: rule.name, label: rule.label, path: targetPath, status: "created" });
-        } catch (e) {
-          results.push({ target: rule.name, label: rule.label, path: targetPath, status: "failed", error: e.message });
-        }
-      } else {
-        results.push({ target: rule.name, label: rule.label, path: targetPath, status: "kept_existing" });
-      }
-    }
-
-    return results;
-  };
-
-  const rollbackHooksAndRules = (options = {}) => {
-    const results = [];
-    const root = options.cwd || process.cwd();
-
-    // 1. 移除 OpenCode 消息拦截插件
-    const hookFile = OPENCODE_HOOK_FILE();
-    try {
-      if (existsSync(hookFile)) {
-        unlinkSync(hookFile);
-        results.push({ target: "opencode-hook", path: hookFile, status: "removed" });
-      }
-    } catch (e) {
-      results.push({ target: "opencode-hook", path: hookFile, status: "failed", error: e.message });
-    }
-
-    // 2. 清理 Carlos 生成的工作区规则文件（仅当内容完全匹配 Carlos 规则时安全删除，保护用户自建内容）
-    for (const rule of WORKSPACE_RULES) {
-      const targetPath = join(root, rule.name);
-      try {
-        if (existsSync(targetPath)) {
-          const content = readFileSync(targetPath, "utf8");
-          if (content === RULES_CONTENT) {
-            unlinkSync(targetPath);
-            results.push({ target: rule.name, label: rule.label, path: targetPath, status: "removed" });
-          } else {
-            results.push({ target: rule.name, label: rule.label, path: targetPath, status: "skipped_user_content" });
-          }
-        }
-      } catch (e) {
-        results.push({ target: rule.name, label: rule.label, path: targetPath, status: "failed", error: e.message });
-      }
-    }
-
-    return results;
-  };
-
-  if (opts.unhook) {
-    if (opts['--target'] || opts['--file'] || opts['--path'] || opts['--container'] || opts.all || opts.discover || opts.hooks) throw new Error('--unhook 不可混合其他参数');
-    const res = rollbackHooksAndRules();
-    console.log(JSON.stringify({ unhook: res }, null, 2));
-    return;
-  }
-
-  if (opts.hooks) {
-    if (opts['--target'] || opts['--file'] || opts['--path'] || opts['--container'] || opts.all || opts.discover) throw new Error('--hooks 不可混合其他接入参数');
-    const res = deployHooksAndRules();
-    console.log(JSON.stringify({ hooks: res }, null, 2));
-    return;
-  }
-  const scanPlatforms = () => PLATFORM_REGISTRY.map((p) => {
-    const file = p.path();
-    let installed = false, readable = false;
-    try { const s = lstatSync(file); installed = s.isFile() && !s.isSymbolicLink(); } catch (e) { if (e.code !== 'ENOENT') throw e; }
-    if (installed) { try { readFileSync(file); readable = true; } catch { readable = false; } }
-    return { id: p.id, label: p.label, path: file, installed, readable, format: p.format, injectable: installed && p.format === 'strict', note: p.format === 'strict' ? undefined : p.reason };
-  });
-  const platformSnippet = (p) => ({ [p.container || 'mcpServers']: { 'carlos-flow': { command: process.execPath, args: [join(ROOT_ABS, 'src', 'index.js')] } } });
-  // 单平台接入：文件不存在→不猜路径不创建；非严格JSON→只输出片段；严格JSON→复用 merge 增量注入
-  const injectPlatform = (p) => {
-    const file = p.path();
-    let s = null;
-    try { s = lstatSync(file); } catch (e) { if (e.code !== 'ENOENT') throw e; }
-    if (!s) return { id: p.id, path: file, status: 'not_installed', note: '未检测到配置文件，不创建平台目录、不猜路径' };
-    if (s.isSymbolicLink() || !s.isFile()) throw new Error(`${p.label} 配置不是可信普通文件，拒绝写入：${file}`);
-    if (p.format !== 'strict') return { id: p.id, path: file, status: 'deferred', note: p.reason, snippet: platformSnippet(p) };
-    return { id: p.id, path: file, status: 'injected', config: merge(file, p.container) };
-  };
-  if (opts.discover) {
-    if (opts['--target'] || opts['--file'] || opts['--path'] || opts['--container'] || opts.all) throw new Error('--discover 不可混合其他参数');
-    console.log(JSON.stringify({ platforms: scanPlatforms() }, null, 2));
-    return;
-  }
   const target = opts['--target'] || process.env.CARLOS_INIT_TARGET || (opts.all ? 'generic' : '');
   if (opts.all && (opts['--target'] || opts['--file'] || opts['--path'] || opts['--container'])) throw new Error('--all不可混合自定义参数');
   if (opts['--file'] && opts['--path'] && opts['--file'] !== opts['--path']) throw new Error('文件别名参数冲突');
@@ -838,7 +681,9 @@ function runInit() {
     exported = merge(file, opts['--container']);
   } else {
     if (opts['--file'] || opts['--path'] || opts['--container']) throw new Error('自定义参数须用于custom-file/custom-path');
-    if (!['generic', 'cursor', 'cindy', 'opencode', 'vscode', 'cline', 'claude', 'claude-code', 'workbuddy', 'codex', 'trae', 'qoder'].includes(target) && !PLATFORM_REGISTRY.some((p) => p.id === target)) throw new Error('用法：init --target generic，或custom-file --file 配置.json --container mcpServers');
+    if (!['generic', 'cursor', 'cindy', 'opencode', 'vscode', 'cline', 'claude', 'claude-code', 'workbuddy', 'codex', 'trae', 'qoder'].includes(target)) {
+      throw new Error('用法：init --target generic，或custom-file --file 配置.json --container mcpServers');
+    }
     if (opts.all || target === 'cursor') {
       const marker = resolve('.cursor');
       try {
@@ -853,33 +698,8 @@ function runInit() {
       const file = resolve(name);
       if (!inspect(file).leaf) publish(file, rules);
     }
-    const reg = PLATFORM_REGISTRY.find((p) => p.id === target);
-    if (reg) {
-      // 先装平台后装 Carlos：直接按注册表定位该平台已有配置并接入
-      const r = injectPlatform(reg);
-      exported = { exported, platform: r };
-      if (r.status === 'deferred') console.error(`${reg.label} 降级为手工导入：${r.note}。已输出片段，未改动原文件。`);
-      else if (r.status === 'not_installed') console.error(`${reg.label} 未安装（未找到 ${r.path}），已改为通用导出；不会创建平台目录。`);
-    } else if (target !== 'generic') {
-      console.error('该目标未纳入已核验平台注册表，已导出通用stdio配置，请按官方文档手工导入。');
-    }
-    if (opts.all) {
-      // 先装平台后装 Carlos：扫描本机已装平台，仅对严格 JSON 平台增量注入
-      const results = [];
-      for (const p of PLATFORM_REGISTRY) {
-        let hit = null;
-        try { const s = lstatSync(p.path()); hit = s.isFile() && !s.isSymbolicLink() ? p : { unsafe: p }; } catch (e) { if (e.code !== 'ENOENT') throw e; }
-        if (!hit) { results.push({ id: p.id, path: p.path(), status: 'not_installed' }); continue; }
-        if (hit.unsafe) { results.push({ id: p.id, path: p.path(), status: 'refused', note: '不是可信普通文件' }); continue; }
-        try {
-          const r = injectPlatform(p);
-          results.push({ id: p.id, path: p.path(), status: r.status, note: r.note });
-        } catch (error) {
-          results.push({ id: p.id, path: p.path(), status: 'failed', error: error.message });
-        }
-      }
-      console.error('平台扫描结果：' + JSON.stringify(results.filter((r) => r.status !== 'not_installed')));
-      exported = { exported, platforms: results };
+    if (target !== 'generic') {
+      console.error('【平台适配说明】当前仅 Cindy 与 OpenCode 完成逐一生效实测；其余平台降级为通用 stdio 配置导出，不写专用插件目录。');
     }
   }
   console.log(JSON.stringify(exported, null, 2));
