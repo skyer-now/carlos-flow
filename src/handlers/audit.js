@@ -162,7 +162,8 @@ const TOOLS = [
     description:
       '读取审计流水（gate-audit/*.jsonl），返回事件列表与按 type / kind 的统计。可按 sessionId、type（run/finding/decision/resolution）、日期过滤。' +
       '不给 sessionId 则聚合全部会话。用于复核“到底派发了什么、改了什么、谁批的”，也用于事后追溯。' +
-      '同时可验证审计链完整性。',
+      '默认只返回最近 20 条（带截断元信息）；用 offset 翻页，或用 all:true 显式取全部。' +
+      '同时可验证审计链完整性（verifyChain 始终校验全部记录，不受 limit/offset 影响）。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -171,9 +172,20 @@ const TOOLS = [
           type: 'string',
           description: '事件类型过滤：run / finding / decision / resolution',
         },
-        limit: { type: 'number', description: '最多返回最近 N 条' },
+        limit: {
+          type: 'number',
+          description: '本页最多返回多少条（默认 20；忽略 all:true）',
+        },
+        offset: {
+          type: 'number',
+          description: '从最新一条往前跳过多少条再取（默认 0，用于翻页）',
+        },
+        all: {
+          type: 'boolean',
+          description: 'true = 显式请求全部事件（不截断；数据多时载荷很大，慎用）',
+        },
         date: { type: 'string', description: 'YYYY-MM-DD，默认今天' },
-        verifyChain: { type: 'boolean', description: '是否验证审计链完整性' },
+        verifyChain: { type: 'boolean', description: '是否验证审计链完整性（全量）' },
       },
     },
     handler: async (args) => {
@@ -183,14 +195,41 @@ const TOOLS = [
         if (a.sessionId != null && a.sessionId !== '')
           opts.sessionId = a.sessionId
         if (a.type != null && a.type !== '') opts.type = a.type
-        if (typeof a.limit === 'number') opts.limit = a.limit
         if (typeof a.date === 'string' && a.date !== '') opts.date = a.date
 
+        // 分页口径：审计文件是“追加写”，readAuditDetailed 的 cap 保留**最近 N 条**。
+        // 所以 offset=20&limit=20 需要请求 cap=41，再切掉最新的 20 条与那 1 条探测记录。
+        const DEFAULT_AUDIT_LIMIT = 20
+        const wantAll = a.all === true
+        const rawLimit = typeof a.limit === 'number' && Number.isFinite(a.limit) ? a.limit : DEFAULT_AUDIT_LIMIT
+        const limit = wantAll ? Infinity : Math.max(0, Math.floor(rawLimit))
+        const offset = typeof a.offset === 'number' && Number.isFinite(a.offset) ? Math.max(0, Math.floor(a.offset)) : 0
+        // 全量请求：不传 limit，让 state 层不设上限（保持“显式 all 才能拿全部”）。
+        if (wantAll) {
+          // 不写 opts.limit
+        } else if (limit === 0) {
+          opts.limit = 0
+        } else {
+          opts.limit = offset + limit + 1
+        }
+
         const readResult = readAuditDetailed(opts)
-        const rows = readResult.rows
+        const scanned = readResult.rows
+        let page = []
+        let hasMore = false
+        if (!wantAll && limit > 0) {
+          const end = Math.max(0, scanned.length - offset)
+          const start = Math.max(0, end - limit)
+          page = scanned.slice(start, end)
+          hasMore = scanned.length > offset + limit
+        } else {
+          page = wantAll ? scanned : []
+          hasMore = false
+        }
+
         const by_type = {}
         const by_kind = {}
-        for (const row of rows) {
+        for (const row of page) {
           const t = row.type || 'none'
           by_type[t] = (by_type[t] || 0) + 1
           const k = row.kind || 'none'
@@ -199,7 +238,10 @@ const TOOLS = [
 
         let chainResult = null
         if (a.verifyChain) {
-          chainResult = verifyAuditChain(opts)
+          // 链校验必须看到全部记录：显式剔除分页参数，避免“校验了被截断的尾部”却报 ok。
+          const chainOpts = { ...opts }
+          delete chainOpts.limit
+          chainResult = verifyAuditChain(chainOpts)
         }
 
         return ok({
@@ -209,12 +251,23 @@ const TOOLS = [
           invalidLines: readResult.invalidLines,
           empty: readResult.empty,
           coverage: readResult.coverage,
-          total: rows.length,
+          // total 是“本次实际扫描到的事件数”，不冒充全量总数。
+          total: scanned.length,
+          total_is_lower_bound: hasMore,
+          limit: wantAll ? 'all' : limit,
+          offset,
+          returned: page.length,
+          has_more: hasMore,
+          truncated: hasMore,
+          stats_scope: 'page',
           by_type,
           by_kind,
-          events: rows,
+          events: page,
           chain: chainResult,
           mode: auditHashMode(),
+          ...(hasMore
+            ? { next: { offset: offset + page.length, limit: wantAll ? 'all' : limit } }
+            : {}),
         })
       } catch (e) {
         return fail(e && e.message ? e.message : String(e))

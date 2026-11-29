@@ -1,20 +1,15 @@
-# Carlos Flow v3.4.1 发布说明
+# Carlos Flow v3.4.2 发布说明
 
-## 核心新特性与优化
+## 核心新特性与开源亮点
 
-### 1. 智能激活与中英文自然工程表达识别
-- **高频交付动词与实体槽对齐**：全面扩充 20+ 中英文高频动作词（`commit`, `push`, `release`, `publish`, `deploy`, `fix`, `refactor`, `sync`, `revert` 等）与代码实体名词槽（`code`, `file`, `branch`, `repo`, `module`, `endpoint`, `test`, `version`, `dependency` 等）；
-- **多分句语义切分与局部否定消歧**：引入转折分句切分机制（“但”、“先”、“however”、“instead”），局部否定（如“先别推送”）仅约束所在分句，绝不误杀前半句明确的改动动作（如“帮我修复”），彻底解决复合句漏触发问题；
-- **双语咨询句式清洗与防误触**：针对中英文咨询提问（“如何发布/怎么提交/how to publish/how do i deploy”）进行名词性短语清洗，确保纯问答与原理探讨 100% 保持只读静默。
+### 1. 返回载荷轻量化治理（长会话 Token 优化）
+- **审计流水默认限额 20 条**：`flow_audit` 默认返回最新 20 条事件并附带 `truncated` / `has_more` / `total` 元信息，支持 `offset` 翻页与 `all: true` 全量查询；**全链 `verifyChain` 哈希校验不受限额影响，保持无限额全量串联校验**，单次审计返回分词降幅达 **-84.6%**（20,283 → 3,119 tokens）。
+- **状态默认摘要化**：`flow_status` 默认精简摘要结构，支持 `detail: 'full'` 按需拉取完整原文；完整保留全部核心门禁判据字段（`verdict` / `verdict_role` / `verify_passed` / `verify_state` / `wizard` / `axes_ready` / `activation_pending` / `card_ts`），单次状态查询分词降幅达 **-42.8%**。
+- **大 JSON 紧凑序列化**：内部 `ok()` 序列化去除缩进与多余空隙，全量载荷降低 **-18.8%**。
 
-### 2. 安全有界自动清退机制 (Auto Placeholder Retirement)
-- **无感安全清退**：纯自动产生且未确认、未认领、未派发、无写入的占位卡，在下次检查时自动安全老化退出，会话无感恢复自由，绝不误删用户任务或改动项目文件。
-
-### 3. 快照与负对照任务隔离
-- **生命周期强绑定**：快照与负对照严格绑定任务卡 `card_ts`，彻底消除跨历史任务快照残留导致的误判阻断。
-
-### 4. 平台支持边界严格收敛
-- **严谨实测支持**：明确声明已实测支持平台仅为 **Cindy** 与 **OpenCode**，清理未实测平台的专有模板与误导性声明，其余环境统一通过标准通用 Stdio MCP 导出（`init --target generic`）接入。
+### 2. 真实负向用例补齐（安全防线判别力证明）
+- **executor 自 PASS 拦截**：在 `test/audit-chain.mjs` 中建立真实负向测试，确保 executor 无法自批 PASS，仅 auditor 角色可记录裁定。
+- **占位卡未补齐拒派发**：在 `test/scope-enforcement.mjs` 中新增用例 16a-16f，处于 `activation_pending` 状态时阻断 claim 与 dispatch，补齐字段后允许放行，形成严格正反对照。
 
 ---
 

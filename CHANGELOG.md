@@ -1,17 +1,14 @@
-## [3.4.1] - 2026-11-29 — 智能激活与中英文自然工程表达识别上线，收敛平台支持边界至 Cindy 与 OpenCode
+## [3.4.2] - 2026-11-29 — 返回载荷优化与真实负向门禁加固 (开源设计与亮点升级)
 
-### ✨ 新增与优化 | Added & Optimized
+### 🚀 亮点与开源设计 | Highlights & Open Source Design
 
-- **智能激活与中英文自然工程表达识别**：
-  - 扩充 20+ 中英文高频交付动词（commit/push/release/publish/deploy/fix/refactor/sync/revert）与实体槽（code/file/branch/repo/endpoint/module/test/version/pr/dependency）；
-  - 引入多分句语义切分与局部否定消歧，避免转折分句中的否定词（如“先别推送”）误杀前半句明确的交付改动指令；
-  - 补齐双语咨询句式清洗与防误触，确保纯问答与原理探讨 100% 保持只读静默。
-- **安全有界自动清退机制**：
-  - 纯自动产生且未确认、未认领、未派发、无写入的占位卡，在下次检查时自动安全老化退出，会话无感恢复自由。
-- **快照与负对照任务隔离**：
-  - 快照与负对照严格绑定任务卡 `card_ts`，彻底消除跨历史任务快照残留导致的误判阻断。
-- **平台支持边界收敛**：
-  - 明确支持边界仅为 **Cindy** 与 **OpenCode**，清理未实测平台的专有模板与误导性声明，统一由通用 Stdio MCP 导出接入。
+- **MCP 返回载荷轻量化治理（长会话 Token 治理）**：
+  - **审计流水默认限额 20 条**：`flow_audit` 默认返回最新 20 条事件并附带 `truncated` / `has_more` / `total` 元信息，支持 `offset` 翻页与 `all: true` 全量查询；**全链 `verifyChain` 哈希校验不受限额影响，保持无限额全量串联校验**，单次审计返回分词降幅达 **-84.6%**（20,283 → 3,119 tokens）。
+  - **状态默认摘要化**：`flow_status` 默认精简摘要结构，支持 `detail: 'full'` 按需拉取完整原文；完整保留全部核心门禁判据字段（`verdict` / `verdict_role` / `verify_passed` / `verify_state` / `wizard` / `axes_ready` / `activation_pending` / `card_ts`），单次状态查询分词降幅达 **-42.8%**。
+  - **大 JSON 紧凑输出**：内部 `ok()` 序列化消除缩进空隙，全量载荷降低 **-18.8%**。
+- **真实负向用例补齐（安全防线判别力证明）**：
+  - **executor 自 PASS 拦截**：在 `test/audit-chain.mjs` 中建立真实负向测试，确保 executor 无法自批 PASS，仅 auditor 角色可记录裁定。
+  - **占位卡未补齐拒派发**：在 `test/scope-enforcement.mjs` 中新增用例 16a-16f，处于 `activation_pending` 状态时阻断 claim 与 dispatch，补齐字段后允许放行，形成严格正反对照。
 
 ---
 

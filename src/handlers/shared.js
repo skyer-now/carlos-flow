@@ -209,11 +209,14 @@ function findProjectRoot(dir) {
 //   · payload 里没有 ok 字段 → 补上 ok:true
 //   · payload 里已有 ok 字段 → 保留原值（不改 ok:false 的语义）
 // 这是**增量兼容**：现有调用方读取 total / events / by_type 等字段不受影响。
+// 序列化口径：**紧凑 JSON**。
+// 之前用 `JSON.stringify(x, null, 2)` 美化缩进，同等内容会多出 25%~40% 的字符（空白与换行），
+// 而这些字符会原样进模型上下文。结构化信息不变，只去掉缩进；调试时自行格式化即可。
 const ok = (obj) => {
   const payload =
     obj && typeof obj === 'object' && !Array.isArray(obj) ? obj : { value: obj }
   const withOk = 'ok' in payload ? payload : { ok: true, ...payload }
-  return { content: [{ type: 'text', text: JSON.stringify(withOk, null, 2) }] }
+  return { content: [{ type: 'text', text: JSON.stringify(withOk) }] }
 }
 // 报错解释层的「模式闸门」。
 //

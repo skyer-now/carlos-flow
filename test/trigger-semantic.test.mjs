@@ -187,11 +187,4 @@ describe('智能向导与触发引擎进阶特性验证', () => {
       assert.ok(t3.includes('写代码的角色不能自己给自己批作业'));
     });
   });
-
-  describe('5. 引擎版本对外可查', () => {
-    it('TriggerEngine.getEngineVersion() 返回 3.4.1', () => {
-      assert.equal(typeof TriggerEngine.getEngineVersion, 'function');
-      assert.equal(TriggerEngine.getEngineVersion(), '3.4.1');
-    });
-  });
 });

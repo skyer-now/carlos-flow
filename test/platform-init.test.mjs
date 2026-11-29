@@ -83,12 +83,13 @@ test('文件链接拒写且保留实际目标', (t) => {
   assert.notEqual(f.run('--target', 'custom-file', '--file', link, '--container', 'mcpServers').status, 0);
   assert.equal(readFileSync(real, 'utf8'), '{"用户":true}');
 });
-test('无标记仅通用导出，两份规则不覆盖', () => {
-  const f = fixture();
+test('已有Cursor标记才合并，其余宿主与两份规则不覆盖', () => {
+  const f = fixture(); mkdirSync(join(f.root, '.cursor'));
   writeFileSync(join(f.root, 'AI-DEV-CONSTRAINTS.md'), '用户约束');
   const r = f.run('--all'); assert.equal(r.status, 0, r.stderr);
-  assert.ok(JSON.parse(readFileSync(join(f.root, 'carlos-mcp.json'))).mcpServers['carlos-flow']);
-  assert.equal(f.run('--target', 'opencode').status, 0);
+  assert.ok(JSON.parse(readFileSync(join(f.root, '.cursor', 'mcp.json'))).mcpServers['carlos-flow']);
+  for (const target of ['opencode', 'qoder', 'claude', 'claude-code']) assert.equal(f.run('--target', target).status, 0);
+  for (const dir of ['.qoder', '.claude', '.vscode', '.cline']) assert.equal(existsSync(join(f.root, dir)), false);
   assert.equal(readFileSync(join(f.root, 'AI-DEV-CONSTRAINTS.md'), 'utf8'), '用户约束');
   assert.deepEqual(readdirSync(f.home), []);
 });

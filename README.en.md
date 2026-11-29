@@ -23,7 +23,7 @@ Currently, only **Windows** is supported. CI and release workflows use only `win
 
 ## 💡 Why Carlos Flow?
 
-When using AI coding assistants (like Cindy or OpenCode), you often face:
+When using AI coding assistants (like OpenCode, Claude Code, Cursor, VS Code, or Cindy), you often face:
 * **Out-of-Scope Modifications**: You asked to fix a simple bug, but the AI rewrote half of your repository.
 * **Verification Theater**: The AI self-reports "all tests passed" without actually running any test command.
 * **Context Explosions**: Giant test logs flood model context windows, breaking IPC channels and draining tokens.
@@ -34,14 +34,14 @@ When using AI coding assistants (like Cindy or OpenCode), you often face:
 
 ---
 
-## 🌟 Highlights & New Features in v3.4.1
+## 🌟 Highlights & New Features in v3.4.2
 
-### 0. Natural Engineering Expression & Bilingual Intent Recognition (new in v3.4.1)
-* **High-Frequency Engineering Verbs & Target Slots**: Full bilingual expansion covering 20+ action verbs (`fix`, `refactor`, `commit`, `push`, `release`, `publish`, `deploy`, `sync`, `revert`, `update`) and code entity noun slots (`code`, `file`, `branch`, `repo`, `config`, `endpoint`, `module`, `test`, `version`, `pr`, `dependency`), enabling natural instruction triggering without explicitly naming workflow terms.
-* **Multi-Clause Splitting & Local Negation Disambiguation**: Introduces clause segmentation with contrastive conjunctions (`but`, `however`, `instead`). Localized negations (e.g., *"don't push yet"*) only constrain their immediate clause without nullifying preceding modification intents (e.g., *"fix the bug"*).
-* **Bilingual Consultation Cleansing & False-Positive Guard**: Sanitizes question patterns (*"how to publish / how do i deploy"*) to keep conceptual discussions and pure inquiries strictly at `LEVEL_0` silent mode.
-* **Safe Bounded Placeholder Retirement**: Unconfirmed, unclaimed, undispatched, write-free auto-generated placeholders expire safely on the next trigger check without clobbering user projects.
-* **Platform Support Convergence**: Explicitly declares verified native support for **Cindy** and **OpenCode**, cleanly routing all other host environments through standard Stdio MCP export.
+### 0. Two-Way Platform Onboarding: Either Install Order Works (new in v3.4.0)
+* **See what you have in one command**: `carlos-flow init --discover` lists 13 mainstream AI coding platforms — config location, whether installed, file format, and whether it can be written safely. Read-only: no directories created, no files touched.
+* **Both install orders supported**: platform first then Carlos — use `--discover` + `--all`; Carlos first then platform — run `--target <platform>` once after installing it.
+* **Append-only, never clobbers your setup**: reuses the safe merge pipeline, adds only the `carlos-flow` entry, keeps all your other MCP servers intact, and stays idempotent on repeat runs.
+* **Non-strict formats are never rewritten**: VS Code / Cursor `settings.json` (JSONC with comments), Codex (TOML) and OpenCode (own schema) only print a paste-ready snippet — the original file is left byte-for-byte untouched.
+* **No path guessing, no directory creation**: an uninstalled platform reports `not_installed` and falls back to the generic export.
 
 ### 1. Sentiment & Doubt Perception Engine (v3.3.0 ~ v3.3.2)
 * **Multi-dimensional Attitude Recognition & Bilingual Alignment**: Captures strong dissatisfaction, negative refutations, consecutive punctuation (???/!!!), and English questioning patterns (`why is it still failing`, `totally wrong`, `did you even test`, etc.).
@@ -75,6 +75,12 @@ When using AI coding assistants (like Cindy or OpenCode), you often face:
 * **Feasibility Axis**: Audits plan soundness, technical feasibility, blast radius, and verifiable rollback paths.
 * **Lightweight Rule-Based Engine**: Triggers `none` for read-only queries, `single` for troubleshooting, and `dual` for high-risk plans with topic cooldowns and 24h budget limits.
 
+### 6. Return Payload Optimization & Long-Context Token Governance (v3.4.2)
+* **Default 20-Event Audit Limit**: `flow_audit` defaults to the 20 most recent events with pagination and truncation metadata (`offset` / `all: true`), while `verifyChain` retains full unconstrained hash verification. Reduces audit tokens by **-84.6%** (20,283 → 3,119 tokens).
+* **Summarized Status Responses**: `flow_status` returns concise summaries while preserving all core decision fields (`verdict`, `verify_passed`, `axes_ready`, `activation_pending`, etc.), supporting `detail: 'full'` on demand and cutting status tokens by **-42.8%**.
+* **Compact JSON Serialization**: `ok()` responses strip formatting whitespace to reduce payload size by **-18.8%**.
+* **Real Negative Control Test Cases**: Verifies that executors cannot self-approve PASS and unfulfilled placeholder cards block claims and dispatches.
+
 ### 6. High-Level Facade Architecture
 * **`carlos_task`**: Manages requirements, claims, composite dispatch, and results (`submit`, `claim`, `dispatch`, `start`, `pipeline_start`, `protocol`, `add_user_msg`, `save_result`).
 * **`carlos_verify`**: Manages execution, negative control (falsification), and scope checks (`run`, `falsify`, `check_scope`, `trigger_check`, `diff_hunks`).
@@ -96,20 +102,40 @@ When using AI coding assistants (like Cindy or OpenCode), you often face:
 npm install -g carlos-flow
 ```
 
-### 2. Platform Support & Setup
-- **Confirmed and Measured Supported Platforms**: **Cindy** and **OpenCode**.
-- **Other Platforms & Editors**:
-  - Not measured or validated individually with runtime hooks;
-  - Do not claim native support or install invasive platform scripts;
-  - Please use the standard generic Stdio MCP export: `carlos-flow init --target generic` or `init --target custom-file`.
+### 2. Connect Your Coding Platform (both install orders supported)
+```bash
+# Platform installed first, Carlos second: read-only look at what is installed (zero writes)
+carlos-flow init --discover
+
+# Connect one installed platform: appends to its real config path, keeps your other MCP servers
+carlos-flow init --target claude-desktop
+
+# Scan installed platforms and connect each (only strict-JSON ones are written)
+carlos-flow init --all
+
+# Generic export / custom file
+carlos-flow init --target generic
+carlos-flow init --target custom-file --file ./host.json --container mcpServers
+```
+
+| Your order | What to run |
+| --- | --- |
+| Platform first, Carlos second | `init --discover` to see, then `init --all` or `init --target <platform>` |
+| Carlos first, platform second | After installing the platform, run `init --target <platform>` once |
+
+Writable platforms (strict JSON with standard `{command,args}`): Cursor (global), Claude Desktop, Windsurf / Devin, WorkBuddy, Trae / Trae CN, Qoder, VS Code (`servers` in `mcp.json`), Cline.
+
+**Detected but never rewritten**: VS Code / Cursor `settings.json` (JSONC — rewriting as JSON would destroy comments and formatting), Codex (TOML), OpenCode (own `mcp` shape). These only print a paste-ready snippet; the original file stays untouched.
+
+**No path guessing, no directory creation**: when a platform is not installed the command reports `not_installed` and falls back to the generic export.
 
 This section corrects earlier platform claims: the standard stdio export is `carlos-mcp.json`, built from the current `process.execPath` plus the packaged `src/index.js`, never through the Bridge. `custom-path` / `--path` are file aliases; you must name the `mcpServers` or `servers` container explicitly. Malformed JSON, JSONC, container conflicts, unknown containers and file/parent-directory links are all rejected, while existing entries and rule files keep their original bytes. Rule files are hints only; no guarantee that every host auto-loads them.
 
 **A written entry is not a working platform**: the config entry only means the MCP server is declared; whether the host loads it and can actually call it still needs per-platform verification.
 
-Generating a config is not a native install: hosts that have not been measured are not claimed as fully supported (不宣称完全支持). Legacy targets fall back to the generic export and never write the old Cindy `.cindy/ghosts` or OpenCode `plugin` directories.
+Qoder and Tongyi Lingma are different products; Claude Desktop and Claude Code are different clients. Legacy targets fall back to the generic export and never write the old Cindy `.cindy/ghosts` or OpenCode `plugin` directories. Generating a config is not a native install: hosts that have not been measured are not claimed as fully supported (不宣称完全支持，须在 custom-file / stdio 通用导出下接入).
 
-Official references: [MCP stdio](https://modelcontextprotocol.io/specification/latest/basic/transports), [OpenCode](https://opencode.ai/docs/mcp-servers/). These are specifications and product references, not measured evidence from this project.
+Official references: [MCP stdio](https://modelcontextprotocol.io/specification/latest/basic/transports), [Claude Desktop](https://modelcontextprotocol.io/quickstart/user), [Claude Code](https://code.claude.com/docs/en/mcp), [OpenCode](https://opencode.ai/docs/mcp-servers/), [Qoder](https://docs.qoder.com/), [Tongyi Lingma](https://help.aliyun.com/zh/lingma/). These are specifications and product references, not measured evidence from this project.
 
 ### 3. Verify Server Status
 Run in any terminal:

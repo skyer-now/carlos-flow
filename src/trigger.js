@@ -71,13 +71,11 @@ const DEFAULT_CONFIG = {
     '工作流': 3, '门禁': 4, '任务卡': 3, '派发': 3, '子代理': 3,
     '流程': 2, '触发': 2, '执行': 2, '调度': 2,
     '审计': 2, '复核': 2, '留痕': 2, '裁定': 2,
-    // 真实开发与工程交付高频动作词（基于700条语料库挖掘对齐，中英完全同权）
+    // 真实开发与工程交付高频动作词（基于700条语料库挖掘对齐）
     '提交': 4, '推送': 4, '发布': 4, '发版': 4, '上线': 4,
     '同步': 3, '落地': 3, '接入': 3, '重构': 4, '修复': 3,
     '更新': 2, '修改': 2, '改动': 2, '回滚': 3, '撤销': 3,
-    'commit': 4, 'push': 4, 'release': 4, 'publish': 4, 'deploy': 4,
-    'fix': 3, 'refactor': 4, 'update': 2, 'revert': 3, 'rollback': 3,
-    'sync': 3, 'integrate': 3, 'landing': 3, 'patch': 3, 'upgrade': 3,
+    'commit': 3, 'push': 3, 'release': 4, 'publish': 4, 'deploy': 3,
   },
   contextRelevanceWeight: 0.3,
   userIntentWeight: 0.2,
@@ -139,7 +137,6 @@ const DEFAULT_CONFIG = {
   mutatingActionWords: [
     'fix', 'refactor', 'change', 'update', 'implement', 'add', 'remove',
     'modify', 'rewrite', 'migrate', 'patch', 'upgrade', 'rename', 'commit', 'push', 'release', 'publish', 'deploy',
-    'revert', 'rollback', 'sync', 'integrate', 'clean', 'replace',
     '修复', '重构', '修改', '更新', '实现', '新增', '删除', '重写', '迁移', '改造', '写一个', '写个',
     '提交', '推送', '发布', '发版', '上线', '接入', '同步', '改动', '改成', '替换', '落地', '清理',
     '一行都没变', '没变', '根本没改', '重做', '重新搞', '重新做', '搞砸', 'broken', 'nothing works', 'not working'
@@ -219,9 +216,9 @@ if (existsSync(CONFIG_PATH)) {
 const COMPOUND_NOUN_PHRASES = [
   /开源实现/g, /技术实现/g, /功能实现/g, /架构实现/g, /如何实现/g, /怎么实现/g,
   /方案设计/g, /系统设计/g, /设计方案/g, /重构计划/g, /修改建议/g, /更新说明/g,
-  // 咨询式提问（中英双语清洗）：把“如何/怎么/how to + 交付动词”当成名词短语洗掉，
-  /(如何|怎么|怎样|为什么|为啥|要不要)(发布|发版|提交|推送|上线|部署|修改|重构|改|删|新建)/g,
-  /(how to|how do i|how can i|how should we|why should we)\s+(publish|release|commit|push|deploy|modify|refactor|update|fix)/gi
+  // 咨询式提问（“如何发布 npm 包”）：把“如何/怎么 + 交付动词”当成名词短语洗掉，
+  // 否则纯咨询会因为含交付动词被当成改动意图。
+  /(如何|怎么|怎样|为什么|为啥|要不要)(发布|发版|提交|推送|上线|部署|修改|重构|改|删|新建)/g
 ];
 
 /**
@@ -241,10 +238,7 @@ const LOCAL_NEGATION_WORDS = [
 ];
 
 // 否定后重新肯定的标记：出现这些词说明后面的动词是「允许做的」。
-const REAFFIRM_WORDS = [
-  '允许', '可以', '请', '帮我', '必须', '记得', '还是', '改为', '而是',
-  'allow', 'allowed', 'can', 'please', 'must', 'ensure', 'instead', 'instead of'
-];
+const REAFFIRM_WORDS = ['允许', '可以', '请', '帮我', '必须', '记得', '还是', '改为', '而是'];
 
 // 宽松编辑动词（用于否定祈使句兜底：“不要改代码”里的“改”不在改动词表里）。
 const LOOSE_EDIT_VERBS = [
@@ -256,11 +250,10 @@ const LOOSE_EDIT_VERBS = [
 ];
 
 /**
- * 强代码实体名词（实体槽 Target Slot · 中英双语对齐）
+ * 强代码实体名词（实体槽 Target Slot）
  */
 const CODE_ENTITY_TARGETS = [
-  '代码', '文件', '分支', '仓库', '配置', '接口', '模块', '单测', '测试', '版本', '版本号', '文档', 'readme', 'tag', 'pr', 'commit', 'diff', '依赖', 'package',
-  'code', 'file', 'files', 'branch', 'repo', 'repository', 'config', 'configuration', 'api', 'endpoint', 'module', 'test', 'tests', 'unittest', 'version', 'changelog', 'pr', 'pull request', 'dependency', 'dependencies'
+  '代码', '文件', '分支', '仓库', '配置', '接口', '模块', '单测', '测试', '版本', '版本号', '文档', 'readme', 'tag', 'pr', 'commit', 'diff', '依赖', 'package'
 ];
 
 /**
@@ -379,7 +372,7 @@ export function classifySideEffect(message, context = {}) {
 
   // 分句：逗号/分号/句号/转折词。"但"单字也算分隔符，否则
   // 「不要推送但可以提交」会被当成一个被否定的分句。
-  const clauses = s.split(/[,，;；。!?！？\n\r]|但是|不过|然而|而且|但|而是|\bbut\b|\bhowever\b|\band\b|\binstead\b/).map((c) => c.trim()).filter(Boolean);
+  const clauses = s.split(/[,，;；。!?！？\n\r]|但是|不过|然而|而且|但|而是/).map((c) => c.trim()).filter(Boolean);
 
   const mut = config.mutatingActionWords || [];
   const ro = config.readOnlyIntentWords || [];
@@ -455,14 +448,10 @@ export function classifySideEffect(message, context = {}) {
     return false;
   };
   // 咨询式提问里“发布/提交”是名词性对象，不是祈使动作：计算肯定式改动前先剔掉。
-  const isEnConsultation = /^(how to|how do i|how can i|how should we|why should we)\b/i.test(s) ||
-    /\b(how to|how do i|how can i)\s+(publish|release|commit|push|deploy|fix|update|refactor)\b/i.test(s);
   const stripConsultation = (text) =>
-    String(text)
-      .replace(/(如何|怎么|怎样|为什么|为啥|要不要)(发布|发版|提交|推送|上线|部署|修改|重构|改|删|新建)/g, '')
-      .replace(/\b(how to|how do i|how can i|how should we|why should we)\b.*$/gi, '');
+    String(text).replace(/(如何|怎么|怎样|为什么|为啥|要不要)(发布|发版|提交|推送|上线|部署|修改|重构|改|删|新建)/g, '');
   const isConsultation = stripConsultation(s) !== s;
-  const hasAffirmativeEdit = isEnConsultation ? false : clauses.some((c) => affirmativeEditClause(stripConsultation(c)));
+  const hasAffirmativeEdit = clauses.some((c) => affirmativeEditClause(stripConsultation(c)));
 
   // 1. 严格否定模式：只在没有任何“肯定式改动分句”时才整句静默。
   // 修正：“先别改代码，但请更新文档” 不能因为命中一个严格否定短语就被整句抹掉。
@@ -478,10 +467,10 @@ export function classifySideEffect(message, context = {}) {
     return hasRecentFailure ? 'LEVEL_2' : 'LEVEL_0';
   }
 
-  // 2.5 咨询式提问（中英文问方法 / 问原理）：整句在问方法，
+  // 2.5 咨询式提问（如何发布 / 怎么提交 / 为啥要改…）：整句在问方法，
   // 且没有另一个明确“帮我做”的祈使分句 → 只读，不建卡。
-  // 必须在槽位级联前判定，否则“发布/publish”会被当成改动动词提前返回。
-  const isConsultationQuery = isConsultation || isEnConsultation;
+  // 必须在槽位级联前判定，否则“发布”会被当成改动动词提前返回。
+  const isConsultationQuery = isConsultation;
   if (isConsultationQuery && !hasAffirmativeEdit) {
     return 'LEVEL_0';
   }
@@ -837,12 +826,9 @@ class TriggerScorer {
   calculateUserIntent(message, historyCount = 0) {
     // 简单实现：基于用户行为模式
     const userIntentCandidates = {
-      'workflow': [
-        'dispatch', 'run', 'execute', 'trigger', 'start', 'commit', 'push', 'release', 'publish', 'deploy', 'fix', 'refactor',
-        '执行', '派发', '触发', '工作流', '门禁', '提交', '推送', '发布', '发版', '修复', '重构'
-      ],
-      'automation': ['auto', 'automate', 'workflow', 'process', 'pipeline', 'ci', '自动', '流程', '调度', '流水线'],
-      'management': ['manage', 'control', 'monitor', 'track', 'revert', 'rollback', '管理', '监控', '回滚', '撤销']
+      'workflow': ['dispatch', 'run', 'execute', 'trigger', 'start', '执行', '派发', '触发', '工作流', '门禁'],
+      'automation': ['auto', 'automate', 'workflow', 'process', '自动', '流程', '调度'],
+      'management': ['manage', 'control', 'monitor', 'track', '管理', '监控']
     };
 
     const lowerMsg = message.toLowerCase();
@@ -1366,13 +1352,6 @@ export function checkPlaceholderExpiry(sessionId, state, opts = {}) {
 }
 
 export const TriggerEngine = {
-  /**
-   * 触发引擎对外版本号（与 package.json 的 major.minor.patch 对齐，供测试与外部查询）
-   */
-  getEngineVersion() {
-    return '3.4.1';
-  },
-
   /**
    * 创建触发引擎实例
    */

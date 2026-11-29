@@ -1227,6 +1227,86 @@ check(
   JSON.stringify(last),
 )
 
+// ---- 负向用例：executor 自批 PASS 必须被拒（门禁 7/9）----
+//
+// 判别力要求：前面 3~6 道闸（已派发 / 验证有效 / 未过期 / 无越界）必须**真的满足**，
+// 否则 PASS 被拒可能是被验证闸挡的，断言就成了自证。
+// 所以这里建真实 git 仓库 + 真实跑 flow_run_verify，只让角色闸门成为唯一拒绝原因。
+{
+  const repoDir = mkdtempSync(join(tmpdir(), 'carlos-selfpass-'))
+  const g = (...args) => spawnSync('git', args, { cwd: repoDir, encoding: 'utf8' })
+  g('init', '-q')
+  g('config', 'user.email', 't@t')
+  g('config', 'user.name', 't')
+  writeFileSync(join(repoDir, 'a.txt'), 'x\n')
+  g('add', '-A')
+  g('commit', '-q', '-m', 'init')
+
+  const sid = 'self-pass-executor'
+  const stateUrl = pathToFileURL(join(ROOT, 'src', 'state.js')).href
+  const seed = runInChild(
+    'plain',
+    `
+import { saveState, defaultState } from ${JSON.stringify(stateUrl)};
+const now = Date.now();
+saveState(${JSON.stringify(sid)}, {
+  ...defaultState(),
+  card: { goal: 'executor 自批应被拒', quote: '改 a.txt', scope: ['a.txt'], acceptance: ['ok'], verify: { cmd: 'node -e "process.exit(0)"' } },
+  card_ts: now,
+  tier: 'standard',
+  dispatch_count: 1,
+  claimed: true,
+  claimed_role: 'executor',
+  write_files: 1,
+  dispatch_baseline: [],
+});
+console.log('seeded');
+`,
+  )
+  check('executor 自批：前置状态写入', seed.stdout.includes('seeded'), seed.stderr.slice(0, 300))
+
+  const { startMcpClient } = await import('./_mcp-client.mjs')
+  const selfClient = startMcpClient({
+    entry: join(ROOT, 'src', 'index.js'),
+    cwd: repoDir,
+    env: { CARLOS_FLOW_HOME: home },
+  })
+  try {
+    await selfClient.initialize()
+    const verified = await selfClient.request(
+      'tools/call',
+      { name: 'flow_run_verify', arguments: { sessionId: sid, cwd: repoDir } },
+      60000,
+    )
+    check(
+      'executor 自批：前置验证真实跑通（否则后面被拒就不判别角色闸）',
+      verified.result?.isError !== true,
+      JSON.stringify(verified).slice(0, 300),
+    )
+    const verdict = await selfClient.request(
+      'tools/call',
+      { name: 'flow_verdict', arguments: { sessionId: sid, verdict: 'PASS', cwd: repoDir } },
+      60000,
+    )
+    const text = String(verdict.result?.content?.[0]?.text || '')
+    check(
+      'executor 自批 PASS 被拒',
+      verdict.result?.isError === true || text.startsWith('ERROR:'),
+      text.slice(0, 300),
+    )
+    check(
+      '拒绝原因确实是角色门禁（auditor + claimed_role），不是验证/双轴/越界',
+      text.includes('auditor') && text.includes('claimed_role'),
+      text.slice(0, 300),
+    )
+  } finally {
+    await selfClient.close()
+    try {
+      rmSync(repoDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 200 })
+    } catch {}
+  }
+}
+
 if (fail === 0) try {
   rmSync(home, { recursive: true, force: true, maxRetries: 3, retryDelay: 200 })
 } catch {}
