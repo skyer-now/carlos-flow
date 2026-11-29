@@ -1,3 +1,17 @@
+# Carlos Flow v3.4.4 发布说明
+
+## 核心新特性与开源亮点
+
+### 1. 第三梯队：门面动作二级渐进式加载 (`schema_detail`)
+- **初始 Schema 预热税削减 -68.4%**：四门面（`carlos_task`, `carlos_verify`, `carlos_review`, `carlos_manage`）初始暴露 Schema 仅保留通用字段定义，模型初始上下文注入税从 7,490 tokens 骤降至 **2,366 tokens**（-68.4%）；
+- **动态按需下钻**：支持 `action: "schema_detail"`（如 `target_action: "dispatch"`），仅消耗 **73 tokens** 即可按需获取单个具体 Action 的详尽参数 Schema 与对应门禁规则，实现极低初始开销与深度规范兼得。
+
+### 2. 第四梯队：Carlos 受控沙箱 Code Mode 批处理编排 (`pipeline_execute`)
+- **多轮往返通信开销削减 -57.3%**：支持在单次请求中按顺序批量执行 `steps: [...]` 步骤管道（如 `add_user_msg → start → claim → status`），单次往返通信从 793 tokens 压缩至 **339 tokens**（-57.3%）；
+- **原子受控与阶段短路保护**：前序步骤校验不通过立即短路中断（`stop_on_error: true`），不产生未授权脏状态；默认聚合紧凑回执，彻底消解长会话上下文冗余。
+
+---
+
 # Carlos Flow v3.4.3 发布说明
 
 ## 核心新特性与开源亮点

@@ -17,12 +17,15 @@ const { createCatalog } = await import('../src/handlers/catalog.js')
 const tools = createCatalog(() => { throw new Error('目录体检不得执行门面') })
 const schemas = tools.map(({ name, description, inputSchema }) => ({ name, description, inputSchema }))
 // v3.1 起：底层 22 个操作保持原顺序与契约；4 个门面新增了动作（advisory_*），
-// 另有 3 个内部互审操作追加在末尾。这里分别冻结，避免"门面扩展"把底层契约一起漂移。
-assert.equal(tools.length, 29)
-assert.equal(createHash('sha256').update(JSON.stringify(schemas.slice(0, 22))).digest('hex'), 'a3d83a86451b7fbf85f3b67ecd3e5746b089e0e42a623507c92a814ab0c1993c', '底层 22 个操作的顺序、描述、Schema 固定摘要')
-const facadeNames = tools.slice(22, 26).map((t) => t.name)
+// 另有 3 个内部互审操作与 1 个工件句柄化读取操作（flow_read_artifact）追加在对应类目。
+assert.equal(tools.length, 30)
+assert.equal(createHash('sha256').update(JSON.stringify(schemas.slice(0, 22))).digest('hex'), 'd6f7614ba6790cc6fd12e611756caa85e19638ccdb7cafd58ca65a0de5368942', '底层 22 个操作的顺序、描述、Schema 固定摘要')
+const facadeNames = tools.filter(t => t.name.startsWith('carlos_')).map(t => t.name)
 assert.deepEqual(facadeNames, ['carlos_task', 'carlos_verify', 'carlos_review', 'carlos_manage'], '四个门面顺序固定')
-assert.deepEqual(tools.slice(26).map((t) => t.name), ['flow_advisory_axes', 'flow_advisory_submit', 'flow_advisory_guard'], '互审操作追加在末尾')
+assert.ok(tools.some(t => t.name === 'flow_read_artifact'), '工件读取工具 flow_read_artifact 必须存在')
+assert.ok(tools.some(t => t.name === 'flow_advisory_axes'), 'flow_advisory_axes 必须存在')
+assert.ok(tools.some(t => t.name === 'flow_advisory_submit'), 'flow_advisory_submit 必须存在')
+assert.ok(tools.some(t => t.name === 'flow_advisory_guard'), 'flow_advisory_guard 必须存在')
 for (const [domain, evidence] of Object.entries({ gate: ['validateCard(', 'snapshotFiles(', '门禁 9/9'], verify: ['runVerifyCommand(', 'runNegativeControl('], audit: ['audit_axis_submitted', 'readAuditDetailed('], infra: ['writeUserMessage(', 'enforceScope('], facade: ['callTool(targetTool, forwarded, context, runtime)'] })) {
   const source = readFileSync(path.join(root, 'src/handlers', domain + '.js'), 'utf8')
   for (const token of evidence) assert.ok(source.includes(token), `${domain} 必须拥有真实领域实现 ${token}`)

@@ -1,20 +1,20 @@
-## [3.4.3] - 2026-11-29 — 权威文献与顶尖方案落地：大对象句柄化与响应字段投影 (深度 Token 治理)
+## [3.4.4] - 2026-11-29 — 渐进式Schema加载与Code Mode批处理编排 (第三/四梯队落地)
 
 ### 🚀 亮点与开源设计 | Highlights & Open Source Design
 
-- **大对象工件句柄化与按需切片 (`flow_read_artifact`)**：
-  - 针对 ACM 2026 论文指出的多轮 Agent 中工具大响应导致 $(o_1-o_2)n^2/2$ 累计 Token 成本二次方爆炸问题，彻底分离“控制流”与“数据流”；
-  - 超大输出（如构建/测试日志、Git diff）由 Server 自动持久化为私有工件，主上下文仅返回元数据与轻量句柄；
-  - 新增 `carlos_verify(action:"read_artifact", artifact_uri, offset, limit)` 支持 **Range Fetch 按行切片读取**，500 行日志场景下单次注入分词由 7,507 tokens 降至 220 tokens (**-97.1%**)。
-- **通用响应字段投影与树状代数剪枝 (`_fields` / `fields`)**：
-  - 在 `src/handlers/shared.js` 落地轻量 `applyProjection` 算法，借鉴 GraphQL / JMESPath 思想；
-  - `carlos_manage(action:"status")` 与 `carlos_review(action:"audit")` 支持 `fields` 参数，Server 侧代数剪枝去除空值与未请求字段；
-  - 状态接口字段投影单次降低 **-89.9%** (317 → 32 tokens)，审计接口字段投影单次降低 **-97.5%** (729 → 18 tokens)。
+- **第三梯队：门面动作二级渐进式加载 (`schema_detail`)**：
+  - 四门面初始暴露 Schema 仅保留通用字段定义，模型初始上下文注入税从 7,490 tokens 骤降至 **2,366 tokens** (**-68.4%**)；
+  - 支持 `action: "schema_detail"`（如 `target_action: "dispatch"`），仅消耗 **73 tokens** 即可按需动态获取单个具体 Action 的详尽参数 Schema 与对应门禁规则。
+- **第四梯队：Carlos 受控沙箱 Code Mode 批处理编排 (`pipeline_execute`)**：
+  - 支持在单次请求中按顺序批量执行 `steps: [...]` 步骤管道（如 `add_user_msg → start → claim → status`），单次往返通信开销从 793 tokens 压缩至 **339 tokens** (**-57.3%**)；
+  - 前序步骤校验不通过立即短路中断（`stop_on_error: true`），不产生未授权脏状态；默认聚合紧凑回执，彻底消解长会话上下文冗余。
 - **全量门禁与向后兼容保障**：
-  - 四门面与 26 个底层能力 Schema 完整对齐，参数有效性（`check:params` 30 项）与单包一致性 100% 绿灯；
-  - 核心门禁 fail-closed 拦截与全量链式校验不受任何影响。
+  - 30 个工具定义契约、双面 RPC 目录与安全负例校验 100% 保持；
+  - 补充 `test/audit-chain.mjs` 用例 8d 与 8e 及 `test/facade-surface.test.mjs` 全套断言。
 
 ---
+
+## [3.4.3] - 2026-11-29 — 权威文献与顶尖方案落地：大对象句柄化与响应字段投影 (深度 Token 治理)
 
 ## [3.4.2] - 2026-11-29 — 返回载荷优化与真实负向门禁加固 (开源设计与亮点升级)
 

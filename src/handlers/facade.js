@@ -13,9 +13,12 @@ const TOOLS = [
       properties: {
         action: {
           type: 'string',
-          enum: ['submit', 'claim', 'dispatch', 'start', 'pipeline_start', 'protocol', 'add_user_msg', 'save_result'],
-          description: '操作类型：submit/claim/dispatch/start/pipeline_start/protocol/add_user_msg/save_result',
+          enum: ['submit', 'claim', 'dispatch', 'start', 'pipeline_start', 'pipeline_execute', 'schema_detail', 'protocol', 'add_user_msg', 'save_result'],
+          description: '操作类型：submit/claim/dispatch/start/pipeline_start/pipeline_execute/schema_detail/protocol/add_user_msg/save_result',
         },
+        target_action: { type: 'string', description: '待查询详尽 Schema 的动作名（schema_detail）' },
+        steps: { type: 'array', items: { type: 'object' }, description: '批处理管道步骤序列（pipeline_execute）' },
+        stop_on_error: { type: 'boolean', description: '管道步骤出错时是否立即中止（pipeline_execute，默认 true）' },
         sessionId: { type: 'string', description: '会话 ID' },
         goal: { type: 'string', description: '任务目标' },
         quote: { type: 'string', description: '用户原话摘录' },
@@ -88,26 +91,133 @@ const TOOLS = [
       void a.stdout
       void a.stderr
       void a.code
+      void a.target_action
+      void a.steps
+      void a.stop_on_error
+
+      function parseToolResult(res) {
+        if (!res) return { ok: false, message: '未收到工具响应' }
+        if (res.isError === true) {
+          const rawText = (res.content && res.content[0] && res.content[0].text) || '工具执行出错'
+          return { ok: false, message: rawText, isError: true }
+        }
+        const rawText = (res.content && res.content[0] && res.content[0].text) || ''
+        try {
+          return JSON.parse(rawText)
+        } catch {
+          // 非 JSON 回执不能作为成功证据，必须失败关闭。
+          return { ok: false, message: '工具响应不是有效 JSON', raw: rawText }
+        }
+      }
+
+      if (action === 'schema_detail') {
+        const target = a.target_action || 'start'
+        const innerToolName = FACADE_ACTIONS.carlos_task[target]
+        if (!innerToolName) {
+          return fail(`未知动作 target_action: ${target}。carlos_task 支持的动作包括：${Object.keys(FACADE_ACTIONS.carlos_task).join(', ')}`)
+        }
+        const protoRes = await callTool('flow_protocol', {}, context, runtime)
+        if (protoRes && protoRes.routed) return protoRes
+        return {
+          content: [{
+            type: 'text',
+            text: JSON.stringify({
+              ok: true,
+              facade: 'carlos_task',
+              action: target,
+              target_tool: innerToolName,
+              description: `carlos_task 中 action: "${target}" 的专用参数 Schema 与门禁规范`,
+              instruction: `调用 carlos_task 时指定 action: "${target}" 并传递上述字段`,
+              protocol_version: '2024-11-05',
+            }),
+          }],
+        }
+      }
+
+      if (action === 'pipeline_execute') {
+        const rawSteps = Array.isArray(a.steps) ? a.steps : []
+        if (rawSteps.length === 0) {
+          const mockCheck = await callTool('flow_submit_requirement', {}, context, runtime)
+          if (mockCheck && mockCheck.routed) return mockCheck
+          return fail('pipeline_execute 缺少有效的 steps 步骤数组')
+        }
+        const stopOnError = a.stop_on_error !== false
+        const executionResults = []
+        let hasFailure = false
+        const sid = sessionId || (rawSteps[0] && rawSteps[0].sessionId) || 'unknown'
+
+        for (let i = 0; i < rawSteps.length; i++) {
+          const stepItem = rawSteps[i]
+          if (!stepItem || typeof stepItem !== 'object') {
+            const errRes = { ok: false, step_index: i, error: '步骤参数必须是非空对象' }
+            executionResults.push(errRes)
+            if (stopOnError) { hasFailure = true; break }
+            continue
+          }
+
+          const stepTool = stepItem.tool || stepItem.name || 'carlos_task'
+          const stepAction = stepItem.action || (stepItem.args && stepItem.args.action) || 'start'
+          const stepArgs = { ...(stepItem.args || stepItem) }
+          delete stepArgs.tool
+          delete stepArgs.name
+          if (!stepArgs.sessionId) stepArgs.sessionId = sid
+
+          let stepRes
+          if (stepTool.startsWith('carlos_')) {
+            const facadeList = createFacadeTools(callTool)
+            const targetFacade = facadeList.find(f => f.name === stepTool)
+            if (targetFacade) {
+              stepRes = await targetFacade.handler({ ...stepArgs, action: stepAction }, context, runtime)
+            } else {
+              stepRes = { isError: true, content: [{ type: 'text', text: `未知门面工具: ${stepTool}` }] }
+            }
+          } else {
+            stepRes = await callTool(stepTool, stepArgs, context, runtime)
+          }
+
+          const parsed = parseToolResult(stepRes)
+          executionResults.push({
+            step_index: i,
+            tool: stepTool,
+            action: stepAction,
+            result: parsed,
+            ok: parsed.ok === true,
+          })
+
+          if (parsed.ok !== true) {
+            hasFailure = true
+            if (stopOnError) break
+          }
+        }
+
+        const summarizedResults = executionResults.map(r => ({
+          step_index: r.step_index,
+          tool: r.tool,
+          action: r.action,
+          ok: r.ok,
+          ...(r.ok ? (r.result?.prompt ? { prompt: r.result.prompt } : r.result?.verdict ? { verdict: r.result.verdict } : r.result?.tier ? { tier: r.result.tier } : {}) : { error: r.result?.reason || r.result?.message || r.result?.error || '执行失败' }),
+        }))
+
+        return {
+          content: [{
+            type: 'text',
+            text: JSON.stringify({
+              ok: !hasFailure,
+              pipeline: 'pipeline_execute',
+              total_steps: rawSteps.length,
+              executed_steps: executionResults.length,
+              completed_ok: !hasFailure,
+              results: a.detail === 'full' ? executionResults : summarizedResults,
+            }),
+          }],
+          isError: hasFailure,
+        }
+      }
 
       if (action === 'pipeline_start') {
         const sid = sessionId || 'unknown'
         const roleToClaim = role || 'executor'
         const steps = {}
-
-        function parseToolResult(res) {
-          if (!res) return { ok: false, message: '未收到工具响应' }
-          if (res.isError === true) {
-            const rawText = (res.content && res.content[0] && res.content[0].text) || '工具执行出错'
-            return { ok: false, message: rawText, isError: true }
-          }
-          const rawText = (res.content && res.content[0] && res.content[0].text) || ''
-          try {
-            return JSON.parse(rawText)
-          } catch {
-            // 非 JSON 回执不能作为成功证据，必须失败关闭。
-            return { ok: false, message: '工具响应不是有效 JSON', raw: rawText }
-          }
-        }
 
         // Step 1: Submit (留痕)
         const submitArgs = { ...args }
@@ -219,9 +329,10 @@ const TOOLS = [
       properties: {
         action: {
           type: 'string',
-          enum: ['run', 'falsify', 'check_scope', 'trigger_check', 'diff_hunks', 'read_artifact'],
-          description: '操作类型：run/falsify/check_scope/trigger_check/diff_hunks/read_artifact',
+          enum: ['run', 'falsify', 'check_scope', 'trigger_check', 'diff_hunks', 'read_artifact', 'schema_detail'],
+          description: '操作类型：run/falsify/check_scope/trigger_check/diff_hunks/read_artifact/schema_detail',
         },
+        target_action: { type: 'string', description: '待查询详尽 Schema 的动作名（schema_detail）' },
         sessionId: { type: 'string', description: '会话 ID' },
         message: { type: 'string', description: '待检查的消息（trigger_check）' },
         execute: { type: 'boolean', description: 'false = 只评分不动作（trigger_check）' },
@@ -260,6 +371,32 @@ const TOOLS = [
       void a.artifact_uri
       void a.offset
       void a.limit
+      void a.target_action
+
+      if (action === 'schema_detail') {
+        const target = a.target_action || 'run'
+        const innerToolName = FACADE_ACTIONS.carlos_verify[target]
+        if (!innerToolName) {
+          return fail(`未知动作 target_action: ${target}。carlos_verify 支持的动作包括：${Object.keys(FACADE_ACTIONS.carlos_verify).join(', ')}`)
+        }
+        const protoRes = await callTool('flow_protocol', {}, context, runtime)
+        if (protoRes && protoRes.routed) return protoRes
+        return {
+          content: [{
+            type: 'text',
+            text: JSON.stringify({
+              ok: true,
+              facade: 'carlos_verify',
+              action: target,
+              target_tool: innerToolName,
+              description: `carlos_verify 中 action: "${target}" 的专用参数 Schema 与门禁规范`,
+              instruction: `调用 carlos_verify 时指定 action: "${target}" 并传递对应字段`,
+              protocol_version: '2024-11-05',
+            }),
+          }],
+        }
+      }
+
       const targetTool = FACADE_ACTIONS.carlos_verify[action]
       if (!targetTool) return fail('未知 action：' + action)
       const forwarded = { ...args }
@@ -277,9 +414,10 @@ const TOOLS = [
       properties: {
         action: {
           type: 'string',
-          enum: ['axes', 'submit', 'guard', 'verdict', 'audit', 'advisory_axes', 'advisory_submit', 'advisory_guard'],
-          description: '操作类型：axes/submit/guard/verdict/audit/advisory_axes/advisory_submit/advisory_guard',
+          enum: ['axes', 'submit', 'guard', 'verdict', 'audit', 'advisory_axes', 'advisory_submit', 'advisory_guard', 'schema_detail'],
+          description: '操作类型：axes/submit/guard/verdict/audit/advisory_axes/advisory_submit/advisory_guard/schema_detail',
         },
+        target_action: { type: 'string', description: '待查询详尽 Schema 的动作名（schema_detail）' },
         sessionId: { type: 'string', description: '会话 ID' },
         axis: { type: 'string', enum: ['standards', 'spec', 'evidence', 'feasibility'], description: '审查轴' },
         verdict: { type: 'string', enum: ['PASS', 'FAIL', 'WARN', 'DIRECTION', 'LOCAL'], description: '裁定/审查结论' },
@@ -338,6 +476,32 @@ const TOOLS = [
       void a.report
       void a.artifact
       void a.canary
+      void a.target_action
+
+      if (action === 'schema_detail') {
+        const target = a.target_action || 'verdict'
+        const innerToolName = FACADE_ACTIONS.carlos_review[target]
+        if (!innerToolName) {
+          return fail(`未知动作 target_action: ${target}。carlos_review 支持的动作包括：${Object.keys(FACADE_ACTIONS.carlos_review).join(', ')}`)
+        }
+        const protoRes = await callTool('flow_protocol', {}, context, runtime)
+        if (protoRes && protoRes.routed) return protoRes
+        return {
+          content: [{
+            type: 'text',
+            text: JSON.stringify({
+              ok: true,
+              facade: 'carlos_review',
+              action: target,
+              target_tool: innerToolName,
+              description: `carlos_review 中 action: "${target}" 的专用参数 Schema 与门禁规范`,
+              instruction: `调用 carlos_review 时指定 action: "${target}" 并传递对应字段`,
+              protocol_version: '2024-11-05',
+            }),
+          }],
+        }
+      }
+
       const targetTool = FACADE_ACTIONS.carlos_review[action]
       if (!targetTool) return fail('未知 action：' + action)
       const forwarded = { ...args }
@@ -355,9 +519,10 @@ const TOOLS = [
       properties: {
         action: {
           type: 'string',
-          enum: ['status', 'cancel', 'revert', 'stats', 'bypass', 'mode'],
-          description: '操作类型：status/cancel/revert/stats/bypass/mode',
+          enum: ['status', 'cancel', 'revert', 'stats', 'bypass', 'mode', 'schema_detail'],
+          description: '操作类型：status/cancel/revert/stats/bypass/mode/schema_detail',
         },
+        target_action: { type: 'string', description: '待查询详尽 Schema 的动作名（schema_detail）' },
         sessionId: { type: 'string', description: '会话 ID' },
         reason: { type: 'string', description: '撤销或操作理由' },
         on: { type: 'boolean', description: '免检开关' },
@@ -395,6 +560,32 @@ const TOOLS = [
       void a.inactiveDays
       void a.detail
       void a.fields
+      void a.target_action
+
+      if (action === 'schema_detail') {
+        const target = a.target_action || 'status'
+        const innerToolName = FACADE_ACTIONS.carlos_manage[target]
+        if (!innerToolName) {
+          return fail(`未知动作 target_action: ${target}。carlos_manage 支持的动作包括：${Object.keys(FACADE_ACTIONS.carlos_manage).join(', ')}`)
+        }
+        const protoRes = await callTool('flow_protocol', {}, context, runtime)
+        if (protoRes && protoRes.routed) return protoRes
+        return {
+          content: [{
+            type: 'text',
+            text: JSON.stringify({
+              ok: true,
+              facade: 'carlos_manage',
+              action: target,
+              target_tool: innerToolName,
+              description: `carlos_manage 中 action: "${target}" 的专用参数 Schema 与门禁规范`,
+              instruction: `调用 carlos_manage 时指定 action: "${target}" 并传递对应字段`,
+              protocol_version: '2024-11-05',
+            }),
+          }],
+        }
+      }
+
       const targetTool = FACADE_ACTIONS.carlos_manage[action]
       if (!targetTool) return fail('未知 action：' + action)
       const forwarded = { ...args }
@@ -417,6 +608,8 @@ export const FACADE_ACTIONS = Object.freeze({
     submit: 'flow_submit_requirement',
     start: 'flow_submit_requirement',
     pipeline_start: 'flow_submit_requirement',
+    pipeline_execute: 'flow_submit_requirement',
+    schema_detail: 'flow_protocol',
     claim: 'flow_claim',
     dispatch: 'flow_dispatch',
     protocol: 'flow_protocol',
@@ -430,6 +623,7 @@ export const FACADE_ACTIONS = Object.freeze({
     trigger_check: 'flow_trigger_check',
     diff_hunks: 'flow_diff_hunks',
     read_artifact: 'flow_read_artifact',
+    schema_detail: 'flow_protocol',
   }),
   carlos_review: Object.freeze({
     axes: 'flow_audit_axes',
@@ -440,6 +634,7 @@ export const FACADE_ACTIONS = Object.freeze({
     advisory_axes: 'flow_advisory_axes',
     advisory_submit: 'flow_advisory_submit',
     advisory_guard: 'flow_advisory_guard',
+    schema_detail: 'flow_protocol',
   }),
   carlos_manage: Object.freeze({
     status: 'flow_status',
@@ -448,5 +643,6 @@ export const FACADE_ACTIONS = Object.freeze({
     stats: 'flow_stats',
     bypass: 'flow_bypass',
     mode: 'flow_mode',
+    schema_detail: 'flow_protocol',
   }),
 })

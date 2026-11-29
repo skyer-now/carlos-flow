@@ -1360,6 +1360,35 @@ console.log('seeded');
     check('8c. flow_read_artifact 支持按行分页切片读取（Range Fetch）',
       artObj.ok === true && artObj.total_lines === 50 && artObj.offset === 10 && artObj.returned_lines === 5 && artObj.lines?.[0] === 'log line 11',
       JSON.stringify(artObj).slice(0, 150))
+
+    // 8d. 渐进式 Schema 加载（schema_detail）
+    const schemaResp = await projClient.request('tools/call', {
+      name: 'carlos_task',
+      arguments: { action: 'schema_detail', target_action: 'dispatch' },
+    })
+    const schemaObj = JSON.parse(schemaResp?.result?.content?.[0]?.text || '{}')
+    check('8d. 渐进式 Schema 加载 schema_detail 正常下发专用 Action 定义',
+      schemaObj.ok === true && schemaObj.facade === 'carlos_task' && schemaObj.action === 'dispatch' && schemaObj.target_tool === 'flow_dispatch',
+      JSON.stringify(schemaObj).slice(0, 150))
+
+    // 8e. 受控沙箱管道批处理（pipeline_execute）
+    const pipeSid = 'pipe-e2e-' + Date.now()
+    const pipeResp = await projClient.request('tools/call', {
+      name: 'carlos_task',
+      arguments: {
+        action: 'pipeline_execute',
+        sessionId: pipeSid,
+        steps: [
+          { tool: 'carlos_task', action: 'add_user_msg', text: '管道批处理测试原话' },
+          { tool: 'carlos_task', action: 'start', goal: '管道批处理测试原话', quote: '管道批处理测试原话', scope: ['README.md'], acceptance: ['验收通过'] },
+          { tool: 'carlos_manage', action: 'status', fields: ['ok', 'tier'] },
+        ],
+      },
+    })
+    const pipeObj = JSON.parse(pipeResp?.result?.content?.[0]?.text || '{}')
+    check('8e. 受控管道批处理 pipeline_execute 单次往返原子串联成功',
+      pipeObj.ok === true && pipeObj.pipeline === 'pipeline_execute' && pipeObj.total_steps === 3 && pipeObj.completed_ok === true,
+      JSON.stringify(pipeObj).slice(0, 150))
   } finally {
     await projClient.close()
   }
