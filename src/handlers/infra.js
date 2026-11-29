@@ -260,6 +260,8 @@ const TOOLS = [
               acceptance_count: Array.isArray(result.card.acceptance) ? result.card.acceptance.length : 0,
               has_verify: Boolean(result.card.verify && result.card.verify.cmd),
               confirmed: Boolean(result.card.confirmed),
+              ...(result.card.new_files ? { new_files: result.card.new_files } : {}),
+              ...(result.card.new_files_reasons ? { new_files_reasons: result.card.new_files_reasons } : {}),
             }
             result.card_is_summary = true
           }
