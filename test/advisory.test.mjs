@@ -142,7 +142,7 @@ describe('P1 · 状态迁移与互审工具', () => {
       sessionId: sid, advisoryId: globalThis.__advisoryId, axis: 'evidence', verdict: 'PASS',
       findings: [], evidence: 'src/handlers/gate.js:1 与 npm run test:all 输出哈希',
     }))
-    assert.ok(res.includes('"ok": true'), res)
+    assert.ok(/"ok":\s*true/.test(res), res)
 
     // 未绑定引用的声明会让 guard 失败
     await tool('flow_advisory_axes')({

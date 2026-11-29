@@ -255,7 +255,9 @@ describe('阶段三 · 验证路径绑定任务工作区', () => {
     const good = await runVerify({ sessionId: sid, cwd: rec.record.path }, {}, undefined)
     const goodText = good?.content?.[0]?.text || ''
     assert.ok(!/path is not defined|ReferenceError/.test(goodText), '不得出现未导入标识符错误：' + goodText.slice(0, 200))
-    assert.ok(/"ok": true/.test(goodText), '在绑定工作区执行应成功：' + goodText.slice(0, 200))
+    let goodObj = {}
+    try { goodObj = JSON.parse(goodText) } catch {}
+    assert.equal(goodObj.ok, true, '在绑定工作区执行应成功：' + goodText.slice(0, 200))
 
     const bad = await runVerify({ sessionId: sid, cwd: repo }, {}, undefined)
     const badText = bad?.content?.[0]?.text || ''
