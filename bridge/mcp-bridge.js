@@ -14,7 +14,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = parseInt(process.argv[2] || process.env.BRIDGE_PORT || "19099", 10);
 const TOKEN = process.env.CARLOS_BRIDGE_TOKEN;
 // 路径自探测：环境变量优先（向后兼容），否则按 bridge/ 的位置自动定位项目根目录。
-// 这样在 Cursor / VS Code / Windsurf 里只需填 bridge 脚本路径，无需再手写 ROOT 绝对路径。
+// 这样在支持的标准 MCP 客户端里只需填 bridge 脚本路径，无需再手写 ROOT 绝对路径。
 const PROJECT_ROOT = path.resolve(__dirname, "..");
 const MCP_ROOT = process.env.CARLOS_FLOW_MCP_ROOT
   ? path.resolve(process.env.CARLOS_FLOW_MCP_ROOT)

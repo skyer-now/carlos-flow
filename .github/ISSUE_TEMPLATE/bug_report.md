@@ -19,7 +19,7 @@ assignees: ""
 - Windows 版本及构建号：
 - Node.js 版本（`node --version`，要求 >=22）：
 - Carlos Flow 实际安装版本：
-- 客户端/宿主及版本（Cindy、Cursor、VS Code 等）：
+- 客户端/宿主及版本（Cindy、OpenCode 等）：
 - 安装方式（npm / Cindy 插件包 / 源码等）：
 
 ## 最小复现步骤

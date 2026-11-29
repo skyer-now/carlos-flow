@@ -5,7 +5,7 @@
 ## 🚀 快速开始
 
 ```bash
-# 1. Fork 并克隆（单一仓库，Cindy / OpenCode / Cursor / Cline / VS Code / Claude Desktop 共用）
+# 1. Fork 并克隆（单一仓库，Cindy / OpenCode 共用）
 git clone https://github.com/skyer-now/carlos-flow.git
 
 # 2. 安装依赖

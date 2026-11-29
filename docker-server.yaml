@@ -13,7 +13,7 @@ meta:
     - agent
 about:
   title: Carlos Flow
-  description: AI coding guardian and mechanical workflow gate for Cursor, VS Code, OpenCode and Cindy.
+  description: AI coding guardian and mechanical workflow gate for OpenCode and Cindy.
   icon: https://raw.githubusercontent.com/skyer-now/carlos-flow/main/assets/icon.png
 source:
   project: https://github.com/skyer-now/carlos-flow

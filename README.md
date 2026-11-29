@@ -15,7 +15,7 @@
 
 ## 💡 为什么需要 Carlos 工作流？
 
-你在使用 AI 辅助编程（如 OpenCode、Claude Code、Cursor、VS Code 或 Cindy）时，是否经常遇到这些痛点？
+你在使用 AI 辅助编程（如 Cindy 或 OpenCode）时，是否经常遇到这些痛点？
 * **AI 总是“瞎执行/越界乱改”**：指令明明说“只改登录接口”，AI 却随手重构了半个仓库。
 * **自证式假绿**：AI 汇报“测试全通过”，实际上根本没执行测试命令。
 * **超大日志打爆上下文**：测试输出几万行日志直接撑爆大模型 Token，导致通信超时或上下文丢失。
@@ -86,11 +86,11 @@ carlos-flow init --target custom-file --file ./host.json --container mcpServers
 carlos-flow init --all
 ```
 
-生成的 `carlos-mcp.json` 使用标准 stdio：`command` 为当前 Node 可执行文件，`args` 直接指向包内 `src/index.js`，不是 Bridge 入口。`init` 不启动 Bridge、不生成令牌、不写全局宿主配置；已有 `carlos-flow` 条目与 Markdown 规则文件保留原字节。仅接受严格 JSON 的显式 `mcpServers` / `servers` 容器；不能据此推断任意宿主原生 schema。`--all` 只对已存在的可靠标记（目前为 `.cursor` 普通目录）尝试合并，否则仅通用导出。规则文件只是提示，不保证所有工具自动加载。
+生成的 `carlos-mcp.json` 使用标准 stdio：`command` 为当前 Node 可执行文件，`args` 直接指向包内 `src/index.js`，不是 Bridge 入口。`init` 不启动 Bridge、不生成令牌、不写全局宿主配置；已有 `carlos-flow` 条目与 Markdown 规则文件保留原字节。仅接受严格 JSON 的显式 `mcpServers` / `servers` 容器；不能据此推断任意宿主原生 schema。`--all` 只对已存在的可靠标记尝试合并，否则仅通用导出。规则文件只是提示，不保证所有工具自动加载。
 
-Qoder 与通义灵码是不同产品；Claude Desktop 与 Claude Code 也是不同客户端。`claude` 等旧目标目前降级通用导出，不等同原生安装。停止写入 Cindy 旧 `.cindy/ghosts`、OpenCode 旧 `plugin` 目录。未逐一进行真实宿主安装、连接、调用验收的平台，不宣称完全支持。
+未逐一进行真实宿主安装、连接、调用验收的平台，不宣称完全支持。停止写入 Cindy 旧 `.cindy/ghosts`、OpenCode 旧 `plugin` 目录。
 
-配置前请核对官方材料：[MCP stdio](https://modelcontextprotocol.io/specification/latest/basic/transports)、[Claude Desktop](https://modelcontextprotocol.io/quickstart/user)、[Claude Code](https://code.claude.com/docs/en/mcp)、[OpenCode](https://opencode.ai/docs/mcp-servers/)、[Qoder](https://docs.qoder.com/)、[通义灵码](https://help.aliyun.com/zh/lingma/)。以上是规范/产品参考，不是本项目实测凭据。
+配置前请核对官方材料：[MCP stdio](https://modelcontextprotocol.io/specification/latest/basic/transports)、[OpenCode](https://opencode.ai/docs/mcp-servers/)。以上是规范/产品参考，不是本项目实测凭据。
 
 ### 3. 验证服务状态
 在任意终端或工作区执行：
@@ -110,7 +110,7 @@ Cindy 插件采用高效的两段式目录：
 
 ### 平台支持声明
 * **已确认支持并经实测验收**：**Cindy** 与 **OpenCode**。
-* **其余客户端与编辑器**（如 Cursor、VS Code、Claude Desktop、Claude Code、Kimi Code、WorkBuddy、Codex CLI、Trae、Qoder 等）：未完成逐一真实实测前，坚决不宣称原生兼容，也不下发特定侵入式脚本；支持使用标准 `init --target generic` 导出通用 Stdio MCP 配置，由宿主作为标准 MCP 服务挂载。
+* **其余宿主环境**：未完成逐一真实实测前，坚决不宣称原生兼容，也不下发特定侵入式脚本；支持使用标准 `init --target generic` 导出通用 Stdio MCP 配置，由宿主作为标准 MCP 服务挂载。
 
 ---
 

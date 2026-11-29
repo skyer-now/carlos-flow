@@ -52,7 +52,7 @@ startCommand:
   "$schema": "https://glama.ai/mcp/glama.schema.json",
   "name": "carlos-flow",
   "displayName": "Carlos Flow (AI Coding Guardian)",
-  "description": "Carlos Flow is an AI coding guardian and mechanical workflow gate for Windows developer agents (Cursor, VS Code, OpenCode, Claude Desktop, Cindy). Provides fail-closed scope enforcement, real test verification, sentiment-aware triggering, and MCP progress heartbeats.",
+  "description": "Carlos Flow is an AI coding guardian and mechanical workflow gate for Windows developer agents (OpenCode, Cindy). Provides fail-closed scope enforcement, real test verification, sentiment-aware triggering, and MCP progress heartbeats.",
   "repository": "https://github.com/skyer-now/carlos-flow",
   "maintainers": [
     "skyer-now"
@@ -90,4 +90,4 @@ startCommand:
   - **中文**：面向 Windows 的 AI 编程卫士：机械防撞护栏、大日志保护与情绪感知引擎。
   - **英文**：The AI Coding Guardian on Windows: Fail-closed mechanical guardrails, output protection, and sentiment-aware trigger.
 * **Detailed Description（详细功能介绍）**：
-  > Carlos Flow provides deterministic, fail-closed guardrails for AI coding assistants (Cursor, VS Code, OpenCode, Claude Desktop, and Cindy). It prevents out-of-scope code modifications via `git diff --cached` scanning, requires real test execution proof before completion, protects token windows via 4KB output folding, and includes a multi-dimensional sentiment/doubt perception engine to intervene when developers express frustration or skepticism.
+  > Carlos Flow provides deterministic, fail-closed guardrails for AI coding assistants (OpenCode and Cindy). It prevents out-of-scope code modifications via `git diff --cached` scanning, requires real test execution proof before completion, protects token windows via 4KB output folding, and includes a multi-dimensional sentiment/doubt perception engine to intervene when developers express frustration or skepticism.

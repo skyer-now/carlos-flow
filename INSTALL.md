@@ -47,14 +47,14 @@ carlos-flow init --target custom-path --path ./host.json --container servers
 
 ## 自动识别和规则文件
 
-`init --all` 只尝试已有可靠标记，目前仅已有 `.cursor` 普通目录；无标记只做通用导出。不会凭空创建其他宿主目录。遇到链接标记或不安全配置拒绝操作。
+`init --all` 只尝试已有可靠标记；无标记只做通用导出。不会凭空创建其他宿主目录。遇到链接标记或不安全配置拒绝操作。
 
 `AGENTS.md` 与 `AI-DEV-CONSTRAINTS.md` 只在不存在时生成，不覆盖用户已有文件。它们只是提示，不保证所有宿主自动读取，更不能替代真实门禁。
 
 ## 平台支持边界声明
 
 - **已确认支持并经实测验收的平台**：**Cindy** 与 **OpenCode**。
-- **其余客户端与编辑器**（如 Cursor、VS Code、Claude Desktop、Claude Code、Kimi Code、WorkBuddy、Codex CLI、Trae、Qoder 等）：
+- **其余客户端与编辑器**：
   - **当前未做逐一原生适配与生命周期实测**；
   - **坚决不下发任何假定原生支持的定制插件或侵入式脚本**；
   - 如需接入，请使用标准 MCP 通用导出（`init --target generic`）或显式合并（`init --target custom-file`），由宿主原生作为标准 Stdio MCP Server 加载运行；
@@ -63,11 +63,7 @@ carlos-flow init --target custom-path --path ./host.json --container servers
 官方参考（规范/产品说明，不是本项目实测凭据）：
 
 - [MCP stdio](https://modelcontextprotocol.io/specification/latest/basic/transports)
-- [Claude Desktop](https://modelcontextprotocol.io/quickstart/user)
-- [Claude Code](https://code.claude.com/docs/en/mcp)
 - [OpenCode](https://opencode.ai/docs/mcp-servers/)
-- [Qoder](https://docs.qoder.com/)
-- [通义灵码](https://help.aliyun.com/zh/lingma/)
 
 ## 验证与故障回执
 

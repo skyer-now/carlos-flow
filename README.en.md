@@ -23,7 +23,7 @@ Currently, only **Windows** is supported. CI and release workflows use only `win
 
 ## 💡 Why Carlos Flow?
 
-When using AI coding assistants (like OpenCode, Claude Code, Cursor, VS Code, or Cindy), you often face:
+When using AI coding assistants (like Cindy or OpenCode), you often face:
 * **Out-of-Scope Modifications**: You asked to fix a simple bug, but the AI rewrote half of your repository.
 * **Verification Theater**: The AI self-reports "all tests passed" without actually running any test command.
 * **Context Explosions**: Giant test logs flood model context windows, breaking IPC channels and draining tokens.
@@ -40,7 +40,7 @@ When using AI coding assistants (like OpenCode, Claude Code, Cursor, VS Code, or
 * **See what you have in one command**: `carlos-flow init --discover` lists 13 mainstream AI coding platforms — config location, whether installed, file format, and whether it can be written safely. Read-only: no directories created, no files touched.
 * **Both install orders supported**: platform first then Carlos — use `--discover` + `--all`; Carlos first then platform — run `--target <platform>` once after installing it.
 * **Append-only, never clobbers your setup**: reuses the safe merge pipeline, adds only the `carlos-flow` entry, keeps all your other MCP servers intact, and stays idempotent on repeat runs.
-* **Non-strict formats are never rewritten**: VS Code / Cursor `settings.json` (JSONC with comments), Codex (TOML) and OpenCode (own schema) only print a paste-ready snippet — the original file is left byte-for-byte untouched.
+* **Non-strict formats are never rewritten**: Non-strict JSON and proprietary schemas only print a paste-ready snippet — the original file is left byte-for-byte untouched.
 * **No path guessing, no directory creation**: an uninstalled platform reports `not_installed` and falls back to the generic export.
 
 ### 1. Sentiment & Doubt Perception Engine (v3.3.0 ~ v3.3.2)
@@ -98,7 +98,7 @@ npm install -g carlos-flow
 
 ### 2. Platform Support & Setup
 - **Confirmed and Measured Supported Platforms**: **Cindy** and **OpenCode**.
-- **Other Platforms & Editors** (such as Cursor, VS Code, Claude Desktop, Claude Code, Kimi Code, WorkBuddy, Codex CLI, Trae, Qoder, etc.):
+- **Other Platforms & Editors**:
   - Not measured or validated individually with runtime hooks;
   - Do not claim native support or install invasive platform scripts;
   - Please use the standard generic Stdio MCP export: `carlos-flow init --target generic` or `init --target custom-file`.
@@ -107,9 +107,9 @@ This section corrects earlier platform claims: the standard stdio export is `car
 
 **A written entry is not a working platform**: the config entry only means the MCP server is declared; whether the host loads it and can actually call it still needs per-platform verification.
 
-Qoder and Tongyi Lingma are different products; Claude Desktop and Claude Code are different clients. Legacy targets fall back to the generic export and never write the old Cindy `.cindy/ghosts` or OpenCode `plugin` directories. Generating a config is not a native install: hosts that have not been measured are not claimed as fully supported.
+Generating a config is not a native install: hosts that have not been measured are not claimed as fully supported. Legacy targets fall back to the generic export and never write the old Cindy `.cindy/ghosts` or OpenCode `plugin` directories.
 
-Official references: [MCP stdio](https://modelcontextprotocol.io/specification/latest/basic/transports), [Claude Desktop](https://modelcontextprotocol.io/quickstart/user), [Claude Code](https://code.claude.com/docs/en/mcp), [OpenCode](https://opencode.ai/docs/mcp-servers/), [Qoder](https://docs.qoder.com/), [Tongyi Lingma](https://help.aliyun.com/zh/lingma/). These are specifications and product references, not measured evidence from this project.
+Official references: [MCP stdio](https://modelcontextprotocol.io/specification/latest/basic/transports), [OpenCode](https://opencode.ai/docs/mcp-servers/). These are specifications and product references, not measured evidence from this project.
 
 ### 3. Verify Server Status
 Run in any terminal:
