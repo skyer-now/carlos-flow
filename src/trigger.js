@@ -1370,7 +1370,7 @@ export const TriggerEngine = {
    * 触发引擎对外版本号（与 package.json 的 major.minor.patch 对齐，供测试与外部查询）
    */
   getEngineVersion() {
-    return '3.4.0';
+    return '3.4.1';
   },
 
   /**

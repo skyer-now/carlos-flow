@@ -189,9 +189,9 @@ describe('智能向导与触发引擎进阶特性验证', () => {
   });
 
   describe('5. 引擎版本对外可查', () => {
-    it('TriggerEngine.getEngineVersion() 返回 3.4.0', () => {
+    it('TriggerEngine.getEngineVersion() 返回 3.4.1', () => {
       assert.equal(typeof TriggerEngine.getEngineVersion, 'function');
-      assert.equal(TriggerEngine.getEngineVersion(), '3.4.0');
+      assert.equal(TriggerEngine.getEngineVersion(), '3.4.1');
     });
   });
 });

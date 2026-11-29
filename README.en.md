@@ -34,9 +34,9 @@ When using AI coding assistants (like Cindy or OpenCode), you often face:
 
 ---
 
-## 🌟 Highlights & New Features in v3.3.3
+## 🌟 Highlights & New Features in v3.4.1
 
-### 0. Natural Engineering Expression & Bilingual Intent Recognition (new in v3.3.3)
+### 0. Natural Engineering Expression & Bilingual Intent Recognition (new in v3.4.1)
 * **High-Frequency Engineering Verbs & Target Slots**: Full bilingual expansion covering 20+ action verbs (`fix`, `refactor`, `commit`, `push`, `release`, `publish`, `deploy`, `sync`, `revert`, `update`) and code entity noun slots (`code`, `file`, `branch`, `repo`, `config`, `endpoint`, `module`, `test`, `version`, `pr`, `dependency`), enabling natural instruction triggering without explicitly naming workflow terms.
 * **Multi-Clause Splitting & Local Negation Disambiguation**: Introduces clause segmentation with contrastive conjunctions (`but`, `however`, `instead`). Localized negations (e.g., *"don't push yet"*) only constrain their immediate clause without nullifying preceding modification intents (e.g., *"fix the bug"*).
 * **Bilingual Consultation Cleansing & False-Positive Guard**: Sanitizes question patterns (*"how to publish / how do i deploy"*) to keep conceptual discussions and pure inquiries strictly at `LEVEL_0` silent mode.

@@ -1,7 +1,7 @@
 # Carlos 工作流 (Carlos-Flow)
 
 [![Build Status](https://img.shields.io/badge/build-passing-brightgreen)](https://github.com/skyer-now/carlos-flow)
-[![Version](https://img.shields.io/badge/version-3.3.3-blue)](https://www.npmjs.com/package/carlos-flow)
+[![Version](https://img.shields.io/badge/version-3.4.1-blue)](https://www.npmjs.com/package/carlos-flow)
 [![Glama](https://glama.ai/mcp/servers/skyer-now/carlos-flow/badge)](https://glama.ai/mcp/servers/skyer-now/carlos-flow)
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
@@ -26,9 +26,9 @@
 
 ---
 
-## 🌟 核心特性与亮点 (v3.3.3)
+## 🌟 核心特性与亮点 (v3.4.1)
 
-### 1. 智能激活与中英文自然工程表达识别 (v3.3.3 新增)
+### 1. 智能激活与中英文自然工程表达识别 (v3.4.1 新增)
 * **高频交付动词与实体槽对齐**：全面扩充 20+ 中英文高频动作词（提交/推送/发布/发版/上线/重构/修复/更新/同步/改动/回滚/commit/push/release/publish/deploy/fix/refactor/sync/revert）与代码实体名词槽（代码/文件/分支/仓库/配置/接口/模块/单测/版本/文档/code/file/branch/repo/endpoint/module/test/version/pr/dependency）；
 * **多分句语义切分与局部否定消歧**：引入转折分句切分机制（“但”、“先”、“however”、“instead”），局部否定（如“先别推送”）仅约束所在分句，绝不误杀前半句明确的改动动作（如“修复 bug”），彻底解决复合句漏触发问题；
 * **双语咨询句式清洗与防误触**：针对中英文咨询提问（“如何发布/怎么提交/how to publish/how do i deploy”）进行名词性短语清洗，确保纯问答与原理探讨 100% 保持只读静默；
