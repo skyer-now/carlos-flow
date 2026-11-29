@@ -253,6 +253,7 @@ const TOOLS = [
       void a.expected
       void a.execute
       void a.complexity
+      void a.recentMessages
       const targetTool = FACADE_ACTIONS.carlos_verify[action]
       if (!targetTool) return fail('未知 action：' + action)
       const forwarded = { ...args }
