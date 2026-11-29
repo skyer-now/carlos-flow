@@ -44,7 +44,7 @@ var CATEGORIES = [
       '记 PASS 前必须 flow_falsify：改动前跑必须失败、改动后跑必须通过，否则视为空测试。',
       '负对照会临时把文件改回旧内容；返回值里的 restore.ok=false 表示工作区还原没通过核对，要立刻人工确认。',
     ],
-    members: ['flow_run_verify', 'flow_falsify', 'carlos_verify'],
+    members: ['flow_run_verify', 'flow_falsify', 'flow_read_artifact', 'carlos_verify'],
   },
   {
     name: 'audit',

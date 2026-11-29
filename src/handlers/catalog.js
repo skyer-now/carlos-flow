@@ -27,6 +27,7 @@ const ORDER = [
   "flow_falsify",
   "flow_check_scope",
   "flow_trigger_check",
+  "flow_read_artifact",
   "carlos_task",
   "carlos_verify",
   "carlos_review",

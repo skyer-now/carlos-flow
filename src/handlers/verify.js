@@ -426,5 +426,72 @@ const TOOLS = [
       }
     },
   },
+  {
+    name: 'flow_read_artifact',
+    description:
+      '读取已句柄化落盘的工件日志切片（如 verify 输出或超大测试日志）。' +
+      '用于 Agent 按需 range fetch 局部日志，避免全量大对象撑爆上下文。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        artifact_uri: {
+          type: 'string',
+          description: '工件句柄路径或 URI（如 output_metadata.artifact.path 或 carlos:// 句柄）',
+        },
+        offset: {
+          type: 'integer',
+          description: '从第几行开始读取（0-indexed，默认 0）',
+        },
+        limit: {
+          type: 'integer',
+          description: '最多读取多少行（默认 100）',
+        },
+      },
+      required: ['artifact_uri'],
+    },
+    handler: async (args) => {
+      try {
+        const a = args || {}
+        let filePath = String(a.artifact_uri || '').trim()
+        if (!filePath) return fail('未指定 artifact_uri')
+        if (filePath.startsWith('carlos://')) {
+          filePath = filePath.replace(/^carlos:\/\//, '')
+        }
+        const fsMod = await import('node:fs')
+        if (!fsMod.existsSync(filePath)) {
+          return fail('工件文件不存在或已按保留周期清理：' + filePath)
+        }
+        const content = fsMod.readFileSync(filePath, 'utf8')
+        let parsed
+        try {
+          parsed = JSON.parse(content)
+        } catch {
+          parsed = { raw: content }
+        }
+
+        const textToSlice = parsed.stdout || parsed.stderr || parsed.raw || content
+        const lines = String(textToSlice).split(/\r?\n/)
+        const offset = Number.isInteger(a.offset) && a.offset >= 0 ? a.offset : 0
+        const limit = Number.isInteger(a.limit) && a.limit > 0 ? a.limit : 100
+        const slice = lines.slice(offset, offset + limit)
+        const hasMore = lines.length > offset + limit
+
+        return ok({
+          ok: true,
+          artifact_uri: a.artifact_uri,
+          total_lines: lines.length,
+          offset,
+          limit,
+          returned_lines: slice.length,
+          has_more: hasMore,
+          lines: slice,
+          exitCode: parsed.exitCode ?? null,
+          output_hash: parsed.output_hash ?? null,
+        })
+      } catch (e) {
+        return fail('读取工件失败：' + (e?.message || String(e)))
+      }
+    },
+  },
 ]
 export { TOOLS }

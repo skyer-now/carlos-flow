@@ -219,8 +219,8 @@ const TOOLS = [
       properties: {
         action: {
           type: 'string',
-          enum: ['run', 'falsify', 'check_scope', 'trigger_check', 'diff_hunks'],
-          description: '操作类型：run/falsify/check_scope/trigger_check/diff_hunks',
+          enum: ['run', 'falsify', 'check_scope', 'trigger_check', 'diff_hunks', 'read_artifact'],
+          description: '操作类型：run/falsify/check_scope/trigger_check/diff_hunks/read_artifact',
         },
         sessionId: { type: 'string', description: '会话 ID' },
         message: { type: 'string', description: '待检查的消息（trigger_check）' },
@@ -237,6 +237,9 @@ const TOOLS = [
         isolateHome: { type: 'boolean', description: '隔离 HOME 后执行（run/falsify）' },
         expected: { type: 'object', description: '向导领取身份（run，不得回退手动执行）' },
         cwd: { type: 'string', description: '工作目录' },
+        artifact_uri: { type: 'string', description: '工件句柄路径或 URI（read_artifact）' },
+        offset: { type: 'integer', description: '行偏移量（read_artifact）' },
+        limit: { type: 'integer', description: '读取行数上限（read_artifact）' },
       },
       required: ['action'],
     },
@@ -254,6 +257,9 @@ const TOOLS = [
       void a.execute
       void a.complexity
       void a.recentMessages
+      void a.artifact_uri
+      void a.offset
+      void a.limit
       const targetTool = FACADE_ACTIONS.carlos_verify[action]
       if (!targetTool) return fail('未知 action：' + action)
       const forwarded = { ...args }
@@ -288,6 +294,11 @@ const TOOLS = [
         all: { type: 'boolean', description: '是否获取全量审计事件（audit）' },
         date: { type: 'string', description: '日期 YYYY-MM-DD（audit）' },
         verifyChain: { type: 'boolean', description: '是否验证审计链（audit）' },
+        fields: {
+          type: 'array',
+          items: { type: 'string' },
+          description: '可选字段投影列表（如 ["ok", "total", "events"]），按需精简返回',
+        },
         advisoryId: { type: 'string', description: '调研/方案互审 ID（advisory_submit/advisory_guard）' },
         question: { type: 'string', description: '本次调研/方案的问题（advisory_axes）' },
         level: { type: 'string', enum: ['none', 'single', 'dual'], description: '互审强度（advisory_axes，缺省按规则判定）' },
@@ -320,6 +331,7 @@ const TOOLS = [
       void a.date
       void a.verifyChain
       void a.advisoryId
+      void a.fields
       void a.question
       void a.level
       void a.claims
@@ -355,6 +367,16 @@ const TOOLS = [
         includeSnapshots: { type: 'boolean', description: '包含快照信息（status）' },
         limit: { type: 'integer', description: '返回条数/天数（stats）' },
         inactiveDays: { type: 'integer', description: '陈旧会话阈值天数（stats）' },
+        detail: {
+          type: 'string',
+          enum: ['summary', 'full'],
+          description: '状态详细程度：summary（默认，紧凑摘要），full（完整详情）',
+        },
+        fields: {
+          type: 'array',
+          items: { type: 'string' },
+          description: '可选字段投影列表（如 ["ok", "sessionId", "verdict"]），只返回必要属性',
+        },
       },
       required: ['action'],
     },
@@ -371,6 +393,8 @@ const TOOLS = [
       void a.includeSnapshots
       void a.limit
       void a.inactiveDays
+      void a.detail
+      void a.fields
       const targetTool = FACADE_ACTIONS.carlos_manage[action]
       if (!targetTool) return fail('未知 action：' + action)
       const forwarded = { ...args }
@@ -405,6 +429,7 @@ export const FACADE_ACTIONS = Object.freeze({
     check_scope: 'flow_check_scope',
     trigger_check: 'flow_trigger_check',
     diff_hunks: 'flow_diff_hunks',
+    read_artifact: 'flow_read_artifact',
   }),
   carlos_review: Object.freeze({
     axes: 'flow_audit_axes',

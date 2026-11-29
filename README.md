@@ -1,7 +1,7 @@
 # Carlos 工作流 (Carlos-Flow)
 
 [![Build Status](https://img.shields.io/badge/build-passing-brightgreen)](https://github.com/skyer-now/carlos-flow)
-[![Version](https://img.shields.io/badge/version-3.4.2-blue)](https://www.npmjs.com/package/carlos-flow)
+[![Version](https://img.shields.io/badge/version-3.4.3-blue)](https://www.npmjs.com/package/carlos-flow)
 [![Glama](https://glama.ai/mcp/servers/skyer-now/carlos-flow/badge)](https://glama.ai/mcp/servers/skyer-now/carlos-flow)
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
@@ -26,7 +26,7 @@
 
 ---
 
-## 🌟 核心特性与亮点 (v3.4.2)
+## 🌟 核心特性与亮点 (v3.4.3)
 
 ### 1. 情绪与怀疑度感知引擎 (v3.3.0 ~ v3.3.2)
 * **多维度态度捕获与中英双语对齐**：灵敏识别用户强烈否定、不满质问、反问句式（*“你不是说改好了吗？为什么代码没变？”*）、中英夹杂（*“You told me it was fixed, 但根本不对！”*）以及连续标点（`???`/`!!!`）；
@@ -62,7 +62,9 @@
 * **Feasibility 方案轴**：复核方案合理性、技术可行性、影响面评估以及可执行的回滚方案。
 * **纯规则轻量触发决策引擎**：支持中英双语语义识别，常规查询（`none`）静默不打扰，时效/排障问题单轴（`single`），高风险架构/发布方案决策双轴（`dual`）。
 
-### 6. 返回载荷轻量化治理与长对话 Token 优化 (v3.4.2)
+### 6. 返回载荷轻量化治理与长对话 Token 优化 (v3.4.2 ~ v3.4.3)
+* **大对象工件句柄化与按需切片 (`flow_read_artifact`)**：针对 ACM 2026 论文提出的 $(o_1-o_2)n^2/2$ 累积成本二次方爆炸模型，将测试、构建或 Diff 产生的大输出写入私有工件，上下文仅返回元数据与句柄；新增 `carlos_verify(action:"read_artifact")` 支持 **Range Fetch 按行切片读取**，500 行日志场景下单次分词降幅达 **-97.1%**。
+* **响应字段投影与树状代数剪枝 (`_fields` / `fields`)**：借鉴 GraphQL / JMESPath 思想，在 `carlos_manage(status)` 与 `carlos_review(audit)` 原生支持 `fields` 字段投影参数，Server 侧自动代数剪枝未请求属性；状态接口投影降幅达 **-89.9%**，审计接口投影降幅达 **-97.5%**。
 * **审计流水默认限额 20 条**：`flow_audit` 默认返回最新 20 条事件并带翻页与截断元信息，支持 `offset` / `all: true`；**`verifyChain` 保持无限额全量哈希链验证**，单次审计返回分词降幅达 **-84.6%**（20,283 → 3,119 tokens）。
 * **状态默认摘要化**：`flow_status` 默认精简摘要输出，完整保留全部核心门禁判据字段（`verdict` / `verdict_role` / `verify_passed` / `verify_state` / `wizard` / `axes_ready` / `activation_pending` / `card_ts`），支持 `detail: 'full'` 按需拉取完整原文，单次状态查询分词降幅达 **-42.8%**。
 * **大 JSON 紧凑输出**：序列化去除冗余空隙，全量返回体降低 **-18.8%**。

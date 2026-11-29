@@ -209,12 +209,62 @@ function findProjectRoot(dir) {
 //   · payload 里没有 ok 字段 → 补上 ok:true
 //   · payload 里已有 ok 字段 → 保留原值（不改 ok:false 的语义）
 // 这是**增量兼容**：现有调用方读取 total / events / by_type 等字段不受影响。
-// 序列化口径：**紧凑 JSON**。
+// 通用字段投影与树状剪枝（Tree Pruning）：
+// 根据调用方指定的 fields（如 ["ok", "sessionId", "verdict"] 或嵌套 "card.goal"）裁剪对象，
+// 默认过滤 undefined/null/空字符串，将返回载荷降至模型决策所需的最小集。
+function applyProjection(obj, fields) {
+  if (!obj || typeof obj !== 'object') return obj
+  if (!Array.isArray(fields) || fields.length === 0) return obj
+
+  const getPath = (target, pathSegments) => {
+    let curr = target
+    for (const seg of pathSegments) {
+      if (curr == null || typeof curr !== 'object') return undefined
+      curr = curr[seg]
+    }
+    return curr
+  }
+
+  const setPath = (target, pathSegments, val) => {
+    let curr = target
+    for (let i = 0; i < pathSegments.length - 1; i++) {
+      const seg = pathSegments[i]
+      if (!(seg in curr) || typeof curr[seg] !== 'object' || curr[seg] === null) {
+        curr[seg] = {}
+      }
+      curr = curr[seg]
+    }
+    curr[pathSegments[pathSegments.length - 1]] = val
+  }
+
+  const projected = {}
+  let hasMatch = false
+  for (const f of fields) {
+    if (typeof f !== 'string' || !f.trim()) continue
+    const segs = f.trim().split('.')
+    const val = getPath(obj, segs)
+    if (val !== undefined) {
+      setPath(projected, segs, val)
+      hasMatch = true
+    }
+  }
+
+  if (!hasMatch) return obj
+  if ('ok' in obj && !('ok' in projected)) {
+    projected.ok = obj.ok
+  }
+  return projected
+}
+
+// 序列化口径：**紧凑 JSON + 可选投影**。
 // 之前用 `JSON.stringify(x, null, 2)` 美化缩进，同等内容会多出 25%~40% 的字符（空白与换行），
 // 而这些字符会原样进模型上下文。结构化信息不变，只去掉缩进；调试时自行格式化即可。
-const ok = (obj) => {
-  const payload =
+const ok = (obj, options = {}) => {
+  let payload =
     obj && typeof obj === 'object' && !Array.isArray(obj) ? obj : { value: obj }
+  if (options && Array.isArray(options.fields) && options.fields.length > 0) {
+    payload = applyProjection(payload, options.fields)
+  }
   const withOk = 'ok' in payload ? payload : { ok: true, ...payload }
   return { content: [{ type: 'text', text: JSON.stringify(withOk) }] }
 }
@@ -765,4 +815,4 @@ async function invalidateLastFalsify(sid, cardTs, reason, identity) {
 
 
 import { issueStaleOffer, claimStaleOffer, staleCaseIdentity } from '../state.js'
-export { bindAuditVersion, readAuditState, archiveCardAudit, historicalAuditEntries, auditCardIdentity, isCurrentAuditFailure, auditIdentity, pendingAuditEntries, storeAuditEntries, matchesAuditRequest, isRetryableVerdict, recoverRequestAudit, auditRequests, audit, log, findProjectRoot, ok, fail, activationCardGuide, guideError, asStringArray, REPO_ROOT_CACHE, resolveRepoRoot, dispatchDirInsideProject, asRawArray, asObject, cardVerifyCmd, verifyPassed, fingerprintKind, fingerprintFailed, fingerprintError, verifyState, WARN_FINDINGS_LIMIT, collectAxisWarnings, evidenceIdentity, introducedChanges, falsifyInvalidationMarker, falsifyInvalidationHardDeny, hardDenyFalsifyInvalidation, clearHardDenyFalsifyInvalidation, readHardDenyFalsifyInvalidation, readFalsifyInvalidationFailure, markFalsifyInvalidationFailure, clearFalsifyInvalidationFailure, invalidateLastFalsify, spawnSync, existsSync, readFileSync, readdirSync, statSync, realpathSync, mkdirSync, writeFileSync, unlinkSync, createServer, connect, AsyncLocalStorage, serveStdio, PROTOCOL, loadProjectSensitiveConfig, parseCard, validateCard, validateNewFiles, riskTier, isSensitive, pathKey, checkNewFilesBoundary, detectProjectTestCommand, validateAgentMesh, checkCardScopeRules, checkCommandRules, checkGitDiffRules, checkCodePatternRules, checkPhantomDependencies, deriveWizardStatus, generateQASheet, storageOverview, loadState, saveState, defaultState, appendAudit, readAuditDetailed, getUserMessages, writeUserMessage, pathExists, gitHead, isStale, isBypassed, verifyAuditChain, withStateLock, commitState, auditHashMode, workspaceFingerprintAsync, FLOW_HOME, AUDIT_DIR, RUNS_DIR, sanitizeId, buildContractPrompt, snapshotFiles, readManifest, readManifestAll, writeDispatchPrompt, saveAgentResult, runVerifyCommand, runNegativeControl, snapshotIdentity, computeOutputHash, enforceScope, formatError, MAX_DISPATCH, path, issueStaleOffer, claimStaleOffer, staleCaseIdentity }
+export { bindAuditVersion, readAuditState, archiveCardAudit, historicalAuditEntries, auditCardIdentity, isCurrentAuditFailure, auditIdentity, pendingAuditEntries, storeAuditEntries, matchesAuditRequest, isRetryableVerdict, recoverRequestAudit, auditRequests, audit, log, findProjectRoot, ok, fail, activationCardGuide, guideError, asStringArray, REPO_ROOT_CACHE, resolveRepoRoot, dispatchDirInsideProject, asRawArray, asObject, cardVerifyCmd, verifyPassed, fingerprintKind, fingerprintFailed, fingerprintError, verifyState, WARN_FINDINGS_LIMIT, collectAxisWarnings, evidenceIdentity, introducedChanges, falsifyInvalidationMarker, falsifyInvalidationHardDeny, hardDenyFalsifyInvalidation, clearHardDenyFalsifyInvalidation, readHardDenyFalsifyInvalidation, readFalsifyInvalidationFailure, markFalsifyInvalidationFailure, clearFalsifyInvalidationFailure, invalidateLastFalsify, spawnSync, existsSync, readFileSync, readdirSync, statSync, realpathSync, mkdirSync, writeFileSync, unlinkSync, createServer, connect, AsyncLocalStorage, serveStdio, PROTOCOL, loadProjectSensitiveConfig, parseCard, validateCard, validateNewFiles, riskTier, isSensitive, pathKey, checkNewFilesBoundary, detectProjectTestCommand, validateAgentMesh, checkCardScopeRules, checkCommandRules, checkGitDiffRules, checkCodePatternRules, checkPhantomDependencies, deriveWizardStatus, generateQASheet, storageOverview, loadState, saveState, defaultState, appendAudit, readAuditDetailed, getUserMessages, writeUserMessage, pathExists, gitHead, isStale, isBypassed, verifyAuditChain, withStateLock, commitState, auditHashMode, workspaceFingerprintAsync, FLOW_HOME, AUDIT_DIR, RUNS_DIR, sanitizeId, buildContractPrompt, snapshotFiles, readManifest, readManifestAll, writeDispatchPrompt, saveAgentResult, runVerifyCommand, runNegativeControl, snapshotIdentity, computeOutputHash, enforceScope, formatError, MAX_DISPATCH, path, issueStaleOffer, claimStaleOffer, staleCaseIdentity, applyProjection }

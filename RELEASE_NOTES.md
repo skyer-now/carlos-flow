@@ -1,3 +1,17 @@
+# Carlos Flow v3.4.3 发布说明
+
+## 核心新特性与开源亮点
+
+### 1. 权威文献与顶尖方案落地：大对象句柄化与按需切片 (`flow_read_artifact`)
+- **根治累积成本二次方爆炸**：针对 ACM 2026 论文指出的多轮 Agent 循环中工具响应导致 $(o_1-o_2)n^2/2$ 累积 Token 消耗二次方爆炸问题，彻底分离控制流与数据流；
+- **私有工件句柄化与 Range Fetch**：测试与构建超大输出落盘为本地私有工件，上下文仅返回摘要与 URI 句柄；`carlos_verify(action:"read_artifact")` 支持按行分页切片读取，500 行日志场景下单次分词降幅达 **-97.1%**（7,507 → 220 tokens）。
+
+### 2. 响应字段投影与树状代数剪枝 (`fields`)
+- **GraphQL / JMESPath 式按需裁剪**：`carlos_manage(status)` 与 `carlos_review(audit)` 原生支持 `fields` 字段投影参数，Server 侧自动代数剪枝未请求属性；
+- **极限 Token 压缩**：状态接口投影降幅达 **-89.9%**（317 → 32 tokens），审计接口投影降幅达 **-97.5%**（729 → 18 tokens）。
+
+---
+
 # Carlos Flow v3.4.2 发布说明
 
 ## 核心新特性与开源亮点

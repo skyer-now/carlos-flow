@@ -1,3 +1,21 @@
+## [3.4.3] - 2026-11-29 — 权威文献与顶尖方案落地：大对象句柄化与响应字段投影 (深度 Token 治理)
+
+### 🚀 亮点与开源设计 | Highlights & Open Source Design
+
+- **大对象工件句柄化与按需切片 (`flow_read_artifact`)**：
+  - 针对 ACM 2026 论文指出的多轮 Agent 中工具大响应导致 $(o_1-o_2)n^2/2$ 累计 Token 成本二次方爆炸问题，彻底分离“控制流”与“数据流”；
+  - 超大输出（如构建/测试日志、Git diff）由 Server 自动持久化为私有工件，主上下文仅返回元数据与轻量句柄；
+  - 新增 `carlos_verify(action:"read_artifact", artifact_uri, offset, limit)` 支持 **Range Fetch 按行切片读取**，500 行日志场景下单次注入分词由 7,507 tokens 降至 220 tokens (**-97.1%**)。
+- **通用响应字段投影与树状代数剪枝 (`_fields` / `fields`)**：
+  - 在 `src/handlers/shared.js` 落地轻量 `applyProjection` 算法，借鉴 GraphQL / JMESPath 思想；
+  - `carlos_manage(action:"status")` 与 `carlos_review(action:"audit")` 支持 `fields` 参数，Server 侧代数剪枝去除空值与未请求字段；
+  - 状态接口字段投影单次降低 **-89.9%** (317 → 32 tokens)，审计接口字段投影单次降低 **-97.5%** (729 → 18 tokens)。
+- **全量门禁与向后兼容保障**：
+  - 四门面与 26 个底层能力 Schema 完整对齐，参数有效性（`check:params` 30 项）与单包一致性 100% 绿灯；
+  - 核心门禁 fail-closed 拦截与全量链式校验不受任何影响。
+
+---
+
 ## [3.4.2] - 2026-11-29 — 返回载荷优化与真实负向门禁加固 (开源设计与亮点升级)
 
 ### 🚀 亮点与开源设计 | Highlights & Open Source Design

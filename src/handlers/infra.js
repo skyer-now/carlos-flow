@@ -158,6 +158,16 @@ const TOOLS = [
       properties: {
         includeSnapshots: { type: 'boolean', default: false },
         sessionId: { type: 'string', description: '会话 ID，默认 unknown' },
+        detail: {
+          type: 'string',
+          enum: ['summary', 'full'],
+          description: '状态详细程度：summary（默认，紧凑摘要，保留全部判据），full（完整任务卡/审查证据/流水）',
+        },
+        fields: {
+          type: 'array',
+          items: { type: 'string' },
+          description: '可选字段投影列表（如 ["ok", "sessionId", "verdict", "verify_passed"]），只返回必要属性',
+        },
       },
     },
     handler: async (args, context, runtime) => {
@@ -240,7 +250,46 @@ const TOOLS = [
         }
         if (warns.length) result.warn_findings = warns
         if (state.card && !state.verdict) result.unreviewed = true
-        return ok(result)
+
+        const wantFull = a.detail === 'full'
+        if (!wantFull) {
+          if (result.card) {
+            result.card = {
+              goal: result.card.goal,
+              scope_count: Array.isArray(result.card.scope) ? result.card.scope.length : 0,
+              acceptance_count: Array.isArray(result.card.acceptance) ? result.card.acceptance.length : 0,
+              has_verify: Boolean(result.card.verify && result.card.verify.cmd),
+              confirmed: Boolean(result.card.confirmed),
+            }
+            result.card_is_summary = true
+          }
+          result.audit_history_pending_count = Array.isArray(state.audit_history_pending)
+            ? state.audit_history_pending.length
+            : 0
+          delete result.audit_history_pending
+          const ax = state.audit_axes
+          const axisBrief = (x) =>
+            x && typeof x === 'object'
+              ? {
+                  verdict: x.verdict,
+                  card_ts: x.card_ts,
+                  findings_count: Array.isArray(x.findings) ? x.findings.length : 0,
+                  has_evidence: typeof x.evidence === 'string' && x.evidence.trim() !== '',
+                }
+              : null
+          result.audit_axes = ax
+            ? { standards: axisBrief(ax.standards), spec: axisBrief(ax.spec) }
+            : null
+          result.audit_axes_is_summary = true
+          if (Array.isArray(result.warn_findings)) {
+            result.warn_findings = result.warn_findings.map((f) =>
+              typeof f === 'string' && f.length > 100 ? f.slice(0, 97) + '...' : f,
+            )
+          }
+        }
+
+        const projectFields = Array.isArray(a.fields) && a.fields.length > 0 ? a.fields : null
+        return ok(result, { fields: projectFields })
       } catch (e) {
         return fail(e && e.message ? e.message : String(e))
       }

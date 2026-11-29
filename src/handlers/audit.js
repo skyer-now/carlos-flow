@@ -186,6 +186,11 @@ const TOOLS = [
         },
         date: { type: 'string', description: 'YYYY-MM-DD，默认今天' },
         verifyChain: { type: 'boolean', description: '是否验证审计链完整性（全量）' },
+        fields: {
+          type: 'array',
+          items: { type: 'string' },
+          description: '可选字段投影列表（如 ["ok", "total", "events", "by_type"]），按需精简返回',
+        },
       },
     },
     handler: async (args) => {
@@ -268,7 +273,7 @@ const TOOLS = [
           ...(hasMore
             ? { next: { offset: offset + page.length, limit: wantAll ? 'all' : limit } }
             : {}),
-        })
+        }, { fields: Array.isArray(a.fields) && a.fields.length > 0 ? a.fields : null })
       } catch (e) {
         return fail(e && e.message ? e.message : String(e))
       }

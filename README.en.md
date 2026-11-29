@@ -34,7 +34,7 @@ When using AI coding assistants (like OpenCode, Claude Code, Cursor, VS Code, or
 
 ---
 
-## 🌟 Highlights & New Features in v3.4.2
+## 🌟 Highlights & New Features in v3.4.3
 
 ### 0. Two-Way Platform Onboarding: Either Install Order Works (new in v3.4.0)
 * **See what you have in one command**: `carlos-flow init --discover` lists 13 mainstream AI coding platforms — config location, whether installed, file format, and whether it can be written safely. Read-only: no directories created, no files touched.
@@ -75,7 +75,9 @@ When using AI coding assistants (like OpenCode, Claude Code, Cursor, VS Code, or
 * **Feasibility Axis**: Audits plan soundness, technical feasibility, blast radius, and verifiable rollback paths.
 * **Lightweight Rule-Based Engine**: Triggers `none` for read-only queries, `single` for troubleshooting, and `dual` for high-risk plans with topic cooldowns and 24h budget limits.
 
-### 6. Return Payload Optimization & Long-Context Token Governance (v3.4.2)
+### 6. Return Payload Optimization & Long-Context Token Governance (v3.4.2 ~ v3.4.3)
+* **Artifact URI Handles & Range Fetch (`flow_read_artifact`)**: Tackles the $(o_1-o_2)n^2/2$ quadratic accumulation problem by offloading massive outputs (build logs, test streams, diffs) into private artifacts. `carlos_verify(action:"read_artifact")` allows line-based slicing, reducing payload tokens by **-97.1%** in large log scenarios.
+* **Response Field Projection & Tree Pruning (`_fields` / `fields`)**: Enables GraphQL/JMESPath style selective field querying in `carlos_manage(status)` and `carlos_review(audit)`, pruning unrequested keys and nulls. Cuts status tokens by **-89.9%** and audit metadata tokens by **-97.5%**.
 * **Default 20-Event Audit Limit**: `flow_audit` defaults to the 20 most recent events with pagination and truncation metadata (`offset` / `all: true`), while `verifyChain` retains full unconstrained hash verification. Reduces audit tokens by **-84.6%** (20,283 → 3,119 tokens).
 * **Summarized Status Responses**: `flow_status` returns concise summaries while preserving all core decision fields (`verdict`, `verify_passed`, `axes_ready`, `activation_pending`, etc.), supporting `detail: 'full'` on demand and cutting status tokens by **-42.8%**.
 * **Compact JSON Serialization**: `ok()` responses strip formatting whitespace to reduce payload size by **-18.8%**.

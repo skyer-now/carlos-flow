@@ -1307,6 +1307,64 @@ console.log('seeded');
   }
 }
 
+// ---- 8. 字段投影（Field Projection）与大对象工件句柄化读取验证 ----
+{
+  const { startMcpClient } = await import('./_mcp-client.mjs')
+  const pathMod = await import('node:path')
+  const projClient = startMcpClient({
+    entry: pathMod.resolve('src/index.js'),
+    cwd: process.cwd(),
+    env: { ...process.env, CARLOS_FLOW_HOME: home, CARLOS_FLOW_TOOL_SURFACE: '' },
+  })
+  try {
+    await projClient.initialize()
+    const sid = 'proj-sess-' + Date.now()
+    await projClient.request('tools/call', {
+      name: 'carlos_task',
+      arguments: { action: 'add_user_msg', sessionId: sid, text: '投影与句柄化测试' },
+    })
+
+    // 8a. carlos_manage status 字段投影测试
+    const statusResp = await projClient.request('tools/call', {
+      name: 'carlos_manage',
+      arguments: { action: 'status', sessionId: sid, fields: ['ok', 'sessionId', 'tier', 'verified'] },
+    })
+    const statusObj = JSON.parse(statusResp?.result?.content?.[0]?.text || '{}')
+    check('8a. flow_status 支持 fields 投影参数且只返回请求字段',
+      statusObj.ok === true && statusObj.sessionId === sid && statusObj.tier !== undefined && statusObj.card === undefined && statusObj.advisory === undefined,
+      JSON.stringify(statusObj).slice(0, 150))
+
+    // 8b. flow_audit 字段投影测试
+    const auditResp = await projClient.request('tools/call', {
+      name: 'carlos_review',
+      arguments: { action: 'audit', sessionId: sid, fields: ['ok', 'total', 'returned'] },
+    })
+    const auditObj = JSON.parse(auditResp?.result?.content?.[0]?.text || '{}')
+    check('8b. flow_audit 支持 fields 投影参数',
+      auditObj.ok === true && auditObj.total !== undefined && auditObj.events === undefined,
+      JSON.stringify(auditObj).slice(0, 150))
+
+    // 8c. flow_read_artifact 句柄读取与分页切片测试
+    const fsMod = await import('node:fs')
+    const artDir = pathMod.join(home, 'verify-output', 'test-artifact-dir')
+    fsMod.mkdirSync(artDir, { recursive: true })
+    const artFile = pathMod.join(artDir, 'available-output.json')
+    const linesArr = Array.from({ length: 50 }, (_, i) => `log line ${i + 1}`)
+    fsMod.writeFileSync(artFile, JSON.stringify({ exitCode: 0, stdout: linesArr.join('\n') }), 'utf8')
+
+    const artResp = await projClient.request('tools/call', {
+      name: 'carlos_verify',
+      arguments: { action: 'read_artifact', artifact_uri: artFile, offset: 10, limit: 5 },
+    })
+    const artObj = JSON.parse(artResp?.result?.content?.[0]?.text || '{}')
+    check('8c. flow_read_artifact 支持按行分页切片读取（Range Fetch）',
+      artObj.ok === true && artObj.total_lines === 50 && artObj.offset === 10 && artObj.returned_lines === 5 && artObj.lines?.[0] === 'log line 11',
+      JSON.stringify(artObj).slice(0, 150))
+  } finally {
+    await projClient.close()
+  }
+}
+
 if (fail === 0) try {
   rmSync(home, { recursive: true, force: true, maxRetries: 3, retryDelay: 200 })
 } catch {}
