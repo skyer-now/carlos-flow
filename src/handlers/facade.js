@@ -283,6 +283,8 @@ const TOOLS = [
         cwd: { type: 'string', description: '工作目录' },
         type: { type: 'string', description: '审计事件类型过滤（audit）' },
         limit: { type: 'number', description: '最多返回条数（audit）' },
+        offset: { type: 'number', description: '审计事件分页偏移量（audit）' },
+        all: { type: 'boolean', description: '是否获取全量审计事件（audit）' },
         date: { type: 'string', description: '日期 YYYY-MM-DD（audit）' },
         verifyChain: { type: 'boolean', description: '是否验证审计链（audit）' },
         advisoryId: { type: 'string', description: '调研/方案互审 ID（advisory_submit/advisory_guard）' },
@@ -308,6 +310,11 @@ const TOOLS = [
       void a.findings
       void a.evidence
       void a.type
+      void a.limit
+      void a.offset
+      void a.all
+      void a.date
+      void a.verifyChain
       void a.limit
       void a.date
       void a.verifyChain
