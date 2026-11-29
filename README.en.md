@@ -107,7 +107,7 @@ This section corrects earlier platform claims: the standard stdio export is `car
 
 **A written entry is not a working platform**: the config entry only means the MCP server is declared; whether the host loads it and can actually call it still needs per-platform verification.
 
-Generating a config is not a native install: hosts that have not been measured are not claimed as fully supported. Legacy targets fall back to the generic export and never write the old Cindy `.cindy/ghosts` or OpenCode `plugin` directories.
+Generating a config is not a native install: hosts that have not been measured are not claimed as fully supported (不宣称完全支持). Legacy targets fall back to the generic export and never write the old Cindy `.cindy/ghosts` or OpenCode `plugin` directories.
 
 Official references: [MCP stdio](https://modelcontextprotocol.io/specification/latest/basic/transports), [OpenCode](https://opencode.ai/docs/mcp-servers/). These are specifications and product references, not measured evidence from this project.
 
