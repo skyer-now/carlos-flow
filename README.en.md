@@ -36,12 +36,12 @@ When using AI coding assistants (like Cindy or OpenCode), you often face:
 
 ## 🌟 Highlights & New Features in v3.3.3
 
-### 0. Two-Way Platform Onboarding: Either Install Order Works (new in v3.3.3)
-* **See what you have in one command**: `carlos-flow init --discover` lists 13 mainstream AI coding platforms — config location, whether installed, file format, and whether it can be written safely. Read-only: no directories created, no files touched.
-* **Both install orders supported**: platform first then Carlos — use `--discover` + `--all`; Carlos first then platform — run `--target <platform>` once after installing it.
-* **Append-only, never clobbers your setup**: reuses the safe merge pipeline, adds only the `carlos-flow` entry, keeps all your other MCP servers intact, and stays idempotent on repeat runs.
-* **Non-strict formats are never rewritten**: Non-strict JSON and proprietary schemas only print a paste-ready snippet — the original file is left byte-for-byte untouched.
-* **No path guessing, no directory creation**: an uninstalled platform reports `not_installed` and falls back to the generic export.
+### 0. Natural Engineering Expression & Bilingual Intent Recognition (new in v3.3.3)
+* **High-Frequency Engineering Verbs & Target Slots**: Full bilingual expansion covering 20+ action verbs (`fix`, `refactor`, `commit`, `push`, `release`, `publish`, `deploy`, `sync`, `revert`, `update`) and code entity noun slots (`code`, `file`, `branch`, `repo`, `config`, `endpoint`, `module`, `test`, `version`, `pr`, `dependency`), enabling natural instruction triggering without explicitly naming workflow terms.
+* **Multi-Clause Splitting & Local Negation Disambiguation**: Introduces clause segmentation with contrastive conjunctions (`but`, `however`, `instead`). Localized negations (e.g., *"don't push yet"*) only constrain their immediate clause without nullifying preceding modification intents (e.g., *"fix the bug"*).
+* **Bilingual Consultation Cleansing & False-Positive Guard**: Sanitizes question patterns (*"how to publish / how do i deploy"*) to keep conceptual discussions and pure inquiries strictly at `LEVEL_0` silent mode.
+* **Safe Bounded Placeholder Retirement**: Unconfirmed, unclaimed, undispatched, write-free auto-generated placeholders expire safely on the next trigger check without clobbering user projects.
+* **Platform Support Convergence**: Explicitly declares verified native support for **Cindy** and **OpenCode**, cleanly routing all other host environments through standard Stdio MCP export.
 
 ### 1. Sentiment & Doubt Perception Engine (v3.3.0 ~ v3.3.2)
 * **Multi-dimensional Attitude Recognition & Bilingual Alignment**: Captures strong dissatisfaction, negative refutations, consecutive punctuation (???/!!!), and English questioning patterns (`why is it still failing`, `totally wrong`, `did you even test`, etc.).
