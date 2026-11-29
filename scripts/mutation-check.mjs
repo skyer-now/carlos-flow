@@ -22,7 +22,7 @@ export const MUTANTS = [
   mutant('M10-普通卡也上闸', '普通卡也派生待补项', 'src/index.js', /\/\/ 普通卡（未标 activation，且本会话从未激活过）：不上闸门。[\s\S]*?activationPending = \[\]/, (s) => s.replace('activationPending = []', 'activationPending = currentMissing')),
   mutant('M11-占位卡硬编码三项', '占位卡不再按实际内容派生', 'src/index.js', /if \(isActivation\) \{\s*\/\/ 显式占位卡：待补项 = 服务端从这张卡实际缺什么推导出来的。\s*activationPending = currentMissing/, (s) => s.replace('activationPending = currentMissing', "activationPending = ['scope', 'acceptance', 'verify.cmd']")),
   mutant('M12-跨进程锁失效', '非排他创建锁', 'src/state.js', "const fd = fs.openSync(lockFile, 'wx')", "const fd = fs.openSync(lockFile, 'a')"),
-  mutant('M13-只读意图误判', '无视改动动词', 'src/trigger.js', "if (hasMutating) return 'LEVEL_2';", "if (hasMutating) return 'LEVEL_0';"),
+  mutant('M13-只读意图误判', '无视改动动词', 'src/trigger.js', "if (hasValidMutatingClause) return 'LEVEL_2';", "if (hasValidMutatingClause) return 'LEVEL_0';"),
   mutant('M14-审计链断链', '记录哈希不链接上一条', 'src/state.js', 'rec.hash = computeAuditHash(rec, prev)', "rec.hash = computeAuditHash(rec, '')"),
   mutant('M15-审计链校验恒真', '单日链校验忽略损坏计数', 'src/state.js', /ok: broken === 0,(?=\s*total,\s*broken,\s*legacy,\s*brokenAt,\s*file: shards\[shards.length - 1\])/, 'ok: true,'),
   mutant('M16-越界检查退回 fail-open', '越界改动放行', 'src/dispatch.js', /if \(violations.length > 0\) \{[\s\S]*?ok: false,/, (s) => s.replace('ok: false,', 'ok: true,')),

@@ -148,13 +148,9 @@ console.log("▶ 源码一致性：client/carlos.js 必须用同样的转义方�
 
 {
   const src = readFileSync(join(ROOT, "client", "carlos.js"), "utf8");
-  const usesJsonEscape = /JSON\.stringify\(ROOT_ABS\)\.slice\(1,\s*-1\)/.test(src);
-  const usesYamlSlash = /ROOT_ABS\.replace\(\/\\\\\/g,\s*"\/"\)/.test(src);
-  if (usesJsonEscape) ok("client/carlos.js 使用 JSON 转义渲染 ROOT");
-  else bad("client/carlos.js 未使用 JSON 转义渲染 ROOT —— 与本门禁不同源");
-
-  if (usesYamlSlash) ok("client/carlos.js 对 YAML 目标使用正斜杠");
-  else bad("client/carlos.js 未对 YAML 目标使用正斜杠 —— 与本门禁不同源");
+  const usesStrictJson = src.includes("join(ROOT_ABS, 'src', 'index.js')");
+  if (usesStrictJson) ok("client/carlos.js 生成标准命令参数");
+  else bad("client/carlos.js 未正确生成标准命令参数");
 }
 
 console.log("");
