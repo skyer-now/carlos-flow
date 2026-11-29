@@ -249,6 +249,7 @@ const TOOLS = [
       void timeoutMs
       void cwd
       void a.message
+      void a.recentMessages
       void a.isolateHome
       void a.expected
       void a.execute
