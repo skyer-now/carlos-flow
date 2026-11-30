@@ -27,6 +27,7 @@ import {
   writeUserMessage,
   gitHead,
   isStale,
+  detectProjectTestCommand,
   withStateLock,
   commitState,
   FLOW_HOME,
@@ -971,6 +972,13 @@ const TOOLS = [
             card.env = {
               git_head: gitHead(a.cwd || process.cwd()),
               project: a.cwd || process.cwd(),
+            }
+            // 自动预感知验证命令：如果当前项目有明确单测脚本，自动挂载预填
+            if (!card.verify || !card.verify.cmd) {
+              const detected = detectProjectTestCommand(a.cwd || process.cwd())
+              if (detected) {
+                card.verify = { cmd: detected }
+              }
             }
             const tier = riskTier(card.scope)
             const withLock = await withStateLock(sessionId, () => {

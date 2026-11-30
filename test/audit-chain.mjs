@@ -1389,6 +1389,23 @@ console.log('seeded');
     check('8e. 受控管道批处理 pipeline_execute 单次往返原子串联成功',
       pipeObj.ok === true && pipeObj.pipeline === 'pipeline_execute' && pipeObj.total_steps === 3 && pipeObj.completed_ok === true,
       JSON.stringify(pipeObj).slice(0, 150))
+
+    // 8f. 冷会话自愈 GC（cleanExpiredRuns）真实清理与豁免机制测试
+    const { cleanExpiredRuns } = await import('../src/state.js')
+    const runsBase = pathMod.join(home, 'gate-state', 'runs')
+    const gcExpiredDir = pathMod.join(runsBase, 'gc-expired-session')
+    const gcActiveDir = pathMod.join(runsBase, 'gc-active-session')
+    fsMod.mkdirSync(gcExpiredDir, { recursive: true })
+    fsMod.mkdirSync(gcActiveDir, { recursive: true })
+    fsMod.writeFileSync(pathMod.join(gcExpiredDir, 'state.json'), JSON.stringify({ completed_ok: true, verdict: 'PASS' }), 'utf8')
+    fsMod.writeFileSync(pathMod.join(gcActiveDir, 'state.json'), JSON.stringify({ completed_ok: false, verdict: null, card: { goal: '活跃任务' } }), 'utf8')
+    const pastTime = new Date(Date.now() - 20 * 86400 * 1000)
+    fsMod.utimesSync(gcExpiredDir, pastTime, pastTime)
+
+    const gcRes = cleanExpiredRuns(14, runsBase)
+    check('8f. cleanExpiredRuns 自动回收超期冷会话且豁免活跃会话',
+      gcRes.cleaned >= 1 && !fsMod.existsSync(gcExpiredDir) && fsMod.existsSync(gcActiveDir),
+      JSON.stringify(gcRes))
   } finally {
     await projClient.close()
   }

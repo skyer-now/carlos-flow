@@ -1,6 +1,14 @@
 #!/usr/bin/env node
 // MCP 服务入口：目录装配、参数校验、请求补偿与传输。
 import { createCatalog, createExternalCatalog } from './handlers/catalog.js'
+import { cleanExpiredRuns } from './state.js'
+
+// 服务端启动时执行非阻塞轻量 GC，自动淘汰超期冷会话（纯个人无感运维）
+try {
+  cleanExpiredRuns(14)
+} catch {
+  // GC 失败不影响 MCP 服务端主线程启动
+}
 import {
   auditRequests,
   auditIdentity,

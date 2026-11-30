@@ -42,6 +42,42 @@ export const AUDIT_DIR = path.join(FLOW_HOME, 'gate-audit')
 export const TELEMETRY_DIR = path.join(FLOW_HOME, 'gate-telemetry')
 export const RUNS_DIR = path.join(FLOW_HOME, 'gate-state', 'runs')
 
+// 自动 GC 冷会话：非阻塞淘汰过期超期的临时运行状态（纯个人轻量自愈，不碰 gate-audit 核心防篡改日志）
+export function cleanExpiredRuns(olderThanDays = 14, baseDir = RUNS_DIR) {
+  try {
+    const targetDir = baseDir || RUNS_DIR
+    if (!fs.existsSync(targetDir)) return { cleaned: 0, scanned: 0 }
+    const entries = fs.readdirSync(targetDir)
+    const now = Date.now()
+    const maxAgeMs = Math.max(1, Number(olderThanDays) || 14) * 86400 * 1000
+    let cleaned = 0
+    for (const name of entries) {
+      const dirPath = path.join(targetDir, name)
+      try {
+        const stat = fs.statSync(dirPath)
+        if (!stat.isDirectory()) continue
+        const stateFile = path.join(dirPath, 'state.json')
+        if (fs.existsSync(stateFile)) {
+          const raw = fs.readFileSync(stateFile, 'utf8')
+          const st = JSON.parse(raw)
+          const isDone = st.completed_ok === true || Boolean(st.verdict)
+          const isGhost = !st.card && st.dispatch_count === 0 && st.write_files === 0
+          const ageMs = now - stat.mtimeMs
+          if ((isDone && ageMs > maxAgeMs) || (isGhost && ageMs > 3 * 86400 * 1000)) {
+            fs.rmSync(dirPath, { recursive: true, force: true })
+            cleaned++
+          }
+        }
+      } catch {
+        // 单个目录异常不阻断全局 GC
+      }
+    }
+    return { cleaned, scanned: entries.length }
+  } catch {
+    return { cleaned: 0, scanned: 0 }
+  }
+}
+
 export function canonicalizeWorkspacePath(rawCwd) {
   if (!rawCwd || typeof rawCwd !== 'string') return ''
   try {
