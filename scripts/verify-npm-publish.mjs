@@ -16,7 +16,11 @@ const pkg = JSON.parse(fs.readFileSync(path.join(HERE, '..', 'package.json'), 'u
 const name = pkg.name
 const version = pkg.version
 const registry = process.env.NPM_REGISTRY || 'https://registry.npmjs.org'
-const deadline = Date.now() + 180000
+// 轮询窗口：npm 对大包会返回 “Your package is being processed and may take a few
+// minutes to become available.”，此时命令已退出 0、但 registry 还没收录。
+// v3.4.6 实测从 publish 到可查用了约 6 分钟，原先的 3 分钟窗口会把成功发布
+// 误判为失败（2026-11-30 run #116 首次尝试即此情况）。留足 15 分钟。
+const deadline = Date.now() + 900000
 
 const probe = async () => {
   const url = `${registry}/${encodeURIComponent(name)}?ts=${Date.now()}`
