@@ -75,8 +75,20 @@ jobs:
           gh api -X PATCH "/repos/${REPO}/releases/${ID}" -f make_latest=true \
             --jq '"  -> tag=\(.tag_name) draft=\(.draft) published=\(.published_at)"'
 
-      - name: 等待索引刷新
-        run: sleep 15
+      - name: 等待索引刷新（轮询，最多 5 分钟）
+        run: |
+          set -euo pipefail
+          for i in $(seq 1 20); do
+            curl -s "https://api.github.com/repos/${REPO}/releases?per_page=100" -o probe.json
+            FIRST=$(python3 -c "import json;d=json.load(open('probe.json'));print(d[0]['tag_name'] if d else '')")
+            COUNT=$(python3 -c "import json;print(len(json.load(open('probe.json'))))")
+            echo "第 ${i} 次探测：首条=${FIRST} 条数=${COUNT}"
+            if [ "${FIRST}" = "${KEEP_TAG}" ] && [ "${COUNT}" -ge 50 ]; then
+              echo "索引已刷新"
+              break
+            fi
+            sleep 15
+          done
 
       - name: 复核：匿名视图必须首条为目标 tag 且含全部历史版本
         run: |
