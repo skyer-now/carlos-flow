@@ -1,3 +1,21 @@
+## [3.4.8] - 2026-11-30 — Receipt真实指纹绑定、纯Diff 4KB安全折叠与AST符号区间边界容差
+
+### 🚀 亮点与开源设计 | Highlights & Open Source Design
+
+- **Receipt 补齐真实指纹强绑定 (P4)**：
+  - 在 `calculateTaskReceipt` 的 `leafVerify` 哈希节点中绑定 `diff_sha256` 代码变动指纹；
+  - 彻底根治空测试或相同输出时修改代码收据不变的防伪漏洞，代码发生任何未验证变动收据即刻失效。
+- **Auditor 纯 Diff 注入 4KB 安全折叠 (P2)**：
+  - 复用成熟的 UTF-8 字节截断策略，对注入 Auditor 的 `git diff HEAD -U3` 实施 4096 字节安全截断并附带切片读取提示；
+  - 消除超大补丁打爆模型上下文或导致 IPC 管道挂起的稳定性隐患，与全局日志折叠策略严格对齐。
+- **AST 符号级 Scope 边界容差优化 (P3)**：
+  - 在 `verifyAstSymbolScope` 语法树区间判定中引入 `±1` 行空行与闭合花括号边界容差；
+  - 解决函数首尾换行被 Git Diff 提取为邻近行导致的误判越界，克制微调，坚决不引入庞大外部多语言 AST 依赖。
+- **CI / CD 发布流水线稳定性加固**：
+  - 优化 GitHub Actions Release 工作流，消除接口限流误判与索引刷新时延问题。
+
+---
+
 ## [3.4.7] - 2026-11-30 — Auditor纯Diff单向隔离、AST符号级Scope、Merkle交付收据与Acorn惰性加载
 
 ### 🚀 亮点与开源设计 | Highlights & Open Source Design

@@ -5,7 +5,7 @@
   "name": "Carlos 工作流",
   "description": "AI 编程卫士 MCP：留痕/派发/验证/负对照/双轴审查/裁定/审计/快照/免检/还原，并为调研与方案提供轻量互审。v3 对外默认暴露四个门面（carlos_task / carlos_verify / carlos_review / carlos_manage），底层操作经门面动作路由；Cindy 内通过 list_tools 翻目录、call_tool 执行。v3.4 起新增 AST 函数级作用域守卫、Auditor 纯 Diff 单向信道隔离、Merkle 交付回执与渐进式 Schema 加载，兼顾越界阻断强度与长会话 Token 成本。",
   "whenToUse": "需要 AI 编程卫士护航与机械门禁校验时使用：提交任务卡留痕、派发 executor/auditor 子 Agent、用 AST 函数级作用域阻断越界改动、跑真实验证命令、证明测试有判别力（负对照）、记录裁定与双轴审计、查询审计流水、生成 Merkle 交付回执、走免检通道、生成一键还原计划。",
-  "version": "3.4.7",
+  "version": "3.4.8",
   "kind": "chip",
   "entry": "main.js",
   "card": {},
