@@ -75,7 +75,15 @@ When using AI coding assistants (like OpenCode, Claude Code, Cursor, VS Code, or
 * **Feasibility Axis**: Audits plan soundness, technical feasibility, blast radius, and verifiable rollback paths.
 * **Lightweight Rule-Based Engine**: Triggers `none` for read-only queries, `single` for troubleshooting, and `dual` for high-risk plans with topic cooldowns and 24h budget limits.
 
-### 6. Return Payload Optimization & Long-Context Token Governance (v3.4.2 ~ v3.4.3)
+### 6. Return Payload Optimization & Long-Context Token Governance (v3.4.2 ~ v3.4.4)
+* **P0/P1/P2 Forward Token Governance Integration**:
+  * **P0 Audit & Telemetry Shunting**: `isTelemetryEvent` diverts high-frequency heartbeats/telemetry to `.telemetry.jsonl` without modifying the core tamper-evident `prevHash` chain.
+  * **P0 Two-Tier Compact Error Envelope**: Text responses offer single-line minimal JSON fixes while detailed schemas and original inputs reside cleanly in `structuredContent`.
+  * **P1 Standard MCP Resource URIs**: Exposes `carlos://state/current`, `carlos://rules/standards`, and `carlos://audit/recent` for read-only zero-context inspection.
+  * **P2 Composite Keys & Canonical Long Paths**: Resolves Windows 8.3 short name ambiguities with graceful fallback to legacy single-session directories.
+* **Tier 3/4 Progressive Schema & Sandbox Code Mode**:
+  * **Progressive Schema Loading (`schema_detail`)**: Reduces initial tool schema taxes by **-68.4%** with on-demand detailed drilldowns.
+  * **Sandbox Code Mode Batching (`pipeline_execute`)**: Multi-step pipeline execution in a single round-trip cuts turn token costs by **-57.3%** with atomic short-circuit protection.
 * **Artifact URI Handles & Range Fetch (`flow_read_artifact`)**: Tackles the $(o_1-o_2)n^2/2$ quadratic accumulation problem by offloading massive outputs (build logs, test streams, diffs) into private artifacts. `carlos_verify(action:"read_artifact")` allows line-based slicing, reducing payload tokens by **-97.1%** in large log scenarios.
 * **Response Field Projection & Tree Pruning (`_fields` / `fields`)**: Enables GraphQL/JMESPath style selective field querying in `carlos_manage(status)` and `carlos_review(audit)`, pruning unrequested keys and nulls. Cuts status tokens by **-89.9%** and audit metadata tokens by **-97.5%**.
 * **Default 20-Event Audit Limit**: `flow_audit` defaults to the 20 most recent events with pagination and truncation metadata (`offset` / `all: true`), while `verifyChain` retains full unconstrained hash verification. Reduces audit tokens by **-84.6%** (20,283 → 3,119 tokens).

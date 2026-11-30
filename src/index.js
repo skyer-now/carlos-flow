@@ -236,15 +236,26 @@ async function callTool(toolName, args = {}, context, runtime) {
 
   const validation = validateToolArgs(toolName, args)
   if (!validation.ok) {
+    const missingFields = (t.inputSchema.required || []).filter(field => args?.[field] === undefined || args?.[field] === null || args?.[field] === '')
+    const minimalExample = {}
+    for (const f of missingFields) {
+      const p = t.inputSchema.properties?.[f]
+      minimalExample[f] = p?.type === 'array' ? ['src/index.js'] : p?.type === 'boolean' ? true : p?.type === 'number' ? 1 : '示例值'
+    }
+
     return {
-      content: [{ type: 'text', text: 'ERROR: ' + validation.error }],
+      content: [{
+        type: 'text',
+        text: `ERROR: ${validation.error}\n💡 最小修复示例: ${JSON.stringify(minimalExample)}\n💡 提示: 获取动作完整参数规范可调用对应门面的 action: "schema_detail"`,
+      }],
       isError: true,
       structuredContent: {
         ok: false,
         code: 'INVALID_TOOL_ARGUMENTS',
         tool: toolName,
         error: validation.error,
-        missing: (t.inputSchema.required || []).filter(field => args?.[field] === undefined || args?.[field] === null || args?.[field] === ''),
+        missing: missingFields,
+        minimalExample,
         schema: t.inputSchema,
         originalArguments: structuredClone(args),
         instructions: '依据 Schema 修正参数，保留已填字段；缺少授权、范围或验收事实时向用户澄清，不自动生成或确认。',

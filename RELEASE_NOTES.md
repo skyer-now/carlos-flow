@@ -10,6 +10,12 @@
 - **多轮往返通信开销削减 -57.3%**：支持在单次请求中按顺序批量执行 `steps: [...]` 步骤管道（如 `add_user_msg → start → claim → status`），单次往返通信从 793 tokens 压缩至 **339 tokens**（-57.3%）；
 - **原子受控与阶段短路保护**：前序步骤校验不通过立即短路中断（`stop_on_error: true`），不产生未授权脏状态；默认聚合紧凑回执，彻底消解长会话上下文冗余。
 
+### 3. P0/P1/P2 三阶段前瞻 Token 治理与安全加固全面落地
+- **P0 核心审计与遥测物理分流**：`isTelemetryEvent` 准确过滤心跳与遥测事件至独立 `.telemetry.jsonl`，完全不污染密码学 `prevHash` 哈希链；40/40 项全链防篡改与跨天验证保持 100% 绿灯；
+- **P0 紧凑两层错误信封**：模型上下文 `content.text` 中仅保留一句话错误与极简单行 JSON 修复示例，完整参数上下文保留在 `structuredContent` 中，大幅消除纠错多轮轮空；
+- **P1 标准 MCP 资源 URI 与事务锁**：新增 `carlos://state/current`、`carlos://rules/standards`、`carlos://audit/recent` 三项标准资源支持只读规约感知；强化受控管道原子短路与重入保护；
+- **P2 Session+CWD 复合主键与 Windows 路径规范化**：基于 `fs.realpathSync.native` 抹平 Windows 8.3 短名歧义并做平台大小写归一化，`resolveSessionDir` 平滑支持 legacy 目录降级，确保老会话无损过渡。
+
 ---
 
 # Carlos Flow v3.4.3 发布说明

@@ -39,7 +39,47 @@ export const FLOW_HOME = path.normalize(
     path.join(os.homedir(), '.carlos-flow'),
 )
 export const AUDIT_DIR = path.join(FLOW_HOME, 'gate-audit')
+export const TELEMETRY_DIR = path.join(FLOW_HOME, 'gate-telemetry')
 export const RUNS_DIR = path.join(FLOW_HOME, 'gate-state', 'runs')
+
+export function canonicalizeWorkspacePath(rawCwd) {
+  if (!rawCwd || typeof rawCwd !== 'string') return ''
+  try {
+    const norm = path.normalize(expandHome(rawCwd))
+    if (fs.existsSync(norm)) {
+      return fs.realpathSync.native(norm)
+    }
+    return norm
+  } catch {
+    return path.normalize(rawCwd)
+  }
+}
+
+export function resolveSessionDir(sid, rawCwd) {
+  const cleanSid = sanitizeId(sid)
+  const legacyDir = path.join(RUNS_DIR, cleanSid)
+  if (fs.existsSync(legacyDir)) {
+    return legacyDir
+  }
+  if (!rawCwd || typeof rawCwd !== 'string') {
+    return legacyDir
+  }
+  const canCwd = canonicalizeWorkspacePath(rawCwd)
+  const cwdKey = process.platform === 'win32' ? canCwd.toLowerCase() : canCwd
+  const cwdHash = createHash('sha256').update(cwdKey).digest('hex').slice(0, 8)
+  const compositeDir = path.join(RUNS_DIR, `${cleanSid}_${cwdHash}`)
+  if (fs.existsSync(compositeDir)) {
+    return compositeDir
+  }
+  return legacyDir
+}
+
+export function isTelemetryEvent(type, fields = {}) {
+  const k = fields.kind || ''
+  if (type === 'telemetry') return true
+  if (k === 'v2_registered' || k === 'heartbeat' || k === 'perf_metric' || k === 'bridge_ping') return true
+  return false
+}
 
 // OpenCode 会话库路径：环境变量优先，回落到跨平台默认
 // OPENCODE_DB_PATH / OPENCODE_DB 与插件侧同一套约定
@@ -267,8 +307,9 @@ const sleepMs = (ms) => {
   }
 }
 
-export function loadState(sid) {
-  const file = path.join(RUNS_DIR, sanitizeId(sid), 'state.json')
+export function loadState(sid, cwd) {
+  const sessionDir = resolveSessionDir(sid, cwd)
+  const file = path.join(sessionDir, 'state.json')
 
   // 读失败必须区分「真的没有」与「暂时读不到」。
   //
@@ -330,8 +371,8 @@ export function loadState(sid) {
   }
 }
 
-export function saveState(sid, state) {
-  const dir = path.join(RUNS_DIR, sanitizeId(sid))
+export function saveState(sid, state, cwd) {
+  const dir = resolveSessionDir(sid, cwd || state?.card?.env?.project)
   const tmp = path.join(dir, `state.json.tmp-${process.pid}-${randomBytes(12).toString('hex')}`)
   const target = path.join(dir, 'state.json')
   let fd
@@ -1411,6 +1452,27 @@ function withAuditLock(fn) {
 
 // 返回的 persisted 是回执元数据，不参与落盘哈希。
 export function audit(type, sid, fields = {}) {
+  // P0 分流：框架遥测与高频运维事件异步分流至 telemetry.jsonl，不参与核心 prevHash 串联
+  if (isTelemetryEvent(type, fields)) {
+    const sanitized = sanitizeFields(fields)
+    const rec = {
+      ts: new Date().toISOString(),
+      type,
+      sessionID: sanitizeId(sid),
+      ...sanitized,
+    }
+    try {
+      fs.mkdirSync(TELEMETRY_DIR, { recursive: true })
+      const telFile = path.join(TELEMETRY_DIR, `${localDate()}.telemetry.jsonl`)
+      fs.appendFileSync(telFile, JSON.stringify(rec) + '\n', 'utf8')
+      Object.defineProperty(rec, 'persisted', { value: true, enumerable: false })
+      return rec
+    } catch {
+      Object.defineProperty(rec, 'persisted', { value: false, enumerable: false })
+      return rec
+    }
+  }
+
   // 落盘脱敏：用户卡片/审计字段里的密钥片段（verify.cmd 等）不能明文入盘。
   const sanitized = sanitizeFields(fields)
   const rec = {
@@ -1811,7 +1873,7 @@ export function readAuditDetailed(opts = {}) {
 //   2. RUNS_DIR/<sid>/user_msgs.jsonl —— 本会话写入的用户原话（Cindy 路径）
 //   3. OpenCode SQLite            —— 宿主是 OpenCode 时直接读它的会话库
 // 任何异常 → 返回 null，绝不抛错。
-export async function getUserMessages(sid, limit = 20) {
+export async function getUserMessages(sid, limit = 20, cwd) {
   const out = []
 
   // 1. 环境变量注入
@@ -1827,7 +1889,8 @@ export async function getUserMessages(sid, limit = 20) {
 
   // 2. 会话目录里的 user_msgs.jsonl
   try {
-    const file = path.join(RUNS_DIR, sanitizeId(sid), 'user_msgs.jsonl')
+    const sessionDir = resolveSessionDir(sid, cwd)
+    const file = path.join(sessionDir, 'user_msgs.jsonl')
     if (fs.existsSync(file)) {
       const raw = fs.readFileSync(file, 'utf8')
       for (const line of raw.split('\n')) {
@@ -1901,9 +1964,9 @@ export async function getOpenCodeUserMessages(sid, limit = 20) {
 }
 
 // 写入用户消息到会话目录（供 quote 锚点校验使用）
-export function writeUserMessage(sid, text) {
+export function writeUserMessage(sid, text, cwd) {
   try {
-    const dir = path.join(RUNS_DIR, sanitizeId(sid))
+    const dir = resolveSessionDir(sid, cwd)
     fs.mkdirSync(dir, { recursive: true })
     const file = path.join(dir, 'user_msgs.jsonl')
     const rec = JSON.stringify({ ts: new Date().toISOString(), text }) + '\n'

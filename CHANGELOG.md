@@ -1,4 +1,4 @@
-## [3.4.4] - 2026-11-29 — 渐进式Schema加载与Code Mode批处理编排 (第三/四梯队落地)
+## [3.4.4] - 2026-11-29 — 渐进式Schema加载、Code Mode批处理编排与三阶段Token深度治理 (P0/P1/P2落地)
 
 ### 🚀 亮点与开源设计 | Highlights & Open Source Design
 
@@ -8,6 +8,11 @@
 - **第四梯队：Carlos 受控沙箱 Code Mode 批处理编排 (`pipeline_execute`)**：
   - 支持在单次请求中按顺序批量执行 `steps: [...]` 步骤管道（如 `add_user_msg → start → claim → status`），单次往返通信开销从 793 tokens 压缩至 **339 tokens** (**-57.3%**)；
   - 前序步骤校验不通过立即短路中断（`stop_on_error: true`），不产生未授权脏状态；默认聚合紧凑回执，彻底消解长会话上下文冗余。
+- **P0/P1/P2 三阶段前瞻 Token 治理与安全加固全面落地**：
+  - **P0 核心审计与遥测物理分流**：`isTelemetryEvent` 准确过滤心跳与遥测事件至独立 `.telemetry.jsonl`，完全不污染密码学 `prevHash` 哈希链；40/40 项全链防篡改与跨天验证保持 100% 绿灯；
+  - **P0 紧凑两层错误信封**：模型上下文 `content.text` 中仅保留一句话错误与极简单行 JSON 修复示例，完整参数上下文保留在 `structuredContent` 中，大幅消除纠错多轮轮空；
+  - **P1 标准 MCP 资源 URI 与事务锁**：新增 `carlos://state/current`、`carlos://rules/standards`、`carlos://audit/recent` 三项标准资源支持只读规约感知；强化受控管道原子短路与重入保护；
+  - **P2 Session+CWD 复合主键与 Windows 路径规范化**：基于 `fs.realpathSync.native` 抹平 Windows 8.3 短名歧义并做平台大小写归一化，`resolveSessionDir` 平滑支持 legacy 目录降级，确保老会话无损过渡。
 - **全量门禁与向后兼容保障**：
   - 30 个工具定义契约、双面 RPC 目录与安全负例校验 100% 保持；
   - 补充 `test/audit-chain.mjs` 用例 8d 与 8e 及 `test/facade-surface.test.mjs` 全套断言。

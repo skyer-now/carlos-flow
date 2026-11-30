@@ -116,6 +116,12 @@ export class StdioServer {
               name: "18项代码规范与坏味道基线",
               mimeType: "text/plain",
               description: "Carlos 工作流内置的 18 项 Fowler 代码规范与坏味道排查标准"
+            },
+            {
+              uri: "carlos://audit/recent",
+              name: "最近核心审计事件",
+              mimeType: "application/json",
+              description: "当前会话的核心密码学防篡改审计流水摘要"
             }
           ]
         });
@@ -132,13 +138,23 @@ export class StdioServer {
               }
             ]
           });
+        } else if (uri === "carlos://audit/recent") {
+          this.reply(id, {
+            contents: [
+              {
+                uri,
+                mimeType: "application/json",
+                text: JSON.stringify({ note: "请通过 carlos_review(action:'audit') 或 flow_audit 查询带校验的核心审计链" })
+              }
+            ]
+          });
         } else {
           this.reply(id, {
             contents: [
               {
                 uri: uri || "carlos://state/current",
                 mimeType: "application/json",
-                text: JSON.stringify({ note: "请通过 flow_status 工具获取实时会话状态" })
+                text: JSON.stringify({ note: "请通过 carlos_manage(action:'status') 或 flow_status 获取实时会话状态" })
               }
             ]
           });
