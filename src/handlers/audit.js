@@ -37,7 +37,8 @@ const TOOLS = [
 
         const cwd = args.cwd || process.cwd()
         // Auditor 纯 Diff 单向信道隔离（Prompt Diode）：
-        // 物理过滤掉 executor 的思考历史与对话上下文，仅将任务卡目标、范围、验收标准、规则与纯 Diff 补丁喂入 Auditor
+        // 物理过滤掉 executor 的思考历史与对话上下文，仅将任务卡目标、范围、验收标准、规则与纯 Diff 补丁喂入 Auditor；
+        // 对齐 4KB 截断策略，防止超大改动打爆模型上下文
         let pureDiff = ''
         try {
           const diffProc = spawnSync('git', ['diff', 'HEAD', '-U3', '--no-color'], {
@@ -47,7 +48,15 @@ const TOOLS = [
             windowsHide: true,
           })
           if (diffProc.status === 0 && diffProc.stdout) {
-            pureDiff = diffProc.stdout.trim()
+            const rawDiff = diffProc.stdout.trim()
+            if (rawDiff) {
+              const diffBuf = Buffer.from(rawDiff, 'utf8')
+              if (diffBuf.length > 4096) {
+                pureDiff = diffBuf.subarray(0, 4096).toString('utf8') + '\n\n…[Diff 补丁已折叠（超过 4KB 上限）；完整内容请通过 flow_read_artifact 切片读取]…'
+              } else {
+                pureDiff = rawDiff
+              }
+            }
           }
         } catch {}
 

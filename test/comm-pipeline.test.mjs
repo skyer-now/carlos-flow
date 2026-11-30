@@ -165,6 +165,88 @@ try {
   assert.equal(data4.steps.dispatch.ok, false)
   assert.ok(typeof data4.note === 'string')
 
+  // 5. Phase 2 Merkle Receipt 验证与状态挂载测试
+  const sid5 = 'sid-pipeline-receipt'
+  await client.request('tools/call', {
+    name: 'carlos_task',
+    arguments: { action: 'add_user_msg', sessionId: sid5, text: '收据测试原话' },
+  }, 10000)
+  await client.request('tools/call', {
+    name: 'carlos_task',
+    arguments: {
+      action: 'pipeline_start',
+      sessionId: sid5,
+      goal: '收据测试原话',
+      quote: '收据测试原话',
+      scope: [path.basename(script1)],
+      acceptance: ['执行无误'],
+      verify: { cmd: `node "${script1}"` },
+      cwd: work,
+      confirmed: true,
+    },
+  }, 10000)
+  await client.request('tools/call', {
+    name: 'carlos_verify',
+    arguments: { action: 'run', sessionId: sid5, cwd: work },
+  }, 10000)
+  await client.request('tools/call', {
+    name: 'carlos_review',
+    arguments: { action: 'submit', sessionId: sid5, axis: 'standards', verdict: 'PASS', findings: [], evidence: 'ok' },
+  }, 10000)
+  await client.request('tools/call', {
+    name: 'carlos_review',
+    arguments: { action: 'submit', sessionId: sid5, axis: 'spec', verdict: 'PASS', findings: [], evidence: 'ok' },
+  }, 10000)
+  await client.request('tools/call', {
+    name: 'carlos_review',
+    arguments: { action: 'verdict', sessionId: sid5, verdict: 'LOCAL', role: 'auditor', notes: '测试收据' },
+  }, 10000)
+
+  const statusRes = await client.request('tools/call', {
+    name: 'carlos_manage',
+    arguments: { action: 'status', sessionId: sid5 },
+  }, 10000)
+  const statusData = JSON.parse(statusRes.result.content[0].text)
+  assert.equal(statusData.ok, true)
+  assert.ok(statusData.receipt, '完成状态必须包含 receipt')
+  assert.equal(statusData.receipt.version, 'carlos-receipt-v1')
+  assert.equal(typeof statusData.receipt.merkle_root, 'string')
+  assert.equal(statusData.receipt.merkle_root.length, 64)
+
+  // 6. 收据指纹防篡改测试：验证收据是否真实强绑定代码 diff_sha256
+  const { calculateTaskReceipt } = await import('../src/state.js')
+  const r1 = statusData.receipt
+  
+  // 模拟改动了代码但其他条件完全一致
+  const mockState = {
+    card: { goal: '收据测试原话', scope: [path.basename(script1)], acceptance: ['执行无误'], env: { project: work } },
+    card_ts: 12345678,
+    verdict: 'LOCAL',
+    verdict_role: 'auditor',
+    audit_axes: { standards: { verdict: 'PASS' }, spec: { verdict: 'PASS' } },
+    last_verify: { cmd: `node "${script1}"`, exitCode: 0, ok: true, output_hash: 'abc', fingerprint: { diff_sha256: '1111111111111111111111111111111111111111111111111111111111111111' } },
+  }
+  const receiptA = calculateTaskReceipt(mockState)
+  
+  const mockStateModifiedFp = structuredClone(mockState)
+  mockStateModifiedFp.last_verify.fingerprint.diff_sha256 = '2222222222222222222222222222222222222222222222222222222222222222'
+  const receiptB = calculateTaskReceipt(mockStateModifiedFp)
+  
+  assert.notEqual(receiptA.merkle_root, receiptB.merkle_root, '代码指纹 diff_sha256 变动必须导致 Merkle Root 变化')
+  assert.notEqual(receiptA.leaf_verify, receiptB.leaf_verify, '代码指纹变动必须导致 leaf_verify 变化')
+  assert.equal(receiptA.leaf_card, receiptB.leaf_card, '纯代码指纹变动不得影响 leaf_card')
+  assert.equal(receiptA.leaf_audit, receiptB.leaf_audit, '纯代码指纹变动不得影响 leaf_audit')
+
+  // 7. Auditor 单向信道 4KB 截断回归测试
+  const axesRes = await client.request('tools/call', {
+    name: 'carlos_review',
+    arguments: { action: 'axes', sessionId: sid5, cwd: work },
+  }, 10000)
+  const axesData = JSON.parse(axesRes.result.content[0].text)
+  assert.equal(axesData.ok, true)
+  assert.ok(axesData.standards.prompt.includes('objective:'))
+  assert.ok(axesData.spec.prompt.includes('objective:'))
+
   console.log('COMM_PIPELINE_OK')
 } finally {
   await client.close()

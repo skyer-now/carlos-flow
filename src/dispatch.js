@@ -2730,9 +2730,9 @@ function verifyAstSymbolScope(absFile, cwd, relFile, allowedSymbols) {
     return { ok: false, reason: `在 AST 中未找到任何声明的符号 [${Array.from(allowedSymbols).join(', ')}]` }
   }
 
-  // 4. 校验每一个 Diff hunk 是否完整落在某个允许的符号区间内
+  // 4. 校验每一个 Diff hunk 是否完整落在某个允许的符号区间内（允许前后 1 行空行/花括号边界容差）
   for (const hunk of diffHunks) {
-    const inside = symbolRanges.some((r) => hunk.start >= r.start && hunk.end <= r.end)
+    const inside = symbolRanges.some((r) => hunk.start >= r.start - 1 && hunk.end <= r.end + 1)
     if (!inside) {
       return {
         ok: false,

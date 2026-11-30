@@ -150,6 +150,7 @@ export function calculateTaskReceipt(state) {
   const leafVerify = h({
     cmd: state.card.verify?.cmd || '',
     output_hash: state.last_verify?.output_hash || '',
+    diff_sha256: state.last_verify?.fingerprint?.diff_sha256 || '',
     exitCode: state.last_verify?.exitCode ?? 0,
     ok: state.last_verify?.ok ?? false,
   })

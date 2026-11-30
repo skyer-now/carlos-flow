@@ -507,6 +507,14 @@ check("enforceScope 函数体内确实包含未跟踪文件扫描（ls-files）"
     checkMixed.__isError === false && checkMixed.ok === true && (checkMixed.violations || []).length === 0,
     JSON.stringify(checkMixed));
 
+  // 16e. 符号首尾前后 1 行空行/闭合花括号边界容差验证（P3 演进）
+  git("checkout", "--", "in-scope.txt");
+  writeFileSync(astFile, `export function allowedFunc() {\n  return 999;\n\n}\n\nexport function restrictedFunc() {\n  return 2;\n}\n`);
+  const checkBoundaryTolerance = await tool("flow_check_scope", { sessionId: sidAst, cwd: repo });
+  check("用例16e：AST 符号边界空行与花括号容差放行",
+    checkBoundaryTolerance.__isError === false && checkBoundaryTolerance.ok === true && (checkBoundaryTolerance.violations || []).length === 0,
+    JSON.stringify(checkBoundaryTolerance));
+
   // 还原
   git("checkout", "--", "ast-target.js", "in-scope.txt");
 }
