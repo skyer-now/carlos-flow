@@ -1,3 +1,20 @@
+# Carlos Flow v3.4.6 发布说明
+
+## 核心新特性与开源亮点
+
+### 1. 冷会话自愈垃圾回收 (`cleanExpiredRuns`)
+- **零维护负担**：MCP Server 启动时自动触发非阻塞微型清理，异步淘汰超期 14 天已完结或超期 3 天未开卡幽灵会话；
+- **活跃会话严格豁免**：对未完结或已激活任务卡的活跃会话 100% 豁免跳过，且核心防篡改主链 `gate-audit/*.jsonl` 永不触碰。
+
+### 2. 智能触发测试命令自动预填 (`Smart Verify Pre-fill`)
+- **自动挂载单测脚本**：`flow_trigger_check` 自动开卡时，自动调用 `detectProjectTestCommand(cwd)` 预感知并挂载项目测试命令；
+- **减少模型交互轮次**：消除了后续多轮反复确认和询问测试命令的往返开销，且仅在缺省为空时预填，不覆盖显式配置。
+
+### 3. 任务交付 Merkle Commit Receipt 支持 (`calculateTaskReceipt`)
+- **紧凑防伪交付凭证**：基于任务卡、验证输出哈希与双轴审查裁定，以 SHA-256 递归生成 Merkle Commit Receipt，在状态查询中自动挂载。
+
+---
+
 # Carlos Flow v3.4.5 发布说明
 
 ## 核心新特性与开源亮点

@@ -34,7 +34,7 @@ When using AI coding assistants (like OpenCode, Claude Code, Cursor, VS Code, or
 
 ---
 
-## 🌟 Highlights & New Features in v3.4.5
+## 🌟 Highlights & New Features in v3.4.6
 
 ### 0. Two-Way Platform Onboarding: Either Install Order Works (new in v3.4.0)
 * **See what you have in one command**: `carlos-flow init --discover` lists 13 mainstream AI coding platforms — config location, whether installed, file format, and whether it can be written safely. Read-only: no directories created, no files touched.

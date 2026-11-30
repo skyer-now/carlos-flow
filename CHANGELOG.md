@@ -1,3 +1,22 @@
+## [3.4.6] - 2026-11-30 — 冷会话自愈GC、测试命令智能预填与任务交付Merkle Commit Receipt落地
+
+### 🚀 亮点与开源设计 | Highlights & Open Source Design
+
+- **冷会话自愈垃圾回收 (`cleanExpiredRuns`)**：
+  - MCP Server 启动时非阻塞异步自动淘汰超期冷会话（超期 14 天已完结或超期 3 天未开卡幽灵会话），零个人运维负担；
+  - 严格豁免处于进行中、未完结或已激活任务卡的活跃会话；核心防篡改日志 `gate-audit/*.jsonl` 100% 保持独立保留。
+- **智能触发测试命令自动预填 (`Smart Verify Pre-fill`)**：
+  - `flow_trigger_check` 自动开卡时，自动探测当前项目的测试脚本（如 `npm test`、`pytest`）并预挂载至卡片；
+  - 减少 Agent 在后续多轮反复确认和询问测试命令的往返开销，仅在命令为空时缺省预填，不强行覆盖显式配置。
+- **任务交付 Merkle Commit Receipt 支持 (`calculateTaskReceipt`)**：
+  - 基于卡片定义、验证命令与输出哈希、双轴审查与裁定结果，以 SHA-256 递归生成紧凑防伪的 Merkle Commit Receipt；
+  - 在 `flow_status` / `carlos_manage(status)` 中自动挂载，为开源交付提供不可伪造的交付凭证计算支持。
+- **全量门禁与向后兼容保障**：
+  - 41/41 项防篡改审计链与 35/35 项触发引擎 E2E 测试 100% 绿灯通过；
+  - 双轴互审 Advisory (`ece29a418de567a6`) Feasibility 轴 PASS 验收。
+
+---
+
 ## [3.4.5] - 2026-11-30 — 落地三阶段Token深度治理(P0/P1/P2)与Windows路径规范化加固
 
 ### 🚀 亮点与开源设计 | Highlights & Open Source Design
