@@ -81,6 +81,65 @@ export function isTelemetryEvent(type, fields = {}) {
   return false
 }
 
+/**
+ * 计算任务交付 Merkle Commit Receipt（Phase 2 演进）
+ * 结构：Leaf1=Hash(Card), Leaf2=Hash(VerifyCmd+OutputHash), Leaf3=Hash(Verdicts+Axes)
+ * MerkleRoot = SHA256(Leaf1 + Leaf2 + Leaf3)
+ */
+export function calculateTaskReceipt(state) {
+  if (!state || typeof state !== 'object' || !state.card) return null
+  const stable = (item) =>
+    item && typeof item === 'object'
+      ? Array.isArray(item)
+        ? item.map(stable)
+        : Object.fromEntries(
+            Object.keys(item)
+              .sort()
+              .map((key) => [key, stable(item[key])]),
+          )
+      : item
+
+  const h = (obj) =>
+    createHash('sha256')
+      .update(JSON.stringify(stable(obj)))
+      .digest('hex')
+
+  const leafCard = h({
+    goal: state.card.goal,
+    scope: state.card.scope,
+    acceptance: state.card.acceptance,
+    card_ts: state.card_ts,
+  })
+
+  const leafVerify = h({
+    cmd: state.card.verify?.cmd || '',
+    output_hash: state.last_verify?.output_hash || '',
+    exitCode: state.last_verify?.exitCode ?? 0,
+    ok: state.last_verify?.ok ?? false,
+  })
+
+  const leafAudit = h({
+    verdict: state.verdict,
+    verdict_role: state.verdict_role,
+    standards: state.audit_axes?.standards?.verdict || null,
+    spec: state.audit_axes?.spec?.verdict || null,
+  })
+
+  const merkleRoot = createHash('sha256')
+    .update(`${leafCard}:${leafVerify}:${leafAudit}`)
+    .digest('hex')
+
+  return {
+    version: 'carlos-receipt-v1',
+    merkle_root: merkleRoot,
+    leaf_card: leafCard,
+    leaf_verify: leafVerify,
+    leaf_audit: leafAudit,
+    verdict: state.verdict,
+    card_ts: state.card_ts,
+  }
+}
+
 // OpenCode 会话库路径：环境变量优先，回落到跨平台默认
 // OPENCODE_DB_PATH / OPENCODE_DB 与插件侧同一套约定
 // ~ 路径同样需要展开（Windows PowerShell 下 CARLOS_OPENCODE_DB=~/.opencode 会字面写入）

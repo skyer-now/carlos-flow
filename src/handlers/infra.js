@@ -250,6 +250,9 @@ const TOOLS = [
         }
         if (warns.length) result.warn_findings = warns
         if (state.card && !state.verdict) result.unreviewed = true
+        if (state.verdict) {
+          result.receipt = calculateTaskReceipt(state)
+        }
 
         const wantFull = a.detail === 'full'
         if (!wantFull) {
