@@ -1,0 +1,102 @@
+name: Release Order Fix
+
+# 一次性维护工作流：把 Releases 列表的 latest 指针重新绑定到目标 tag。
+# 只发一条 REST PATCH（make_latest），不新建、不删除、不修改任何 release 与 tag，
+# 因此历史版本 100% 保留。
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: '要置为 Latest 的 tag（默认 v3.4.7）'
+        required: false
+        default: 'v3.4.7'
+      verify_only:
+        description: '只校验不修复（true / false）'
+        required: false
+        default: 'false'
+
+permissions:
+  contents: write
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  fix:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      TARGET_TAG: ${{ inputs.tag }}
+      VERIFY_ONLY: ${{ inputs.verify_only }}
+      REPO: ${{ github.repository }}
+    steps:
+      - name: 修复前：记录默认顺序与总数
+        run: |
+          set -euo pipefail
+          echo "=== 修复前 Releases 默认顺序（前 12 条，不加任何 orderBy）==="
+          gh api "/repos/${REPO}/releases?per_page=12" \
+            --jq 'to_entries[] | "\(.key + 1)\t\(.value.tag_name)\t\(.value.published_at)"' \
+            | tee /tmp/before.tsv
+          echo ""
+          echo "=== 修复前总数 ==="
+          gh api --paginate "/repos/${REPO}/releases?per_page=100" --jq 'length' | tail -1 | tee /tmp/count_before.txt
+
+      - name: 定位目标 release id
+        run: |
+          set -euo pipefail
+          REL_ID=$(gh api "/repos/${REPO}/releases/tags/${TARGET_TAG}" --jq '.id')
+          echo "目标 tag=${TARGET_TAG} release_id=${REL_ID}"
+          echo "REL_ID=${REL_ID}" >> "$GITHUB_ENV"
+
+      - name: 修复：PATCH make_latest=true（只改指针，不动内容）
+        if: ${{ inputs.verify_only != 'true' }}
+        run: |
+          set -euo pipefail
+          echo "PATCH /repos/${REPO}/releases/${REL_ID}  make_latest=true"
+          gh api -X PATCH "/repos/${REPO}/releases/${REL_ID}" \
+            -f make_latest=true \
+            --jq '"返回: tag=\(.tag_name) id=\(.id) draft=\(.draft) prerelease=\(.prerelease)"'
+
+      - name: 等待索引刷新
+        if: ${{ inputs.verify_only != 'true' }}
+        run: sleep 5
+
+      - name: 修复后：复核默认顺序（关键判据）
+        run: |
+          set -euo pipefail
+          echo "=== 修复后 Releases 默认顺序（前 12 条，不加任何 orderBy）==="
+          gh api "/repos/${REPO}/releases?per_page=12" \
+            --jq 'to_entries[] | "\(.key + 1)\t\(.value.tag_name)\t\(.value.published_at)"' \
+            | tee /tmp/after.tsv
+          echo ""
+          FIRST_TAG=$(head -1 /tmp/after.tsv | awk -F'\t' '{print $2}')
+          COUNT=$(gh api --paginate "/repos/${REPO}/releases?per_page=100" --jq 'length' | tail -1)
+          COUNT_BEFORE=$(cat /tmp/count_before.txt)
+          echo ""
+          echo "首条 tag      = ${FIRST_TAG}"
+          echo "期望 tag      = ${TARGET_TAG}"
+          echo "release 总数  = ${COUNT}（修复前 ${COUNT_BEFORE}）"
+          echo ""
+          if [ "${FIRST_TAG}" != "${TARGET_TAG}" ]; then
+            echo "::error::列表首条是 ${FIRST_TAG}，不是 ${TARGET_TAG}，latest 指针未修复"
+            exit 1
+          fi
+          if [ "${COUNT}" != "${COUNT_BEFORE}" ]; then
+            echo "::error::release 总数发生变化（${COUNT_BEFORE} -> ${COUNT}），有版本被增删"
+            exit 1
+          fi
+          echo "✅ 列表首条已是 ${TARGET_TAG}，且 release 总数 ${COUNT} 未变（历史版本全部保留）"
+
+      - name: 复核 isLatest 字段（GraphQL）
+        run: |
+          set -euo pipefail
+          gh api graphql -f query='
+            query($owner: String!, $name: String!) {
+              repository(owner: $owner, name: $name) {
+                releases(first: 5) {
+                  nodes { tagName isLatest }
+                }
+              }
+            }' -F owner="${REPO%%/*}" -F name="${REPO##*/}" \
+            --jq '.data.repository.releases.nodes[] | "\(.tagName)\tisLatest=\(.isLatest)"'
