@@ -32,12 +32,16 @@ const FORBIDDEN = [
   { name: 'Git 内部目录（.git/）', test: (p) => p.includes('.git/'), why: '版本库元数据' },
   { name: 'worktree 副本（.cindy-worktrees/）', test: (p) => p.includes('.cindy-worktrees/'), why: 'Cindy 其他任务的 git worktree 副本' },
   { name: '操作系统垃圾文件', test: (p) => /(^|\/)(\.DS_Store|Thumbs\.db)$/i.test(p), why: '操作系统生成，与产品无关' },
+  // 本机运维脚本会往仓库根写这些状态文件，它们同样会被 Forge 打进包
+  // （实测 3.3.3 包内确实带了 sync/ 与本机运维残留）。
+  { name: '本机运维状态文件', test: (p) => /(^|\/)(\.syncd\.(lock|pid)|\.pending-update\.json|bridge-token)$/i.test(p), why: '本机运维状态，属于运行期数据' },
 ]
 
 // 只告警不阻断：Forge 打包时会自己排除 *.cindy（实测 3.3.3 包内无嵌套包），
 // 但仓库根堆着历史产物仍然会误导人，所以提示一下。
 const WARN_ONLY = [
   { name: '嵌套的 .cindy 包', test: (p) => /\.cindy$/i.test(p), why: '历史打包产物，建议清理' },
+  { name: '本机运维脚本目录（sync/）', test: (p) => /^sync\//.test(p), why: 'gitignore 里的本机运维脚本，但 Forge 不读 .gitignore 会把它打进包（实测 3.3.3 已发生）' },
 ]
 
 // 发布包必须包含的文件（缺任何一个都说明打包选文件出了问题）
