@@ -84,7 +84,7 @@ try {
   // GNU tar 将 Windows 盘符当远程主机；在归档目录用相对名，跨平台一致。
   const tarEntries = new Set(run('tar', ['-tzf', tarball.slice(tmp.length + 1)], { cwd: tmp }).split(/\r?\n/).filter(Boolean));
   if (evidence) writeFileSync(join(evidence, 'tar-entries.json'), JSON.stringify([...tarEntries].sort(), null, 2));
-  for (const resource of ['ui/narrator.js', 'settings.html', 'settings.js']) {
+  for (const resource of ['ui/narrator.js', 'settings.html', 'settings.js', 'vendor/acorn.mjs']) {
     check(`真实 tarball 含运行资源 ${resource}`, tarEntries.has('package/' + resource));
   }
 
@@ -121,7 +121,7 @@ try {
     "templates/cursor/mcp.json", "templates/cline/mcp.json", "templates/vscode/mcp.json",
     "templates/claude/claude_desktop_config.json",
     "README.md", "README.zh.md", "README.en.md", "TRIGGER_GUIDE.md", "MIGRATION.md",
-    "CHANGELOG.md", "LICENSE", "ui/narrator.js", "settings.html", "settings.js",
+    "CHANGELOG.md", "LICENSE", "ui/narrator.js", "settings.html", "settings.js", "vendor/acorn.mjs",
   ];
   for (const f of MUST) {
     if (!existsSync(join(pkgRoot, f))) check(`包内含 ${f}`, false);

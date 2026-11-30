@@ -1,4 +1,4 @@
-## [3.4.6] - 2026-11-30 — Auditor纯Diff单向隔离、AST符号级Scope守卫、Merkle交付收据与冷会话自愈GC
+## [3.4.7] - 2026-11-30 — Auditor纯Diff单向隔离、AST符号级Scope、Merkle交付收据与Acorn惰性加载
 
 ### 🚀 亮点与开源设计 | Highlights & Open Source Design
 
@@ -7,16 +7,29 @@
   - 从计算结构上切断跨 Agent 的自然语言诱导与提示词下毒风险，保障双轴独立客观性。
 - **AST 函数/符号级 Scope 守卫 (Phase 1 演进)**：
   - 任务卡范围扩展支持 `file.js#symbol`（如 `src/utils.js#validateToken`）粒度语法；
-  - 复用随包纯 JS 解析器 `vendor/acorn.mjs`（零原生 C++ 编译）锁定函数/类/方法的 AST 节点行号区间，比对 Git Diff hunk 行号，超区间改动实时 Fail-Closed 阻断。
+  - 基于随包纯 JS 解析器 `vendor/acorn.mjs` 锁定函数/类/方法的 AST 节点行号区间，比对 Git Diff hunk 行号，超区间改动实时 Fail-Closed 阻断。
+- **Acorn 惰性同步加载优化 (`createRequire`)**：
+  - 将 `src/dispatch.js` 中的 AST 解析器重构为按需同步惰性加载，彻底消除非完整目录（只复制 `src/`）导入期的模块缺失报错，保持 `enforceScope` 同步签名 0 调用点扰动；
+  - 收紧 `package.json` 的 `engines.node` 为 `>=22.12.0`（对齐 Node 原生 `require(ESM)` 支持边界）。
 - **任务交付 Merkle Commit Receipt 与 CLI 极速验真 (Phase 2 演进)**：
   - 基于任务卡定义、验证输出哈希与双轴审查裁定，以原生 SHA-256 生成 64B 紧凑防伪 Merkle Root；
   - `client/carlos.js` 提供 `node carlos.js receipt [sessionId]` 快速提取命令，为开源 PR 交付提供 0 毫秒零知识秒级验真。
-- **冷会话自愈垃圾回收 (`cleanExpiredRuns`) 与智能测试命令预填**：
-  - MCP Server 启动时非阻塞异步自动淘汰超期冷会话（超期 14 天已完结或超期 3 天未开卡幽灵会话），活跃会话与 `gate-audit/*.jsonl` 100% 豁免保留；
-  - `flow_trigger_check` 自动开卡时，自动感知当前项目的单测脚本并预挂载至卡片，减少多轮往返开销。
 - **全量门禁与向后兼容保障**：
-  - 39/39 项 Scope 越界与 AST 符号拦截用例、41/41 项防篡改审计链测试 100% 绿灯通过；
+  - 42/42 项 Scope 越界与 AST 符号/混合拦截用例、41/41 项防篡改审计链测试 100% 绿灯通过；
   - 核心特性大纲按版本发布时间严格倒序重排，中英双语 100% 对齐。
+
+---
+
+## [3.4.6] - 2026-11-30 — 冷会话自愈GC与测试命令智能预填
+
+### 🚀 亮点与开源设计 | Highlights & Open Source Design
+
+- **冷会话自愈垃圾回收 (`cleanExpiredRuns`)**：
+  - MCP Server 启动时非阻塞异步自动淘汰超期冷会话（超期 14 天已完结或超期 3 天未开卡幽灵会话），零个人运维负担；
+  - 严格豁免处于进行中、未完结或已激活任务卡的活跃会话；核心防篡改日志 `gate-audit/*.jsonl` 100% 保持独立保留。
+- **智能触发测试命令自动预填 (`Smart Verify Pre-fill`)**：
+  - `flow_trigger_check` 自动开卡时，自动探测当前项目的测试脚本（如 `npm test`、`pytest`）并预挂载至卡片；
+  - 减少 Agent 在后续多轮反复确认和询问测试命令的往返开销，仅在命令为空时缺省预填，不强行覆盖显式配置。
 
 ---
 

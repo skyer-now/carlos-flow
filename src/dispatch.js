@@ -21,7 +21,9 @@ import {
   saveProjectFailureMemory,
 } from './failure-memory.js'
 import { resolveTaskWorkdir } from './worktree.js'
-import { parse as acornParse } from '../vendor/acorn.mjs'
+import { createRequire } from 'node:module'
+
+const _require = createRequire(import.meta.url)
 
 export const MAX_DISPATCH = 5
 
@@ -2742,6 +2744,15 @@ function verifyAstSymbolScope(absFile, cwd, relFile, allowedSymbols) {
   return { ok: true }
 }
 
+let _cachedAcorn = null
 function getAcornParser() {
-  return acornParse
+  if (_cachedAcorn) return _cachedAcorn
+  try {
+    const mod = _require('../vendor/acorn.mjs')
+    if (mod && typeof mod.parse === 'function') {
+      _cachedAcorn = mod.parse
+      return _cachedAcorn
+    }
+  } catch {}
+  return null
 }

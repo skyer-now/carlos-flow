@@ -482,8 +482,33 @@ check("enforceScope 函数体内确实包含未跟踪文件扫描（ls-files）"
     checkRestricted.__isError === false && checkRestricted.ok === false && checkRestricted.violations.length > 0,
     JSON.stringify(checkRestricted));
 
+  // 16c. 语法错误/非JS代码导致 AST 解析器无法工作时，符号级 scope 必须 Fail-Closed 阻断
+  writeFileSync(astFile, `export function allowedFunc() {\n  return @@@INVALID_SYNTAX@@@;\n}\n`);
+  const checkSyntaxError = await tool("flow_check_scope", { sessionId: sidAst, cwd: repo });
+  check("用例16c：AST 解析失败时符号级 Scope 严格 Fail-Closed 阻断",
+    checkSyntaxError.__isError === false && checkSyntaxError.ok === false && checkSyntaxError.violations.length > 0,
+    JSON.stringify(checkSyntaxError));
+
+  // 16d. 符号级与文件级 scope 混合声明等价性验证
+  const sidAstMixed = "scope-ast-mixed-" + Date.now();
+  await tool("flow_add_user_msg", { sessionId: sidAstMixed, text: QUOTE });
+  const subMixed = await tool("flow_submit_requirement", {
+    sessionId: sidAstMixed, goal: "AST 混合 scope 测试", quote: QUOTE,
+    scope: ["in-scope.txt", "ast-target.js#allowedFunc"], acceptance: ["改两处"],
+    files: [{ line: 1, path: "in-scope.txt" }, { line: 1, path: "ast-target.js" }],
+    verify: { cmd: VERIFY },
+    cwd: repo, confirmed: true,
+  });
+  check("用例16d：AST 混合 scope 提卡成功", subMixed.ok === true, String(subMixed.reason || ""));
+  writeFileSync(astFile, `export function allowedFunc() {\n  return 888;\n}\n\nexport function restrictedFunc() {\n  return 2;\n}\n`);
+  writeFileSync(join(repo, "in-scope.txt"), "mixed in-scope changed\n");
+  const checkMixed = await tool("flow_check_scope", { sessionId: sidAstMixed, cwd: repo });
+  check("用例16d：AST 符号级与普通文件级混合 Scope 正常放行",
+    checkMixed.__isError === false && checkMixed.ok === true && (checkMixed.violations || []).length === 0,
+    JSON.stringify(checkMixed));
+
   // 还原
-  git("checkout", "--", "ast-target.js");
+  git("checkout", "--", "ast-target.js", "in-scope.txt");
 }
 
 child.kill();

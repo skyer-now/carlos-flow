@@ -1,4 +1,4 @@
-# Carlos Flow v3.4.6 发布说明
+# Carlos Flow v3.4.7 发布说明
 
 ## 核心新特性与开源亮点
 
@@ -8,13 +8,23 @@
 
 ### 2. AST 函数/符号级 Scope 守卫 (Phase 1 演进)
 - **符号级粒度锁定**：任务卡支持 `file.js#symbol`（如 `src/utils.js#validateToken`）语法声明；
-- **免编译纯 JS 语法树比对**：复用随包纯 JS 解析器 `vendor/acorn.mjs` 锁定函数/类/方法的 AST 节点行号区间，比对 Git Diff hunk 行号，超区间改动实时 Fail-Closed 阻断。
+- **免编译纯 JS 语法树比对**：基于随包纯 JS 解析器 `vendor/acorn.mjs` 锁定函数/类/方法的 AST 节点行号区间，比对 Git Diff hunk 行号，超区间改动实时 Fail-Closed 阻断。
 
-### 3. 任务交付 Merkle Commit Receipt 与 CLI 极速验真 (Phase 2 演进)
+### 3. Acorn 惰性同步加载优化 (`createRequire`)
+- **根治目录结构脆性**：将 AST 解析器重构为按需同步惰性加载，彻底消除非完整目录（只复制 `src/`）导入期的模块缺失崩溃，保持 `enforceScope` 同步签名 0 调用点扰动；
+- **Node 环境边界明确**：收紧 `package.json` 的 `engines.node` 为 `>=22.12.0`（对齐 Node 原生 `require(ESM)` 支持边界）。
+
+### 4. 任务交付 Merkle Commit Receipt 与 CLI 极速验真 (Phase 2 演进)
 - **64B 紧凑防伪交付凭证**：基于任务卡定义、验证输出哈希与双轴审查裁定，以原生 SHA-256 生成 Merkle Root；
 - **命令行 0 毫秒零知识验真**：`client/carlos.js` 提供 `node carlos.js receipt [sessionId]` 快速提取命令，开源 PR 交付可在本地秒级验真且 100% 隔离私密路径。
 
-### 4. 冷会话自愈垃圾回收 (`cleanExpiredRuns`) 与智能测试命令预填
+---
+
+# Carlos Flow v3.4.6 发布说明
+
+## 核心新特性与开源亮点
+
+### 1. 冷会话自愈垃圾回收 (`cleanExpiredRuns`)
 - **零运维负担**：MCP Server 启动时自动触发非阻塞微型清理，异步淘汰超期 14 天已完结或超期 3 天未开卡幽灵会话，活跃会话与 `gate-audit/*.jsonl` 100% 豁免保留；
 - **自动挂载单测脚本**：`flow_trigger_check` 自动开卡时，自动探测当前项目的测试脚本并预挂载至卡片。
 
