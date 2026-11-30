@@ -11,6 +11,7 @@ import { randomBytes } from "node:crypto";
 import { resolve, join, dirname, isAbsolute, parse } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import os from "node:os";
+import { PID_DIR, pidFile, PID_FILE_RE } from "../src/bridge-pid.js";
 
 // 状态/审计根目录默认值：与 src/state.js 的 FLOW_HOME 保持一致（跨平台）
 const DEFAULT_FLOW_HOME = join(os.homedir(), ".carlos-flow");
@@ -26,8 +27,10 @@ const BRIDGE_SCRIPT = [
   ROOT_ABS + "/mcp-bridge.js",
 ].find((p) => existsSync(p)) || ROOT_ABS + "/bridge/mcp-bridge.js";
 const MCP_SERVER = ROOT_ABS + "/src/index.js";
-// PID 文件按端口区分：多 Bridge 并存（测试用独立端口）时不会互相覆盖
-const PID_FILE = ROOT_ABS + "/bridge-" + BRIDGE_PORT + ".pid";
+// PID 文件按端口区分：多 Bridge 并存（测试用独立端口）时不会互相覆盖。
+// 位置由 src/bridge-pid.js 决定 —— 一律落在状态目录，**不进仓库根**：
+// 仓库根是 Cindy Forge 的打包树，工牌落在那儿会被打进 .cindy 产物。
+const PID_FILE = pidFile(BRIDGE_PORT);
 // 实际使用的 bridge 端口：pickBridgePort 选定后写入，后续 callMCP 一律用它。
 // 早先 callMCP 写死 BRIDGE_PORT，而 bridge 可能起在别的端口 → 连不上。
 let ACTIVE_PORT = BRIDGE_PORT;
@@ -464,7 +467,7 @@ function startBridge(port = BRIDGE_PORT) {
     child.unref();
 
     // 写入 PID 文件（按**实际使用的端口**命名，避免多实例互相覆盖）
-    try { writeFileSync(join(ROOT_ABS, `bridge-${port}.pid`), String(child.pid), "utf8"); } catch {}
+    try { mkdirSync(PID_DIR, { recursive: true }); writeFileSync(pidFile(port), String(child.pid), "utf8"); } catch {}
 
     // 等待 bridge 就绪：用轻量健康检查端点，不占用 MCP 的 initialize 握手
     // （否则同一 MCP server 会被握手两次，导致首次调用挂起）
@@ -944,10 +947,10 @@ async function legacyInitTemplateReference(target) {
 // 只删**确认已死**的，活着的一个不动。返回删掉的个数。
 function sweepStalePidFiles() {
   try {
-    const names = readdirSync(ROOT_ABS).filter((f) => /^bridge-\d+\.pid$/.test(f));
+    const names = readdirSync(PID_DIR).filter((f) => PID_FILE_RE.test(f));
     let removed = 0;
     for (const n of names) {
-      const full = join(ROOT_ABS, n);
+      const full = join(PID_DIR, n);
       let pid = 0;
       try { pid = parseInt(readFileSync(full, "utf8").trim(), 10); } catch { continue; }
       if (!pid) {

@@ -92,7 +92,8 @@
     "test:advisory": "node test/advisory.test.mjs",
     "test:advisory-int": "node test/advisory-integration.test.mjs",
     "test:advisory-mut": "node test/advisory-mutation.test.mjs",
-    "test:windows": "node test/windows-runtime.test.mjs"
+    "test:windows": "node test/windows-runtime.test.mjs",
+    "check:pack": "node scripts/check-package-artifacts.mjs"
   },
   "keywords": [
     "carlos",

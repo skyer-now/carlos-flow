@@ -23,6 +23,9 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(HERE, "..");
 const BRIDGE = join(ROOT, "bridge", "mcp-bridge.js");
 
+// pid 工牌目录：与 src/bridge-pid.js 一致，落在 $CARLOS_FLOW_HOME/pids，不进仓库根。
+const pidDirOf = (home) => join(home, "pids");
+
 let pass = 0, fail = 0;
 const check = (n, ok, d = "") => {
   if (ok) { pass++; console.log(`  ✓ ${n}${d ? "  " + d : ""}`); }
@@ -46,10 +49,10 @@ async function startBridge(idleMs) {
     windowsHide: true,
   });
   proc.stderr.on("data", () => {}); // 丢弃，避免管道写满阻塞
-  const pidFile = join(ROOT, `bridge-${port}.pid`);
+  const pidFile = join(pidDirOf(home), `bridge-${port}.pid`);
   // 客户端才会写 pid 文件；这里手动写一份，模拟「客户端起过 bridge」
-  const { writeFileSync } = await import("node:fs");
-  try { writeFileSync(pidFile, String(proc.pid), "utf8"); } catch {}
+  const { writeFileSync, mkdirSync } = await import("node:fs");
+  try { mkdirSync(pidDirOf(home), { recursive: true }); writeFileSync(pidFile, String(proc.pid), "utf8"); } catch {}
   const id = await assertBridgeIdentity(port, home);
   return { proc, port, home, pidFile, ready: id.ok, reason: id.reason };
 }
@@ -99,13 +102,14 @@ async function case3_disabledByEnv() {
 //
 // 只删 pid 已死的工牌：活着的一律不动（pid 可能被复用，误删会掩盖真实端口占用）。
 async function case4_pidSweepAndHealth() {
-  const { writeFileSync, mkdtempSync: mk } = await import("node:fs");
+  const { writeFileSync, mkdirSync, mkdtempSync: mk } = await import("node:fs");
   const tmpHome = mk(join(tmpdir(), "carlos-sweep-home-"));
+  mkdirSync(pidDirOf(tmpHome), { recursive: true });
   const port = await pickFreePort();
   // 造两个工牌：一个指向必然不存在的 pid（应被清），一个指向当前进程（应保留）
   const deadPort = port + 1;
-  const deadFile = join(ROOT, `bridge-${deadPort}.pid`);
-  const liveFile = join(ROOT, `bridge-${deadPort + 1}.pid`);
+  const deadFile = join(pidDirOf(tmpHome), `bridge-${deadPort}.pid`);
+  const liveFile = join(pidDirOf(tmpHome), `bridge-${deadPort + 1}.pid`);
   try { writeFileSync(deadFile, "999999", "utf8"); } catch {}
   try { writeFileSync(liveFile, String(process.pid), "utf8"); } catch {}
 

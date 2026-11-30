@@ -152,6 +152,9 @@ jobs:
       # 单包一致性守卫：身份 / 版本 / 文档 / 产物 必须一致
       - name: 单包一致性检查
         run: node scripts/check-repo-parity.mjs
+      # 打包产物卫生：Forge 不读 .gitignore，pid/日志/.env 会被静默打进 .cindy
+      - name: 打包产物卫生检查
+        run: npm run check:pack
       # 产物全面体检：发布前最后一道闸 —— 旧引用 / 个人路径 / 死链 /
       # 发布集合完整性 / ghost.json 工具清单，这些都不会让测试变红，
       # 但会直接让用户看到错误信息。

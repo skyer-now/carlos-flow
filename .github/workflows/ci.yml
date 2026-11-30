@@ -95,6 +95,8 @@ jobs:
         run: npm run check:hooks
       - name: 单包一致性检查（身份 / 版本 / 文档 / 产物）
         run: node scripts/check-repo-parity.mjs
+      - name: 打包产物卫生检查（禁止 pid/日志/.env 混入 .cindy）
+        run: npm run check:pack
       - name: 产物全面体检（对外产物是否正确）
         run: npm run check:full
       - name: 模板渲染门禁（Windows 路径渲染必须可解析）

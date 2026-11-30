@@ -8,6 +8,7 @@ import { createServer } from "node:net";
 import { createHash } from "node:crypto";
 import { readFileSync, readdirSync, unlinkSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+import os from "node:os";
 import path from "node:path";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -20,6 +21,15 @@ const MCP_ROOT = process.env.CARLOS_FLOW_MCP_ROOT
   ? path.resolve(process.env.CARLOS_FLOW_MCP_ROOT)
   : PROJECT_ROOT;
 const MCP_SERVER = path.resolve(MCP_ROOT, "src/index.js");
+// pid 工牌目录：**必须放状态目录，不能放仓库根**。
+// 仓库根是 Cindy Forge 的打包树，它不读 .gitignore ——
+// 实测 carlos-flow-3.3.3.cindy 里混进了 21 个 bridge-*.pid。
+// 本文件为了保持「可单独拷走」，不 import src/bridge-pid.js，
+// 下面是那份实现的等价三行（改那边时请同步这里）。
+const FLOW_HOME_DIR = process.env.CARLOS_FLOW_HOME
+  ? path.resolve(process.env.CARLOS_FLOW_HOME)
+  : path.join(os.homedir(), ".carlos-flow");
+const PID_DIR = path.join(FLOW_HOME_DIR, "pids");
 const MAX_REQUEST_SIZE = 1024 * 1024; // 1MB
 const RATE_LIMIT = 10; // 每秒最多请求数
 // 请求超时：必须大于服务端的最长单次执行时间。
@@ -59,12 +69,12 @@ const touch = () => { lastActivity = Date.now(); };
 // 只删 **pid 已死** 的工牌：活着的一律不动（pid 可能被别的进程复用，误删会掩盖真实占用）。
 function sweepStalePidFiles() {
   let names = [];
-  try { names = readdirSync(MCP_ROOT); } catch { return { removed: 0, kept: 0 }; }
+  try { names = readdirSync(PID_DIR); } catch { return { removed: 0, kept: 0 }; }
   let removed = 0;
   let kept = 0;
   for (const name of names) {
     if (!/^bridge-\d+\.pid$/.test(name)) continue;
-    const file = path.join(MCP_ROOT, name);
+    const file = path.join(PID_DIR, name);
     let pid = 0;
     try { pid = parseInt(readFileSync(file, "utf8").trim(), 10); } catch { continue; }
     if (!Number.isInteger(pid) || pid <= 0 || pid === process.pid) { kept++; continue; }
@@ -274,7 +284,7 @@ function shutdown(code) {
   // （实测 40 个，其中 36 个指向已不存在的进程）。
   // 只删「内容是本进程 pid」的那个，避免两个桥互删工牌。
   try {
-    const pidFile = path.join(MCP_ROOT, `bridge-${PORT}.pid`);
+    const pidFile = path.join(PID_DIR, `bridge-${PORT}.pid`);
     if (parseInt(readFileSync(pidFile, "utf8").trim(), 10) === process.pid) {
       unlinkSync(pidFile);
     }

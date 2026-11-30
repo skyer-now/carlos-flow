@@ -301,9 +301,10 @@ async function main() {
 }
 
 // 清理本次测试拉起的 Bridge（端口隔离，不影响其他实例）
+// 工牌位置（2026-11-30 改）：$CARLOS_FLOW_HOME/pids，不再落仓库根。
 function cleanupBridge() {
   try {
-    const pidFile = path.join(ROOT, `bridge-${BRIDGE_PORT}.pid`);
+    const pidFile = path.join(FLOW_HOME, "pids", `bridge-${BRIDGE_PORT}.pid`);
     if (fs.existsSync(pidFile)) {
       const pid = parseInt(fs.readFileSync(pidFile, "utf8").trim(), 10);
       if (pid && pid !== process.pid) {
