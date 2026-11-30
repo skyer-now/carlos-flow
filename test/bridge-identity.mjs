@@ -83,6 +83,10 @@ function makeFakeRoot(name) {
   const narrator = rf(join(ROOT, 'ui', 'narrator.js'));
   writeFileSync(join(dir, 'ui', 'narrator.js'), narrator);
   check(`fixture ${name} 必需narrator与真实源码SHA一致`, createHash('sha256').update(rf(join(dir, 'ui', 'narrator.js'))).digest('hex') === createHash('sha256').update(narrator).digest('hex'));
+  // vendor/：src/dispatch.js 顶层静态导入 ../vendor/acorn.mjs（AST 符号级 scope）。
+  // 假根只复制 src/ 时，该导入在假根下解析不到 → MCP server 直接加载失败 →
+  // bridge 永不健康。假根必须与真实包布局一致（真实包 vendor/ 是随包发布的）。
+  cpSync(join(ROOT, 'vendor'), join(dir, 'vendor'), { recursive: true });
   writeFileSync(join(dir, "bridge", "mcp-bridge.js"), rf(join(ROOT, "bridge", "mcp-bridge.js")));
   // package.json：src/index.js 是 ESM（依赖 package.json 的 "type": "module"）
   writeFileSync(join(dir, "package.json"), JSON.stringify({ name: "fake-root", version: "1.0.0", type: "module" }, null, 2));
