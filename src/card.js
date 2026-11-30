@@ -676,7 +676,10 @@ export function validateCard(card, options) {
 
   if (typeof opts.scopeExists === 'function') {
     for (const p of scope) {
-      if (!opts.scopeExists(p)) {
+      // 支持 file.js#symbol 符号级 AST Scope，存在性检查提取基础文件路径
+      const hashIdx = p.indexOf('#');
+      const baseFile = hashIdx > 0 ? p.slice(0, hashIdx).trim() : p;
+      if (!opts.scopeExists(baseFile)) {
         findings.push('scope 路径不存在：' + p);
         return { ok: false, reason: 'scope 中有路径在磁盘上不存在，拒绝派发（锚点 veto）', findings, tier };
       }

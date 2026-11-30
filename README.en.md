@@ -36,46 +36,7 @@ When using AI coding assistants (like OpenCode, Claude Code, Cursor, VS Code, or
 
 ## 🌟 Highlights & New Features in v3.4.6
 
-### 0. Two-Way Platform Onboarding: Either Install Order Works (new in v3.4.0)
-* **See what you have in one command**: `carlos-flow init --discover` lists 13 mainstream AI coding platforms — config location, whether installed, file format, and whether it can be written safely. Read-only: no directories created, no files touched.
-* **Both install orders supported**: platform first then Carlos — use `--discover` + `--all`; Carlos first then platform — run `--target <platform>` once after installing it.
-* **Append-only, never clobbers your setup**: reuses the safe merge pipeline, adds only the `carlos-flow` entry, keeps all your other MCP servers intact, and stays idempotent on repeat runs.
-* **Non-strict formats are never rewritten**: VS Code / Cursor `settings.json` (JSONC with comments), Codex (TOML) and OpenCode (own schema) only print a paste-ready snippet — the original file is left byte-for-byte untouched.
-* **No path guessing, no directory creation**: an uninstalled platform reports `not_installed` and falls back to the generic export.
-
-### 1. Sentiment & Doubt Perception Engine (v3.3.0 ~ v3.3.2)
-* **Multi-dimensional Attitude Recognition & Bilingual Alignment**: Captures strong dissatisfaction, negative refutations, consecutive punctuation (???/!!!), and English questioning patterns (`why is it still failing`, `totally wrong`, `did you even test`, etc.).
-* **Strict Negation & False-Positive Guard**: Implements `STRICT_NEGATION_PATTERNS` with top silent priority (*"Don't touch the code yet / No need to start workflow"*), ensuring 100% complete silence when the user explicitly requests no changes, while distinguishing code questions from purely conceptual discussions.
-* **Dynamic Threshold Adaptation**: Automatically reduces the trigger threshold by 20% in high-doubt contexts to proactively safeguard operations.
-
-### 2. Fail-Closed Scope Enforcement & Boundary Hardening
-* **Comprehensive Scope Guard**: `enforceScope` now scans unstaged changes, **staged changes (`git diff --cached`)**, and untracked new files. Completely closes the loophole where AI executing `git add` bypassed gate interception.
-* **Strict Fail-Closed on Git Failure**: Git command timeout or non-zero status rejects execution instead of silently defaulting to empty diffs.
-* **Snapshot Lifecycle Isolation**: Snapshots now bind `card_ts` task timestamps, preventing previous task files from contaminating revert plans.
-
-### 3. Communication Optimization & Protection
-* **P1 Output Protection & Private Artifact Storage**:
-  * **4KB UTF-8 Stream Summary**: Truncates large stdout/stderr outputs safely by Unicode codepoints with plain folding markers to protect model context.
-  * **Private Storage & Retention**: Full output is saved to private directories (`0700/0600` on POSIX, stripped inherited ACL on Windows) with automatic **30 copies / 7 days** rolling cleanup.
-  * **Zero Evidence Tampering**: Fingerprints (`output_hash` and workspace state) are calculated and committed before presentation, preserving 100% evidence integrity.
-  * **Graceful Degradation**: Transparently falls back to full output with plain warning if artifact storage fails.
-* **P2 MCP Progress Heartbeat Notifications**:
-  * **Standard Progress Notifications**: Ingests `params._meta.progressToken` and emits periodic `notifications/progress` during test runs to keep client channels active.
-  * **Strict Boundary Safety**: Completely silent without tokens; safely supports numeric token `0`; deterministically clears timers in `finish()`.
-* **P3 Composite Transactions (`pipeline_start`)**:
-  * **Atomic Pipeline Dispatch**: Sequentially coordinates `submit → claim → dispatch` in one call via `carlos_task(action: "pipeline_start")`.
-  * **Stage Short-Circuiting**: Immediately aborts on preceding validation errors without leaving unauthorized states.
-  * **Step Snapshots & Recovery Guidance**: Returns structured step receipts and actionable notes on dispatch errors without requiring card resubmission.
-
-### 4. Session Context Auto-Inheritance
-* **Seamless Session Tracking**: Automatically adopts host-provided `carlosContext.session_id` when explicit `sessionId` is omitted, eliminating isolated state under `unknown`.
-
-### 5. Advisory Review System (Lightweight Dual-Axis Review)
-* **Evidence Axis**: Audits whether searches were actually conducted, sources support claims, and statements match proofs.
-* **Feasibility Axis**: Audits plan soundness, technical feasibility, blast radius, and verifiable rollback paths.
-* **Lightweight Rule-Based Engine**: Triggers `none` for read-only queries, `single` for troubleshooting, and `dual` for high-risk plans with topic cooldowns and 24h budget limits.
-
-### 6. Return Payload Optimization & Long-Context Token Governance (v3.4.2 ~ v3.4.4)
+### 1. Return Payload Optimization & Long-Context Token Governance (v3.4.2 ~ v3.4.6)
 * **P0/P1/P2 Forward Token Governance Integration**:
   * **P0 Audit & Telemetry Shunting**: `isTelemetryEvent` diverts high-frequency heartbeats/telemetry to `.telemetry.jsonl` without modifying the core tamper-evident `prevHash` chain.
   * **P0 Two-Tier Compact Error Envelope**: Text responses offer single-line minimal JSON fixes while detailed schemas and original inputs reside cleanly in `structuredContent`.
@@ -91,17 +52,47 @@ When using AI coding assistants (like OpenCode, Claude Code, Cursor, VS Code, or
 * **Compact JSON Serialization**: `ok()` responses strip formatting whitespace to reduce payload size by **-18.8%**.
 * **Real Negative Control Test Cases**: Verifies that executors cannot self-approve PASS and unfulfilled placeholder cards block claims and dispatches.
 
-### 6. High-Level Facade Architecture
-* **`carlos_task`**: Manages requirements, claims, composite dispatch, and results (`submit`, `claim`, `dispatch`, `start`, `pipeline_start`, `protocol`, `add_user_msg`, `save_result`).
-* **`carlos_verify`**: Manages execution, negative control (falsification), and scope checks (`run`, `falsify`, `check_scope`, `trigger_check`, `diff_hunks`).
-* **`carlos_review`**: Manages dual-axis audits, verdicts, and advisory reviews (`axes`, `submit`, `guard`, `verdict`, `audit`, `advisory_axes`, `advisory_submit`, `advisory_guard`).
-* **`carlos_manage`**: Manages status, cancellation, rollback plans, and storage metrics (`status`, `cancel`, `revert`, `stats`, `bypass`, `mode`).
+### 2. High-Level Facade Architecture & Two-Way Platform Onboarding (v3.4.0)
+* **Both Install Orders Supported**: Platform first then Carlos — use `carlos-flow init --discover` + `--all`; Carlos first then platform — run `carlos-flow init --target <platform>` once after installing it.
+* **Four High-Level Facade Tools**:
+  * **`carlos_task`**: Manages requirements, claims, composite dispatch, and results (`submit`, `claim`, `dispatch`, `start`, `pipeline_start`, `protocol`, `add_user_msg`, `save_result`).
+  * **`carlos_verify`**: Manages execution, negative control (falsification), and scope checks (`run`, `falsify`, `check_scope`, `trigger_check`, `diff_hunks`).
+  * **`carlos_review`**: Manages dual-axis audits, verdicts, and advisory reviews (`axes`, `submit`, `guard`, `verdict`, `audit`, `advisory_axes`, `advisory_submit`, `advisory_guard`).
+  * **`carlos_manage`**: Manages status, cancellation, rollback plans, and storage metrics (`status`, `cancel`, `revert`, `stats`, `bypass`, `mode`).
 
-### 7. Mechanical Guardrails (Fail-Closed)
-* **Scope Enforcer**: Automatically blocks out-of-scope edits at runtime.
-* **Evidence-Driven Testing**: Spawns real test suites (`verify.cmd`); no valid pass proof means no completion.
-* **Tamper-Evident Audit Trail**: SHA-256 chained logs (`prevHash` → `hash`).
-* **Separation of Duties**: Implementers (`executor`) cannot approve their own work; independent review (`auditor`) is mandatory.
+### 3. Dedicated MCP Server Entry & Multi-Platform Standard Configurations (v3.3.3)
+* **Dedicated Server Entry (`carlos-flow-server`)**: Added `"carlos-flow-server": "src/index.js"` to `package.json` `bin` with node shebang, enabling zero-interaction launches via Smithery, Glama, and npx.
+* **Third-Party Platform Configs**: Included `smithery.yaml` and `glama.json` in the root, and added `docs/MCP_REGISTRIES_GUIDE.md` for registry registration guidance.
+
+### 4. Sentiment & Doubt Perception Engine (v3.3.0 ~ v3.3.2)
+* **Multi-dimensional Attitude Recognition & Bilingual Alignment**: Captures strong dissatisfaction, negative refutations, consecutive punctuation (???/!!!), and English questioning patterns (`why is it still failing`, `totally wrong`, `did you even test`, etc.).
+* **Strict Negation & False-Positive Guard**: Implements `STRICT_NEGATION_PATTERNS` with top silent priority (*"Don't touch the code yet / No need to start workflow"*), ensuring 100% complete silence when the user explicitly requests no changes, while distinguishing code questions from purely conceptual discussions.
+* **Dynamic Threshold Adaptation**: Automatically reduces the trigger threshold by 20% in high-doubt contexts to proactively safeguard operations.
+
+### 5. Fail-Closed Scope Enforcement & Boundary Hardening
+* **Comprehensive Scope Guard**: `enforceScope` now scans unstaged changes, **staged changes (`git diff --cached`)**, and untracked new files. Completely closes the loophole where AI executing `git add` bypassed gate interception.
+* **Strict Fail-Closed on Git Failure**: Git command timeout or non-zero status rejects execution instead of silently defaulting to empty diffs.
+* **Snapshot Lifecycle Isolation**: Snapshots now bind `card_ts` task timestamps, preventing previous task files from contaminating revert plans.
+
+### 6. Communication Optimization & Protection (v3.2.0)
+* **P1 Output Protection & Private Artifact Storage**:
+  * **4KB UTF-8 Stream Summary**: Truncates large stdout/stderr outputs safely by Unicode codepoints with plain folding markers to protect model context.
+  * **Private Storage & Retention**: Full output is saved to private directories (`0700/0600` on POSIX, stripped inherited ACL on Windows) with automatic **30 copies / 7 days** rolling cleanup.
+  * **Zero Evidence Tampering**: Fingerprints (`output_hash` and workspace state) are calculated and committed before presentation, preserving 100% evidence integrity.
+  * **Graceful Degradation**: Transparently falls back to full output with plain warning if artifact storage fails.
+* **P2 MCP Progress Heartbeat Notifications**:
+  * **Standard Progress Notifications**: Ingests `params._meta.progressToken` and emits periodic `notifications/progress` during test runs to keep client channels active.
+  * **Strict Boundary Safety**: Completely silent without tokens; safely supports numeric token `0`; deterministically clears timers in `finish()`.
+* **P3 Composite Transactions (`pipeline_start`)**:
+  * **Atomic Pipeline Dispatch**: Sequentially coordinates `submit → claim → dispatch` in one call via `carlos_task(action: "pipeline_start")`.
+  * **Stage Short-Circuiting**: Immediately aborts on preceding validation errors without leaving unauthorized states.
+  * **Step Snapshots & Recovery Guidance**: Returns structured step receipts and actionable notes on dispatch errors without requiring card resubmission.
+
+### 7. Advisory Review System & Session Context Auto-Inheritance (v3.1.0 ~ v3.2.1)
+* **Evidence Axis**: Audits whether searches were actually conducted, sources support claims, and statements match proofs.
+* **Feasibility Axis**: Audits plan soundness, technical feasibility, blast radius, and verifiable rollback paths.
+* **Lightweight Rule-Based Engine**: Triggers `none` for read-only queries, `single` for troubleshooting, and `dual` for high-risk plans with topic cooldowns and 24h budget limits.
+* **Session Context Auto-Inheritance**: Automatically adopts host-provided `carlosContext.session_id` when explicit `sessionId` is omitted, eliminating isolated state under `unknown`.
 
 ---
 

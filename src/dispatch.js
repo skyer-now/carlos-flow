@@ -21,6 +21,7 @@ import {
   saveProjectFailureMemory,
 } from './failure-memory.js'
 import { resolveTaskWorkdir } from './worktree.js'
+import { parse as acornParse } from '../vendor/acorn.mjs'
 
 export const MAX_DISPATCH = 5
 
@@ -2571,12 +2572,31 @@ export function enforceScope(scope, cwd, diffFiles) {
   // 允许集比对用**与卡片层同一把路径键**（pathKey）：
   // 分隔符统一 + win32 折叠大小写 —— 授权写法与落盘写法大小写不同时
   // （授权 "Docs/Guide.md"、落盘 "docs/guide.md"）不得误判越界。
-  const scopeSet = new Set(scope.map((p) => pathKey(p)))
+  const fileLevelScopes = []
+  const symbolLevelScopes = new Map() // filePath -> Set<symbolName>
+
+  for (const s of scope) {
+    const raw = String(s || '').trim()
+    if (!raw) continue
+    const hashIdx = raw.indexOf('#')
+    if (hashIdx > 0) {
+      const filePath = raw.slice(0, hashIdx).trim()
+      const symbol = raw.slice(hashIdx + 1).trim()
+      const fKey = pathKey(filePath)
+      if (!symbolLevelScopes.has(fKey)) symbolLevelScopes.set(fKey, new Set())
+      symbolLevelScopes.get(fKey).add(symbol)
+    } else {
+      fileLevelScopes.push(pathKey(raw))
+    }
+  }
+
+  const scopeSet = new Set(fileLevelScopes)
   const violations = []
+  const targetCwd = cwd || process.cwd()
 
   for (const file of diffFiles) {
     const fileKey = pathKey(file)
-    // 检查文件是否在 scope 内（精确匹配或父目录匹配）
+    // 1. 检查是否在普通文件级/目录级 scope 内
     let allowed = false
     for (const scopePath of scopeSet) {
       const prefix = scopePath.endsWith('/') ? scopePath : scopePath + '/'
@@ -2585,6 +2605,20 @@ export function enforceScope(scope, cwd, diffFiles) {
         break
       }
     }
+
+    // 2. 如果不在文件级 scope，但存在符号级 (AST) scope 声明（如 "file.js#myFunc"）
+    if (!allowed && symbolLevelScopes.has(fileKey)) {
+      const allowedSymbols = symbolLevelScopes.get(fileKey)
+      const absFile = path.resolve(targetCwd, file)
+      const astCheck = verifyAstSymbolScope(absFile, targetCwd, file, allowedSymbols)
+      if (astCheck.ok) {
+        allowed = true
+      } else {
+        violations.push(`${file} (${astCheck.reason || '超出符号级 AST 范围'})`)
+        continue
+      }
+    }
+
     if (!allowed) {
       violations.push(file)
     }
@@ -2600,4 +2634,114 @@ export function enforceScope(scope, cwd, diffFiles) {
     }
   }
   return { ok: true, violations: [], checked: diffFiles.slice() }
+}
+
+/**
+ * 校验指定文件的 Diff 改动是否严格限制在允许的 AST 符号/函数区间内
+ */
+function verifyAstSymbolScope(absFile, cwd, relFile, allowedSymbols) {
+  if (!fs.existsSync(absFile)) {
+    return { ok: false, reason: '文件在磁盘上不存在' }
+  }
+
+  // 1. 获取该文件在 Git 中的 Diff hunk 行号范围（支持未暂存和已暂存）
+  let diffHunks = []
+  try {
+    const diffProc = spawnSync('git', ['diff', 'HEAD', '-U0', '--no-color', '--', relFile], {
+      cwd,
+      encoding: 'utf8',
+      timeout: 10000,
+      windowsHide: true,
+    })
+    const out = diffProc.stdout || ''
+    for (const line of out.split('\n')) {
+      if (line.startsWith('@@')) {
+        const m = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/.exec(line)
+        if (m) {
+          const newStart = Number(m[3])
+          const newCount = m[4] === undefined ? 1 : Number(m[4])
+          const newEnd = newCount === 0 ? newStart : newStart + newCount - 1
+          diffHunks.push({ start: newStart, end: newEnd })
+        }
+      }
+    }
+  } catch (e) {
+    return { ok: false, reason: `读取 Git Diff 失败: ${e.message}` }
+  }
+
+  // 没有任何改动行，判定通过
+  if (diffHunks.length === 0) return { ok: true }
+
+  // 2. 读取文件源码并用 acorn 解析 AST
+  let content = ''
+  try {
+    content = fs.readFileSync(absFile, 'utf8')
+  } catch (e) {
+    return { ok: false, reason: `读取源码失败: ${e.message}` }
+  }
+
+  let ast
+  try {
+    const parse = getAcornParser()
+    if (!parse) {
+      return { ok: false, reason: '未找到纯 JS AST 解析器 (acorn)' }
+    }
+    ast = parse(content, { ecmaVersion: 'latest', sourceType: 'module', locations: true })
+  } catch (e) {
+    // 无法解析 JS AST（例如非 JS 源码或语法错误），fail-closed 拒绝符号级豁免
+    return { ok: false, reason: `AST 解析失败: ${e.message}` }
+  }
+
+  // 3. 提取所有被允许的符号在当前文件中的 AST 节点行号范围
+  const symbolRanges = []
+  function walkNodes(node) {
+    if (!node || typeof node !== 'object') return
+    if (node.loc) {
+      let name = null
+      if (node.type === 'FunctionDeclaration' && node.id?.name) {
+        name = node.id.name
+      } else if (node.type === 'VariableDeclarator' && node.id?.name && (node.init?.type === 'FunctionExpression' || node.init?.type === 'ArrowFunctionExpression')) {
+        name = node.id.name
+      } else if (node.type === 'MethodDefinition' && node.key?.name) {
+        name = node.key.name
+      } else if (node.type === 'ClassDeclaration' && node.id?.name) {
+        name = node.id.name
+      }
+      if (name && allowedSymbols.has(name)) {
+        symbolRanges.push({ name, start: node.loc.start.line, end: node.loc.end.line })
+      }
+    }
+    for (const k of Object.keys(node)) {
+      if (k === 'loc' || k === 'start' || k === 'end' || k === 'range') continue
+      const val = node[k]
+      if (Array.isArray(val)) {
+        for (const child of val) walkNodes(child)
+      } else if (val && typeof val === 'object') {
+        walkNodes(val)
+      }
+    }
+  }
+
+  walkNodes(ast)
+
+  if (symbolRanges.length === 0) {
+    return { ok: false, reason: `在 AST 中未找到任何声明的符号 [${Array.from(allowedSymbols).join(', ')}]` }
+  }
+
+  // 4. 校验每一个 Diff hunk 是否完整落在某个允许的符号区间内
+  for (const hunk of diffHunks) {
+    const inside = symbolRanges.some((r) => hunk.start >= r.start && hunk.end <= r.end)
+    if (!inside) {
+      return {
+        ok: false,
+        reason: `改动行区间 L${hunk.start}-L${hunk.end} 超出允许的符号 [${Array.from(allowedSymbols).join(', ')}]`,
+      }
+    }
+  }
+
+  return { ok: true }
+}
+
+function getAcornParser() {
+  return acornParse
 }

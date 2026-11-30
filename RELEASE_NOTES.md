@@ -2,16 +2,21 @@
 
 ## 核心新特性与开源亮点
 
-### 1. 冷会话自愈垃圾回收 (`cleanExpiredRuns`)
-- **零维护负担**：MCP Server 启动时自动触发非阻塞微型清理，异步淘汰超期 14 天已完结或超期 3 天未开卡幽灵会话；
-- **活跃会话严格豁免**：对未完结或已激活任务卡的活跃会话 100% 豁免跳过，且核心防篡改主链 `gate-audit/*.jsonl` 永不触碰。
+### 1. Auditor 纯 Diff 单向信道物理隔离 (Phase 1 演进)
+- **Prompt 物理净化**：`flow_audit_axes` 派发时，物理剥离 Executor 的对话历史与中间思考记录，仅将任务卡目标、范围、验收标准、规则与 `git diff HEAD -U3` 纯代码补丁喂入 Auditor；
+- **防自然语言污染**：从计算边界上彻底杜绝跨 Agent 的自然语言诱导与提示词下毒风险。
 
-### 2. 智能触发测试命令自动预填 (`Smart Verify Pre-fill`)
-- **自动挂载单测脚本**：`flow_trigger_check` 自动开卡时，自动调用 `detectProjectTestCommand(cwd)` 预感知并挂载项目测试命令；
-- **减少模型交互轮次**：消除了后续多轮反复确认和询问测试命令的往返开销，且仅在缺省为空时预填，不覆盖显式配置。
+### 2. AST 函数/符号级 Scope 守卫 (Phase 1 演进)
+- **符号级粒度锁定**：任务卡支持 `file.js#symbol`（如 `src/utils.js#validateToken`）语法声明；
+- **免编译纯 JS 语法树比对**：复用随包纯 JS 解析器 `vendor/acorn.mjs` 锁定函数/类/方法的 AST 节点行号区间，比对 Git Diff hunk 行号，超区间改动实时 Fail-Closed 阻断。
 
-### 3. 任务交付 Merkle Commit Receipt 支持 (`calculateTaskReceipt`)
-- **紧凑防伪交付凭证**：基于任务卡、验证输出哈希与双轴审查裁定，以 SHA-256 递归生成 Merkle Commit Receipt，在状态查询中自动挂载。
+### 3. 任务交付 Merkle Commit Receipt 与 CLI 极速验真 (Phase 2 演进)
+- **64B 紧凑防伪交付凭证**：基于任务卡定义、验证输出哈希与双轴审查裁定，以原生 SHA-256 生成 Merkle Root；
+- **命令行 0 毫秒零知识验真**：`client/carlos.js` 提供 `node carlos.js receipt [sessionId]` 快速提取命令，开源 PR 交付可在本地秒级验真且 100% 隔离私密路径。
+
+### 4. 冷会话自愈垃圾回收 (`cleanExpiredRuns`) 与智能测试命令预填
+- **零运维负担**：MCP Server 启动时自动触发非阻塞微型清理，异步淘汰超期 14 天已完结或超期 3 天未开卡幽灵会话，活跃会话与 `gate-audit/*.jsonl` 100% 豁免保留；
+- **自动挂载单测脚本**：`flow_trigger_check` 自动开卡时，自动探测当前项目的测试脚本并预挂载至卡片。
 
 ---
 

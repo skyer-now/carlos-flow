@@ -36,9 +36,24 @@ const TOOLS = [
         if (!state.card) return fail('无卡，无法派发审计轴')
 
         const cwd = args.cwd || process.cwd()
+        // Auditor 纯 Diff 单向信道隔离（Prompt Diode）：
+        // 物理过滤掉 executor 的思考历史与对话上下文，仅将任务卡目标、范围、验收标准、规则与纯 Diff 补丁喂入 Auditor
+        let pureDiff = ''
+        try {
+          const diffProc = spawnSync('git', ['diff', 'HEAD', '-U3', '--no-color'], {
+            cwd,
+            encoding: 'utf8',
+            timeout: 10000,
+            windowsHide: true,
+          })
+          if (diffProc.status === 0 && diffProc.stdout) {
+            pureDiff = diffProc.stdout.trim()
+          }
+        } catch {}
+
         const res = { standards: null, spec: null }
         for (const axis of ['standards', 'spec']) {
-          const prompt = buildContractPrompt('auditor', state.card, '', axis)
+          const prompt = buildContractPrompt('auditor', state.card, pureDiff ? `\n\n=== [Auditor 单向隔离信道: 当前真实代码 Diff 补丁] ===\n${pureDiff}` : '', axis)
           const { file } = writeDispatchPrompt(sid, 'auditor', prompt, cwd)
           res[axis] = { prompt, file }
         }

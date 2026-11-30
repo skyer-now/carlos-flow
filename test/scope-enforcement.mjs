@@ -453,6 +453,39 @@ check("enforceScope 函数体内确实包含未跟踪文件扫描（ls-files）"
     JSON.stringify(failRes).slice(0, 160));
 }
 
+// ---- 用例 16：AST 函数/符号级 Scope 越界与合规拦截 (Phase 1 演进) ----
+{
+  const astFile = join(repo, "ast-target.js");
+  writeFileSync(astFile, `export function allowedFunc() {\n  return 1;\n}\n\nexport function restrictedFunc() {\n  return 2;\n}\n`);
+  git("add", "ast-target.js");
+  git("commit", "-q", "-m", "add ast-target");
+
+  const sidAst = "scope-ast-" + Date.now();
+  await tool("flow_add_user_msg", { sessionId: sidAst, text: QUOTE });
+  await tool("flow_submit_requirement", {
+    sessionId: sidAst, goal: "AST 符号级 scope 测试", quote: QUOTE,
+    scope: ["ast-target.js#allowedFunc"], acceptance: ["仅改 allowedFunc"],
+    cwd: repo, confirmed: true,
+  });
+
+  // 16a. 改动在 allowedFunc 内部 → 允许通过
+  writeFileSync(astFile, `export function allowedFunc() {\n  return 100;\n}\n\nexport function restrictedFunc() {\n  return 2;\n}\n`);
+  const checkAllowed = await tool("flow_check_scope", { sessionId: sidAst, cwd: repo });
+  check("用例16a：AST 符号级 Scope 内改动放行",
+    checkAllowed.__isError === false && checkAllowed.ok === true && (checkAllowed.violations || []).length === 0,
+    JSON.stringify(checkAllowed));
+
+  // 16b. 改动超出 allowedFunc 扩散到 restrictedFunc → 拦截
+  writeFileSync(astFile, `export function allowedFunc() {\n  return 100;\n}\n\nexport function restrictedFunc() {\n  return 200;\n}\n`);
+  const checkRestricted = await tool("flow_check_scope", { sessionId: sidAst, cwd: repo });
+  check("用例16b：AST 符号级 Scope 越界到未授权函数被阻断",
+    checkRestricted.__isError === false && checkRestricted.ok === false && checkRestricted.violations.length > 0,
+    JSON.stringify(checkRestricted));
+
+  // 还原
+  git("checkout", "--", "ast-target.js");
+}
+
 child.kill();
 // Windows 上子进程退出前目录仍被占用 → 清理失败不应影响测试结论
 try { rmSync(repo, { recursive: true, force: true, maxRetries: 3, retryDelay: 200 }); } catch {}

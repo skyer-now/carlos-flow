@@ -185,6 +185,25 @@ if (toolName === "init") {
   process.exit(0);
 }
 
+// ===== receipt 命令：开源交付 Merkle 收据生成与验证 =====
+if (toolName === "receipt") {
+  const sid = process.argv[3] || "default";
+  try {
+    const { loadState, calculateTaskReceipt } = await import(pathToFileURL(join(ROOT_ABS, "src", "state.js")).href);
+    const state = loadState(sid, process.cwd());
+    const receipt = calculateTaskReceipt(state);
+    if (!receipt) {
+      console.log(JSON.stringify({ ok: false, reason: "会话无任务卡或未完成" }, null, 2));
+      process.exit(1);
+    }
+    console.log(JSON.stringify({ ok: true, sessionId: sid, receipt }, null, 2));
+    process.exit(0);
+  } catch (err) {
+    console.error("获取收据失败:", err.message);
+    process.exit(1);
+  }
+}
+
 if (toolName === "clean") {
   // 清理命令（不需要 bridge / MCP）：轻量化的运维入口。
   //
