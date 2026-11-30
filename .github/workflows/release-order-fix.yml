@@ -1,19 +1,27 @@
 name: Release Order Fix
 
-# 一次性维护工作流：把 Releases 列表的 latest 指针重新绑定到目标 tag。
-# 只发一条 REST PATCH（make_latest），不新建、不删除、不修改任何 release 与 tag，
-# 因此历史版本 100% 保留。
+# 一次性维护工作流：修正 Releases 列表里 v3.3.0 的异常状态。
+#
+# 已知现象（匿名视角实测）：
+#   1) /releases 页面首条被 v3.3.0 占据（登录态），其余版本严格倒序；
+#   2) 匿名 REST 列表只有 49 条，v3.3.0 在 v3.3.1 与 v3.2.2 之间被整条剔除；
+#   3) 直接访问 /releases/tag/v3.3.0 仍是 200，release 对象本身完好。
+# 判据：latest 标记冲突 —— 对象 isLatest 指向 v3.4.7，但列表索引仍把 v3.3.0 当 latest 处理。
+#
+# 本工作流只做两件事，均不触碰任何 release 的名称/正文/附件，也不删除任何版本：
+#   a) PATCH v3.3.0  make_latest=false   （显式摘掉它身上的 latest 标记）
+#   b) PATCH v3.4.7  make_latest=true    （把 latest 明确绑到 v3.4.7）
 on:
   workflow_dispatch:
     inputs:
-      tag:
-        description: '要置为 Latest 的 tag（默认 v3.4.7）'
+      keep_tag:
+        description: '要保留为 Latest 的 tag'
         required: false
         default: 'v3.4.7'
-      verify_only:
-        description: '只校验不修复（true / false）'
+      clear_tag:
+        description: '要摘掉 latest 标记的异常 tag'
         required: false
-        default: 'false'
+        default: 'v3.3.0'
 
 permissions:
   contents: write
@@ -27,76 +35,95 @@ jobs:
     runs-on: ubuntu-latest
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      TARGET_TAG: ${{ inputs.tag }}
-      VERIFY_ONLY: ${{ inputs.verify_only }}
       REPO: ${{ github.repository }}
+      KEEP_TAG: ${{ inputs.keep_tag }}
+      CLEAR_TAG: ${{ inputs.clear_tag }}
+
     steps:
-      - name: 修复前：记录默认顺序与总数
+      - name: 修复前快照（匿名视图 vs 鉴权视图）
         run: |
           set -euo pipefail
-          echo "=== 修复前 Releases 默认顺序（前 12 条，不加任何 orderBy）==="
-          gh api "/repos/${REPO}/releases?per_page=12" \
-            --jq 'to_entries[] | "\(.key + 1)\t\(.value.tag_name)\t\(.value.published_at)"' \
-            | tee /tmp/before.tsv
+          echo "=== 匿名视图（无 token，即外部访客看到的顺序）==="
+          curl -s "https://api.github.com/repos/${REPO}/releases?per_page=100" -o anon_before.json
+          python3 - <<'PY'
+          import json
+          d=json.load(open('anon_before.json'))
+          print('匿名可见条数 =', len(d))
+          tags=[r['tag_name'] for r in d]
+          for i,t in enumerate(tags[:13],1): print(f'  {i:>2} {t}')
+          print('  含 v3.3.0 ?', 'v3.3.0' in tags)
+          PY
           echo ""
-          echo "=== 修复前总数 ==="
-          gh api --paginate "/repos/${REPO}/releases?per_page=100" --jq 'length' | tail -1 | tee /tmp/count_before.txt
+          echo "=== 鉴权视图（gh api，即维护者看到的顺序）==="
+          gh api "/repos/${REPO}/releases?per_page=13" --jq 'to_entries[] | "  \(.key+1) \(.value.tag_name)"'
+          echo ""
+          gh api --paginate "/repos/${REPO}/releases?per_page=100" --jq 'length' | tail -1 | tee anon_before_count.txt
 
-      - name: 定位目标 release id
+      - name: 摘掉异常 tag 的 latest 标记
         run: |
           set -euo pipefail
-          REL_ID=$(gh api "/repos/${REPO}/releases/tags/${TARGET_TAG}" --jq '.id')
-          echo "目标 tag=${TARGET_TAG} release_id=${REL_ID}"
-          echo "REL_ID=${REL_ID}" >> "$GITHUB_ENV"
+          ID=$(gh api "/repos/${REPO}/releases/tags/${CLEAR_TAG}" --jq '.id')
+          echo "PATCH release ${CLEAR_TAG} (id=${ID}) make_latest=false"
+          gh api -X PATCH "/repos/${REPO}/releases/${ID}" -f make_latest=false \
+            --jq '"  -> tag=\(.tag_name) draft=\(.draft) published=\(.published_at)"'
 
-      - name: 修复：PATCH make_latest=true（只改指针，不动内容）
-        if: ${{ inputs.verify_only != 'true' }}
+      - name: 把 latest 明确绑定到目标 tag
         run: |
           set -euo pipefail
-          echo "PATCH /repos/${REPO}/releases/${REL_ID}  make_latest=true"
-          gh api -X PATCH "/repos/${REPO}/releases/${REL_ID}" \
-            -f make_latest=true \
-            --jq '"返回: tag=\(.tag_name) id=\(.id) draft=\(.draft) prerelease=\(.prerelease)"'
+          ID=$(gh api "/repos/${REPO}/releases/tags/${KEEP_TAG}" --jq '.id')
+          echo "PATCH release ${KEEP_TAG} (id=${ID}) make_latest=true"
+          gh api -X PATCH "/repos/${REPO}/releases/${ID}" -f make_latest=true \
+            --jq '"  -> tag=\(.tag_name) draft=\(.draft) published=\(.published_at)"'
 
       - name: 等待索引刷新
-        if: ${{ inputs.verify_only != 'true' }}
-        run: sleep 5
+        run: sleep 15
 
-      - name: 修复后：复核默认顺序（关键判据）
+      - name: 复核：匿名视图必须首条为目标 tag 且含全部历史版本
         run: |
           set -euo pipefail
-          echo "=== 修复后 Releases 默认顺序（前 12 条，不加任何 orderBy）==="
-          gh api "/repos/${REPO}/releases?per_page=12" \
-            --jq 'to_entries[] | "\(.key + 1)\t\(.value.tag_name)\t\(.value.published_at)"' \
-            | tee /tmp/after.tsv
-          echo ""
-          FIRST_TAG=$(head -1 /tmp/after.tsv | awk -F'\t' '{print $2}')
-          COUNT=$(gh api --paginate "/repos/${REPO}/releases?per_page=100" --jq 'length' | tail -1)
-          COUNT_BEFORE=$(cat /tmp/count_before.txt)
-          echo ""
-          echo "首条 tag      = ${FIRST_TAG}"
-          echo "期望 tag      = ${TARGET_TAG}"
-          echo "release 总数  = ${COUNT}（修复前 ${COUNT_BEFORE}）"
-          echo ""
-          if [ "${FIRST_TAG}" != "${TARGET_TAG}" ]; then
-            echo "::error::列表首条是 ${FIRST_TAG}，不是 ${TARGET_TAG}，latest 指针未修复"
-            exit 1
-          fi
-          if [ "${COUNT}" != "${COUNT_BEFORE}" ]; then
-            echo "::error::release 总数发生变化（${COUNT_BEFORE} -> ${COUNT}），有版本被增删"
-            exit 1
-          fi
-          echo "✅ 列表首条已是 ${TARGET_TAG}，且 release 总数 ${COUNT} 未变（历史版本全部保留）"
+          curl -s "https://api.github.com/repos/${REPO}/releases?per_page=100" -o anon_after.json
+          python3 - <<'PY'
+          import json, sys, os
+          keep = os.environ['KEEP_TAG']
+          clear = os.environ['CLEAR_TAG']
+          before = json.load(open('anon_before.json'))
+          after = json.load(open('anon_after.json'))
+          bt = [r['tag_name'] for r in before]
+          at = [r['tag_name'] for r in after]
+          print('=== 修复后匿名视图（前 13 条）===')
+          for i, t in enumerate(at[:13], 1):
+              print(f'  {i:>2} {t}')
+          print()
+          print(f'匿名可见条数：{len(bt)} -> {len(at)}')
+          print(f'首条：{bt[0] if bt else None} -> {at[0] if at else None}')
+          print(f'含 {clear} ? {clear in bt} -> {clear in at}')
+          print()
+          fail = []
+          if not at:
+              fail.append('匿名列表为空')
+          elif at[0] != keep:
+              fail.append(f'首条是 {at[0]}，不是 {keep}')
+          if clear not in at:
+              fail.append(f'{clear} 仍未出现在匿名列表（历史版本缺失）')
+          if len(at) <= len(bt):
+              fail.append(f'匿名可见条数未恢复（{len(bt)} -> {len(at)}）')
+          if fail:
+              for f in fail:
+                  print(f'::error::{f}')
+              sys.exit(1)
+          print(f'✅ 首条 = {keep}；{clear} 已回到列表，条数 {len(bt)} -> {len(at)}，历史版本无缺失')
+          PY
 
-      - name: 复核 isLatest 字段（GraphQL）
+      - name: 复核：latest 重定向与 isLatest 字段
         run: |
           set -euo pipefail
+          echo -n "releases/latest 重定向 -> "
+          curl -s -o /dev/null -w '%{redirect_url}\n' "https://github.com/${REPO}/releases/latest"
+          echo ""
           gh api graphql -f query='
-            query($owner: String!, $name: String!) {
-              repository(owner: $owner, name: $name) {
-                releases(first: 5) {
-                  nodes { tagName isLatest }
-                }
+            query($o: String!, $n: String!) {
+              repository(owner: $o, name: $n) {
+                releases(first: 6) { nodes { tagName isLatest } }
               }
-            }' -F owner="${REPO%%/*}" -F name="${REPO##*/}" \
-            --jq '.data.repository.releases.nodes[] | "\(.tagName)\tisLatest=\(.isLatest)"'
+            }' -F o="${REPO%%/*}" -F n="${REPO##*/}" \
+            --jq '.data.repository.releases.nodes[] | "  \(.tagName)\tisLatest=\(.isLatest)"'
