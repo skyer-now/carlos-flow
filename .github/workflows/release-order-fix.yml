@@ -117,13 +117,16 @@ jobs:
               fail.append(f'首条是 {at[0]}，不是 {keep}')
           if clear not in at:
               fail.append(f'{clear} 仍未出现在匿名列表（历史版本缺失）')
-          if len(at) <= len(bt):
-              fail.append(f'匿名可见条数未恢复（{len(bt)} -> {len(at)}）')
+          if len(at) < 50:
+              fail.append(f'匿名可见条数不足 50（当前 {len(at)}）')
+          lost = set(bt) - set(at)
+          if lost:
+              fail.append('有历史版本在修复后消失：' + ', '.join(sorted(lost)))
           if fail:
               for f in fail:
                   print(f'::error::{f}')
               sys.exit(1)
-          print(f'✅ 首条 = {keep}；{clear} 已回到列表，条数 {len(bt)} -> {len(at)}，历史版本无缺失')
+          print(f'✅ 首条 = {keep}；{clear} 已回到列表（第 {at.index(clear) + 1} 位），匿名可见 {len(at)} 条，无历史版本丢失')
           PY
 
       - name: 复核：latest 重定向与 isLatest 字段
