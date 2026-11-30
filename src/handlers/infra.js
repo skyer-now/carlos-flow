@@ -28,6 +28,7 @@ import {
   gitHead,
   isStale,
   detectProjectTestCommand,
+  calculateTaskReceipt,
   withStateLock,
   commitState,
   FLOW_HOME,
