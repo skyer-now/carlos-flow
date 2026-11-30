@@ -1,0 +1,93 @@
+name: Release Order Guard
+
+# Releases 顺序守护与自愈修复工具（幂等，可反复执行）。
+#
+# 背景现象：
+#   GitHub Releases 若因历史 patch 或 make_latest 指针漂移，可能导致列表首条被旧版本占据、
+#   或异常版本在匿名访客视图中整条隐藏。
+#
+# 本工作流为标准运维自愈工具：
+#   a) PATCH clear_tag make_latest=false （摘掉异常旧版本上的 latest 标记）
+#   b) PATCH keep_tag  make_latest=true  （把 latest 明确重定向到真正最新版本）
+#
+# 注：复核全部走鉴权接口（gh api），支持一键手动触发修复与状态检查。
+on:
+  workflow_dispatch:
+    inputs:
+      keep_tag:
+        description: '要保持为 Latest 的最新 tag'
+        required: false
+        default: 'v3.4.8'
+      clear_tag:
+        description: '要摘掉 latest 标记的异常 tag（如有）'
+        required: false
+        default: 'v3.3.0'
+
+permissions:
+  contents: write
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  guard:
+    runs-on: ubuntu-latest
+    steps:
+      - name: 检查 gh 工具
+        run: gh --version
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: 获取异常 tag 和目标 tag 的 release_id 并修复
+        run: |
+          set -euo pipefail
+          REPO="${{ github.repository }}"
+          CLEAR_TAG="${{ github.event.inputs.clear_tag }}"
+          KEEP_TAG="${{ github.event.inputs.keep_tag }}"
+
+          echo "目标仓库: ${REPO}"
+          echo "待摘除 latest 标记的 tag: ${CLEAR_TAG}"
+          echo "目标保持 latest 标记的 tag: ${KEEP_TAG}"
+
+          if [ -n "$CLEAR_TAG" ]; then
+            echo "▶ 正在摘除 ${CLEAR_TAG} 的 latest 标记..."
+            CLEAR_ID=$(gh api "repos/${REPO}/releases/tags/${CLEAR_TAG}" --jq .id 2>/dev/null || true)
+            if [ -n "$CLEAR_ID" ]; then
+              gh api -X PATCH "repos/${REPO}/releases/${CLEAR_ID}" -f make_latest=false
+              echo "✅ 已摘除 ${CLEAR_TAG} (id: ${CLEAR_ID}) 的 latest 标记"
+            fi
+          fi
+
+          if [ -n "$KEEP_TAG" ]; then
+            echo "▶ 正在将 latest 绑定至 ${KEEP_TAG}..."
+            KEEP_ID=$(gh api "repos/${REPO}/releases/tags/${KEEP_TAG}" --jq .id 2>/dev/null || true)
+            if [ -n "$KEEP_ID" ]; then
+              gh api -X PATCH "repos/${REPO}/releases/${KEEP_ID}" -f make_latest=true
+              echo "✅ 已将 latest 指针绑定至 ${KEEP_TAG} (id: ${KEEP_ID})"
+            fi
+          fi
+
+      - name: 鉴权复核 Releases 列表与 latest 指向
+        run: |
+          set -euo pipefail
+          REPO="${{ github.repository }}"
+          KEEP_TAG="${{ github.event.inputs.keep_tag }}"
+          
+          FIRST_TAG=$(gh api "repos/${REPO}/releases?per_page=1" --jq '.[0].tag_name')
+          LATEST_TAG=$(gh api "repos/${REPO}/releases/latest" --jq '.tag_name')
+
+          echo "Releases 列表首项: ${FIRST_TAG}"
+          echo "releases/latest 指向: ${LATEST_TAG}"
+
+          if [ "$FIRST_TAG" != "$KEEP_TAG" ]; then
+            echo "❌ 列表首项不匹配预期目标版本"
+            exit 1
+          fi
+          if [ "$LATEST_TAG" != "$KEEP_TAG" ]; then
+            echo "❌ latest 指向不匹配预期目标版本"
+            exit 1
+          fi
+          echo "🎉 顺序守护校验通过"
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

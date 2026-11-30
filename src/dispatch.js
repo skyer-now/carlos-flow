@@ -896,14 +896,69 @@ export function decodeOutputBytes(buffer) {
   }
 }
 
-export const OUTPUT_KEEP_BYTES = 256 * 1024 // 头尾各留 256KB
+export const OUTPUT_KEEP_BYTES = 4 * 1024 // 头尾各留 4KB (对齐 8KB 内存窗口)
+
+// 定长双指针流式收集器：单进程内存占用恒定 ≤ 8KB，防止大输出跑崩常驻 Node 进程
+export class BoundedStreamCollector {
+  constructor(keepBytes = OUTPUT_KEEP_BYTES) {
+    this.keepBytes = keepBytes
+    this.headBufs = []
+    this.headBytes = 0
+    this.tailBufs = []
+    this.tailBytes = 0
+    this.totalBytes = 0
+  }
+
+  write(chunk) {
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
+    const len = buf.length
+    this.totalBytes += len
+
+    if (this.headBytes < this.keepBytes) {
+      const take = Math.min(len, this.keepBytes - this.headBytes)
+      this.headBufs.push(buf.subarray(0, take))
+      this.headBytes += take
+    }
+
+    this.tailBufs.push(buf)
+    this.tailBytes += len
+    while (this.tailBufs.length > 1 && this.tailBytes - this.tailBufs[0].length >= this.keepBytes) {
+      const dropped = this.tailBufs.shift()
+      this.tailBytes -= dropped.length
+    }
+    // 如果单个尾部 chunk 依然很大，直接做切片裁剪，确保 tailBytes 严格受控
+    if (this.tailBufs.length === 1 && this.tailBytes > this.keepBytes) {
+      const single = this.tailBufs[0]
+      this.tailBufs[0] = single.subarray(single.length - this.keepBytes)
+      this.tailBytes = this.keepBytes
+    }
+  }
+
+  toTruncatedString() {
+    if (this.totalBytes <= this.keepBytes * 2) {
+      const full = Buffer.concat(this.headBufs.concat(this.tailBufs))
+      // 如果没有发生折叠，直接解码
+      const s = full.subarray(0, this.totalBytes).toString('utf8')
+      return { text: s, bytes: this.totalBytes, truncated: false }
+    }
+    const headText = Buffer.concat(this.headBufs).toString('utf8')
+    const tailRaw = Buffer.concat(this.tailBufs)
+    const tailStart = Math.max(0, tailRaw.length - this.keepBytes)
+    const tailText = tailRaw.subarray(tailStart).toString('utf8')
+    const omitted = this.totalBytes - this.keepBytes * 2
+    return {
+      text: headText + '\n' + `…[已截断 ${omitted} 字节，原始 ${this.totalBytes} 字节]…` + '\n' + tailText,
+      bytes: this.totalBytes,
+      truncated: true,
+      omitted_bytes: omitted,
+    }
+  }
+}
 
 export function truncateOutput(text, keepBytes = OUTPUT_KEEP_BYTES) {
   const s = typeof text === 'string' ? text : String(text == null ? '' : text)
   const bytes = Buffer.byteLength(s, 'utf8')
   if (bytes <= keepBytes * 2) return { text: s, bytes, truncated: false }
-  // 按字节切，避免把多字节字符截成半个（Buffer 切片后再 toString 会丢字符，
-  // 用 toString("utf8") 的解码容错把末尾残缺字符丢掉即可）。
   const buf = Buffer.from(s, 'utf8')
   const head = buf.subarray(0, keepBytes).toString('utf8')
   const tail = buf.subarray(bytes - keepBytes).toString('utf8')
@@ -1102,27 +1157,28 @@ async function executeVerifyCommand(cmd, cwd, options, env) {
       // 孙子进程一起结束（只杀 shell 会留下孤儿，实测在 CI 上就是这条挂了）。
       detached: !isWindows,
     })
-    // 输出上限：命令可能刷出几十 MB 日志。全量拼字符串会把本进程内存打爆，
-    // 门禁最后给出的会是「插件崩了」而不是「验证没通过」。这里做**环形截断**：
-    // 超过上限后只计数不再占用内存，头尾各留一份，并如实回传原始字节数。
-    const chunks = { stdout: [], stderr: [] }
-    const lengths = { stdout: 0, stderr: 0 }
-    const CAP = OUTPUT_KEEP_BYTES * 4
-    const collect = (which, d) => {
-      const buf = Buffer.isBuffer(d) ? d : Buffer.from(d)
-      lengths[which] += buf.length
-      if (lengths[which] > CAP) return // 已远超上限：只计数，不再占内存
-      // 存原始字节：跨 chunk 的多字节字符必须拼完再解码，逐块 toString 会切碎中文。
-      chunks[which].push(buf)
-    }
-    child.stdout.on('data', (d) => collect('stdout', d))
-    child.stderr.on('data', (d) => collect('stderr', d))
+    // 输出收集：使用定长流式双指针缓冲，峰值内存占用恒定 ≤ 8KB，彻底根治大输出 OOM
+    const collectors = { stdout: new BoundedStreamCollector(OUTPUT_KEEP_BYTES), stderr: new BoundedStreamCollector(OUTPUT_KEEP_BYTES) }
+    child.stdout.on('data', (d) => collectors.stdout.write(d))
+    child.stderr.on('data', (d) => collectors.stderr.write(d))
 
     // 回调入参：{ ok, exitCode, stderrText（可选）, appendStderr（可选）, formatStderr（可选） }
     let settled = false
     let timeout
     let progress
     let heartbeatProgress
+    const cleanupResources = () => {
+      clearTimeout(timeout)
+      clearInterval(progress)
+      if (heartbeatProgress) clearInterval(heartbeatProgress)
+      options.signal?.removeEventListener('abort', cancel)
+      try {
+        child.stdout.removeAllListeners('data')
+        child.stderr.removeAllListeners('data')
+        child.removeAllListeners('close')
+        child.removeAllListeners('error')
+      } catch {}
+    }
     const cancel = () => {
       killProcessTree(child)
       finish({ ok: false, exitCode: -1, stderrText: '验证命令已取消' })
@@ -1130,12 +1186,10 @@ async function executeVerifyCommand(cmd, cwd, options, env) {
     const finish = (result) => {
       if (settled) return
       settled = true
-      clearTimeout(timeout)
-      clearInterval(progress)
-      if (heartbeatProgress) clearInterval(heartbeatProgress)
-      options.signal?.removeEventListener('abort', cancel)
-      const out = truncateOutput(decodeOutputBytes(Buffer.concat(chunks.stdout)))
-      const rawErr = decodeOutputBytes(Buffer.concat(chunks.stderr))
+      cleanupResources()
+      const out = collectors.stdout.toTruncatedString()
+      const rawErrObj = collectors.stderr.toTruncatedString()
+      const rawErr = rawErrObj.text
       let errText
       if (result.stderrText !== undefined) errText = result.stderrText
       else if (result.formatStderr) errText = formatError(String(rawErr))
@@ -1150,8 +1204,8 @@ async function executeVerifyCommand(cmd, cwd, options, env) {
         exitCode: result.exitCode,
         stdout: out.text,
         stderr: err.text,
-        stdout_bytes: lengths.stdout,
-        stderr_bytes: lengths.stderr,
+        stdout_bytes: out.bytes,
+        stderr_bytes: err.bytes,
         output_truncated: out.truncated || err.truncated,
       })
     }

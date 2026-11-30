@@ -269,6 +269,13 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
+      # 校验 GitHub Releases 顺序与 latest 指针（刚性断言拦截，防 latest 倒挂与匿名隐藏）
+      - name: 校验 GitHub Release 顺序与 latest 指针
+        if: always() && steps.gate.outcome == 'success'
+        run: node scripts/check-release-order.mjs ${{ github.ref_name }}
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
       # 发布后实测安装：从 registry 真装本轮版本，再用真实 MCP 握手验证。
       # 为什么入流水线：发布基线写了「发布后必须实测安装」，
       # 只在人/Agent 记忆里执行等于没执行（v3.1.0 落地时就是手工验的）。

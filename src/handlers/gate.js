@@ -1394,19 +1394,26 @@ const TOOLS = [
             fingerprintKind(fpNow) === 'git' &&
             (fpNow.head !== fpWas.head || fpNow.diff_sha256 !== fpWas.diff_sha256)
           ) {
+            const isHeadChanged = fpNow.head !== fpWas.head
+            const staleReason = isHeadChanged
+              ? '验证结果已过期（检测到 Git Commit HEAD 已变动，请确认分支状态或重新验证）'
+              : '验证结果已过期（检测到工作区未提交代码有增减，请重新验证）'
             audit('decision', sessionId, {
               kind: 'verdict_denied',
-              reason: '验证结果已过期（代码在验证后被修改）',
+              reason: staleReason,
               fp_was: fpWas.diff_sha256,
               fp_now: fpNow.diff_sha256,
+              head_was: fpWas.head,
+              head_now: fpNow.head,
             })
             let offer
             if (context?.session_id === sessionId && context.workdir_is_local === true && context.workdir_is_read_only === false) {
               try { offer = await issueStaleOffer(sessionId, state, fpCwd) } catch { /* 不确定时只保留普通手动验证入口 */ }
             }
             return {
-              ...fail(formatError('验证结果已过期（STALE）：验证通过后代码又被修改，请重新执行 flow_run_verify 再记录裁定。')),
+              ...fail(formatError(`验证结果已过期（STALE）：${isHeadChanged ? '检测到 Git 分支/HEAD 已变动' : '验证通过后代码又有改动'}，请重新执行 flow_run_verify 再记录裁定。`)),
               structuredContent: { code: 'VERIFY_STALE', detectedAt: offer?.detectedAt || Date.now(),
+                cause: isHeadChanged ? 'git_head_changed' : 'working_diff_changed',
                 ...(offer ? { expected: { caseKey: offer.caseKey }, expiresAt: offer.expiresAt } : {}),
               },
             }

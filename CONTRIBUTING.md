@@ -57,12 +57,22 @@ npm run test:e2e  # 端到端测试（需配置环境变量）
 - 不要在代码/测试/提交中包含真实密钥、Token、路径
 - 所有敏感配置必须走环境变量或 Cindy 密钥库
 
-## 📦 发布流程
+## 📦 发布流程与排障指南
 
 维护者操作：
 1. 更新版本号：`npm version patch|minor|major`
 2. 推送标签：`git push origin main --tags`
-3. GitHub Actions 自动发布到 npm
+3. GitHub Actions 自动执行门禁并发布到 npm，生成 GitHub Release
+
+### ⚠️ GitHub Releases `latest` 标记冲突与列表倒挂排障
+
+**现象**：
+- 发布新版本后，`/releases` 页面首条被旧版本占据，或异常版本在未登录访客视图中被整条隐藏；
+- 根因：GitHub Releases 的 `make_latest` 指针在历史 patch 编辑后未正确更新，导致 release 列表索引与 `isLatest` 对象冲突。
+
+**修复规程**：
+- 发布流水线已内置 `scripts/check-release-order.mjs`，在创建 Release 后刚性断言列表首条；
+- 若需手动自愈，可在 Actions 中运行 `Release Order Guard` 工作流（`.github/workflows/release-order-guard.yml`），通过 `PATCH make_latest` 指针一键复位，绝不修改发布内容或删除历史版本。
 
 ## 🤝 行为准则
 
