@@ -34,7 +34,7 @@ When using AI coding assistants (like OpenCode, Claude Code, Cursor, VS Code, or
 
 ---
 
-## 🌟 Highlights & New Features in v3.4.8
+## 🌟 Highlights & New Features in v3.4.9
 
 ### 1. Return Payload Optimization & Long-Context Token Governance (v3.4.2 ~ v3.4.6)
 * **P0/P1/P2 Forward Token Governance Integration**:

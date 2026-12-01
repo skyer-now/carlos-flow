@@ -1,3 +1,22 @@
+## [3.4.9] - 2026-12-01 — 验证命令防竞态、短路复用拦截与Cindy自动激活提示接续
+
+### 🚀 亮点与开源设计 | Highlights & Open Source Design
+
+- **验证命令防竞态 (双指纹校验)**：
+  - 在 `flow_run_verify` 执行前后分别采集 `preFingerprint` 与 `fingerprint` 进行一致性校验；
+  - 若命令运行期间代码发生改动，立刻触发 `verify_race_detected` 审计并 Fail-Closed 阻断，彻底消除旧测试结果赋给修改后新代码的竞态缺陷。
+- **无变动验证短路复用拦截**：
+  - 在当前卡片未变、命令一致、工作目录一致且代码 Diff 指纹（`diff_sha256` + `head`）未变时，直接复用已有的成功验证结果（`cached: true`，耗时 1ms）；
+  - 彻底阻断无代码变动时的重复空转重试，同时支持显式传入 `force: true` 强制重新执行。
+- **Cindy will-user-message 自动激活与提示接续**：
+  - 声明 `will-user-message` 入口控制节点（常驻模式），在自动开卡达标后通过 `rewrite` 自动为用户原话追加门禁接续指引；
+  - 解决后台开卡后 AI 模型毫不知情的问题，使模型第一时刻主动调用门禁补齐参数。
+- **单包一致性与单测保障**：
+  - 移除 `ghost.json` 中已废弃的 `slots` 声明，对齐 schemaVersion 3 规范；
+  - 在 `test/handler-parity.mjs` 中补齐双指纹竞态负对照拦截断言与短路复用单测。
+
+---
+
 ## [3.4.8] - 2026-11-30 — Receipt真实指纹绑定、纯Diff 4KB安全折叠与AST符号区间边界容差
 
 ### 🚀 亮点与开源设计 | Highlights & Open Source Design
