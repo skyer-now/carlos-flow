@@ -28,6 +28,14 @@
     "lifecycle": "on-demand",
     "idleTimeoutSeconds": 300
   },
+  "slots": [
+    "subscribe"
+  ],
+  "subscribe": {
+    "hooks": [
+      "will-start-turn"
+    ]
+  },
   "settingsHtml": "settings.html",
   "tools": [
     {

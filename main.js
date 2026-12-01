@@ -407,7 +407,54 @@ async function staleAction(msg) {
   }
 }
 
+// ---- will-start-turn：Cindy 自动激活（§4.6.2 控制节点）---------------
+//
+// 背景：以前自动触发只能靠 OpenCode 的 chat.message 插件，Cindy 侧从未接线，
+// 导致最近 7 天 81 个真实会话里 activation = 0（全部靠用户手敲 $门禁）。
+//
+// 职责边界：这里只负责「把本轮用户原话转给随包 MCP 的 flow_trigger_check」，
+// 评分、节流、建占位卡全部在 Node 服务端（单一真源），沙箱不抄一份规则。
+//
+// 预算：will-start-turn 单点时限 1 秒。为防止打满预算把用户消息卡住，
+// 本次请求故意收紧到 800ms 且**无论如何都回 allow**（fail-open）：
+// 自动激活是增强能力，绝不能因为插件超时反而阻断用户正常发消息。
+var TURN_TRIGGER_TIMEOUT_MS = 800;
+
+async function activateOnTurn(msg) {
+  var data = (msg && msg.data) || {};
+  var text = typeof data.text === 'string' ? data.text : '';
+  var sid = typeof data.sessionId === 'string' ? data.sessionId : '';
+  if (!text.trim()) return;
+  await cindy.node.request({
+    method: 'tools/call',
+    params: {
+      name: 'carlos_verify',
+      arguments: {
+        action: 'trigger_check',
+        message: text,
+        sessionId: sid || undefined,
+        execute: true,
+      },
+    },
+    timeoutMs: TURN_TRIGGER_TIMEOUT_MS,
+    maxTotalMs: TURN_TRIGGER_TIMEOUT_MS + 100,
+  });
+}
+
 cindy.onHostMessage(async function (msg) {
+  if (msg && msg.type === 'event' && msg.name === 'will-start-turn') {
+    try {
+      await activateOnTurn(msg);
+    } catch (e) {
+      // 超时/服务未就绪：静默放过，不阻断用户本轮消息。
+    }
+    try {
+      cindy.send({ type: 'event-verdict', hookId: msg.hookId, action: 'allow' });
+    } catch (e) {
+      /* 回包失败按主机 onFailure 处理，不在这里二次补偿 */
+    }
+    return;
+  }
   if (msg && msg.type === 'event' && msg.name === 'card-action') {
     try {
       await staleAction(msg)

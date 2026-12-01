@@ -76,6 +76,15 @@ const DEFAULT_CONFIG = {
     '同步': 3, '落地': 3, '接入': 3, '重构': 4, '修复': 3,
     '更新': 2, '修改': 2, '改动': 2, '回滚': 3, '撤销': 3,
     'commit': 3, 'push': 3, 'release': 4, 'publish': 4, 'deploy': 3,
+    // 2026-12-01 补词：实测漏报的 6 类高频动作（自动场景 +6 条触发）
+    '改成': 3, '实现': 3, '新增': 3, '优化': 3, '清理': 2,
+    '删除': 3, '写个': 2, '修一下': 3, '补齐': 3,
+    // 英文交付动作补齐（原表只有 commit/push/release/publish/deploy）
+    'fix': 4, 'update': 4, 'refactor': 3, 'implement': 3,
+    'add': 2, 'change': 2, 'modify': 2,
+    // 中文“直接更新”短语：单靠“更新”(2) 只能得 5 分、永远过不了阈值 17，
+    // 而“直接更新最新的吧 / 如有新的版本，请直接更新”是明确授权动作。
+    '直接更新': 5,
   },
   contextRelevanceWeight: 0.3,
   userIntentWeight: 0.2,
@@ -139,6 +148,8 @@ const DEFAULT_CONFIG = {
     'modify', 'rewrite', 'migrate', 'patch', 'upgrade', 'rename', 'commit', 'push', 'release', 'publish', 'deploy',
     '修复', '重构', '修改', '更新', '实现', '新增', '删除', '重写', '迁移', '改造', '写一个', '写个',
     '提交', '推送', '发布', '发版', '上线', '接入', '同步', '改动', '改成', '替换', '落地', '清理',
+    // 2026-12-01 补词：与 keywordWeights 对齐，避免“能加分但不豁免只读”的不对称
+    '优化', '提升', '整理', '补齐', '核查', '收敛', '排查', '修一下',
     '一行都没变', '没变', '根本没改', '重做', '重新搞', '重新做', '搞砸', 'broken', 'nothing works', 'not working'
   ],
 
@@ -344,6 +355,15 @@ export class LearnedRulesManager {
   static isSuppressed(message) {
     const data = this.load();
     const s = String(message || '').toLowerCase();
+    // 2026-12-01 FIX-2：抑制清单不得压掉真实工作请求。
+    //
+    // 背景：在线学习会把“用户否定了这次触发”的消息写进 suppressed_patterns，
+    // 但实测 16 条抑制里有 9 条本身是“请立即完成验收/实施以下任务/直接更新”这类
+    // 明确工作指令，导致同类需求下次永远不触发。
+    // 边界：只要消息里出现任何改动动词（含英文），就不采信抑制规则 —— 宁可多问一次，
+    // 不可把“让我干活”永久拉黑。
+    const mutating = config.mutatingActionWords || [];
+    if (mutating.some((w) => s.includes(String(w).toLowerCase()))) return false;
     for (const pat of data.suppressed_patterns || []) {
       try {
         if (new RegExp(pat, 'i').test(s)) return true;
@@ -517,9 +537,13 @@ export function classifySideEffect(message, context = {}) {
 
   if (hasValidMutatingClause) return 'LEVEL_2';
 
-  // 3.5 否定祈使句兜底：只有没有任何“肯定式改动分句”时才判只读，
-  // 避免把「不要推送，但请提交」误判成静默。
-  if (!hasAffirmativeEdit && clauses.some(negatedEditClause)) {
+  // 3.5 否定祈使句兜底：只有**所有**分句都是否定祈使时才整句静默。
+  //
+  // 2026-12-01 FIX-3：原逻辑是 some()，导致“门禁通过了就拿我这句话实际触发一次
+  // carlos，给我看任务卡；先别提交或推送”被压成 LEVEL_0 —— 前半句是明确指令，
+  // 后半句只是安全边界。安全边界不得抵销前面的工作指令。
+  const negatedCount = clauses.filter(negatedEditClause).length;
+  if (!hasAffirmativeEdit && negatedCount > 0 && negatedCount === clauses.length) {
     return 'LEVEL_0';
   }
 
@@ -535,8 +559,20 @@ export function classifySideEffect(message, context = {}) {
   if (highestLevel !== 'LEVEL_0') return highestLevel;
 
   // 5. 兜底只读意图判断（有开发失败上下文时不静默）
-  const hasReadOnly = ro.some((w) => s.includes(String(w).toLowerCase()));
-  if (hasReadOnly && !hasDevFailure) return 'LEVEL_0';
+  // 5. 兜底只读意图判断（有开发失败上下文时不静默）
+  //
+  // 2026-12-01 FIX-4：只读词必须在**句首前 8 字内**或**独占一个短分句**才算只读引导。
+  // 原逻辑全句 includes，导致「以当前源码…再评估 Phase 3 的必要性…完成代码、测试及文档」
+  // 这种明确开发请求只因句中出现“评估”就被判只读（实测“评估”一词误杀 6 条）。
+  const readOnlyAtHead = ro.some((w) => {
+    const token = String(w).toLowerCase();
+    const at = s.indexOf(token);
+    if (at < 0) return false;
+    if (at < 8) return true;
+    // 或该词所在的单个分句本身很短（≤该词长度+4），说明是纯提问而不是长指令里的插词
+    return clauses.some((c) => c.includes(token) && c.length <= token.length + 4);
+  });
+  if (readOnlyAtHead && !hasDevFailure) return 'LEVEL_0';
 
   return 'LEVEL_2';
 }
