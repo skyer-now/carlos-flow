@@ -1440,7 +1440,8 @@ function withAuditLock(fn) {
   fs.mkdirSync(AUDIT_DIR, { recursive: true })
   const lock = path.join(AUDIT_DIR, '.append-lock')
   const owner = path.join(lock, 'owner.json')
-  const until = Date.now() + 5000
+  const lockTimeoutMs = Number(process.env.CARLOS_AUDIT_LOCK_TIMEOUT_MS) || (process.env.CI ? 20000 : 5000)
+  const until = Date.now() + lockTimeoutMs
   const candidate = `${lock}.candidate-${process.pid}-${randomBytes(8).toString('hex')}`
   const ownText = JSON.stringify({ pid: process.pid, token: randomBytes(12).toString('hex') })
   const errors = []
