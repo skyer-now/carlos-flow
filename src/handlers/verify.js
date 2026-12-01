@@ -130,6 +130,14 @@ const TOOLS = [
         // ⚠️ 命令必须在**锁外**跑（最长 120s）。若把整段包进 withStateLock，
         // 持锁超过 staleMs（30s）就会被判陈旧并回收，另一个进程随即拿到同一把锁
         // → 两个进程同时写，比不加锁更难复现。
+        //
+        // 命令启动前采样工作区指纹（preFingerprint）：
+        // 防竞态——若命令在运行期间代码被修改，而测试读取了修改前的旧文件/内存并返回 0，
+        // 命令结束后采样的 postFingerprint 会与 preFingerprint 不一致。
+        // 此类跨运行期改动必须被判为证据失效（STALE），绝不能把绿灯绑定给跑完后的新代码。
+        const preFingerprint = await workspaceFingerprintAsync(workdir || process.cwd(), runtime)
+        if (fingerprintFailed(preFingerprint)) return fail(fingerprintError(preFingerprint))
+
         let markedRunning = false
         if (taskWorktree) {
           const marked = markTaskRunning(taskWorktree.task_id, { flowHome: FLOW_HOME })
@@ -151,6 +159,25 @@ const TOOLS = [
           }
         }
         const fingerprint = await workspaceFingerprintAsync(workdir || process.cwd(), runtime)
+        if (fingerprintFailed(fingerprint)) return fail(fingerprintError(fingerprint))
+
+        // 双指纹竞态断言：启动前 vs 结束后指纹必须完全一致
+        const raceDetected =
+          fingerprint.diff_sha256 !== preFingerprint.diff_sha256 ||
+          fingerprint.head !== preFingerprint.head
+        if (raceDetected) {
+          audit('decision', sessionId, {
+            kind: 'verify_race_detected',
+            reason: '验证命令执行期间工作区代码发生变动，当前验证结果作废',
+            pre_diff_sha256: preFingerprint.diff_sha256,
+            post_diff_sha256: fingerprint.diff_sha256,
+          })
+          return fail(
+            '验证命令执行期间检测到工作区代码被改动（验证竞态），该次验证结果已自动作废。' +
+              '请确保代码不再变动后重新执行 flow_run_verify。',
+          )
+        }
+
         const outputHash = computeOutputHash(
           result.exitCode,
           result.stdout,

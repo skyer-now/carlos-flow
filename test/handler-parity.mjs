@@ -575,6 +575,41 @@ try {
     }
     assert.deepEqual(loadState(sid), completedB)
   }
+
+  // 验证双指纹竞态检测与短路复用单测（Phase 1 A 校验）
+  const raceSid = 'verify-race-check'
+  const raceWork = path.join(home, 'race-project')
+  mkdirSync(raceWork)
+  spawnSync('git', ['init'], { cwd: raceWork, windowsHide: true })
+  spawnSync('git', ['config', 'user.name', 'test'], { cwd: raceWork, windowsHide: true })
+  spawnSync('git', ['config', 'user.email', 'test@example.com'], { cwd: raceWork, windowsHide: true })
+  writeFileSync(path.join(raceWork, 'calc.js'), 'export const num = 1\n')
+  spawnSync('git', ['add', '.'], { cwd: raceWork, windowsHide: true })
+  spawnSync('git', ['commit', '-m', 'init'], { cwd: raceWork, windowsHide: true })
+  // 一条会把工作区文件修改并退出 0 的命令（模拟验证运行中代码变动竞态）
+  const raceCmd = `node -e "require('fs').writeFileSync('calc.js','export const num = 99\\n'); process.exit(0)"`
+  assert.equal(data(await invoke('flow_submit_requirement', { sessionId: raceSid, goal: '双指纹竞态校验', quote: '校验双指纹防竞态',
+    userMessages: ['校验双指纹防竞态'], scope: ['calc.js'], verify: { cmd: raceCmd }, cwd: raceWork })).ok, true)
+  await invoke('flow_claim', { sessionId: raceSid, role: 'executor' })
+  assert.equal(data(await invoke('flow_dispatch', { sessionId: raceSid, cwd: raceWork })).ok, true)
+  const raceRes = await invoke('flow_run_verify', { sessionId: raceSid, cwd: raceWork })
+  assert.equal(raceRes.isError, true, '运行期间改动代码必须被双指纹竞态断言拦截')
+  assert.ok(raceRes.content[0].text.includes('验证竞态'), '报错提示应包含验证竞态')
+
+  // 无改动正常验证与缓存短路复用测试
+  const normalCmd = `node -e "process.exit(require('fs').readFileSync('calc.js','utf8').includes('99')?0:1)"`
+  assert.equal(data(await invoke('flow_submit_requirement', { sessionId: raceSid, goal: '无改动复用校验', quote: '校验无改动复用',
+    userMessages: ['校验无改动复用'], scope: ['calc.js'], verify: { cmd: normalCmd }, cwd: raceWork })).ok, true)
+  await invoke('flow_claim', { sessionId: raceSid, role: 'executor' })
+  assert.equal(data(await invoke('flow_dispatch', { sessionId: raceSid, cwd: raceWork })).ok, true)
+  const firstRun = data(await invoke('flow_run_verify', { sessionId: raceSid, cwd: raceWork }))
+  assert.equal(firstRun.ok, true)
+  assert.equal(firstRun.cached, undefined, '首次运行不应为缓存')
+  const secondRun = data(await invoke('flow_run_verify', { sessionId: raceSid, cwd: raceWork }))
+  assert.equal(secondRun.ok, true)
+  assert.equal(secondRun.cached, true, '无改动二次运行应命中短路复用')
+  assert.equal(secondRun.reused, true)
+
   // 无可信载荷的旧标记取消时仍保留，不能猜测归档后放行。
   fixture('audit-cancel-legacy')
   const legacyState = loadState('audit-cancel-legacy')
