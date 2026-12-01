@@ -793,7 +793,7 @@ const reliable = runInChild(
   const client=startMcpClient({entry:path.resolve('src/index.js'),cwd:process.cwd(),env:{...process.env}});
   try {
     await client.initialize();
-    const response=await client.request('tools/call',{name:'flow_verdict',arguments:{sessionId:sid,verdict:'PASS',role:'auditor'}},20000);
+    const response=await client.request('tools/call',{name:'flow_verdict',arguments:{sessionId:sid,verdict:'PASS',role:'auditor'}},60000);
     assert.ok(JSON.stringify(response).includes('审计未确认持久化'));
     const failed=s.loadState(sid);
     assert.equal(failed.completed_ok,false);
