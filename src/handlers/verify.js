@@ -103,6 +103,30 @@ const TOOLS = [
           }
         }
 
+        // 短路复用检查（防重复过度执行）：
+        // 若当前卡片未变、命令一致、工作目录一致且代码 Diff 指纹未变，且未显式 force: true，
+        // 则直接复用已有成功的 last_verify 结果，避免重复运行测试导致死循环或上下文浪费。
+        const isForce = a.force === true
+        if (!isForce && !hasExpected && state.last_verify && state.last_verify.ok === true &&
+            Number(state.last_verify.card_ts) === Number(verifiedCardTs) &&
+            state.last_verify.cmd === verifiedCmd &&
+            path.resolve(state.last_verify.cwd || process.cwd()) === path.resolve(workdir || process.cwd())) {
+          const currentFp = await workspaceFingerprintAsync(workdir || process.cwd(), runtime)
+          if (!fingerprintFailed(currentFp) && currentFp.diff_sha256 &&
+              currentFp.diff_sha256 === state.last_verify.fingerprint?.diff_sha256 &&
+              currentFp.head === state.last_verify.fingerprint?.head) {
+            return ok({
+              ok: true,
+              exitCode: state.last_verify.exitCode ?? 0,
+              cached: true,
+              reused: true,
+              note: '工作区代码与上次验证完全一致且已通过，直接复用验证结果（如需强制重跑请传 force: true）。',
+              output_hash: state.last_verify.output_hash,
+              cwd: workdir || process.cwd(),
+            })
+          }
+        }
+
         // ⚠️ 命令必须在**锁外**跑（最长 120s）。若把整段包进 withStateLock，
         // 持锁超过 staleMs（30s）就会被判陈旧并回收，另一个进程随即拿到同一把锁
         // → 两个进程同时写，比不加锁更难复现。

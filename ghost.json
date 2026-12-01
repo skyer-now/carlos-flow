@@ -28,14 +28,13 @@
     "lifecycle": "on-demand",
     "idleTimeoutSeconds": 300
   },
-  "slots": [
-    "subscribe"
-  ],
   "subscribe": {
     "hooks": [
+      "will-user-message",
       "will-start-turn"
     ]
   },
+  "launch": "resident",
   "settingsHtml": "settings.html",
   "tools": [
     {

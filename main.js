@@ -424,8 +424,8 @@ async function activateOnTurn(msg) {
   var data = (msg && msg.data) || {};
   var text = typeof data.text === 'string' ? data.text : '';
   var sid = typeof data.sessionId === 'string' ? data.sessionId : '';
-  if (!text.trim()) return;
-  await cindy.node.request({
+  if (!text.trim()) return null;
+  var res = await cindy.node.request({
     method: 'tools/call',
     params: {
       name: 'carlos_verify',
@@ -439,20 +439,42 @@ async function activateOnTurn(msg) {
     timeoutMs: TURN_TRIGGER_TIMEOUT_MS,
     maxTotalMs: TURN_TRIGGER_TIMEOUT_MS + 100,
   });
+  if (res && res.ok && res.result && res.result.content && res.result.content[0] && res.result.content[0].text) {
+    try {
+      return JSON.parse(res.result.content[0].text);
+    } catch (e) {}
+  }
+  return null;
 }
 
 cindy.onHostMessage(async function (msg) {
-  if (msg && msg.type === 'event' && msg.name === 'will-start-turn') {
+  if (msg && msg.type === 'event' && msg.name === 'will-user-message') {
+    var promptInfo = null;
     try {
-      await activateOnTurn(msg);
+      promptInfo = await activateOnTurn(msg);
     } catch (e) {
       // 超时/服务未就绪：静默放过，不阻断用户本轮消息。
     }
     try {
-      cindy.send({ type: 'event-verdict', hookId: msg.hookId, action: 'allow' });
+      if (promptInfo && promptInfo.activated === true && promptInfo.should_trigger === true) {
+        var goal = promptInfo.activationPlan && promptInfo.activationPlan.goal ? promptInfo.activationPlan.goal : (promptInfo.goal || '工程开发任务');
+        var hint = '\n\n[Carlos 门禁已自动激活：已登记占位卡「' + goal + '」。请先调用 carlos_task 或 flow_submit_requirement 补齐 scope、acceptance 与 verify.cmd，再进行开发派发与验证。]';
+        cindy.send({ type: 'event-verdict', hookId: msg.hookId, action: 'rewrite', text: msg.data.text + hint });
+      } else {
+        cindy.send({ type: 'event-verdict', hookId: msg.hookId, action: 'allow' });
+      }
     } catch (e) {
-      /* 回包失败按主机 onFailure 处理，不在这里二次补偿 */
+      /* 回包失败按主机 onFailure 处理 */
     }
+    return;
+  }
+  if (msg && msg.type === 'event' && msg.name === 'will-start-turn') {
+    try {
+      await activateOnTurn(msg);
+    } catch (e) {}
+    try {
+      cindy.send({ type: 'event-verdict', hookId: msg.hookId, action: 'allow' });
+    } catch (e) {}
     return;
   }
   if (msg && msg.type === 'event' && msg.name === 'card-action') {
