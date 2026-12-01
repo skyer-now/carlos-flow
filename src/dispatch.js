@@ -938,14 +938,14 @@ export class BoundedStreamCollector {
   toTruncatedString() {
     if (this.totalBytes <= this.keepBytes * 2) {
       const full = Buffer.concat(this.headBufs.concat(this.tailBufs))
-      // 如果没有发生折叠，直接解码
-      const s = full.subarray(0, this.totalBytes).toString('utf8')
+      // 如果没有发生折叠，通过 decodeOutputBytes 做智能编码回退解码（支持 GBK/GB18030）
+      const s = decodeOutputBytes(full.subarray(0, this.totalBytes))
       return { text: s, bytes: this.totalBytes, truncated: false }
     }
-    const headText = Buffer.concat(this.headBufs).toString('utf8')
+    const headText = decodeOutputBytes(Buffer.concat(this.headBufs))
     const tailRaw = Buffer.concat(this.tailBufs)
     const tailStart = Math.max(0, tailRaw.length - this.keepBytes)
-    const tailText = tailRaw.subarray(tailStart).toString('utf8')
+    const tailText = decodeOutputBytes(tailRaw.subarray(tailStart))
     const omitted = this.totalBytes - this.keepBytes * 2
     return {
       text: headText + '\n' + `…[已截断 ${omitted} 字节，原始 ${this.totalBytes} 字节]…` + '\n' + tailText,
