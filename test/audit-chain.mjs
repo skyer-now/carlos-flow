@@ -1391,21 +1391,33 @@ console.log('seeded');
       JSON.stringify(pipeObj).slice(0, 150))
 
     // 8f. 冷会话自愈 GC（cleanExpiredRuns）真实清理与豁免机制测试
+    // 口径（2026-12-01 收紧）：有结论的会话**不得**在此硬删（应交给归档，保 backup/ 回滚快照）；
+    // 这里只删「无卡 + 无派发 + 无写入 + 无 backup」的幽灵会话。
     const { cleanExpiredRuns } = await import('../src/state.js')
     const runsBase = pathMod.join(home, 'gate-state', 'runs')
-    const gcExpiredDir = pathMod.join(runsBase, 'gc-expired-session')
+    const gcTerminalDir = pathMod.join(runsBase, 'gc-terminal-session')
+    const gcGhostDir = pathMod.join(runsBase, 'gc-ghost-session')
     const gcActiveDir = pathMod.join(runsBase, 'gc-active-session')
-    fsMod.mkdirSync(gcExpiredDir, { recursive: true })
-    fsMod.mkdirSync(gcActiveDir, { recursive: true })
-    fsMod.writeFileSync(pathMod.join(gcExpiredDir, 'state.json'), JSON.stringify({ completed_ok: true, verdict: 'PASS' }), 'utf8')
+    const gcBackupDir = pathMod.join(runsBase, 'gc-ghost-with-backup')
+    for (const d of [gcTerminalDir, gcGhostDir, gcActiveDir, gcBackupDir]) fsMod.mkdirSync(d, { recursive: true })
+    fsMod.writeFileSync(pathMod.join(gcTerminalDir, 'state.json'), JSON.stringify({ completed_ok: true, verdict: 'PASS' }), 'utf8')
+    fsMod.writeFileSync(pathMod.join(gcGhostDir, 'state.json'), JSON.stringify({ completed_ok: false, verdict: null }), 'utf8')
     fsMod.writeFileSync(pathMod.join(gcActiveDir, 'state.json'), JSON.stringify({ completed_ok: false, verdict: null, card: { goal: '活跃任务' } }), 'utf8')
+    fsMod.writeFileSync(pathMod.join(gcBackupDir, 'state.json'), JSON.stringify({ completed_ok: false, verdict: null }), 'utf8')
+    fsMod.mkdirSync(pathMod.join(gcBackupDir, 'backup'), { recursive: true })
+    fsMod.writeFileSync(pathMod.join(gcBackupDir, 'backup', 'sha-demo.js'), 'demo', 'utf8')
     const pastTime = new Date(Date.now() - 20 * 86400 * 1000)
-    fsMod.utimesSync(gcExpiredDir, pastTime, pastTime)
+    for (const d of [gcTerminalDir, gcGhostDir, gcBackupDir]) fsMod.utimesSync(d, pastTime, pastTime)
 
     const gcRes = cleanExpiredRuns(14, runsBase)
-    check('8f. cleanExpiredRuns 自动回收超期冷会话且豁免活跃会话',
-      gcRes.cleaned >= 1 && !fsMod.existsSync(gcExpiredDir) && fsMod.existsSync(gcActiveDir),
+    check('8f. cleanExpiredRuns 只回收无 backup 的幽灵会话，保留活跃会话',
+      gcRes.cleaned >= 1 && !fsMod.existsSync(gcGhostDir) && fsMod.existsSync(gcActiveDir),
       JSON.stringify(gcRes))
+    check('8f-2. 有结论的会话不被硬删（交给归档，保住 backup/）',
+      fsMod.existsSync(gcTerminalDir) && gcRes.keptForArchive >= 1,
+      JSON.stringify(gcRes))
+    check('8f-3. 带 backup 的幽灵会话不被硬删（回滚底不可无声销毁）',
+      fsMod.existsSync(gcBackupDir), JSON.stringify(gcRes))
   } finally {
     await projClient.close()
   }

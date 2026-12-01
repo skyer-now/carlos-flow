@@ -1694,6 +1694,56 @@ function negativeControlRoot(sid) {
   return path.join(RUNS_DIR, sanitizeId(sid), 'negative_control')
 }
 
+// 负对照失败证据的保留上限。
+//
+// 为什么需要：还原失败的目录会被特意保留（证据不删），但它们没有任何上限，
+// 实测单个活跃会话就堆到 9 个目录 / 28MB。这里只保留最近 N 份，旧的清掉。
+//
+// 铁律：pending 与无 journal 的目录一律不碰 —— 它们是崩溃恢复的唯一依据。
+export const NEGATIVE_CONTROL_KEEP_MAX = 3
+export function pruneNegativeControlDirs(sid, keep = NEGATIVE_CONTROL_KEEP_MAX) {
+  const root = negativeControlRoot(sid)
+  let names = []
+  try {
+    names = fs.readdirSync(root)
+  } catch {
+    return { removed: 0, kept: 0 }
+  }
+  const failed = []
+  for (const name of names) {
+    const dir = path.join(root, name)
+    let journal = null
+    try {
+      journal = JSON.parse(fs.readFileSync(path.join(dir, 'journal.json'), 'utf8'))
+    } catch {
+      continue // 无日志或坏日志：不是本机制写的目录，不碰
+    }
+    if (!journal || typeof journal !== 'object') continue
+    if (journal.status !== 'restore_failed') continue // pending/restored 不在此处处理
+    const ts = Number(name)
+    const finished = Date.parse(journal.finishedAt)
+    failed.push({
+      dir,
+      order: Number.isFinite(ts) ? ts : 0,
+      finished: Number.isFinite(finished) ? finished : 0,
+    })
+  }
+  // 新的在前：先按目录时间戳，再按 journal 的完成时间
+  failed.sort((a, b) => b.order - a.order || b.finished - a.finished)
+  const safeKeep = Math.max(0, Number(keep) || 0)
+  const kept = failed.slice(0, safeKeep)
+  let removed = 0
+  for (const item of failed.slice(safeKeep)) {
+    try {
+      fs.rmSync(item.dir, { recursive: true, force: true })
+      removed++
+    } catch {
+      /* 并发删除或占用：下次再试 */
+    }
+  }
+  return { removed, kept: kept.length }
+}
+
 // 扫描并恢复被中断的负对照。返回 { dirs, files, unresolved }。
 // 只处理「日志还标着 pending」的目录：正常结束的目录在 finishJournal 里已被删除。
 export function recoverInterruptedNegativeControl(sid) {
@@ -1774,6 +1824,12 @@ export function recoverInterruptedNegativeControl(sid) {
       // 有未解决的条目 → **保留目录**（证据不删），让下一次还能接着恢复。
       if (!out.unresolved.length) fs.rmSync(dir, { recursive: true, force: true })
     } catch {}
+  }
+  // 失败证据只留最近 N 份：避免还原失败目录无界堆积（实测曾达 9 个 / 28MB）。
+  try {
+    pruneNegativeControlDirs(sid)
+  } catch {
+    /* 清理失败不影响恢复主流程 */
   }
   return out
 }

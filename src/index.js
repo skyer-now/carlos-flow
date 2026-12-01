@@ -3,11 +3,22 @@
 import { createCatalog, createExternalCatalog } from './handlers/catalog.js'
 import { cleanExpiredRuns } from './state.js'
 
-// 服务端启动时执行非阻塞轻量 GC，自动淘汰超期冷会话（纯个人无感运维）
+// 服务端启动时执行非阻塞轻量 GC，自动淘汰超期幽灵会话（纯个人无感运维）
 try {
   cleanExpiredRuns(14)
 } catch {
   // GC 失败不影响 MCP 服务端主线程启动
+}
+// 启动时也补一次归档调度：
+// 硬删只处理幽灵会话，有结论的会话必须走「归档（移动、可搬回）」这条路；
+// 而归档原先只在触发引擎里被调用，不碰触发器就永远不会发生。
+// scheduleAutoPrune 自带 24h 节流 + setTimeout + timer.unref，不阻塞退出、不引入常驻进程。
+try {
+  import('./storage.js')
+    .then((m) => m.scheduleAutoPrune?.())
+    .catch(() => {})
+} catch {
+  // 归档调度失败不影响启动
 }
 import {
   auditRequests,

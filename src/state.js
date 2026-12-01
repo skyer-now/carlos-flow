@@ -43,14 +43,20 @@ export const TELEMETRY_DIR = path.join(FLOW_HOME, 'gate-telemetry')
 export const RUNS_DIR = path.join(FLOW_HOME, 'gate-state', 'runs')
 
 // 自动 GC 冷会话：非阻塞淘汰过期超期的临时运行状态（纯个人轻量自愈，不碰 gate-audit 核心防篡改日志）
+//
+// 边界（2026-12-01 收紧）：
+//   · **有结论的会话绝不在此硬删** —— 它的出口是“归档（移出、可搬回）”，
+//     而不是 rmSync。旧实现把两者混在一起，会导致 backup/ 回滚快照被无声销毁。
+//   · 这里只删「从未开卡、无派发、无写入、且无 backup 留底」的幽灵会话。
 export function cleanExpiredRuns(olderThanDays = 14, baseDir = RUNS_DIR) {
   try {
     const targetDir = baseDir || RUNS_DIR
-    if (!fs.existsSync(targetDir)) return { cleaned: 0, scanned: 0 }
+    if (!fs.existsSync(targetDir)) return { cleaned: 0, scanned: 0, keptForArchive: 0 }
     const entries = fs.readdirSync(targetDir)
     const now = Date.now()
     const maxAgeMs = Math.max(1, Number(olderThanDays) || 14) * 86400 * 1000
     let cleaned = 0
+    let keptForArchive = 0
     for (const name of entries) {
       const dirPath = path.join(targetDir, name)
       try {
@@ -61,9 +67,25 @@ export function cleanExpiredRuns(olderThanDays = 14, baseDir = RUNS_DIR) {
           const raw = fs.readFileSync(stateFile, 'utf8')
           const st = JSON.parse(raw)
           const isDone = st.completed_ok === true || Boolean(st.verdict)
-          const isGhost = !st.card && st.dispatch_count === 0 && st.write_files === 0
+          // 缺字段按 0 计：幽灵会话可能只是从未写入过这些计数字段，不能因 undefined 就永远不算幽灵。
+          const isGhost =
+            !st.card &&
+            (st.dispatch_count ?? 0) === 0 &&
+            (st.write_files ?? 0) === 0
           const ageMs = now - stat.mtimeMs
-          if ((isDone && ageMs > maxAgeMs) || (isGhost && ageMs > 3 * 86400 * 1000)) {
+          // 有结论就交给归档；这里永不动它（否则 backup/ 回滚快照会一起没了）。
+          if (isDone) {
+            if (ageMs > maxAgeMs) keptForArchive++
+            continue
+          }
+          // 幽灵会话必须确认没有 backup/ 留底，才允许物理删除。
+          let hasBackup = false
+          try {
+            hasBackup = fs.readdirSync(path.join(dirPath, 'backup')).length > 0
+          } catch {
+            hasBackup = false
+          }
+          if (isGhost && !hasBackup && ageMs > 3 * 86400 * 1000) {
             fs.rmSync(dirPath, { recursive: true, force: true })
             cleaned++
           }
@@ -72,9 +94,9 @@ export function cleanExpiredRuns(olderThanDays = 14, baseDir = RUNS_DIR) {
         // 单个目录异常不阻断全局 GC
       }
     }
-    return { cleaned, scanned: entries.length }
+    return { cleaned, scanned: entries.length, keptForArchive }
   } catch {
-    return { cleaned: 0, scanned: 0 }
+    return { cleaned: 0, scanned: 0, keptForArchive: 0 }
   }
 }
 
