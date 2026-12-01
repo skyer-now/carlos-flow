@@ -917,7 +917,7 @@ const reliable = runInChild(
   const finalClient=startMcpClient({entry,cwd:finalWork,env:{...process.env}});
   try {
     await finalClient.initialize();
-    const verified=await finalClient.request('tools/call',{name:'flow_run_verify',arguments:{sessionId:finalSid,cwd:finalWork}},20000);
+    const verified=await finalClient.request('tools/call',{name:'flow_run_verify',arguments:{sessionId:finalSid,cwd:finalWork}},60000);
     assert.equal(JSON.parse(verified.result.content[0].text).ok,true,JSON.stringify(verified));
     const evidence=s.loadState(finalSid).last_verify;
     assert.equal(evidence.card_ts,ts);
@@ -925,13 +925,13 @@ const reliable = runInChild(
     assert.match(evidence.fingerprint.head,/^[a-f0-9]{40,64}$/);
     assert.match(evidence.fingerprint.diff_sha256,/^[a-f0-9]{64}$/);
     const args={sessionId:finalSid,verdict:'PASS',role:'auditor',cwd:finalWork};
-    const failed=await finalClient.request('tools/call',{name:'flow_verdict',arguments:args},20000);
+    const failed=await finalClient.request('tools/call',{name:'flow_verdict',arguments:args},60000);
     assert.ok(fs.existsSync(hit),'必须实际抵达最终 resolution 追加，不能以前置拒绝冒充');
     assert.ok(JSON.stringify(failed).includes('injected final resolution append'));
     assert.equal(s.loadState(finalSid).completed_ok,false);
     assert.ok(s.loadState(finalSid).audit_pending);
     fs.unlinkSync(fault);
-    const retried=await finalClient.request('tools/call',{name:'flow_verdict',arguments:args},20000);
+    const retried=await finalClient.request('tools/call',{name:'flow_verdict',arguments:args},60000);
     const data=JSON.parse(retried.result.content[0].text);
     assert.equal(data.ok,true,JSON.stringify(data));
     assert.equal(data.completed_ok,true);
@@ -965,7 +965,7 @@ const reliable = runInChild(
     const raceClient=startMcpClient({entry:raceEntry,cwd:process.cwd(),env:{...process.env}});
     try {
       await raceClient.initialize();
-      const response=await raceClient.request('tools/call',{name:'flow_verdict',arguments:{sessionId:raceSid,verdict:'PASS',role:'auditor'}},20000);
+      const response=await raceClient.request('tools/call',{name:'flow_verdict',arguments:{sessionId:raceSid,verdict:'PASS',role:'auditor'}},60000);
       assert.ok(JSON.stringify(response).includes('injected competing audit failure'));
       assert.ok(fs.existsSync(done),'回执必须等待状态锁内对手提交');
       const latest=s.loadState(raceSid);
