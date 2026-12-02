@@ -5,7 +5,7 @@
   "name": "Carlos 工作流",
   "description": "AI 编程卫士 MCP：留痕/派发/验证/负对照/双轴审查/裁定/审计/快照/免检/还原，并为调研与方案提供轻量互审。v3 对外默认暴露四个门面（carlos_task / carlos_verify / carlos_review / carlos_manage），底层操作经门面动作路由；Cindy 内通过 list_tools 翻目录、call_tool 执行。v3.4 起新增 AST 函数级作用域守卫、Auditor 纯 Diff 单向信道隔离、Merkle 交付回执与渐进式 Schema 加载，兼顾越界阻断强度与长会话 Token 成本。",
   "whenToUse": "需要 AI 编程卫士护航与机械门禁校验时使用：提交任务卡留痕、派发 executor/auditor 子 Agent、用 AST 函数级作用域阻断越界改动、跑真实验证命令、证明测试有判别力（负对照）、记录裁定与双轴审计、查询审计流水、生成 Merkle 交付回执、走免检通道、生成一键还原计划。",
-  "version": "3.4.11",
+  "version": "3.4.12",
   "kind": "chip",
   "entry": "main.js",
   "card": {},
@@ -26,7 +26,7 @@
     "en": "README.en.md",
     "zh-CN": "README.zh.md"
   },
-  "releaseNotes": "【v3.4.11 更新说明】相较 v3.4.10：\n1. 工件读取四层安全沙箱与防路径穿越：针对 flow_read_artifact 补齐 resolveArtifactForRead 严格路径校验，阻断越界读取任意本地文件；实施结构限定、归属校验、逐层 lstat 排查符号链接/Junction 逃逸及 realpath 规范路径严格比对；限制单次读取上限 8MB，入参异常收敛 fail-closed。\n2. 宿主可信会话身份绑定：flow_read_artifact 显式绑定宿主注入的 context.session_id，对自报不一致的 sessionId 予以硬拦截，彻底杜绝跨会话冒充与工件越权读取；明确无宿主上下文的 CLI 直连读取工件操作明确拒绝并提示，不影响其余本地 CLI 门禁命令。\n3. 通信输出测试契约对齐：修复 test/comm-output.test.mjs 中超大样本与底层 runner 8KB 流式收集截断机制的断言冲突，补齐小样本全量往返与大样本头尾 4096 字节精确全等校验，20 项故障矩阵 100% 绿灯。\n4. 多 Agent 门禁技能与启动工具声明：捆绑 skills/carlos-gate 官方门禁自检技能，声明 list_tools 具备 exposure: startup 具名启动特性。",
+  "releaseNotes": "【v3.4.12 更新说明】相较 v3.4.11：\n1. 修复 v3.4.11 的发布阻断：v3.4.11 让 flow_read_artifact 要求宿主注入可信会话身份（carlosContext.session_id），但 test/audit-chain.mjs 的集成用例仍以 CLI 直连调用，返回非 JSON 拒绝文案导致 JSON.parse 崩溃，使 GitHub Actions 发布流水线红灯、npm 发布与 GitHub Release 被跳过。现为该用例构造符合生成规则且归属当前会话的工件目录并注入可信身份完成读取。\n2. 工件读取安全回归测试接入 CI：test/artifact-read-scope.mjs（34 项，含越界/跨会话/符号链接/入参异常/真实 handler 端到端）此前未接入任何脚本与流水线；新增 npm run test:artifact 并纳入 test:all 与 release 工作流的专项真实套件与发布前最后一道闸。\n3. 新增全链路负对照：经真实 MCP stdio 通道验证无可信会话身份时读取被拒，证明可信绑定端到端真实生效。\n本版仅修复测试与 CI 接入，未改动 src/verify-output.js / src/handlers/verify.js 的安全实现逻辑，v3.4.11 的四层沙箱与会话绑定行为保持不变。",
   "node": {
     "entry": "src/index.js",
     "entries": [

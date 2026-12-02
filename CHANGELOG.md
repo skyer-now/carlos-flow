@@ -1,3 +1,16 @@
+## [3.4.12] - 2026-12-03 — 修复 v3.4.11 发布阻断：集成测试与安全回归测试接入 CI
+
+### 🩹 修复 | Fixed
+
+- **审计链集成测试适配可信会话绑定**：v3.4.11 让 `flow_read_artifact` 要求宿主注入可信会话身份（`carlosContext.session_id`），但 `test/audit-chain.mjs` 的 8c 用例仍以 CLI 直连方式调用，导致返回非 JSON 的拒绝文案、`JSON.parse` 崩溃，使 GitHub Actions 发布流水线在「专项真实」套件红灯、npm 发布与 GitHub Release 被跳过（v3.4.11 从未真正上线 npm）。现为该用例构造符合本插件生成规则且归属当前会话的工件目录，并经 `carlosContext.session_id` 注入可信身份完成分页读取。
+
+### ✅ 测试加固 | Test Hardening
+
+- **工件读取安全回归测试接入 CI**：`test/artifact-read-scope.mjs`（34 项，含越界/跨会话/符号链接/入参异常/真实 handler 端到端）此前存在但未接入任何 npm 脚本与流水线。新增 `npm run test:artifact` 并纳入 `test:all` 与 release 工作流的「专项真实」套件及发布前最后一道闸，使 v3.4.11 的沙箱与可信绑定行为获得持续回归覆盖。
+- **全链路负对照**：`test/audit-chain.mjs` 新增 8c-neg 用例，经真实 MCP stdio 通道验证「无可信会话身份时读取被拒」，证明可信绑定在端到端真实生效而非纸面声明。
+
+> 说明：本版仅修复测试与 CI 接入，未改动 `src/verify-output.js` / `src/handlers/verify.js` 的安全实现逻辑；v3.4.11 的四层沙箱与会话绑定行为保持不变。
+
 ## [3.4.11] - 2026-12-02 — 工件读取安全沙箱路径隔离与可信会话绑定
 
 ### 🛡️ 安全加固 | Security

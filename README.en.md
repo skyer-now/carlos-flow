@@ -34,7 +34,7 @@ When using AI coding assistants (like OpenCode, Claude Code, Cursor, VS Code, or
 
 ---
 
-## 🌟 Highlights & New Features in v3.4.11
+## 🌟 Highlights & New Features in v3.4.12
 
 ### v3.4.10 Fix and Scope Clarification
 * **Resume hint when a card already exists**: when `flow_trigger_check` meets the trigger threshold but the session already has a task card and therefore opens no new card, it also returns `resume_required`. The plugin appends **one** short resume hint only when `should_trigger` is true, telling the model to read current status first and distinguish continuation from a new request. It does not clear cards, overwrite the existing card, or re-run verification automatically.

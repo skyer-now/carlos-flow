@@ -126,8 +126,8 @@ jobs:
         env:
           CARLOS_FLOW_MCP_ROOT: ${{ github.workspace }}
           CARLOS_FLOW_HOME: ${{ runner.temp }}/carlos-flow-release-home
-      - name: 测试·专项真实（越界 / 审计链 / bridge 隔离 / 清理命令）
-        run: ( npm run test:scope && npm run test:audit && npm run test:bridge && npm run test:clean ) 2>&1 | tee "$RUNNER_TEMP/logs/suite-18.log"
+      - name: 测试·专项真实（越界 / 审计链 / 工件读取沙箱 / bridge 隔离 / 清理命令）
+        run: ( npm run test:scope && npm run test:audit && npm run test:artifact && npm run test:bridge && npm run test:clean ) 2>&1 | tee "$RUNNER_TEMP/logs/suite-18.log"
         env:
           CARLOS_FLOW_MCP_ROOT: ${{ github.workspace }}
           CARLOS_FLOW_HOME: ${{ runner.temp }}/carlos-flow-release-home
@@ -168,6 +168,7 @@ jobs:
           npm run check:no-dead-handler
           npm run test:scope
           npm run test:audit
+          npm run test:artifact
           npm run test:bridge
       # 产物语言体检：发布前最后一道闸。提交信息 / 注释必须是中文 ——
       # 产物会进 GitHub、进 npm 包，影响面比一次对话大得多。

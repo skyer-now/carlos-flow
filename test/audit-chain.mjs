@@ -1344,22 +1344,42 @@ console.log('seeded');
       auditObj.ok === true && auditObj.total !== undefined && auditObj.events === undefined,
       JSON.stringify(auditObj).slice(0, 150))
 
-    // 8c. flow_read_artifact 句柄读取与分页切片测试
+    // 8c. flow_read_artifact 句柄读取与分页切片测试（v3.4.11 起需宿主注入可信会话身份）
     const fsMod = await import('node:fs')
-    const artDir = pathMod.join(home, 'verify-output', 'test-artifact-dir')
+    const { createHash: artHash } = await import('node:crypto')
+    // 工件目录名必须符合本插件生成规则 <sha256(sessionId)>-<32hex>-p<pid>，且归属当前会话，
+    // 否则 resolveArtifactForRead 的结构/归属校验会拒绝读取。
+    const artSid = 'art-sess-' + Date.now()
+    const artDirName =
+      artHash('sha256').update(artSid).digest('hex') + '-' + '0'.repeat(32) + '-p' + process.pid
+    const artDir = pathMod.join(home, 'verify-output', artDirName)
     fsMod.mkdirSync(artDir, { recursive: true })
     const artFile = pathMod.join(artDir, 'available-output.json')
     const linesArr = Array.from({ length: 50 }, (_, i) => `log line ${i + 1}`)
     fsMod.writeFileSync(artFile, JSON.stringify({ exitCode: 0, stdout: linesArr.join('\n') }), 'utf8')
 
+    // 经宿主注入可信会话身份（carlosContext.session_id）时，分页切片读取成功。
     const artResp = await projClient.request('tools/call', {
       name: 'carlos_verify',
       arguments: { action: 'read_artifact', artifact_uri: artFile, offset: 10, limit: 5 },
+      carlosContext: { session_id: artSid },
     })
     const artObj = JSON.parse(artResp?.result?.content?.[0]?.text || '{}')
     check('8c. flow_read_artifact 支持按行分页切片读取（Range Fetch）',
       artObj.ok === true && artObj.total_lines === 50 && artObj.offset === 10 && artObj.returned_lines === 5 && artObj.lines?.[0] === 'log line 11',
       JSON.stringify(artObj).slice(0, 150))
+
+    // 8c-neg. 无宿主会话身份（CLI 直连）时必须被拒，证明可信绑定在全链路真实生效、非纸面声明。
+    const artDenyResp = await projClient.request('tools/call', {
+      name: 'carlos_verify',
+      arguments: { action: 'read_artifact', artifact_uri: artFile, offset: 10, limit: 5 },
+    })
+    const artDenyText = artDenyResp?.result?.content?.[0]?.text || ''
+    let artDenyObj = null
+    try { artDenyObj = JSON.parse(artDenyText) } catch { artDenyObj = null }
+    check('8c-neg. 无可信会话身份时 flow_read_artifact 被拒（CLI 直连不支持读取工件）',
+      artDenyObj ? artDenyObj.ok === false : /会话身份|不支持读取/.test(artDenyText),
+      String(artDenyText).slice(0, 120))
 
     // 8d. 渐进式 Schema 加载（schema_detail）
     const schemaResp = await projClient.request('tools/call', {
