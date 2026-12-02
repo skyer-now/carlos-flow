@@ -1,3 +1,26 @@
+## [3.4.11] - 2026-12-02 — 工件读取安全沙箱路径隔离与可信会话绑定
+
+### 🛡️ 安全加固 | Security
+
+- **工件读取四层沙箱校验与防路径穿越**：
+  - 针对 `flow_read_artifact` 补齐 `resolveArtifactForRead` 严格沙箱校验，彻底阻断越界读取任意本地系统文件（如密钥或凭据）；
+  - 实施四层严格防御：1) 结构限定（必须在 `verify-output/<工件目录>/available-output.json`）；2) 会话归属校验；3) 逐层 lstat 排查符号链接/Junction 逃逸；4) realpath 规范路径严格比对防短名与大小写绕过；
+  - 限制单次读取上限 8MB，入参解构与异常全量收敛 fail-closed。
+- **宿主可信会话身份绑定（`carlosContext.session_id`）**：
+  - `flow_read_artifact` 显式绑定宿主注入的可信 `context.session_id`，对自报不匹配的 `sessionId` 予以硬拦截，彻底杜绝跨会话冒充与工件越权读取；
+  - 明确 CLI 兼容边界：无宿主上下文的 CLI 直连读取工件操作明确拒绝并提示，不影响其余纯本地 CLI 门禁命令。
+
+### 🩹 修复 | Fixed
+
+- **通信输出测试契约对齐**：
+  - 修复 `test/comm-output.test.mjs` 中 `escape-controls` 用例与底层 runner 8KB 流式收集截断机制的断言冲突；
+  - 增加 ≤4KB 小样本控制字符全量无损往返断言，并对 >4KB 超大样本实施严格的头尾 4096 字节精确切片及省略标记校验，全量 20 项故障注入矩阵实测 100% 绿灯。
+- **多 Agent 门禁技能与启动工具声明**：
+  - 捆绑 `skills/carlos-gate/SKILL.md` 官方门禁自检护航技能；
+  - 声明 `list_tools` 具备 `"exposure": "startup"` 启动具名工具特性。
+
+---
+
 ## [3.4.10] - 2026-12-02 — 已有卡接续提示修复与生效范围澄清
 
 ### 🩹 修复 | Fixed

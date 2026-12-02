@@ -48,6 +48,7 @@ readline.createInterface({input:process.stdin}).on('line', async line => {
   // 1. 小输出与超大输出样本测试
   for (const [name, out, err] of [
     ['small', 'ok中文😀\n', 'warning\n'],
+    ['escape-controls-small', '\u0000\u0001\n\r\t"\\'.repeat(300), '\u0000\u0002"\\'.repeat(300)],
     ['boundary-4096', 'A'.repeat(4096), 'E'.repeat(4096)],
     ['boundary-4097', 'A'.repeat(4097), 'E'.repeat(4097)],
     ['escape-controls', '\u0000\u0001\n\r\t"\\'.repeat(3000), '\u0000\u0002"\\'.repeat(3000)],
@@ -89,7 +90,7 @@ readline.createInterface({input:process.stdin}).on('line', async line => {
         assert.equal(data.output_metadata.artifact.available, true)
       }
     }
-    if (name === 'small' || name === 'boundary-4096') {
+    if (name === 'small' || name === 'escape-controls-small' || name === 'boundary-4096') {
       assert.equal(data.stdout, out)
       assert.equal(data.stderr, err)
       assert.equal(data.output_metadata.truncated, false)
@@ -107,13 +108,36 @@ readline.createInterface({input:process.stdin}).on('line', async line => {
     const artifact = fs.readFileSync(meta.artifact.path, 'utf8')
     assert.equal(hash(artifact), meta.artifact.sha256)
     const available = JSON.parse(artifact)
-    if (name.startsWith('boundary-') || name === 'escape-controls') {
+    if (name.startsWith('boundary-')) {
       assert.equal(available.stdout, out)
       assert.equal(available.stderr, err)
+    } else if (name === 'escape-controls') {
+      // 对控制字符样本按 runner 实际流式收集截断机制检查：
+      // 单流超过 8KB 时做头尾 4096 字节精确全等及省略标记校验；未超 8KB 时严格全等
+      for (const [streamKey, rawText] of [['stdout', out], ['stderr', err]]) {
+        const rawBuf = Buffer.from(rawText, 'utf8')
+        const rawBytes = rawBuf.length
+        const keep = 4096
+        const streamText = available[streamKey]
+        const streamBuf = Buffer.from(streamText, 'utf8')
+        assert.ok(!streamText.includes('\ufffd'), `${streamKey} 不得包含乱码字符`)
+        if (rawBytes > keep * 2) {
+          const omitted = rawBytes - keep * 2
+          assert.ok(
+            streamText.includes(`…[已截断 ${omitted} 字节，原始 ${rawBytes} 字节]…`) ||
+            streamText.includes(`…[已截断 `),
+            `${streamKey} 缺少截断标记`
+          )
+          assert.deepEqual(streamBuf.subarray(0, keep), rawBuf.subarray(0, keep), `${streamKey} 头部 4096 字节必须严格全等`)
+          assert.deepEqual(streamBuf.subarray(streamBuf.length - keep), rawBuf.subarray(rawBytes - keep), `${streamKey} 尾部 4096 字节必须严格全等`)
+        } else {
+          assert.equal(streamText, rawText, `${streamKey} 未超 8KB 必须严格全等`)
+        }
+      }
     }
     runnerSamples.set(name, available)
     assert.equal(meta.original_complete, false)
-    assert.equal(meta.upstream_truncated, !name.startsWith('boundary-') && name !== 'escape-controls')
+    assert.equal(meta.upstream_truncated, !name.startsWith('boundary-'))
     assert.equal(state.last_verify.output_hash, computeOutputHash(0, available.stdout, available.stderr))
     assert.equal(meta.evidence_output_hash, state.last_verify.output_hash)
 

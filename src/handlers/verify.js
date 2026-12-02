@@ -23,7 +23,7 @@ import {
   staleCaseIdentity,
   FLOW_HOME,
 } from './shared.js'
-import { presentVerifyOutput } from '../verify-output.js'
+import { presentVerifyOutput, resolveArtifactForRead } from '../verify-output.js'
 import { collectVerifyFailure } from '../failure-memory.js'
 import { resolveTaskWorkdir, markTaskRunning, clearTaskRunning } from '../worktree.js'
 const TOOLS = [
@@ -481,7 +481,9 @@ const TOOLS = [
     name: 'flow_read_artifact',
     description:
       '读取已句柄化落盘的工件日志切片（如 verify 输出或超大测试日志）。' +
-      '用于 Agent 按需 range fetch 局部日志，避免全量大对象撑爆上下文。',
+      '用于 Agent 按需 range fetch 局部日志，避免全量大对象撑爆上下文。' +
+      '只能读本会话自己生成的工件：需要宿主注入的会话上下文（carlosContext.session_id）；' +
+      'CLI 直连没有可信会话身份，不支持读取。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -500,18 +502,36 @@ const TOOLS = [
       },
       required: ['artifact_uri'],
     },
-    handler: async (args) => {
+    handler: async (args, context) => {
       try {
         const a = args || {}
-        let filePath = String(a.artifact_uri || '').trim()
-        if (!filePath) return fail('未指定 artifact_uri')
-        if (filePath.startsWith('carlos://')) {
-          filePath = filePath.replace(/^carlos:\/\//, '')
+        if (!String(a.artifact_uri || '').trim()) return fail('未指定 artifact_uri')
+        // 会话身份只取宿主注入的 context.session_id（传输位置可信，非加密认证）。
+        // 不回退入参：CLI 直连没有 carlosContext，因此不能读工件，宁可拒绝也不猜身份。
+        const trustedSessionId =
+          context && typeof context.session_id === 'string' && context.session_id.trim()
+            ? context.session_id
+            : null
+        if (!trustedSessionId) {
+          return fail(
+            '缺少可信会话身份：本工具只允许经宿主调用（carlosContext.session_id）时读取工件；' +
+              'CLI 直连没有可信身份，不支持读取工件。',
+          )
         }
+        // 显式 sessionId 优先是全局既有策略，这里不改它；但与本工具的可信身份不一致即拒，
+        // 否则调用方可以自报别人的会话 id 越权读取。
+        if (a.sessionId !== undefined && a.sessionId !== null && a.sessionId !== trustedSessionId) {
+          return fail('会话身份与调用上下文不一致，拒绝读取工件')
+        }
+        // 安全边界：只允许读本插件为本会话生成的工件；目录外/跨会话/链接一律拒。
+        const resolved = resolveArtifactForRead({
+          uri: a.artifact_uri,
+          flowHome: FLOW_HOME,
+          sessionId: trustedSessionId,
+        })
+        if (resolved.ok !== true) return fail('读取工件被拒绝：' + resolved.error)
+        const filePath = resolved.path
         const fsMod = await import('node:fs')
-        if (!fsMod.existsSync(filePath)) {
-          return fail('工件文件不存在或已按保留周期清理：' + filePath)
-        }
         const content = fsMod.readFileSync(filePath, 'utf8')
         let parsed
         try {

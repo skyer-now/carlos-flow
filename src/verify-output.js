@@ -28,6 +28,126 @@ function removeFailedDirectory(dir, identity) {
 }
 const sha = (text) => createHash('sha256').update(text).digest('hex')
 
+// ---- 工件读取范围门禁（安全回填，2026-12-02）-------------------------------
+//
+// 背景：提审驳回——`flow_read_artifact` 旧实现只剥掉 `carlos://` 前缀就把
+// `artifact_uri` 当任意本地路径读回，指向凭据文件时内容会直接进入模型上下文。
+// 这里只补「读取句柄校验」，不动折叠/去重/清理、不动写入路径。
+// 四层限制，任一层不满足即拒绝，不做降级读取：
+//   1) 结构：必须落在 <flowHome>/verify-output/<工件目录>/available-output.json；
+//   2) 归属：工件目录名前缀必须是 sha256(当前 sessionId)；
+//   3) 类型：逐层 lstat 拒绝符号链接/junction，末级必须是普通文件；
+//   4) 真实路径：realpath 归一后仍须与句柄一致，防短名/大小写/链接绕过。
+const ARTIFACT_DIR_RE = /^[a-f0-9]{64}-[a-f0-9]{32}-p\d+$/ // <sha256(sessionId)>-<32hex>-p<pid>
+const ARTIFACT_FILE_NAME = 'available-output.json' // 本插件唯一写入的工件文件名
+const ARTIFACT_READ_MAX_BYTES = 8 * 1024 * 1024 // 单次读取上限，避免超大文件直接进上下文
+
+// 路径比较口径：Windows 大小写不敏感，真实长名与句柄大小写可能不同。
+const samePath = (a, b) => process.platform === 'win32'
+  ? a.toLowerCase() === b.toLowerCase()
+  : a === b
+
+const realPath = (p) => (fs.realpathSync.native || fs.realpathSync)(p)
+
+/**
+ * 校验「读取工件」句柄是否为本插件生成、且归属当前会话的工件。
+ * 返回 { ok:true, path } 或 { ok:false, error }；错误文案只说明拒绝原因，不回显被拒路径内容。
+ *
+ * 边界说明（不夸大）：只做 lstat 逐层检查 + realpath 归一比对；校验与后续
+ * readFile 之间仍存在 TOCTOU，也不声称能防住硬链接。入参归一与取值均在 try 内，
+ * 包括 getter 抛错的情形，一律收敛为拒绝。
+ */
+export function resolveArtifactForRead(input) {
+  try {
+    const opts = input && typeof input === 'object' ? input : {}
+    const uri = opts.uri
+    const flowHome = opts.flowHome
+    const sessionId = opts.sessionId
+    if (typeof flowHome !== 'string' || flowHome.trim() === '') {
+      return { ok: false, error: '未提供工件根目录' }
+    }
+    return resolveArtifactForReadUnguarded(uri, flowHome, sessionId)
+  } catch (e) {
+    // 任何取值/路径/文件系统异常一律收敛为拒绝，不把内部细节漏给调用方。
+    return { ok: false, error: '工件句柄校验异常，拒绝读取' }
+  }
+}
+
+function resolveArtifactForReadUnguarded(uri, flowHome, sessionId) {
+  let raw = String(uri == null ? '' : uri).trim()
+  if (!raw) return { ok: false, error: '未指定工件句柄' }
+  if (raw.startsWith('carlos://')) raw = raw.slice('carlos://'.length).trim()
+  if (!raw) return { ok: false, error: '工件句柄为空' }
+  // 只接受本机绝对路径；UNC / 设备路径一律拒绝。
+  if (!path.isAbsolute(raw)) return { ok: false, error: '工件句柄必须是绝对路径' }
+  if (/^[\\/]{2}/.test(raw)) return { ok: false, error: '拒绝读取网络或设备路径' }
+
+  const base = path.resolve(flowHome, 'verify-output')
+  const target = path.resolve(raw)
+  const rel = path.relative(base, target)
+  if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) {
+    return { ok: false, error: '拒绝读取工件目录以外的文件' }
+  }
+  const parts = rel.split(path.sep).filter(Boolean)
+  if (parts.length !== 2) return { ok: false, error: '工件路径层级不合法' }
+  const dirName = parts[0]
+  if (parts[1] !== ARTIFACT_FILE_NAME) {
+    return { ok: false, error: '只允许读取本插件生成的工件文件' }
+  }
+  if (!ARTIFACT_DIR_RE.test(dirName)) {
+    return { ok: false, error: '工件目录名不符合本插件生成规则' }
+  }
+  const sid = typeof sessionId === 'string' && sessionId ? sessionId : 'unknown'
+  if (!dirName.startsWith(sha(String(sid)) + '-')) {
+    return { ok: false, error: '该工件不属于当前会话' }
+  }
+
+  let baseStat
+  let dirStat
+  let fileStat
+  try {
+    baseStat = fs.lstatSync(base)
+    dirStat = fs.lstatSync(path.join(base, dirName))
+    fileStat = fs.lstatSync(target)
+  } catch (e) {
+    return { ok: false, error: '工件不存在或已按保留周期清理' }
+  }
+  if (!baseStat.isDirectory() || baseStat.isSymbolicLink()) {
+    return { ok: false, error: '工件根目录不安全，拒绝读取' }
+  }
+  if (!dirStat.isDirectory() || dirStat.isSymbolicLink()) {
+    return { ok: false, error: '工件目录不安全或为符号链接，拒绝读取' }
+  }
+  if (!fileStat.isFile() || fileStat.isSymbolicLink()) {
+    return { ok: false, error: '工件不是普通文件或为符号链接，拒绝读取' }
+  }
+  if (fileStat.size > ARTIFACT_READ_MAX_BYTES) {
+    return { ok: false, error: `工件超过单次读取上限 ${ARTIFACT_READ_MAX_BYTES} 字节` }
+  }
+
+  // 真实路径必须与句柄逐段一致：短名、大小写别名、junction 都会在这里被拒。
+  let realBase
+  let realTarget
+  try {
+    realBase = realPath(base)
+    realTarget = realPath(target)
+  } catch (e) {
+    return { ok: false, error: '工件真实路径无法确认，拒绝读取' }
+  }
+  const realRel = path.relative(realBase, realTarget)
+  if (!realRel || realRel.startsWith('..') || path.isAbsolute(realRel)) {
+    return { ok: false, error: '工件真实路径越界，拒绝读取' }
+  }
+  if (!samePath(realRel.split(path.sep).filter(Boolean).join('/'), `${dirName}/${ARTIFACT_FILE_NAME}`)) {
+    return { ok: false, error: '工件真实路径与句柄不一致，拒绝读取' }
+  }
+  if (!samePath(path.dirname(realTarget), path.join(realBase, dirName))) {
+    return { ok: false, error: '工件所在目录与句柄不一致，拒绝读取' }
+  }
+
+  return { ok: true, path: target }
+}
+
 // 诊断同样有界，防止巨大异常绕过保护。
 function bounded(text, max = 1024) {
   let out = '', bytes = 0
