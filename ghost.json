@@ -5,7 +5,7 @@
   "name": "Carlos 工作流",
   "description": "AI 编程卫士 MCP：留痕/派发/验证/负对照/双轴审查/裁定/审计/快照/免检/还原，并为调研与方案提供轻量互审。v3 对外默认暴露四个门面（carlos_task / carlos_verify / carlos_review / carlos_manage），底层操作经门面动作路由；Cindy 内通过 list_tools 翻目录、call_tool 执行。v3.4 起新增 AST 函数级作用域守卫、Auditor 纯 Diff 单向信道隔离、Merkle 交付回执与渐进式 Schema 加载，兼顾越界阻断强度与长会话 Token 成本。",
   "whenToUse": "需要 AI 编程卫士护航与机械门禁校验时使用：提交任务卡留痕、派发 executor/auditor 子 Agent、用 AST 函数级作用域阻断越界改动、跑真实验证命令、证明测试有判别力（负对照）、记录裁定与双轴审计、查询审计流水、生成 Merkle 交付回执、走免检通道、生成一键还原计划。",
-  "version": "3.4.9",
+  "version": "3.4.10",
   "kind": "chip",
   "entry": "main.js",
   "card": {},
@@ -17,7 +17,7 @@
     "en": "README.en.md",
     "zh-CN": "README.zh.md"
   },
-  "releaseNotes": "【v3.4.9 更新说明】相较已上架的 v3.4.8：\n1. 验证命令防竞态与短路复用：在 flow_run_verify 执行前后实施双指纹一致性校验（preFingerprint !== fingerprint 立即 Fail-Closed 阻断竞态）；对同卡同命令同 CWD 且 Diff 指纹无变动的重复验证直接复用缓存（耗时降至 1ms，支持 force: true 显式逃逸），彻底阻断空转重试。\n2. Cindy will-user-message 自动激活与提示接续：接入 will-user-message 控制节点，自动触发开卡后通过 rewrite 自动为用户原话追加门禁接续指令，使 AI 模型第一时刻主动调用门禁补齐参数。\n3. 单包一致性与稳定性维护：修复 ghost.json 遗留 slots 声明以适配 schemaVersion 3 规范；补齐单测覆盖。",
+  "releaseNotes": "【v3.4.10 更新说明】相较 v3.4.9：\n1. 已有卡时的接续提示：`flow_trigger_check` 在本轮达标但会话已有任务卡、因此不再重新开卡时，额外返回 `resume_required: true`；插件只在 `should_trigger` 为真时通过 `rewrite` 追加一次简短接续提示，引导先查 `carlos_manage(action:\"status\")` 区分续接与新需求。不清卡、不覆盖、不自动重验。\n2. 生效范围澄清：Cindy 0.1.150 的 `will-user-message` 只询问 `source ∈ {desktop,shared,plugin}` 且 `orcaRole` 为空的会话；Orca Lead / Worker 会话不会被询问，本版不声称 Orca 会话下自动激活生效。普通非 Orca 会话的真实送达尚未验收通过（一次专用验收发送未收到提示，原因待查），不把普通会话写成已生效。`will-start-turn` 是控制节点，仅任务「前置检查」显式选定本插件时才触发。\n3. 预算与边界：插件侧 800ms 预算保持不变（fail-open），本版不提供冷启动性能承诺；docs/TOOL_CONTRACTS.md 补充生效范围、预算边界与测试局限。",
   "node": {
     "entry": "src/index.js",
     "entries": [

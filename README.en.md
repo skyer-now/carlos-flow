@@ -34,7 +34,12 @@ When using AI coding assistants (like OpenCode, Claude Code, Cursor, VS Code, or
 
 ---
 
-## 🌟 Highlights & New Features in v3.4.9
+## 🌟 Highlights & New Features in v3.4.10
+
+### v3.4.10 Fix and Scope Clarification
+* **Resume hint when a card already exists**: when `flow_trigger_check` meets the trigger threshold but the session already has a task card and therefore opens no new card, it also returns `resume_required`. The plugin appends **one** short resume hint only when `should_trigger` is true, telling the model to read current status first and distinguish continuation from a new request. It does not clear cards, overwrite the existing card, or re-run verification automatically.
+* **Where it actually applies (not claimed to work in plain sessions yet)**: in Cindy 0.1.150 the `will-user-message` hook is only asked for sessions whose `source` is `desktop`/`shared`/`plugin` **and whose `orcaRole` is empty**, so **Orca Lead / Worker sessions are definitely never asked**. Whether plain non-Orca sessions actually receive the hint is **not yet verified** — one plain send in a dedicated acceptance session received no hint and the cause is still under investigation. This release does not claim plain-session delivery works, and does not claim Orca support. `will-start-turn` is a control point and only fires when the plugin is explicitly selected in a task's pre-run check.
+* **Unchanged budget**: the plugin-side 800 ms budget stays as-is (fail-open). This release makes **no** cold-start latency or success-rate claims.
 
 ### 1. Return Payload Optimization & Long-Context Token Governance (v3.4.2 ~ v3.4.6)
 * **P0/P1/P2 Forward Token Governance Integration**:

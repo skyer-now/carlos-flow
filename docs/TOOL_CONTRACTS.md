@@ -1,5 +1,49 @@
 # Carlos Flow 工具契约文档
 
+### Cindy 自动激活接续提示（本地修补）
+
+`flow_trigger_check` 在本轮达到原有触发条件、但因已有卡而拒绝重新开卡时，额外返回 `resume_required: true`。包括锁内发现卡片已出现的竞争路径；不改变卡片、验证、领取或裁定状态。`main.js` 仅在 `will-user-message` 返回 `should_trigger: true` 且该标志为真时追加一次简短提示：先查询当前状态，区分续接与新需求，不凭提示覆盖旧卡、不自动重验。不改变只读保护、限流、占位卡清退规则、工具参数及请求预算；没有该标志的旧后端继续原样放行。
+
+#### 生效范围（宿主能力边界，2026-12-01 实测确认）
+
+1. **Orca 会话不会被询问。** 宿主 `subscriptionGateway.ts` 的 `screenUserMessage` 在进入钩子循环前先做会话资格判定：`isGhostEligibleSessionRow` 要求 `source ∈ {desktop, shared, plugin}` **且 `orcaRole == null`**；不合格会话直接 `return { action: 'allow' }`，钩子根本不会下发。
+   实测：当前验收会话 `sessions` 行为 `source=desktop, orca_role=lead`，因此收不到接续提示属于**宿主设计下的预期行为**，不是插件故障，也不能靠改插件绕过。
+   推论（未验证）：Orca Lead / Worker 会话下的自动激活在本架构下无法通过 `will-user-message` 生效；能否等价接入需宿主侧诊断，不在本仓库修补范围。
+2. **`will-start-turn` 不是消息钩子。** 它是宿主控制节点（`runtime.ts` 的 `screenGhostControlPoint`），只有用户在任务「前置检查」里显式选定本插件时才被询问；普通用户消息永远不会走该分支。它不能替代 `will-user-message`。
+3. **VM 模拟不等于桌面验收。** 下述测试只证明「钩子被调用时能产出正确裁决」，不证明已安装插件已加载修补、真实冷启动落在预算内、宿主确实下发了事件，也不证明 AI 已遵循提示。
+
+#### 诊断通道（有界、不持久化、不新工具）
+
+为区分「事件未投」与「node 调用失败」，`main.js` 在内存里只保留**最近一次** `will-user-message` 诊断，并在 `list_tools` **不传 `category`** 的概览结果中作为可选 `diagnostics` 字段返回（不新增工具、不改任何调用参数与裁决行为）：
+
+| 字段 | 含义 |
+| --- | --- |
+| `events` | 本插件进程启动后收到 `will-user-message` 的次数（`events: 0` 表示事件从未到达） |
+| `last.received` | 最近一次是否收到（恒为 `true`，存在性即含义） |
+| `last.sid` | 会话 ID，仅用于关联；不是正文 |
+| `last.text_chars` | 用户原话的**字符数**（不存正文） |
+| `last.node_ok` / `last.node_is_error` | node 请求是否成功、MCP 结果是否 `isError` |
+| `last.parse_ok` | 结果 JSON 是否解析成功（未拿到响应时为 `null`，不冒充成功） |
+| `last.should_trigger` / `activated` / `resume_required` | 后端判定 |
+| `last.decision` | `rewrite_activation` / `rewrite_resume` / `allow_no_trigger` / `allow_node_error` / `allow_no_result` / `allow_verdict_error` |
+| `last.error_class` | 仅白名单：`timeout` / `aborted` / `node_unavailable` / `internal`（不存原始错误文本） |
+| `last.verdict_sent` | 是否已发出裁决 |
+| `last.duration_ms` | 从收到事件到裁决结束的耗时 |
+
+边界：只存内存、重启即失、不写磁盘、不上报网络；不存用户正文、cwd、命令、原始错误或堆栈。**有记录不等于宿主已送达，更不等于模型已遵循提示**；诊断只回答“本插件这一侧发生了什么”。
+
+#### 预算边界
+
+宿主对 `will-` 钩子的契约是 3 秒内回裁决、超时按 allow 放行；插件自设为 800ms（`main.js` 的 `TURN_TRIGGER_TIMEOUT_MS`）且失败一律 allow（fail-open）。该 800ms 是**插件保守值，不是宿主预算**。MCP 为 on-demand 生命周期，冷启动是否落在 800ms 内**尚无时延证据**；未经实测前不得据此扩大预算，也不得添加重试或缓存来「补救」。
+
+#### 测试契约
+
+`node test/cindy-activation-resume.mjs` 使用隔离状态目录、真实 MCP 后端与 VM 中的真实 `main.js`；覆盖五类旧卡提示及状态逐字节不变、首次开卡、只读放行、一次请求和原预算，并验证诊断与裁决一致、`node` 失败与「后端未触发」可区分、诊断不存正文/路径/原始错误。它**不覆盖**会话资格判定、钩子投递、cold start 时延与真实桌面送达 —— 这几项只能在普通（非 Orca）桌面会话里按上文三条判据验收。
+
+Cindy 0.1.150 对应官方 tag 提交 `49da5e4cefdedc7b486e1371c8e8bc5e5dcf2815`：`subscriptionGateway.ts` 的 `screenUserMessage/askOne` 仅向消息钩子发送 sessionId、text 及可选 model；`will-start-turn` 契约同样没有项目目录及近期消息。`session_context` 是工具调用注入，不是消息事件字段。本轮不增加历史读取权限、不猜 cwd、不从活动窗口或其他会话拼接历史，项目绑定缺口保留待后续宿主能力核实。不能将工具调用的上下文能力冒称为消息钩子的现成字段。
+
+测试范围与局限见上文「测试契约」一节；源码修补不等于安装或发布。
+
 ### 调研/方案互审
 
 `flow_advisory_*` 与门面 `carlos_review` 的 advisory 动作详见 `docs/ADVISORY_REVIEW.md`：不改变 T0/T1/T2 路由，不参与 PASS 双轴门禁，只对结构化调研/方案做交付前检查。

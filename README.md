@@ -1,7 +1,7 @@
 # Carlos 工作流 (Carlos-Flow)
 
 [![Build Status](https://img.shields.io/badge/build-passing-brightgreen)](https://github.com/skyer-now/carlos-flow)
-[![Version](https://img.shields.io/badge/version-3.4.9-blue)](https://www.npmjs.com/package/carlos-flow)
+[![Version](https://img.shields.io/badge/version-3.4.10-blue)](https://www.npmjs.com/package/carlos-flow)
 [![Glama](https://glama.ai/mcp/servers/skyer-now/carlos-flow/badge)](https://glama.ai/mcp/servers/skyer-now/carlos-flow)
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
@@ -26,7 +26,12 @@
 
 ---
 
-## 🌟 核心特性与亮点 (v3.4.9)
+## 🌟 核心特性与亮点 (v3.4.10)
+
+### v3.4.10 修复与生效边界澄清
+* **已有卡时的接续提示**：`flow_trigger_check` 在本轮达标但会话已有任务卡、不再重新开卡时，额外返回 `resume_required`；插件仅在 `should_trigger` 为真时追加**一次**简短接续提示，引导先查状态、区分续接与新需求。不清卡、不覆盖旧卡、不自动重验。
+* **生效范围（未宣称已在普通会话生效）**：Cindy 0.1.150 的 `will-user-message` 只询问 `source ∈ {desktop,shared,plugin}` 且 `orcaRole` 为空的会话，因此 **Orca Lead / Worker 会话确定不会被询问**。普通非 Orca 会话是否真正送达**尚未验收通过**（专用验收会话的一次普通发送未收到提示，原因待查）；本版不把普通会话写成已生效，也不声称 Orca 会话下可用。`will-start-turn` 是控制节点，仅任务「前置检查」显式选定本插件时才触发。
+* **预算不变**：插件侧 800ms 预算保持不变（fail-open）；本版**不提供**冷启动耗时或成功率承诺。
 
 ### 1. 返回载荷轻量化治理与长对话 Token 优化 (v3.4.2 ~ v3.4.6)
 * **P0/P1/P2 前瞻治理深度落地**：

@@ -859,6 +859,7 @@ const TOOLS = [
             return ok({
               ...base,
               activated: false,
+              resume_required: true,
               note: '会话已有任务卡，跳过自动开卡（不覆盖用户已有任务）',
             })
           }
@@ -893,6 +894,7 @@ const TOOLS = [
             return ok({
               ...base,
               activated: false,
+              resume_required: true,
               note: '会话已有任务卡，跳过自动开卡（不覆盖用户已有任务）',
             })
           }
@@ -1013,7 +1015,7 @@ const TOOLS = [
               return state
             })
             if (!withLock) return ok({
-              ...base, activated: false, executed,
+              ...base, activated: false, executed, resume_required: true,
               note: '等锁期间会话已有任务卡，跳过自动开卡（未覆盖当前任务）',
             })
             audit('run', sessionId, {

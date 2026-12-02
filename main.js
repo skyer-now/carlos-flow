@@ -136,6 +136,46 @@ function visibleMembers(cat, catalog) {
   return cat.members.filter(function (name) { return !!catalog.byName[name]; });
 }
 
+// ---- will-user-message 诊断（有界内存、不持久化、不存正文）------------
+//
+// 目的：真实 UI 验收失败时能区分「事件未投」与「node 调用失败/未达阈值/解析失败」。
+// 边界：只保留**最近一次**与一个计数；不写磁盘、不发网络；
+//       不存用户正文（只存字符数）、不存 cwd、不存命令、不存原始错误文本；
+//       错误只归入白名单分类。诊断有记录 ≠ 宿主已送达 ≠ 模型已遵循提示。
+var HOOK_DIAG = { will_user_message_events: 0, last: null };
+
+function classifyHookError(e) {
+  var text = '';
+  try {
+    text = String((e && e.message) || e || '');
+  } catch (_) {
+    text = '';
+  }
+  if (/timeout|timed out|超时/i.test(text)) return 'timeout';
+  if (/abort|cancel|interrupt/i.test(text)) return 'aborted';
+  if (/not ready|未就绪|ENOENT|no such|ECONN|socket/i.test(text)) return 'node_unavailable';
+  return 'internal';
+}
+
+function recordHookDiag(diag) {
+  try {
+    HOOK_DIAG.will_user_message_events++;
+    HOOK_DIAG.last = diag;
+  } catch (_) { /* 诊断自身绝不能影响主流程 */ }
+}
+
+function hookDiagnostics() {
+  return {
+    will_user_message: {
+      events: HOOK_DIAG.will_user_message_events,
+      last: HOOK_DIAG.last,
+      note:
+        '仅本插件进程内存、只保留最近一次、不持久化；不含用户正文/cwd/命令/原始错误。' +
+        'events=0 表示本进程启动后从未收到 will-user-message；有记录也不等于宿主已送达或模型已遵循提示。',
+    },
+  };
+}
+
 async function overview() {
   var catalog = await loadTools();
   var cats = CATEGORIES.map(function (c) {
@@ -148,6 +188,7 @@ async function overview() {
       return { name: x.cat.name, label: x.cat.label, count: x.members.length, summary: x.cat.summary };
     }),
     hint: '传 category 取该类目的工具明细与 RULES，再用 call_tool 执行；不传 category 只看概览。',
+    diagnostics: hookDiagnostics(),
   };
 }
 
@@ -407,7 +448,7 @@ async function staleAction(msg) {
   }
 }
 
-// ---- will-start-turn：Cindy 自动激活（§4.6.2 控制节点）---------------
+// ---- 自动激活：will-user-message 消息钩子 + will-start-turn 控制节点 ----
 //
 // 背景：以前自动触发只能靠 OpenCode 的 chat.message 插件，Cindy 侧从未接线，
 // 导致最近 7 天 81 个真实会话里 activation = 0（全部靠用户手敲 $门禁）。
@@ -415,12 +456,23 @@ async function staleAction(msg) {
 // 职责边界：这里只负责「把本轮用户原话转给随包 MCP 的 flow_trigger_check」，
 // 评分、节流、建占位卡全部在 Node 服务端（单一真源），沙箱不抄一份规则。
 //
-// 预算：will-start-turn 单点时限 1 秒。为防止打满预算把用户消息卡住，
-// 本次请求故意收紧到 800ms 且**无论如何都回 allow**（fail-open）：
-// 自动激活是增强能力，绝不能因为插件超时反而阻断用户正常发消息。
-var TURN_TRIGGER_TIMEOUT_MS = 800;
+// 生效范围（宿主能力边界，2026-12-01 实测确认）：
+//   · 宿主 `subscriptionGateway.ts` 的 `screenUserMessage` 只询问**合格会话**：
+//     `isGhostEligibleSessionRow` 要求 `source ∈ {desktop,shared,plugin}` **且
+//     `orcaRole == null`**。Orca Lead / Worker 会话（orcaRole 非空）直接按 allow
+//     放行，**根本不会询问本钩子** —— 这是宿主设计，插件侧无法绕过。
+//     所以在 Orca 会话里看不到自动激活提示是预期行为，不是本插件的故障。
+//   · `will-start-turn` 不是消息钩子，而是**控制节点**：只有用户在任务「前置检查」
+//     里显式选定本插件时才被询问（`runtime.ts` 的 `screenGhostControlPoint`），
+//     普通用户消息永远不会走这个分支。
+//
+// 预算：宿主对 `will-` 钩子的契约是 3 秒内回裁决、超时按 allow 放行；
+// 宿主 cindy.node.request 硬约束：timeoutMs 必须在 1000–120000 毫秒之间。
+// 此前设置 800ms 触发了 INVALID_REQUEST 校验硬拒绝，导致 7ms 快速 Fail-Open。
+// 改为 1500ms（既满足 >= 1000ms 规范，又远在宿主 3000ms 钩子整体超时内）。
+var TURN_TRIGGER_TIMEOUT_MS = 1500;
 
-async function activateOnTurn(msg) {
+async function activateOnTurn(msg, diag) {
   var data = (msg && msg.data) || {};
   var text = typeof data.text === 'string' ? data.text : '';
   var sid = typeof data.sessionId === 'string' ? data.sessionId : '';
@@ -439,36 +491,92 @@ async function activateOnTurn(msg) {
     timeoutMs: TURN_TRIGGER_TIMEOUT_MS,
     maxTotalMs: TURN_TRIGGER_TIMEOUT_MS + 100,
   });
+  if (diag) {
+    diag.node_ok = !!(res && res.ok);
+    diag.node_is_error = !!(res && res.result && res.result.isError === true);
+    if (res && !res.ok) {
+      diag.node_error = {
+        code: res.errorCode || res.code || (res.error && res.error.code) || 'UNKNOWN',
+        message: res.message || (res.error && res.error.message) || null,
+      };
+    }
+  }
   if (res && res.ok && res.result && res.result.content && res.result.content[0] && res.result.content[0].text) {
     try {
-      return JSON.parse(res.result.content[0].text);
-    } catch (e) {}
+      var parsed = JSON.parse(res.result.content[0].text);
+      if (diag) diag.parse_ok = true;
+      return parsed;
+    } catch (e) {
+      if (diag) diag.parse_ok = false;
+    }
   }
   return null;
 }
 
 cindy.onHostMessage(async function (msg) {
   if (msg && msg.type === 'event' && msg.name === 'will-user-message') {
+    // 有界诊断：只记状态与耗时，不存正文/cwd/命令/原始错误。
+    var hookStartedAt = Date.now();
+    var diag = {
+      sid: msg.data && typeof msg.data.sessionId === 'string' ? msg.data.sessionId : null,
+      received: true,
+      text_chars: msg.data && typeof msg.data.text === 'string' ? msg.data.text.length : 0,
+      node_ok: null,
+      node_is_error: null,
+      parse_ok: null,
+      should_trigger: null,
+      activated: null,
+      resume_required: null,
+      decision: 'pending',
+      error_class: null,
+      verdict_sent: false,
+      duration_ms: null,
+    };
     var promptInfo = null;
     try {
-      promptInfo = await activateOnTurn(msg);
+      promptInfo = await activateOnTurn(msg, diag);
     } catch (e) {
-      // 超时/服务未就绪：静默放过，不阻断用户本轮消息。
+      // 超时/服务未就绪：静默放过，不阻断用户本轮消息。只记白名单分类。
+      diag.error_class = classifyHookError(e);
+    }
+    if (promptInfo) {
+      diag.should_trigger = promptInfo.should_trigger === true;
+      diag.activated = promptInfo.activated === true;
+      diag.resume_required = promptInfo.resume_required === true;
     }
     try {
       if (promptInfo && promptInfo.activated === true && promptInfo.should_trigger === true) {
         var goal = promptInfo.activationPlan && promptInfo.activationPlan.goal ? promptInfo.activationPlan.goal : (promptInfo.goal || '工程开发任务');
         var hint = '\n\n[Carlos 门禁已自动激活：已登记占位卡「' + goal + '」。请先调用 carlos_task 或 flow_submit_requirement 补齐 scope、acceptance 与 verify.cmd，再进行开发派发与验证。]';
         cindy.send({ type: 'event-verdict', hookId: msg.hookId, action: 'rewrite', text: msg.data.text + hint });
+        diag.decision = 'rewrite_activation';
+        diag.verdict_sent = true;
+      } else if (promptInfo && promptInfo.should_trigger === true && promptInfo.resume_required === true) {
+        // 只提示重新读取状态，不把已有卡认作本轮授权，也不重复开卡或验证。
+        var resumeHint = '\n\n[Carlos 门禁提示：会话已有任务卡，本次未新开卡。请先调用 carlos_manage(action:"status") 核对当前任务和证据，再判断本轮是续接还是新需求；不得仅凭本提示覆盖旧卡，不要自动重验或重复执行已完成步骤。]';
+        cindy.send({ type: 'event-verdict', hookId: msg.hookId, action: 'rewrite', text: msg.data.text + resumeHint });
+        diag.decision = 'rewrite_resume';
+        diag.verdict_sent = true;
       } else {
+        // 分清两类 allow：node 失败/未解析 vs 后端正常但未触发。
         cindy.send({ type: 'event-verdict', hookId: msg.hookId, action: 'allow' });
+        diag.verdict_sent = true;
+        diag.decision = promptInfo
+          ? 'allow_no_trigger'
+          : (diag.error_class ? 'allow_node_error' : 'allow_no_result');
       }
     } catch (e) {
       /* 回包失败按主机 onFailure 处理 */
+      diag.error_class = diag.error_class || classifyHookError(e);
+      diag.decision = 'allow_verdict_error';
     }
+    diag.duration_ms = Date.now() - hookStartedAt;
+    recordHookDiag(diag);
     return;
   }
   if (msg && msg.type === 'event' && msg.name === 'will-start-turn') {
+    // 控制节点分支：仅当用户在任务「前置检查」里选了本插件时才会收到。
+    // 它不能替代 will-user-message（后者才覆盖普通用户消息）。
     try {
       await activateOnTurn(msg);
     } catch (e) {}
