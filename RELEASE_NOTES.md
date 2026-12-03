@@ -1,3 +1,38 @@
+# Carlos Flow v3.4.13 发布说明
+
+> 本次发布从已发布的 **v3.4.10** 直接升级到 **v3.4.13**。v3.4.11 / v3.4.12 的代码已包含在本包内，但因发布流水线红灯未真正发布到 npm，因此在此一并说明。
+
+## 本版范围（只说已做的事）
+
+### 1. 工件读取安全沙箱与可信会话绑定（v3.4.11）
+- `flow_read_artifact` 新增 `resolveArtifactForRead` 严格路径校验，阻断越界读取任意本地文件（如密钥、凭据）。四层防御：结构限定（必须在 `verify-output/<工件目录>/available-output.json`）、会话归属校验、逐层 `lstat` 排查符号链接 / Junction 逃逸、`realpath` 规范路径严格比对；单次读取上限 8MB，入参异常收敛 fail-closed。
+- 显式绑定宿主注入的可信 `context.session_id`，对自报不一致的 `sessionId` 予以硬拦截，杜绝跨会话冒充与工件越权读取。
+- **CLI 兼容边界**：无宿主上下文的 CLI 直连读取工件会被明确拒绝并提示，不影响其余纯本地 CLI 门禁命令。
+
+### 2. 修复 v3.4.11 的发布阻断（v3.4.12）
+- v3.4.11 让 `flow_read_artifact` 要求宿主注入可信会话身份，而 `test/audit-chain.mjs` 的集成用例仍以 CLI 直连调用，返回非 JSON 拒绝文案导致 `JSON.parse` 崩溃，使 GitHub Actions 发布流水线红灯、npm 发布与 GitHub Release 被跳过。现为该用例构造符合生成规则且归属当前会话的工件目录并注入可信身份完成读取。
+- 工件读取安全回归测试（34 项）此前**未接入任何脚本与流水线**；现新增 `npm run test:artifact` 并纳入 `test:all` 与 release 工作流的专项真实套件及发布前最后一道闸，使上述沙箱与可信绑定获得持续回归覆盖。
+- 新增全链路负对照：经真实 MCP stdio 通道验证「无可信会话身份时读取被拒」，证明可信绑定端到端真实生效而非纸面声明。
+
+### 3. 修复 Windows 主锁共享冲突导致的假失败（v3.4.13）
+- Windows 上多个进程并发对同一个 `.backup-lock` 做硬链接 / 删除时，打开会报 `EPERM`（共享冲突）而不是 `ENOENT`。备份事务的锁读取、锁删除与硬链接发布此前未把这类瞬时占用当作可重试，一次并发竞争就抛出原始 `EPERM` 使整个事务失败。现统一复用既有的 `retryOwnReaperOperation`（对 `EPERM/EACCES/EBUSY` 做有界重试，50 次 / 500ms 上限）覆盖这三条路径。
+- **不放宽任何门禁**：锁身份校验（未知身份 / 锁已变更 / 事务占用 / 未知他人身份仍阻断）逻辑完全不变；持续不可恢复的 `EPERM` 仍如实报错，不被静默吞掉。
+- 新增负对照：注入可恢复的 `EPERM` 证明事务仍能完成并保持身份校验，注入持续失败的 `EPERM` 证明不会静默放行；已做回退验证——回退修复后前者变红。
+
+### 4. 变异测试沙箱装配修复
+- `scripts/mutation-check.mjs` 的复制清单漏了 `vendor/`，而 `src/ast-assertions.js` 从 `../vendor/acorn.mjs` 导入纯 JS AST 解析器，导致沙箱内符号级 scope 用例报「未找到纯 JS AST 解析器」而基线假红、`test:mutation` 在跑任何变异体之前就中止（变异门禁形同虚设）。现把 `vendor/` 纳入复制清单。
+
+### 5. 多 Agent 门禁技能与启动工具声明（v3.4.11 起）
+- 捆绑 `skills/carlos-gate` 官方门禁自检护航技能；声明 `list_tools` 具备 `exposure: startup` 具名启动特性。
+
+## 未变更项与已知边界（如实声明）
+
+- 门禁语义、审计链、工件读取沙箱逻辑在本版均未放宽；上述改动只涉及 Windows 瞬时文件系统占用的容错与测试装配。
+- `will-user-message` 自动激活的宿主资格限制不变：Cindy 0.1.150 只询问 `source ∈ {desktop, shared, plugin}` 且 `orcaRole` 为空的会话，Orca Lead / Worker 会话不会被询问。
+- 插件侧 800ms 钩子预算保持不变（fail-open），本版不提供冷启动性能承诺。
+
+---
+
 # Carlos Flow v3.4.10 发布说明
 
 ## 本版范围（只说已做的事）

@@ -508,7 +508,9 @@ try {
       lock = path.join(x.b, '.backup-lock'),
       marker = path.join(x.b, 'critical')
     const module = new URL('../src/dispatch.js', import.meta.url).href
-    const code = `import fs from 'node:fs';import {withBackupTransaction} from ${JSON.stringify(module)};for(let n=0;n<8;n++){for(let i=0;;i++){try{withBackupTransaction('${sid}',()=>{if(JSON.parse(fs.readFileSync(${JSON.stringify(lock)},'utf8')).pid!==process.pid)throw new Error('身份被覆盖');fs.writeFileSync(${JSON.stringify(marker)},'',{flag:'wx'});Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,10);fs.unlinkSync(${JSON.stringify(marker)});});break;}catch(e){if(!(/busy/.test(e.message)||e.code==='EEXIST'||e.code==='ENOENT')||i>100)throw e;await new Promise(r=>setTimeout(r,5));}}}`
+    // 子进程并发竞争同一个主锁。Windows 上并发硬链接/删除同一文件会报 EPERM（共享冲突），
+    // 属于瞬时占用，不是身份错误：重试即可。身份断言不放宽 —— 身份被覆盖仍会抛错并让用例失败。
+    const code = `import fs from 'node:fs';import {withBackupTransaction} from ${JSON.stringify(module)};const retryFs=(fn)=>{for(let k=0;;k++){try{return fn()}catch(e){if((e.code==='EPERM'||e.code==='EACCES'||e.code==='EBUSY')&&k<50){Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,10);continue}throw e}}};for(let n=0;n<8;n++){for(let i=0;;i++){try{withBackupTransaction('${sid}',()=>{if(JSON.parse(retryFs(()=>fs.readFileSync(${JSON.stringify(lock)},'utf8'))).pid!==process.pid)throw new Error('身份被覆盖');retryFs(()=>fs.writeFileSync(${JSON.stringify(marker)},'',{flag:'wx'}));Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,10);retryFs(()=>fs.unlinkSync(${JSON.stringify(marker)}));});break;}catch(e){if(!(/busy/.test(e.message)||e.code==='EEXIST'||e.code==='ENOENT'||e.code==='EPERM'||e.code==='EACCES'||e.code==='EBUSY')||i>100)throw e;await new Promise(r=>setTimeout(r,5));}}}`
     await Promise.all(
       Array.from(
         { length: 3 },
@@ -530,6 +532,86 @@ try {
     )
     assert.ok(!fs.existsSync(lock))
     check('三进程主锁发布竞争不覆盖活跃身份', true)
+  }
+  {
+    // Windows 共享冲突回归：并发进程硬链接/删除同一主锁文件时，打开会报 EPERM 而非 ENOENT。
+    // 这是瞬时占用，必须重试而不是冒泡成失败。负对照：注入 EPERM 时事务仍要正常完成。
+    const sid = 'txn-lock-eperm',
+      x = seed(sid),
+      lock = path.join(x.b, '.backup-lock')
+    const read = fs.readFileSync,
+      unlink = fs.unlinkSync,
+      link = fs.linkSync
+    let armed = 0
+    fs.readFileSync = function (f, ...a) {
+      if (f === lock && armed > 0) {
+        armed--
+        const e = new Error('EPERM: operation not permitted, open')
+        e.code = 'EPERM'
+        throw e
+      }
+      return read.call(this, f, ...a)
+    }
+    fs.unlinkSync = function (f, ...a) {
+      if (f === lock && armed > 0) {
+        armed--
+        const e = new Error('EPERM: operation not permitted, unlink')
+        e.code = 'EPERM'
+        throw e
+      }
+      return unlink.call(this, f, ...a)
+    }
+    fs.linkSync = function (a, b, ...c) {
+      if (b === lock && armed > 0) {
+        armed--
+        const e = new Error('EPERM: operation not permitted, link')
+        e.code = 'EPERM'
+        throw e
+      }
+      return link.call(this, a, b, ...c)
+    }
+    try {
+      // 发布主锁时注入 EPERM：重试后仍应成功拿到锁。
+      armed = 1
+      dispatch.withBackupTransaction(sid, () =>
+        assert.equal(JSON.parse(fs.readFileSync(lock, 'utf8')).pid, process.pid),
+      )
+      check('主锁发布遇 EPERM 共享冲突可重试完成（不放宽身份校验）', true)
+    } catch (e) {
+      check('主锁发布遇 EPERM 共享冲突可重试完成（不放宽身份校验）', false, String(e && e.message).slice(0, 120))
+    } finally {
+      fs.readFileSync = read
+      fs.unlinkSync = unlink
+      fs.linkSync = link
+    }
+    assert.ok(!fs.existsSync(lock))
+  }
+  {
+    // 负对照：注入无法恢复的 EPERM（持续失败）时必须报错，而不是静默放行。
+    // 证明上面的「重试」不是把失败吞掉。
+    const sid = 'txn-lock-eperm-fatal',
+      x = seed(sid),
+      lock = path.join(x.b, '.backup-lock')
+    const link = fs.linkSync
+    fs.linkSync = function (a, b, ...c) {
+      if (b === lock) {
+        const e = new Error('EPERM: operation not permitted, link')
+        e.code = 'EPERM'
+        throw e
+      }
+      return link.call(this, a, b, ...c)
+    }
+    try {
+      assert.throws(
+        () => dispatch.withBackupTransaction(sid, () => assert.fail('不应进入事务')),
+        /EPERM/,
+      )
+      check('持续 EPERM 无法恢复时如实报错，不静默放行', true)
+    } catch (e) {
+      check('持续 EPERM 无法恢复时如实报错，不静默放行', false, String(e && e.message).slice(0, 120))
+    } finally {
+      fs.linkSync = link
+    }
   }
   for (const stage of ['prepare', 'commit', 'reclaim']) {
     const sid = `txn-${stage}`

@@ -67,7 +67,9 @@ export function freshWorkspace(prefix = 'carlos-flow-mutation-') {
 
 const SUITES = ['e2e', 'trigger', 'concurrency', 'scope', 'audit', 'sensitive', 'lock', 'falsify', 'hardening', 'cas', 'roll']
 
-const COPY_NAMES = ['ui', 'src', 'client', 'bridge', 'test', 'scripts', 'package.json', 'package-lock.json', 'README.md', 'README.zh.md', 'README.en.md', 'CHANGELOG.md', 'RELEASE_NOTES.md']
+// vendor 必须一起复制：src/ast-assertions.js 从 ../vendor/acorn.mjs 导入纯 JS AST 解析器，
+// 缺失会让符号级 scope 用例在沙箱里报「未找到纯 JS AST 解析器」而使基线假红。
+const COPY_NAMES = ['ui', 'src', 'client', 'bridge', 'test', 'scripts', 'vendor', 'package.json', 'package-lock.json', 'README.md', 'README.zh.md', 'README.en.md', 'CHANGELOG.md', 'RELEASE_NOTES.md']
 
 function fingerprint(repo) {
   const hashes = {}

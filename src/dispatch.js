@@ -559,8 +559,12 @@ function withBackupReaper(dir, action) {
 }
 function releaseBackupOwner(lock, owner) {
   try {
-    if (!fs.lstatSync(lock).isFile()) return
-    if (fs.readFileSync(lock, 'utf8') === owner) fs.unlinkSync(lock)
+    // Windows 上并发进程硬链接/删除同一个锁文件时，打开可能报 EPERM（共享冲突）而不是
+    // ENOENT。这类瞬时占用必须重试，不能让它冒泡成假失败。
+    retryOwnReaperOperation(() => {
+      if (!fs.lstatSync(lock).isFile()) return
+      if (fs.readFileSync(lock, 'utf8') === owner) fs.unlinkSync(lock)
+    })
   } catch (e) {
     if (e.code !== 'ENOENT') throw e
   }
@@ -573,7 +577,8 @@ function publishBackupOwner(dir, lock, owner) {
   try {
     // 先同步完整身份；硬链接发布不覆盖现有主锁，且不产生空身份窗口。
     backupWrite(temp, owner, 'wx')
-    fs.linkSync(temp, lock)
+    // 并发进程同时删/建同一锁文件时，Windows 硬链接可能报 EPERM（共享冲突）；重试即可。
+    retryOwnReaperOperation(() => fs.linkSync(temp, lock))
     backupSync(dir)
   } catch (e) {
     // 即便发布调用已生效后抛错，也只撤销本次临时文件对应的主锁。
@@ -619,7 +624,9 @@ export function withBackupTransaction(sid, action) {
     } catch (e) {
       if (e.code !== 'EEXIST') throw e
       withBackupReaper(dir, () => {
-        const old = fs.readFileSync(lock, 'utf8')
+        // 锁文件被并发进程硬链接/删除时，Windows 上打开可能报 EPERM（共享冲突）。
+        // 这类瞬时占用必须重试；重试后身份校验逻辑完全不变，不会放宽互斥。
+        const old = retryOwnReaperOperation(() => fs.readFileSync(lock, 'utf8'))
         let previous
         try {
           previous = JSON.parse(old)
@@ -637,9 +644,9 @@ export function withBackupTransaction(sid, action) {
         } catch (err) {
           if (err.code !== 'ESRCH') throw err
         }
-        if (fs.readFileSync(lock, 'utf8') !== old)
+        if (retryOwnReaperOperation(() => fs.readFileSync(lock, 'utf8')) !== old)
           throw new Error('Backup lock changed')
-        fs.unlinkSync(lock)
+        retryOwnReaperOperation(() => fs.unlinkSync(lock))
         publishBackupOwner(dir, lock, owner)
       })
     }
