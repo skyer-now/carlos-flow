@@ -1,3 +1,31 @@
+## [3.5.0] - 2026-12-03 — 智能判定：按交互真实风险决定该不该审核（写前减速带 + 回合末检查点 + 情绪姿态），审计事件带平台标识
+
+### ✨ 新增 | Added
+
+- **判定核心 `src/judge/`**（纯函数 + 本地元数据账本，不用大模型）：把“工具 + 目标文件 + 规模 + 风险 + 用户姿态”收敛成三类动作，目标是**该审核时审核、不该审核时不打扰**。
+  - **写前减速带**（对非受管 agent，如 OpenCode 的 build；carlos / executor 仍由原有闸门硬拦，这里只记账）：写凭证类文件、执行破坏性或对外发布命令（`git push` / `reset --hard` / `clean`、`npm publish`、递归删除、`curl | sh` 等）时**拦一次**并要求先向用户确认，确认后原样重试即放行（同一目标 10 分钟内只提示一次，不是硬拒绝）。临时目录、文档、读取类工具不打扰；删除目标全在临时目录时视为良性。改动规模升级（本会话累计代码文件达阈值且无任务卡）默认只记录（`shadow`），待实测校准。
+  - **回合末检查点 L1**（确定性、无大模型）：只报**本轮新引入**的问题——语法错误（随包 acorn，对比改动前快照，原来就坏的不算；JSON 容忍注释与尾逗号）、用户在 `judge.json` 项目表里配置的验证命令（超时整树回收）、超出当前任务卡 scope 的改动、凭证文件被改。通过则完全静默。
+  - **情绪姿态**：质问式追问、明确的审核请求（“刚才的结果对不对”）、对“让我自己测试”的抱怨会把本会话姿态收紧若干轮；表达不清的抱怨不当作要审代码。只会收紧，永远不会放宽。
+  - **漏审兜底**：账本缺口（解析不到写入目标、沙箱内直接写文件）按“需要审”处理；检查失败且注入次数用尽时记为未解决，下一条用户消息提醒一次；判定核心自身出错只记降级事件并放行。
+  - **开关**：环境变量 `CARLOS_JUDGE=off|shadow`，或 `~/.carlos-flow/judge.json`（`features.preWrite / scale / checkpoint / emotion / exitRewrite` 各自 `off|shadow|enforce`；`projects` 里配 `verifyCmd`、更严的 `scaleN`）。配置缺失、损坏或非法值一律退回默认，不会放宽；项目级设置只认 `judge.json`，仓库里的文件不能提供验证命令。
+- **独立复核整改**：缺口（解析不到目标、Cindy 事件的相对路径）会触发回合末检查并给出提示；绕过词只在肯定语境生效（“不要直接干”不算）；shell 判定覆盖 `sudo` / `env` 前缀、单个 `&` 分隔、`git -C` / `-c`、`bash -c` / `cmd /c` 内层命令、`find -delete`、`curl | sudo bash`；凭证口径扩充（`.git-credentials`、`.pypirc`、`.kube`、`*.jks`、`credentials.json`），“临时目录”只认系统临时目录与明确缓存目录（`src/temp/` 不再被当临时文件，`.git/` 内部按高影响配置处理）；验证命令超时上限 100 秒；验证运行期间重读会话状态避免覆盖姿态。
+- **改动前快照**：已有文件每轮第一次被改前留一份（单文件 5MB、200 项、100MB 上限；凭证类绝不留快照），仅用于判断“是否本轮引入”与一键还原计划，不会自动还原。
+- **`flow_judge` 工具**（经 `carlos_verify` 的 `judge` 动作到达，底层操作 27 个）：`user_message` / `tool_event` / `checkpoint` / `status`，通常由宿主钩子自动调用。
+- **OpenCode 判定插件 `plugins/carlos-flow-judge.js`**：V2 契约（`session.hook('prompt')` / `tool.hook('execute.before')` / `session.hook('experimental.idle')`）与 V1 兼容；回合末问题以系统消息交给模型当场修复，注入有每轮 / 每会话上限。已在 OpenCode 2.4.2 做隔离实机回归（独立 HOME、假大模型）：减速带拦一次 → 原样重试放行 → 新引入语法错误注入 → 模型修复 → 再检查通过。
+- **Cindy 侧**：新增订阅 `tool-execution`（旁听记账，发生在工具执行之后，**不能拦截**）与 `will-assistant-message` 出口钩子（回合末检查）；出口钩子会改写用户可见回复，因此默认只记录（`exitRewrite=shadow`），设为 `enforce` 才把检查结果追加到回复末尾（原文保持在前，超长回复不改写，后端失败一律放行）。用户消息钩子并行登记情绪姿态，并携带“遗留问题提醒”。移除 `will-start-turn` 订阅（普通消息不走它）。`minCindyVersion` 提高到 0.1.150（`tool-execution` 主题所需）。
+- **审计事件自动带宿主平台标识**：取 MCP 握手 `clientInfo.name`（可用 `CARLOS_PLATFORM` 覆盖），便于按平台对账。
+
+### 🔧 修复 | Fixed
+
+- **`plugins/carlos-flow-trigger.js`**：补 V2 契约（`session.hook('prompt')`）；不再用 `process.execPath` 拉起 MCP（桌面端插件运行时是 Bun，那样会把 opencode 自己当 MCP server 导致握手失败），改为显式解析 node。
+- 工具目录计数、`handler-parity`、`facade-surface`、`check-no-dead-handler` 的领域清单纳入 `flow_judge`。
+
+### ✅ 测试 | Tests
+
+- 新增 `test:judge`（判定核心 33 项 + 入口 4 项，含单调性红线“严格姿态下首次拦截不晚于常规”、配置损坏不放宽凭证拦截、patch 多文件记账）、`test:cindy-judge`（Cindy 钩子 VM 模拟 + 真实后端）、`test:judge-live`（OpenCode 实机回归，找不到命令行时整体跳过）；前两项已接入 CI 与发布流水线；实机回归需要本机安装 OpenCode，仅作本机可选回归，未接入 CI。
+
+> 边界（如实声明）：Cindy 的工具旁听发生在执行之后，不能拦截；Cindy 事件没有工作目录，相对路径无法解析、记账本缺口；Codex 引擎不承诺硬门禁；Orca 协同会话不被 Cindy 消息钩子询问（宿主设计）。本版未改动门禁语义、审计链、工件读取沙箱与 Windows 锁竞争容错。
+
 ## [3.4.16] - 2026-12-03 — 发布校验脚本移出公共插件包，新增「包内不得请求 GitHub API / 使用发布凭证」机械拦截（Cindy 插件市场驳回项修复）
 
 ### 🛡️ 安全与合规 | Security & Compliance

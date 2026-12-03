@@ -1,7 +1,7 @@
 # Carlos 工作流 (Carlos-Flow)
 
 [![Build Status](https://img.shields.io/badge/build-passing-brightgreen)](https://github.com/skyer-now/carlos-flow)
-[![Version](https://img.shields.io/badge/version-3.4.16-blue)](https://www.npmjs.com/package/carlos-flow)
+[![Version](https://img.shields.io/badge/version-3.5.0-blue)](https://www.npmjs.com/package/carlos-flow)
 [![Glama](https://glama.ai/mcp/servers/skyer-now/carlos-flow/badge)](https://glama.ai/mcp/servers/skyer-now/carlos-flow)
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
@@ -26,7 +26,7 @@
 
 ---
 
-## 🌟 核心特性与亮点 (v3.4.16)
+## 🌟 核心特性与亮点 (v3.5.0)
 
 ### 0. 智能判定：该审核时审核，不该审核时不打扰 (v3.5.0)
 * **要解决的问题**：以前要么靠用户手敲「门禁」，要么把所有改动一律拦住——前者漏审，后者拖慢日常开发。v3.5.0 新增判定核心（`src/judge/`，纯函数 + 本地账本，不用大模型），按**这次交互的真实风险**决定审不审：

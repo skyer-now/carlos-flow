@@ -1,3 +1,26 @@
+# Carlos Flow v3.5.0 发布说明
+
+## 本版范围（只说已做的事）
+
+### 1. 智能判定：该审核时审核，不该审核时不打扰
+- 新增判定核心（`src/judge/`，纯函数 + 本地元数据账本，不用大模型）：写前减速带（凭证类文件、破坏性或对外发布命令：拦一次并要求先向用户确认，原样重试即放行）、回合末检查点（只报本轮新引入的语法错误、你配置的验证命令、超出任务卡 scope 的改动；通过则静默）、情绪姿态（只收紧不放宽）、漏审兜底（账本缺口按需要审处理，遗留问题下一条消息提醒一次，自身出错只降级放行）。
+- 改动规模升级默认只记录（shadow）；开关与项目验证命令放在 `~/.carlos-flow/judge.json`，总开关 `CARLOS_JUDGE=off|shadow`；配置缺失、损坏或非法一律退回默认，不会放宽。
+
+### 2. 平台接入
+- OpenCode：新增 `plugins/carlos-flow-judge.js`（V2 契约，兼容 V1），已在 2.4.2 做隔离实机回归；触发插件补 V2 契约并修正 node 解析。
+- Cindy：新增订阅 `tool-execution`（旁听记账，不能拦截）与 `will-assistant-message` 出口钩子（默认只记录，`exitRewrite=enforce` 才改写回复）；移除 `will-start-turn`；`minCindyVersion` 提到 0.1.150。
+- 新增 `flow_judge`（经 `carlos_verify` 的 `judge` 动作到达）；审计事件自动带宿主平台标识。
+
+### 3. 质量
+- 新增 `test:judge`（42 项）、`test:cindy-judge`、`test:judge-live`（本机可选，未接入 CI）；发布前做过独立只读复核并按结论整改。
+
+## 未变更项与已知边界（如实声明）
+- 门禁语义、审计链、工件读取沙箱、Windows 锁竞争容错在本版均未改动。
+- Cindy 的工具旁听发生在执行之后，不能拦截；Cindy 事件没有工作目录，相对路径记缺口；Codex 引擎不承诺硬门禁；Orca 协同会话不被 Cindy 消息钩子询问（宿主设计）。
+- Cindy 侧只做了 VM 模拟加真实后端测试，不是桌面真机验收。
+
+---
+
 # Carlos Flow v3.4.16 发布说明
 
 ## 本版范围（只说已做的事）

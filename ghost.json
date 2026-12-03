@@ -3,9 +3,9 @@
   "minCindyVersion": "0.1.150",
   "id": "carlos-flow",
   "name": "Carlos 工作流",
-  "description": "AI 编程卫士 MCP：留痕/派发/验证/负对照/双轴审查/裁定/审计/快照/免检/还原，并为调研与方案提供轻量互审。v3 对外默认暴露四个门面（carlos_task / carlos_verify / carlos_review / carlos_manage），底层操作经门面动作路由；Cindy 内通过 list_tools 翻目录、call_tool 执行。v3.4 起新增 AST 函数级作用域守卫、Auditor 纯 Diff 单向信道隔离、Merkle 交付回执与渐进式 Schema 加载，兼顾越界阻断强度与长会话 Token 成本。",
+  "description": "AI 编程卫士 MCP：留痕/派发/验证/负对照/双轴审查/裁定/审计/快照/免检/还原，并为调研与方案提供轻量互审。v3 对外默认暴露四个门面（carlos_task / carlos_verify / carlos_review / carlos_manage），底层操作经门面动作路由；Cindy 内通过 list_tools 翻目录、call_tool 执行。v3.5 起新增智能判定（写前减速带、回合末检查点、情绪姿态，默认只在确有风险时打扰）；v3.4 起新增 AST 函数级作用域守卫、Auditor 纯 Diff 单向信道隔离、Merkle 交付回执与渐进式 Schema 加载，兼顾越界阻断强度与长会话 Token 成本。",
   "whenToUse": "需要 AI 编程卫士护航与机械门禁校验时使用：提交任务卡留痕、派发 executor/auditor 子 Agent、用 AST 函数级作用域阻断越界改动、跑真实验证命令、证明测试有判别力（负对照）、记录裁定与双轴审计、查询审计流水、生成 Merkle 交付回执、走免检通道、生成一键还原计划。",
-  "version": "3.4.16",
+  "version": "3.5.0",
   "kind": "chip",
   "entry": "main.js",
   "card": {},
@@ -26,7 +26,7 @@
     "en": "README.en.md",
     "zh-CN": "README.zh.md"
   },
-  "releaseNotes": "【v3.4.16 更新说明】相较 v3.4.15：\n1. 发布校验脚本移出公共插件包（本次修复直接回应 Cindy 插件市场对 v3.4.15 的驳回意见）：scripts/check-release-order.mjs 会请求未在 manifest 声明的 api.github.com，并在存在发布凭证时将其放入请求头；审查认定这属于发布检查用途，与公共插件的工作流功能无关。该脚本已删除，其顺序断言改为内联在 release workflow 的 bash 步骤（gh api + --jq），发布闸强度不变，校验代码不再进入任何公共产物。\n2. 新增机械拦截：check-package-artifacts.mjs 剔除注释后扫描会被打包的源码，出现 api.github.com 字面量或发布凭证变量名即失败（npm run check:pack，已在 release 工作流执行）。这是对 v3.4.11（读本机 Git 凭据）与 v3.4.15（只读查询也带凭证）两次驳回的共同根因收口：发布/CI 逻辑一律不进产品产物。负对照：放入含该字面量与凭证变量名的临时脚本会被精确拦截并退出 1，删除后通过。\n3. scripts/release.mjs 说明文案去掉接口地址字面量。\n未改动门禁语义、审计链、工件读取沙箱与 Windows 锁竞争容错；插件运行时本就不引用 scripts/，功能与工具面完全未变。",
+  "releaseNotes": "【v3.5.0 更新说明】相较 v3.4.16：\n1. 新增智能判定核心：按交互的真实风险决定该不该审核。写前减速带（写凭证类文件、破坏性或对外发布命令时拦一次并要求先向用户确认，确认后原样重试即放行）、回合末检查点（只报本轮新引入的语法错误、用户配置的验证命令、超出任务卡 scope 的改动；通过则静默）、情绪姿态（只收紧不放宽）、漏审兜底（缺口按需要审处理，遗留问题下一条消息提醒一次，自身出错只降级放行）。\n2. Cindy 侧新增订阅 tool-execution（只旁听记账，发生在工具执行之后，不能拦截）与 will-assistant-message 出口钩子（回合末检查）。出口钩子会改写用户可见回复，默认只记录，需在 ~/.carlos-flow/judge.json 把 exitRewrite 设为 enforce 才会把检查结果追加到回复末尾（原文保持在前，超长或后端失败一律放行）。两项声明仅用于上述回合末检查：tool-execution 只把工具名与被改文件的路径写入本机元数据账本，不保存文件内容、命令内容或工具输出；will-assistant-message 只在本机判断是否追加检查结果，不上传回复；两者均不联网。移除不再使用的 will-start-turn；minCindyVersion 提高到 0.1.150。\n3. 新增 flow_judge（经 carlos_verify 的 judge 动作到达）；审计事件自动带宿主平台标识；新增 OpenCode 判定插件并为触发插件补 V2 契约。\n4. 判定核心只存元数据账本与改动前快照（凭证类文件绝不留快照），配置缺失或损坏一律退回默认，不会放宽；总开关 CARLOS_JUDGE=off|shadow。未改动门禁语义、审计链、工件读取沙箱与 Windows 锁竞争容错。\n已知边界：Cindy 事件没有工作目录，相对路径记为账本缺口；Codex 引擎不承诺硬门禁；Orca 协同会话不被 Cindy 消息钩子询问（宿主设计）。",
   "node": {
     "entry": "src/index.js",
     "entries": [
