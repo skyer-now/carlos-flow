@@ -1,0 +1,153 @@
+// 路径与工具分类（纯函数、零副作用）。
+//
+// 解决的现实问题（来自近 14 天真实使用数据）：
+//   1. patch 工具的入参只有 patchText、没有 filePath——只读 filePath 的闸门会把
+//      所有 patch 一律判成"无法确定目标文件"而误拦；这里直接解析补丁头里的路径；
+//   2. 写到 Temp / 缓存 / node_modules 这类 scratch 路径不该被当成"要审的改动"；
+//   3. 现有 isSensitive 把 package.json、锁文件、Dockerfile 等"高影响配置"也算敏感，
+//      是给任务卡 scope 确认用的；拿它直接当"拦一下"的依据会让日常改 package.json 也被拦。
+//      所以这里分两级：凭证类（才会触发减速带）与高影响配置类（只计入回合末检查）。
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { isSensitive } from '../protocol.js'
+
+export const WRITE_TOOLS = new Set(['write', 'edit', 'patch', 'apply_patch', 'multiedit', 'notebookedit'])
+export const SHELL_TOOLS = new Set(['shell', 'bash'])
+const READ_TOOLS = new Set([
+  'read', 'grep', 'glob', 'list', 'ls', 'lsp', 'webfetch', 'websearch', 'skill',
+  'question', 'todo', 'todowrite', 'todoread', 'invalid', 'plan', 'subagent', 'task',
+])
+
+/** 工具大类：write / shell / code（代码模式 execute）/ read / other。 */
+export function toolClass(name) {
+  const n = String(name || '').toLowerCase()
+  if (WRITE_TOOLS.has(n)) return 'write'
+  if (SHELL_TOOLS.has(n)) return 'shell'
+  if (n === 'execute') return 'code'
+  if (READ_TOOLS.has(n)) return 'read'
+  return 'other'
+}
+
+/**
+ * 解析 patch 文本里的目标文件。
+ * 主格式（OpenCode 的 apply_patch）：
+ *   *** Add File: x / *** Update File: x / *** Delete File: x / *** Move to: y
+ * 兜底格式（统一 diff）：`+++ b/x`。
+ */
+export function parsePatchPaths(patchText) {
+  const out = []
+  if (typeof patchText !== 'string' || !patchText) return out
+  for (const line of patchText.split(/\r?\n/)) {
+    let m = /^\*\*\* (Add|Update|Delete) File:\s*(.+?)\s*$/.exec(line)
+    if (m) {
+      out.push({ op: m[1].toLowerCase(), path: m[2] })
+      continue
+    }
+    m = /^\*\*\* Move to:\s*(.+?)\s*$/.exec(line)
+    if (m) out.push({ op: 'move', path: m[1] })
+  }
+  if (out.length === 0) {
+    for (const line of patchText.split(/\r?\n/)) {
+      const m = /^\+\+\+ (?:b\/)?(.+?)\s*$/.exec(line)
+      if (m && m[1] !== '/dev/null') out.push({ op: 'update', path: m[1] })
+    }
+  }
+  return out
+}
+
+/** 归一化成正斜杠绝对路径；相对路径按 baseDir（缺省当前目录）解析。 */
+export function normalizePath(p, baseDir) {
+  if (typeof p !== 'string' || !p.trim()) return null
+  let s = p.trim()
+  if (s.startsWith('file://')) {
+    try { s = fileURLToPath(s) } catch { /* 保持原样 */ }
+  }
+  const abs = path.isAbsolute(s) ? path.normalize(s) : path.resolve(baseDir || process.cwd(), s)
+  return abs.replace(/\\/g, '/')
+}
+
+/** 路径比较用的键：Windows 下大小写不敏感。 */
+export function pathKey(p) {
+  const s = String(p || '').replace(/\\/g, '/')
+  return process.platform === 'win32' ? s.toLowerCase() : s
+}
+
+/**
+ * 从写类工具的入参里取出目标文件。
+ * 返回 { targets: [{path, op}], unknown }：unknown=true 表示写类工具却没解析出任何路径
+ * （此时只记账本缺口，不据此拦截——拦不拦由上层按 agent 是否受管决定）。
+ */
+export function extractWriteTargets(tool, input, baseDir) {
+  const t = String(tool || '').toLowerCase()
+  if (!WRITE_TOOLS.has(t)) return { targets: [], unknown: false }
+  const inp = input && typeof input === 'object' ? input : {}
+  let raw = []
+  if (t === 'patch' || t === 'apply_patch') {
+    raw = parsePatchPaths(inp.patchText ?? inp.patch ?? inp.input ?? '')
+  } else {
+    const v = inp.path ?? inp.filePath ?? inp.file_path ?? inp.file ?? inp.notebook_path
+    if (typeof v === 'string') raw = [{ op: t === 'write' ? 'write' : 'update', path: v }]
+  }
+  const targets = []
+  for (const r of raw) {
+    const p = normalizePath(r.path, baseDir)
+    if (p) targets.push({ path: p, op: r.op })
+  }
+  return { targets, unknown: targets.length === 0 }
+}
+
+// ---- 路径分类 ---------------------------------------------------------------
+
+const CRED_SEGMENTS = new Set(['.ssh', '.aws', '.gnupg', '.docker', '.azure', '.gcloud', 'secrets', 'certs'])
+const CRED_FILES = new Set([
+  'id_rsa', 'id_dsa', 'id_ecdsa', 'id_ed25519', 'id_ed448',
+  '.npmrc', '.netrc', '.pgpass', 'credentials', 'known_hosts', 'authorized_keys', 'auth.json',
+])
+const CRED_EXT = ['.pem', '.key', '.p12', '.pfx', '.kdbx', '.kdb', '.gpg', '.asc']
+const SCRATCH_MARKS = [
+  '/appdata/local/temp/', '/temp/', '/tmp/', '/.cache/', '/node_modules/',
+  '/__pycache__/', '/.git/', '/scratchpad/', '/.pytest_cache/',
+]
+const DOC_EXT = new Set(['.md', '.txt', '.rst', '.adoc', '.csv', '.log'])
+const CODE_EXT = new Set([
+  '.js', '.mjs', '.cjs', '.jsx', '.ts', '.tsx', '.py', '.ps1', '.sh', '.bat', '.cmd',
+  '.rb', '.go', '.rs', '.java', '.kt', '.cs', '.cpp', '.c', '.h', '.hpp', '.php', '.lua',
+  '.swift', '.sql', '.vue', '.svelte', '.html', '.css', '.scss', '.less',
+  '.json', '.yml', '.yaml', '.toml', '.xml',
+])
+
+function isCredential(segs, base) {
+  if (/^\.env(\.|$)/.test(base) && !/(example|sample|template|dist)$/.test(base)) return true
+  if (CRED_FILES.has(base)) return true
+  for (const seg of segs.slice(0, -1)) if (CRED_SEGMENTS.has(seg)) return true
+  return CRED_EXT.some((ext) => base.endsWith(ext))
+}
+
+function isConfig(low, base, abs) {
+  if (low.includes('/.config/opencode/') || low.includes('/.carlos-flow/') || low.includes('/.claude/')) return true
+  if (base === 'ghost.json' || base === 'opencode.json' || base === '.carlos.json') return true
+  return isSensitive(abs)
+}
+
+/**
+ * 路径分类：credential（凭证）/ scratch（临时与缓存）/ config（高影响配置）/
+ * doc（文档与数据）/ code（代码与项目文件）/ other。
+ */
+export function classifyPath(abs) {
+  const p = String(abs || '').replace(/\\/g, '/')
+  const low = p.toLowerCase()
+  const segs = low.split('/').filter(Boolean)
+  const base = segs.length ? segs[segs.length - 1] : ''
+  if (isCredential(segs, base)) return 'credential'
+  if (SCRATCH_MARKS.some((m) => low.includes(m))) return 'scratch'
+  if (isConfig(low, base, p)) return 'config'
+  const ext = path.extname(base)
+  if (DOC_EXT.has(ext)) return 'doc'
+  if (CODE_EXT.has(ext)) return 'code'
+  return 'other'
+}
+
+/** 是否计入"规模"的代码类文件（代码与高影响配置）。 */
+export function countsTowardScale(cls) {
+  return cls === 'code' || cls === 'config'
+}

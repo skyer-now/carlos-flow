@@ -1,0 +1,319 @@
+// 判定核心：把"工具 + 目标 + 规模 + 风险 + 用户姿态"收敛成三类动作。
+//
+//   写前（onToolBefore）  ：放行 / 拦一次（减速带）。只对非受管 agent 生效；
+//                           受管 agent（carlos / executor）仍由原有闸门硬拦，这里只记账。
+//   回合末（onIdle）      ：对本轮改动跑 L1 检查，通过静默，失败才给出反馈文本。
+//   会话姿态（onUserMessage）：情绪与明确审核请求只会把姿态收紧，永远不会放宽。
+//
+// 红线（由 test/judge-core.test.mjs 的单调性用例守着）：
+//   1. 姿态变严格 / 风险类别变高，决策只会更严，不会更松；
+//   2. 配置缺失、损坏、字段非法一律退回默认，不会因此放宽；
+//   3. 减速带是"拦一次要求确认"，不是硬拒绝——不该审的场景不能把日常开发拖慢。
+//
+// 所有函数都不抛错：内部异常按"放行 + 记降级事件"处理，判定核心自己出问题不能阻塞用户。
+import { toolClass, extractWriteTargets, classifyPath, countsTowardScale, pathKey } from './paths.js'
+import { classifyShell } from './shell.js'
+import { classifyEmotion } from './emotion.js'
+import { loadConfig, projectSettings } from './config.js'
+import { findCardScope } from './card-scope.js'
+import { preImage } from './snapshot.js'
+import { runL1 } from './audit-l1.js'
+import { appendLedger, emitEvent, pruneOld } from './ledger.js'
+import * as S from './session-state.js'
+import { createHash } from 'node:crypto'
+
+const STALE_TURN_MS = 30 * 60 * 1000
+
+function short(file, cwd) {
+  const f = String(file || '').replace(/\\/g, '/')
+  if (cwd) {
+    const c = String(cwd).replace(/\\/g, '/').replace(/\/$/, '')
+    if (pathKey(f).startsWith(pathKey(c) + '/')) return f.slice(c.length + 1)
+  }
+  return f.split('/').slice(-3).join('/')
+}
+
+function hash8(text) {
+  return createHash('sha256').update(String(text)).digest('hex').slice(0, 8)
+}
+
+/** 该 agent 是否由原有闸门管辖（carlos / executor）。 */
+export function isGoverned(cfg, agent) {
+  return cfg.governedAgents.includes(String(agent || ''))
+}
+
+function degrade(env, where, e, ctx) {
+  emitEvent('degraded', { where, reason: String((e && e.message) || e).slice(0, 120), platform: ctx && ctx.platform, sid: ctx && ctx.sid }, env)
+}
+
+// ---- 用户消息：姿态、绕过词、遗留提醒 ----------------------------------------
+
+/**
+ * 处理一条用户消息：开启新一轮、识别绕过词、分类情绪并更新姿态。
+ * 返回 { kind, strict, auditRequest, selfVerify, bypass, reminder }。
+ * reminder 是"上一轮有未处理的检查点问题"的一次性提醒文本（调用方可附到消息末尾）。
+ */
+export function onUserMessage(ctx) {
+  const env = ctx.env || process.env
+  const out = { kind: 'neutral', strict: false, auditRequest: false, selfVerify: false, bypass: false, reminder: null }
+  try {
+    const cfg = ctx.cfg || loadConfig({ env })
+    const st = S.loadSession(ctx.sid, env, { platform: ctx.platform, agent: ctx.agent, cwd: ctx.cwd })
+    const now = Date.now()
+    const text = String(ctx.text || '')
+
+    if (st.turn.active && now - st.turn.startedAt > STALE_TURN_MS) S.endTurn(st)
+    S.beginTurn(st, now)
+
+    if (cfg.bypassWords.some((w) => text.includes(w))) {
+      S.activateBypass(st, cfg.bypassTtlMs, now)
+      out.bypass = true
+      emitEvent('bypass_on', { sid: st.sid, platform: ctx.platform, ttlMs: cfg.bypassTtlMs }, env)
+    }
+
+    if (cfg.features.emotion !== 'off') {
+      const e = classifyEmotion(text, { prevTurnWrote: st.session.lastTurnWrote })
+      Object.assign(out, { kind: e.kind, strict: e.strict, auditRequest: e.auditRequest, selfVerify: e.selfVerify })
+      if (e.kind !== 'neutral') {
+        emitEvent('emotion', { sid: st.sid, platform: ctx.platform, kind: e.kind, strict: e.strict, auditRequest: e.auditRequest, mode: cfg.features.emotion }, env)
+      }
+      if (cfg.features.emotion === 'enforce') {
+        if (e.strict) S.setStrict(st, e.kind, cfg.postureTurns, now)
+        if (e.auditRequest) st.turn.userAuditRequest = true
+      }
+    }
+
+    if (st.session.unresolved) {
+      out.reminder = '[Carlos 提醒] 上一轮检查点发现的问题尚未处理，请先确认并处理后再继续新的改动。'
+      st.session.unresolved = false
+    }
+    S.saveSession(st, env)
+  } catch (e) {
+    degrade(env, 'onUserMessage', e, ctx)
+  }
+  return out
+}
+
+// ---- 写前 -------------------------------------------------------------------
+
+function nagMessage(code, detail) {
+  if (code === 'credential_write') {
+    return `[Carlos 减速带] 即将写入凭证类文件：${detail}。请先用提问工具向用户确认这是明确要求；用户确认后，原样重试同一操作即可放行（同一目标 10 分钟内只提示一次）。`
+  }
+  if (code === 'danger_shell') {
+    return `[Carlos 减速带] 该命令有破坏性或对外发布效果：${detail}。请先向用户确认；用户确认后，原样重试同一命令即可放行（同一命令 10 分钟内只提示一次）。`
+  }
+  return `[Carlos 减速带] ${detail}`
+}
+
+/**
+ * 工具调用前判定。
+ * 返回 { action: 'allow'|'nag', mode, code?, message?, targets, unknownTarget }
+ *   · action='nag' 且 mode='enforce'：调用方应拦下这次调用并把 message 回给模型；
+ *   · mode='shadow'：只记录事件，调用方照常放行；
+ *   · 受管 agent 恒为 allow（原有闸门负责硬拦）。
+ */
+export function onToolBefore(ctx) {
+  const env = ctx.env || process.env
+  const result = { action: 'allow', mode: 'enforce', targets: [], unknownTarget: false }
+  try {
+    const cfg = ctx.cfg || loadConfig({ env })
+    const agent = String(ctx.agent || '')
+    if (cfg.skipAgents.includes(agent)) return result
+    const tclass = toolClass(ctx.tool)
+    if (tclass === 'read' || tclass === 'other') return result
+
+    pruneOld(env)
+    const st = S.loadSession(ctx.sid, env, { platform: ctx.platform, agent, cwd: ctx.cwd })
+    const now = Date.now()
+    const governed = isGoverned(cfg, agent)
+    const bypass = S.bypassActive(st, now)
+    const proj = projectSettings(cfg, ctx.cwd)
+    let nag = null // { code, mode, detail }
+
+    if (tclass === 'write') {
+      const ex = extractWriteTargets(ctx.tool, ctx.input, ctx.cwd)
+      result.unknownTarget = ex.unknown
+      const targets = ex.targets.map((t) => ({ ...t, cls: classifyPath(t.path) }))
+      result.targets = targets
+      if (ex.unknown) st.turn.gap = true
+
+      if (!governed && !bypass) {
+        const cred = targets.find((t) => t.cls === 'credential')
+        if (cred && cfg.features.preWrite !== 'off') {
+          nag = { code: 'credential_write', mode: cfg.features.preWrite, detail: short(cred.path, ctx.cwd), key: 'cred|' + pathKey(cred.path) }
+        }
+        if (!nag && cfg.features.scale !== 'off') {
+          const known = new Set(st.session.distinct.map(pathKey))
+          const adds = targets.filter((t) => countsTowardScale(t.cls) && !known.has(pathKey(t.path)))
+          const total = known.size + new Set(adds.map((t) => pathKey(t.path))).size
+          const N = Math.min(S.isStrict(st) ? cfg.strictScaleN : cfg.scaleN, proj.scaleN || Infinity)
+          if (adds.length && total >= N && !findCardScope(adds[0].path, env, now)) {
+            nag = {
+              code: 'scale_escalation', mode: cfg.features.scale, key: 'scale|' + Math.floor(total / N),
+              detail: `本会话已改到 ${total} 个代码文件（阈值 ${N}），改动规模较大且没有任务卡。请先向用户简述改动范围；需要留痕与双轴审查时调用 carlos_task 提交任务卡；若不需要，原样重试即可继续（仅提示一次）。`,
+            }
+          }
+        }
+      }
+    } else if (tclass === 'shell') {
+      const c = classifyShell(ctx.input && (ctx.input.command ?? ctx.input.cmd), { cwd: ctx.cwd })
+      if (!governed && !bypass && c.danger.length && cfg.features.preWrite !== 'off') {
+        nag = {
+          code: 'danger_shell', mode: cfg.features.preWrite,
+          detail: c.danger.map((d) => d.why).join('；'),
+          key: 'shell|' + hash8(ctx.input && (ctx.input.command ?? ctx.input.cmd)),
+        }
+      }
+      if (c.writes) S.recordShellWrite(st)
+    } else if (tclass === 'code') {
+      // 代码模式 execute：沙箱里的 Bun.write 不经 write 工具名触发钩子——只能记缺口，无法逐文件核对。
+      const code = String(ctx.input && ctx.input.code || '')
+      if (/\bBun\.write\b|\bBun\.file\s*\(/.test(code)) {
+        st.turn.gap = true
+        emitEvent('codemode_write_unknown', { sid: st.sid, platform: ctx.platform, agent }, env)
+      }
+    }
+
+    if (nag) {
+      const already = S.seenNag(st, nag.key, cfg.nagTtlMs, now)
+      emitEvent(already ? 'nag_passed' : 'nag', { sid: st.sid, platform: ctx.platform, agent, code: nag.code, mode: nag.mode, tool: ctx.tool }, env)
+      if (!already && nag.mode === 'enforce') {
+        Object.assign(result, { action: 'nag', mode: 'enforce', code: nag.code, message: nagMessage(nag.code, nag.detail) })
+        S.saveSession(st, env) // 被拦的写入没有发生：不记入账本与快照
+        return result
+      }
+      if (!already && nag.mode === 'shadow') result.mode = 'shadow'
+    }
+
+    if (tclass === 'write' && result.targets.length) {
+      for (const t of result.targets) {
+        // 凭证类绝不做快照：否则会把密钥副本存进快照目录。scratch 也不值得留。
+        if (t.cls !== 'credential' && t.cls !== 'scratch' && cfg.features.checkpoint !== 'off') {
+          preImage(st.sid, t.path, { turn: st.turn.n, env })
+        }
+        S.recordWrite(st, { path: t.path, op: t.op, cls: t.cls, tool: ctx.tool, ts: now })
+        if (!appendLedger(st.sid, { kind: 'write', platform: ctx.platform, agent, tool: ctx.tool, path: t.path, op: t.op, cls: t.cls, turn: st.turn.n }, env)) {
+          st.turn.gap = true
+        }
+      }
+    }
+    S.saveSession(st, env)
+  } catch (e) {
+    degrade(env, 'onToolBefore', e, ctx)
+    return { action: 'allow', mode: 'enforce', targets: [], unknownTarget: false }
+  }
+  return result
+}
+
+// ---- 回合末检查点 ------------------------------------------------------------
+
+/** 把检查结果整理成给模型 / 用户看的反馈文本（最多 5 条）。 */
+export function buildFeedback(findings) {
+  const items = findings.filter((f) => f.level !== 'info').slice(0, 5)
+  if (!items.length) return null
+  const lines = items.map((f, i) => `${i + 1}. ${f.message}`)
+  const hasFail = items.some((f) => f.level === 'fail')
+  return [
+    `[Carlos 检查点] 本轮改动检查发现 ${items.length} 个${hasFail ? '需要处理的' : '需要留意的'}问题：`,
+    ...lines,
+    hasFail ? '请先修复，修复后再继续；若确属有意为之，请在回复里说明原因。' : '请确认这些是否符合预期；符合预期可直接继续。',
+  ].join('\n')
+}
+
+/**
+ * 回合末：判断是否需要检查、跑 L1、结束本轮。
+ * 返回 { ran, ok, findings, text, capped, reasons }。text 非空表示需要把反馈交给模型 / 用户。
+ */
+export async function onIdle(ctx) {
+  const env = ctx.env || process.env
+  const out = { ran: false, ok: true, findings: [], text: null, capped: false, reasons: [] }
+  try {
+    const cfg = ctx.cfg || loadConfig({ env })
+    const st = S.loadSession(ctx.sid, env, { platform: ctx.platform, agent: ctx.agent, cwd: ctx.cwd })
+    const mode = cfg.features.checkpoint
+    if (mode === 'off' || cfg.skipAgents.includes(String(ctx.agent || st.agent || ''))) {
+      S.endTurn(st)
+      S.saveSession(st, env)
+      return out
+    }
+
+    const riskClass = (c) => c === 'code' || c === 'config' || c === 'credential'
+    const turnFiles = st.turn.writes.filter((w) => riskClass(w.cls))
+    const carry = st.turn.userAuditRequest || S.isStrict(st) ? st.session.unaudited.map((p) => ({ path: p, op: 'update' })) : []
+    const files = [...turnFiles.map((w) => ({ path: w.path, op: w.op })), ...carry]
+    const proj = projectSettings(cfg, ctx.cwd || st.cwd)
+    const touched = st.turn.writes.length > 0 || st.turn.shellWrites > 0
+
+    if (files.length) out.reasons.push('code_writes')
+    if (st.turn.userAuditRequest) out.reasons.push('user_audit_request')
+    if (S.isStrict(st)) out.reasons.push('strict_posture')
+    if (st.turn.gap) out.reasons.push('ledger_gap')
+    const run = files.length > 0 || (!!proj.verifyCmd && touched)
+    if (!run) {
+      S.endTurn(st)
+      S.saveSession(st, env)
+      return out
+    }
+
+    const card = files.length ? findCardScope(files[0].path, env) : null
+    const l1 = await runL1({
+      sid: st.sid, turn: st.turn.n, files, cwd: ctx.cwd || st.cwd, card,
+      verifyCmd: proj.verifyCmd, verifyTimeoutMs: cfg.verifyTimeoutMs,
+    })
+    out.ran = true
+    out.ok = l1.ok
+    out.findings = l1.findings
+
+    const injectable = l1.findings.some((f) => f.level === 'fail' || f.level === 'warn')
+    emitEvent('checkpoint', {
+      sid: st.sid, platform: ctx.platform, agent: ctx.agent || st.agent, mode, ok: l1.ok, injectable,
+      files: l1.filesChecked, ms: l1.durationMs, reasons: out.reasons,
+      codes: l1.findings.map((f) => f.code), posture: st.posture.level,
+    }, env)
+
+    if (!injectable) {
+      st.session.unaudited = []
+      st.session.auditsOk += 1
+    } else {
+      st.session.auditsFail += 1
+      const room = st.turn.injected < cfg.maxInjectPerTurn && st.session.injected < cfg.maxInjectPerSession
+      if (mode === 'enforce' && room) {
+        out.text = buildFeedback(l1.findings)
+        st.turn.injected += 1
+        st.session.injected += 1
+      } else if (mode === 'enforce') {
+        out.capped = true
+        st.session.unresolved = true // 注入已达上限：下一条用户消息时再提醒一次
+        emitEvent('inject_capped', { sid: st.sid, platform: ctx.platform }, env)
+      }
+    }
+    // 回合要等模型处理完注入反馈才算结束；还会再来一次 idle 时再收尾。
+    if (!out.text) S.endTurn(st)
+    S.saveSession(st, env)
+  } catch (e) {
+    degrade(env, 'onIdle', e, ctx)
+    return { ran: false, ok: true, findings: [], text: null, capped: false, reasons: [] }
+  }
+  return out
+}
+
+// ---- 只读状态（供 flow_judge status 与对账使用）-------------------------------
+
+export function sessionSummary(sid, env = process.env) {
+  const st = S.loadSession(sid, env)
+  return {
+    sid: st.sid,
+    platform: st.platform,
+    posture: st.posture,
+    turn: { n: st.turn.n, active: st.turn.active, writes: st.turn.writes.length, gap: st.turn.gap },
+    session: {
+      distinctFiles: st.session.distinct.length,
+      unaudited: st.session.unaudited.length,
+      injected: st.session.injected,
+      auditsOk: st.session.auditsOk,
+      auditsFail: st.session.auditsFail,
+      lastTurnWrote: st.session.lastTurnWrote,
+    },
+  }
+}
