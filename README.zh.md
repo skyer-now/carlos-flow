@@ -1,7 +1,7 @@
 # Carlos 工作流 (Carlos-Flow)
 
 [![Build Status](https://img.shields.io/badge/build-passing-brightgreen)](https://github.com/skyer-now/carlos-flow)
-[![Version](https://img.shields.io/badge/version-3.4.13-blue)](https://www.npmjs.com/package/carlos-flow)
+[![Version](https://img.shields.io/badge/version-3.4.14-blue)](https://www.npmjs.com/package/carlos-flow)
 [![Glama](https://glama.ai/mcp/servers/skyer-now/carlos-flow/badge)](https://glama.ai/mcp/servers/skyer-now/carlos-flow)
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
@@ -26,7 +26,7 @@
 
 ---
 
-## 🌟 核心特性与亮点 (v3.4.13)
+## 🌟 核心特性与亮点 (v3.4.14)
 
 ### v3.4.10 修复与生效边界澄清
 * **已有卡时的接续提示**：`flow_trigger_check` 在本轮达标但会话已有任务卡、不再重新开卡时，额外返回 `resume_required`；插件仅在 `should_trigger` 为真时追加**一次**简短接续提示，引导先查状态、区分续接与新需求。不清卡、不覆盖旧卡、不自动重验。

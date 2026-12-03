@@ -37,6 +37,59 @@ const FORBIDDEN = [
   { name: '本机运维状态文件', test: (p) => /(^|\/)(\.syncd\.(lock|pid)|\.pending-update\.json|bridge-token)$/i.test(p), why: '本机运维状态，属于运行期数据' },
 ]
 
+// 包内源码的「凭据外泄面」扫描：只看会被打包的源码文件内容。
+//
+// 背景：Cindy 插件市场驳回 v3.4.11 时给出的理由是 ——
+// 「本版本源码中的 scripts/release.mjs 会从本机 Git 凭据管理器读取 password/token，
+//   并携带该凭据请求 api.github.com；插件声明的域名为无，且此行为与门禁工作流功能无关」。
+//
+// 插件不声明任何联网域名，就不能带「读取本机凭据 + 联网发布」的代码：
+//   · 它把凭据读取面扩大到了整个插件包（公共可下载）；
+//   · 它与门禁工作流功能无关，属于发布工具混入产品产物。
+// GitHub Release 由 GitHub Actions 创建，本机脚本无需直连。
+//
+// 因此这里做**机械拦截**：只要被打进包的源码里再出现「读本机 Git 凭据」或
+// 「带凭据直连 GitHub 写接口」的写法，打包卫生检查直接失败。
+const TEXT_EXT = /\.(mjs|cjs|js|ts|mts|cts|sh|ps1)$/i
+// 逐行判定：注释行（// / * / # 开头）不算行为，只看可执行代码。
+const LINE_RULES = [
+  {
+    name: '读取本机 Git 凭据管理器',
+    test: (line) => /credential["'\s,]+fill/i.test(line) || /git\s+credential\s+fill/i.test(line),
+    why: '会把本机保存的 password/token 读进进程，属于凭据外泄面，必须移出公共插件包',
+  },
+]
+// 文件级判定：凭据读取与写方法通常分散在多行，逐行匹配会漏，按整文件判定。
+const FILE_RULES = [
+  {
+    name: '带凭据直连 GitHub 写接口',
+    test: (text) =>
+      /api\.github\.com/.test(text) &&
+      /Authorization/i.test(text) &&
+      /method\s*:\s*["'](POST|PUT|PATCH|DELETE)["']/i.test(text),
+    why: '发布写接口只应由 CI 承担；插件未声明联网域名，不能携带凭据联网发布',
+  },
+]
+
+function scanCredentialLeak(rel, text) {
+  const lines = String(text).split(/\r?\n/)
+  for (let i = 0; i < lines.length; i++) {
+    const raw = lines[i]
+    const line = raw.replace(/^\s*(\/\/|\/\*|\*|#).*$/, '').trim()
+    if (!line) continue
+    for (const rule of LINE_RULES) {
+      if (rule.test(line)) {
+        bad(`${rel}:${i + 1}  ← 命中「${rule.name}」：${rule.why}\n      ${raw.trim().slice(0, 120)}`)
+      }
+    }
+  }
+  for (const rule of FILE_RULES) {
+    if (rule.test(text)) {
+      bad(`${rel}  ← 命中「${rule.name}」：${rule.why}`)
+    }
+  }
+}
+
 // 只告警不阻断：Forge 打包时会自己排除 *.cindy（实测 3.3.3 包内无嵌套包），
 // 但仓库根堆着历史产物仍然会误导人，所以提示一下。
 const WARN_ONLY = [
@@ -59,6 +112,15 @@ const classifyWarn = (rel) => WARN_ONLY.filter((r) => r.test(rel))
 function report(rel) {
   for (const rule of classify(rel)) bad(`${rel}  ← 命中「${rule.name}」：${rule.why}`)
   for (const rule of classifyWarn(rel)) warn(`${rel}  ← 命中「${rule.name}」：${rule.why}`)
+  // 源码内容扫描：凭据外泄面必须机械拦截，不能只靠「记得别加」。
+  if (TEXT_EXT.test(rel)) {
+    const full = path.join(ROOT, rel)
+    try {
+      scanCredentialLeak(rel, fs.readFileSync(full, 'utf8'))
+    } catch {
+      // 读不出来的文件（编码/权限）不判定为泄露，但也不因此放过路径规则。
+    }
+  }
 }
 
 // ---- 模式 1：扫描待打包树 ----

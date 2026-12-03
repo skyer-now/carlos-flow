@@ -1,3 +1,25 @@
+# Carlos Flow v3.4.14 发布说明
+
+## 本版范围（只说已做的事）
+
+### 1. 移除公共插件包内的本机凭据读取与联网发布逻辑
+- 本次修复直接回应 Cindy 插件市场对 v3.4.11 的驳回意见：原 `scripts/release.mjs` 会执行 `git credential fill` 从本机 Git 凭据管理器读取 password/token，并携带该凭据直连 `api.github.com` 创建 Release。
+- 该脚本随包分发到 npm 与插件市场（公共可下载），把凭据读取面扩大到了整个产品产物；而插件未声明任何联网域名，且该行为与门禁工作流功能无关。
+- 现已删除该路径：本机脚本不再读取本机凭据、不再直连 `api.github.com`。GitHub Release 统一由 GitHub Actions 创建（`softprops/action-gh-release` + `body_path: RELEASE_NOTES.md`），**发布能力不变**，本地只是少一次重复动作。
+- **不影响运行时**：插件运行时（`main.js` / `src/` / `bridge/` / `client/`）本就不引用 `scripts/`，门禁功能、MCP 协议面与工具清单完全未变。
+
+### 2. 新增「凭据外泄面」机械拦截
+- `scripts/check-package-artifacts.mjs` 现在会扫描会被打包的源码内容：出现「读取本机 Git 凭据管理器」或「带凭据直连 GitHub 写接口」的写法即判定失败（`npm run check:pack`，已在 release 工作流中执行）。
+- 注释行不计入行为判定，避免说明文字被误判。
+- 已做负对照验证：回退到被驳回的旧 `release.mjs` 后，该检查在 `scripts/release.mjs:222` 精确报错并以退出码 1 阻断；修复后通过。
+
+## 未变更项与已知边界（如实声明）
+
+- 门禁语义、审计链、工件读取沙箱与 Windows 锁竞争逻辑在本版均未改动。
+- v3.4.13 的内容保持不变（Windows 主锁 EPERM 容错、变异测试沙箱补齐 `vendor/`）。
+
+---
+
 # Carlos Flow v3.4.13 发布说明
 
 > 本次发布从已发布的 **v3.4.10** 直接升级到 **v3.4.13**。v3.4.11 / v3.4.12 的代码已包含在本包内，但因发布流水线红灯未真正发布到 npm，因此在此一并说明。
