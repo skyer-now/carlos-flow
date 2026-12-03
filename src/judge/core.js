@@ -42,6 +42,17 @@ export function isGoverned(cfg, agent) {
   return cfg.governedAgents.includes(String(agent || ''))
 }
 
+// 绕过词只在肯定语境下生效："不要直接干 / 别免检" 这类否定不算（否则会把减速带关掉，违背只收紧）。
+const NEGATION_BEFORE = /(不要|别|勿|不能|不可|不许|禁止|不准|没让|不是)\s*$/
+function hasAffirmative(text, word) {
+  let i = text.indexOf(word)
+  while (i >= 0) {
+    if (!NEGATION_BEFORE.test(text.slice(Math.max(0, i - 4), i))) return true
+    i = text.indexOf(word, i + word.length)
+  }
+  return false
+}
+
 function degrade(env, where, e, ctx) {
   emitEvent('degraded', { where, reason: String((e && e.message) || e).slice(0, 120), platform: ctx && ctx.platform, sid: ctx && ctx.sid }, env)
 }
@@ -65,7 +76,7 @@ export function onUserMessage(ctx) {
     if (st.turn.active && now - st.turn.startedAt > STALE_TURN_MS) S.endTurn(st)
     S.beginTurn(st, now)
 
-    if (cfg.bypassWords.some((w) => text.includes(w))) {
+    if (cfg.bypassWords.some((w) => hasAffirmative(text, w))) {
       S.activateBypass(st, cfg.bypassTtlMs, now)
       out.bypass = true
       emitEvent('bypass_on', { sid: st.sid, platform: ctx.platform, ttlMs: cfg.bypassTtlMs }, env)
@@ -232,8 +243,8 @@ export async function onIdle(ctx) {
   const out = { ran: false, ok: true, findings: [], text: null, capped: false, reasons: [] }
   try {
     const cfg = ctx.cfg || loadConfig({ env })
-    const st = S.loadSession(ctx.sid, env, { platform: ctx.platform, agent: ctx.agent, cwd: ctx.cwd })
-    // ctx.mode 只能比配置更严（由入口按 min 合成），不会放宽。
+    let st = S.loadSession(ctx.sid, env, { platform: ctx.platform, agent: ctx.agent, cwd: ctx.cwd })
+    // ctx.mode 由入口合成：Cindy 出口钩子要改写用户可见回复，两个开关都启用才算 enforce（取较弱者）。
     const mode = ctx.mode || cfg.features.checkpoint
     if (mode === 'off' || cfg.skipAgents.includes(String(ctx.agent || st.agent || ''))) {
       S.endTurn(st)
@@ -252,7 +263,8 @@ export async function onIdle(ctx) {
     if (st.turn.userAuditRequest) out.reasons.push('user_audit_request')
     if (S.isStrict(st)) out.reasons.push('strict_posture')
     if (st.turn.gap) out.reasons.push('ledger_gap')
-    const run = files.length > 0 || (!!proj.verifyCmd && touched)
+    // 账本缺口（解析不到写入目标等）按“需要审”处理：即使没有可检查的文件也要走一遍并给出提示。
+    const run = files.length > 0 || (!!proj.verifyCmd && touched) || st.turn.gap
     if (!run) {
       S.endTurn(st)
       S.saveSession(st, env)
@@ -262,8 +274,14 @@ export async function onIdle(ctx) {
     const card = files.length ? findCardScope(files[0].path, env) : null
     const l1 = await runL1({
       sid: st.sid, turn: st.turn.n, files, cwd: ctx.cwd || st.cwd, card,
-      verifyCmd: proj.verifyCmd, verifyTimeoutMs: cfg.verifyTimeoutMs,
+      verifyCmd: proj.verifyCmd, verifyTimeoutMs: cfg.verifyTimeoutMs, env,
     })
+    // 验证命令运行期间用户可能又发了消息（姿态被收紧）：重读状态再写，避免用旧状态覆盖。
+    const hadGap = st.turn.gap
+    st = S.loadSession(ctx.sid, env, { platform: ctx.platform, agent: ctx.agent, cwd: ctx.cwd })
+    if (hadGap) {
+      l1.findings.push({ level: 'warn', code: 'ledger_gap', path: '', message: '本轮有无法逐文件核对的写入（例如解析不到目标路径或沙箱内直接写文件），请人工确认改动范围。' })
+    }
     out.ran = true
     out.ok = l1.ok
     out.findings = l1.findings
@@ -291,8 +309,8 @@ export async function onIdle(ctx) {
         emitEvent('inject_capped', { sid: st.sid, platform: ctx.platform }, env)
       }
     }
-    // 回合要等模型处理完注入反馈才算结束；还会再来一次 idle 时再收尾。
-    if (!out.text) S.endTurn(st)
+    // 回合要等模型处理完注入反馈才算结束；宿主没有第二次 idle（ctx.finalize，如 Cindy 出口钩子）时当场收尾。
+    if (!out.text || ctx.finalize) S.endTurn(st)
     S.saveSession(st, env)
   } catch (e) {
     degrade(env, 'onIdle', e, ctx)

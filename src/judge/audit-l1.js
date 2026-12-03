@@ -156,7 +156,7 @@ export async function runL1(p) {
 
     const now = checkSyntax(f.path, text)
     if (now.ok || now.skipped) continue
-    const pre = p.sid != null && p.turn != null ? findPreImage(p.sid, f.path, p.turn, process.env) : null
+    const pre = p.sid != null && p.turn != null ? findPreImage(p.sid, f.path, p.turn, p.env || process.env) : null
     let baselineOk = null // true：改动前正常；false：改动前就坏；null：不知道
     if (pre) {
       if (pre.created) baselineOk = true

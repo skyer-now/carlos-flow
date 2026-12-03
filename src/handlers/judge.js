@@ -48,12 +48,13 @@ const TOOLS = [
         }
         if (a.op === 'checkpoint') {
           const cfg = loadConfig({})
-          // Cindy 出口钩子会改写用户可见回复：模式取 checkpoint 与 exitRewrite 中更保守的一个（只会更严）。
+          // Cindy 出口钩子会改写用户可见回复：模式取 checkpoint 与 exitRewrite 中较弱的一个，
+          // 即两个开关都启用才会真的改写；任一为 off 则整个检查关闭，为 shadow 则只记录。
           const rank = { off: 0, shadow: 1, enforce: 2 }
           const mode = a.platform === 'cindy'
             ? (rank[cfg.features.exitRewrite] < rank[cfg.features.checkpoint] ? cfg.features.exitRewrite : cfg.features.checkpoint)
             : undefined
-          const r = await onIdle({ ...base, mode })
+          const r = await onIdle({ ...base, mode, finalize: a.platform === 'cindy' })
           return ok({ op: a.op, ran: r.ran, passed: r.ok, text: r.text, capped: r.capped, reasons: r.reasons, findings: r.findings })
         }
         if (a.op === 'status') {

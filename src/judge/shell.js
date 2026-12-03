@@ -37,7 +37,7 @@ function splitSegments(command) {
   }
   const out = []
   let start = 0
-  const re = /;|&&|\|\||\||\r?\n/g
+  const re = /;|&&|\|\||\||(?<![>&])&(?![>&])|\r?\n/g
   let m
   while ((m = re.exec(masked))) {
     out.push(text.slice(start, m.index))
@@ -67,14 +67,34 @@ function isBenignDelete(tokens, cwd) {
  * 返回 { danger: [{code, why}], publish: boolean, writes: boolean }。
  * danger 为空表示"无需额外提示"；publish 表示对外发布类动作（也计入 danger）。
  */
-export function classifyShell(command, opts = {}) {
+const WRAPPERS = new Set(['sudo', 'doas', 'env', 'command', 'nohup', 'time', 'exec', 'call', 'start'])
+const SHELLS = new Set(['bash', 'sh', 'zsh', 'dash', 'cmd', 'powershell', 'pwsh'])
+
+export function classifyShell(command, opts = {}, depth = 0) {
   const cwd = opts.cwd
   const danger = []
   let publish = false
   const text = String(command || '')
   for (const seg of splitSegments(text)) {
-    const tokens = shellTokens(seg)
+    let tokens = shellTokens(seg)
+    // 剥掉 sudo / env FOO=1 / nohup 之类的前缀包装，看真正的命令。
+    while (tokens.length && (WRAPPERS.has(tokens[0].toLowerCase()) || /^[A-Za-z_]\w*=/.test(tokens[0]))) tokens = tokens.slice(1)
     if (tokens.length === 0) continue
+    // bash -c "…" / cmd /c … / powershell -Command …：把内层命令再分类一遍（限深 3 层）。
+    const h0 = tokens[0].toLowerCase().replace(/^.*[\\/]/, '').replace(/\.exe$/, '')
+    if (SHELLS.has(h0) && depth < 3) {
+      const k = tokens.findIndex((t, i) => i > 0 && /^(-c|-command|\/c|\/k)$/i.test(t))
+      if (k > 0 && tokens[k + 1]) {
+        const inner = classifyShell(tokens.slice(k + 1).join(' '), opts, depth + 1)
+        danger.push(...inner.danger)
+        publish = publish || inner.publish
+        continue
+      }
+    }
+    if (h0 === 'find' && tokens.some((t) => t.toLowerCase() === '-delete')) {
+      danger.push({ code: 'delete', why: '删除文件或目录' })
+      continue
+    }
     const head = tokens[0].toLowerCase().replace(/^.*[\\/]/, '').replace(/\.exe$/, '')
     const rest = tokens.slice(1).map((t) => t.toLowerCase())
 
@@ -84,16 +104,20 @@ export function classifyShell(command, opts = {}) {
       continue
     }
     if (head === 'git') {
-      const sub = rest[0]
+      // 跳过 git 的全局选项（-C dir、-c k=v、--git-dir=…），取真正的子命令。
+      let gi = 0
+      while (gi < rest.length && rest[gi].startsWith('-')) gi += /^-[Cc]$/.test(rest[gi]) ? 2 : 1
+      const sub = rest[gi]
+      const rest2 = rest.slice(gi)
       if (sub === 'push') {
-        const force = rest.some((t) => t === '--force' || t === '-f' || t.startsWith('--force-with-lease'))
+        const force = rest2.some((t) => t === '--force' || t === '-f' || t.startsWith('--force-with-lease'))
         danger.push({ code: force ? 'git_force_push' : 'git_push', why: force ? '强制推送（git push --force）' : '远程推送（git push）' })
         publish = true
-      } else if (sub === 'reset' && rest.includes('--hard')) {
+      } else if (sub === 'reset' && rest2.includes('--hard')) {
         danger.push({ code: 'git_reset_hard', why: '硬重置（git reset --hard）' })
       } else if (sub === 'clean') {
         danger.push({ code: 'git_clean', why: '清理工作区（git clean）' })
-      } else if (sub === 'checkout' && rest[1] === '--') {
+      } else if (sub === 'checkout' && rest2[1] === '--') {
         danger.push({ code: 'git_discard', why: '丢弃未提交改动（git checkout --）' })
       }
       continue
@@ -120,7 +144,7 @@ export function classifyShell(command, opts = {}) {
       danger.push({ code: 'perm_change', why: '系统权限变更' })
     }
   }
-  if (/(curl|wget|invoke-webrequest|iwr)\b[^|]*\|\s*(sh|bash|zsh|powershell|pwsh|iex|invoke-expression)\b/i.test(text)) {
+  if (/(curl|wget|invoke-webrequest|iwr)\b[^|]*\|\s*(sudo\s+)?(sh|bash|zsh|powershell|pwsh|iex|invoke-expression)\b/i.test(text)) {
     danger.push({ code: 'pipe_to_shell', why: '下载内容直通 shell 执行' })
   }
 

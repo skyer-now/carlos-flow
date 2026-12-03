@@ -85,7 +85,7 @@ export function loadConfig(opts = {}) {
     bypassTtlMs: pickInt(raw.bypassTtlMs, d.bypassTtlMs, 1000, 24 * 3600 * 1000),
     maxInjectPerTurn: pickInt(raw.maxInjectPerTurn, d.maxInjectPerTurn, 0, 10),
     maxInjectPerSession: pickInt(raw.maxInjectPerSession, d.maxInjectPerSession, 0, 50),
-    verifyTimeoutMs: pickInt(raw.verifyTimeoutMs, d.verifyTimeoutMs, 1000, 600000),
+    verifyTimeoutMs: pickInt(raw.verifyTimeoutMs, d.verifyTimeoutMs, 1000, 100000),
     governedAgents: pickList(raw.governedAgents, d.governedAgents),
     skipAgents: pickList(raw.skipAgents, d.skipAgents),
     bypassWords: pickList(raw.bypassWords, d.bypassWords),

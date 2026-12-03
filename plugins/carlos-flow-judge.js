@@ -189,6 +189,8 @@ export const CarlosFlowJudgePlugin = async ({ worktree, directory }) => {
       await handlePrompt(input && input.sessionID, text, cwd, (extra) => { if (first) first.text += extra; });
     }),
     "tool.execute.before": async (input, output) => {
+      // V1 入参不一定带 agent：看不出是不是受管 / 跳过的 agent 时宁可不处理，也不误拦。
+      if (!input || !input.agent) return;
       await guardedToolBefore(() => cwd)({
         sessionID: input && input.sessionID, agent: input && input.agent, tool: input && input.tool,
         input: (output && output.args) || {},

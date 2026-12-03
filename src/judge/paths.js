@@ -7,6 +7,7 @@
 //   3. 现有 isSensitive 把 package.json、锁文件、Dockerfile 等"高影响配置"也算敏感，
 //      是给任务卡 scope 确认用的；拿它直接当"拦一下"的依据会让日常改 package.json 也被拦。
 //      所以这里分两级：凭证类（才会触发减速带）与高影响配置类（只计入回合末检查）。
+import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { isSensitive } from '../protocol.js'
@@ -89,25 +90,31 @@ export function extractWriteTargets(tool, input, baseDir) {
     if (typeof v === 'string') raw = [{ op: t === 'write' ? 'write' : 'update', path: v }]
   }
   const targets = []
+  let unresolved = false
   for (const r of raw) {
+    // 没有基准目录又是相对路径（例如 Cindy 事件不带工作目录）：无法确定真实位置，记缺口，不猜。
+    if (!baseDir && typeof r.path === 'string' && !path.isAbsolute(r.path.trim()) && !r.path.trim().startsWith('file://')) { unresolved = true; continue }
     const p = normalizePath(r.path, baseDir)
     if (p) targets.push({ path: p, op: r.op })
   }
-  return { targets, unknown: targets.length === 0 }
+  return { targets, unknown: targets.length === 0 || unresolved }
 }
 
 // ---- 路径分类 ---------------------------------------------------------------
 
-const CRED_SEGMENTS = new Set(['.ssh', '.aws', '.gnupg', '.docker', '.azure', '.gcloud', 'secrets', 'certs'])
+const CRED_SEGMENTS = new Set(['.ssh', '.aws', '.gnupg', '.docker', '.azure', '.gcloud', '.kube', 'secrets', 'certs'])
 const CRED_FILES = new Set([
   'id_rsa', 'id_dsa', 'id_ecdsa', 'id_ed25519', 'id_ed448',
-  '.npmrc', '.netrc', '.pgpass', 'credentials', 'known_hosts', 'authorized_keys', 'auth.json',
+  '.npmrc', '.netrc', '.pgpass', 'credentials', 'credentials.json', '.git-credentials', '.pypirc', 'kubeconfig', 'known_hosts', 'authorized_keys', 'auth.json',
 ])
-const CRED_EXT = ['.pem', '.key', '.p12', '.pfx', '.kdbx', '.kdb', '.gpg', '.asc']
-const SCRATCH_MARKS = [
-  '/appdata/local/temp/', '/temp/', '/tmp/', '/.cache/', '/node_modules/',
-  '/__pycache__/', '/.git/', '/scratchpad/', '/.pytest_cache/',
-]
+const CRED_EXT = ['.pem', '.key', '.p12', '.pfx', '.jks', '.keystore', '.kdbx', '.kdb', '.gpg', '.asc']
+// 注意：不再把路径里任意的 /temp/、/tmp/ 当临时文件（src/temp/app.js 是真代码）；
+// 只认系统临时目录前缀与明确的缓存目录。.git 内部不算临时（改 hooks 等是高影响操作）。
+const SCRATCH_MARKS = ['/appdata/local/temp/', '/.cache/', '/node_modules/', '/__pycache__/', '/scratchpad/', '/.pytest_cache/']
+const SYS_TMP = (() => { try { return os.tmpdir().replace(/\\/g, '/').toLowerCase().replace(/\/$/, '') + '/' } catch { return '' } })()
+function isSystemTemp(low) {
+  return low.startsWith('/tmp/') || low.startsWith('/var/folders/') || (SYS_TMP.length > 1 && low.startsWith(SYS_TMP))
+}
 const DOC_EXT = new Set(['.md', '.txt', '.rst', '.adoc', '.csv', '.log'])
 const CODE_EXT = new Set([
   '.js', '.mjs', '.cjs', '.jsx', '.ts', '.tsx', '.py', '.ps1', '.sh', '.bat', '.cmd',
@@ -139,7 +146,8 @@ export function classifyPath(abs) {
   const segs = low.split('/').filter(Boolean)
   const base = segs.length ? segs[segs.length - 1] : ''
   if (isCredential(segs, base)) return 'credential'
-  if (SCRATCH_MARKS.some((m) => low.includes(m))) return 'scratch'
+  if (low.includes('/.git/')) return 'config'
+  if (isSystemTemp(low) || SCRATCH_MARKS.some((m) => low.includes(m))) return 'scratch'
   if (isConfig(low, base, p)) return 'config'
   const ext = path.extname(base)
   if (DOC_EXT.has(ext)) return 'doc'
