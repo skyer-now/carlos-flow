@@ -65,6 +65,7 @@ jobs:
           npm run test:worktree
           npm run test:ast
           npm run test:facade
+          npm run test:judge
           npm run check:ast
           # 互审体系（含变异测试）与 Windows 运行时：必须进 CI ——
           # 这两个套件此前只在发布流水线跑，等于没被日常守护；

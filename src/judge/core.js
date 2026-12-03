@@ -126,7 +126,9 @@ export function onToolBefore(ctx) {
     pruneOld(env)
     const st = S.loadSession(ctx.sid, env, { platform: ctx.platform, agent, cwd: ctx.cwd })
     const now = Date.now()
-    const governed = isGoverned(cfg, agent)
+    // observe=true：宿主只旁听（事件发生在工具执行之后），不判定、不拦、也拿不到改动前快照，只记账。
+    const observe = ctx.observe === true
+    const governed = isGoverned(cfg, agent) || observe
     const bypass = S.bypassActive(st, now)
     const proj = projectSettings(cfg, ctx.cwd)
     let nag = null // { code, mode, detail }
@@ -189,7 +191,7 @@ export function onToolBefore(ctx) {
     if (tclass === 'write' && result.targets.length) {
       for (const t of result.targets) {
         // 凭证类绝不做快照：否则会把密钥副本存进快照目录。scratch 也不值得留。
-        if (t.cls !== 'credential' && t.cls !== 'scratch' && cfg.features.checkpoint !== 'off') {
+        if (!observe && t.cls !== 'credential' && t.cls !== 'scratch' && cfg.features.checkpoint !== 'off') {
           preImage(st.sid, t.path, { turn: st.turn.n, env })
         }
         S.recordWrite(st, { path: t.path, op: t.op, cls: t.cls, tool: ctx.tool, ts: now })

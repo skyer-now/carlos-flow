@@ -4,6 +4,7 @@ import { TOOLS as auditTools } from './audit.js'
 import { TOOLS as infraTools } from './infra.js'
 import { createFacadeTools, FACADE_ACTIONS } from './facade.js'
 import { TOOLS as advisoryTools } from './advisory.js'
+import { TOOLS as judgeTools } from './judge.js'
 const ORDER = [
   "flow_protocol",
   "flow_submit_requirement",
@@ -28,6 +29,7 @@ const ORDER = [
   "flow_check_scope",
   "flow_trigger_check",
   "flow_read_artifact",
+  "flow_judge",
   "carlos_task",
   "carlos_verify",
   "carlos_review",
@@ -37,7 +39,7 @@ const ORDER = [
   "flow_advisory_guard"
 ]
 export function createCatalog(callTool) {
-  const tools = [...gateTools, ...verifyTools, ...auditTools, ...infraTools, ...advisoryTools, ...createFacadeTools(callTool)]
+  const tools = [...gateTools, ...verifyTools, ...auditTools, ...infraTools, ...advisoryTools, ...judgeTools, ...createFacadeTools(callTool)]
   if (tools.length !== ORDER.length || tools.some(tool => !ORDER.includes(tool.name)))
     throw new Error('工具目录包含未登记操作或数量不符')
   return ORDER.map(name => {

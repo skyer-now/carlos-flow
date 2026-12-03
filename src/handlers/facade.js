@@ -323,14 +323,14 @@ const TOOLS = [
     description:
       '【高阶复合门面】统一执行真实验证命令、反向负对照证伪与越界自查。' +
       '【规范铁律】在收到用户开发需求时可先调 action:"trigger_check" 评估意图；改动代码后必须调用 action:"run" 验证；' +
-      '支持 action: "run"（执行验证）/ "falsify"（负对照证伪）/ "check_scope"（越界检查）/ "trigger_check"（意图与触发检查）。',
+      '支持 action: "run"（执行验证）/ "falsify"（负对照证伪）/ "check_scope"（越界检查）/ "trigger_check"（意图与触发检查）/ "judge"（智能判定：用户消息登记、回合末检查，参数 op/text/event）。',
     inputSchema: {
       type: 'object',
       properties: {
         action: {
           type: 'string',
-          enum: ['run', 'falsify', 'check_scope', 'trigger_check', 'diff_hunks', 'read_artifact', 'schema_detail'],
-          description: '操作类型：run/falsify/check_scope/trigger_check/diff_hunks/read_artifact/schema_detail',
+          enum: ['run', 'falsify', 'check_scope', 'trigger_check', 'diff_hunks', 'read_artifact', 'judge', 'schema_detail'],
+          description: '操作类型：run/falsify/check_scope/trigger_check/diff_hunks/read_artifact/judge/schema_detail',
         },
         target_action: { type: 'string', description: '待查询详尽 Schema 的动作名（schema_detail）' },
         sessionId: { type: 'string', description: '会话 ID' },
@@ -351,6 +351,11 @@ const TOOLS = [
         artifact_uri: { type: 'string', description: '工件句柄路径或 URI（read_artifact）' },
         offset: { type: 'integer', description: '行偏移量（read_artifact）' },
         limit: { type: 'integer', description: '读取行数上限（read_artifact）' },
+        op: { type: 'string', enum: ['user_message', 'tool_event', 'checkpoint', 'status'], description: '判定操作（judge）' },
+        platform: { type: 'string', description: '宿主平台标识（judge）' },
+        agent: { type: 'string', description: '当前 agent 名称（judge）' },
+        text: { type: 'string', description: '用户消息原文（judge/user_message）' },
+        event: { type: 'object', description: 'Cindy 工具事件 data（judge/tool_event）' },
       },
       required: ['action'],
     },
@@ -372,6 +377,10 @@ const TOOLS = [
       void a.offset
       void a.limit
       void a.target_action
+      void a.op
+      void a.platform
+      void a.agent
+      void a.event
 
       if (action === 'schema_detail') {
         const target = a.target_action || 'run'
@@ -623,6 +632,7 @@ export const FACADE_ACTIONS = Object.freeze({
     trigger_check: 'flow_trigger_check',
     diff_hunks: 'flow_diff_hunks',
     read_artifact: 'flow_read_artifact',
+    judge: 'flow_judge',
     schema_detail: 'flow_protocol',
   }),
   carlos_review: Object.freeze({

@@ -30,6 +30,7 @@ const LOW_LEVEL = [
   'flow_revert_plan', 'flow_run_verify', 'flow_falsify', 'flow_check_scope',
   'flow_trigger_check',
   'flow_read_artifact',
+  'flow_judge',
   'flow_advisory_axes',
   'flow_advisory_submit',
   'flow_advisory_guard',
@@ -42,12 +43,12 @@ describe('阶段三 · 四门面收敛', () => {
     assert.deepEqual(tools.map((t) => t.name), [...EXTERNAL_TOOL_NAMES])
   })
 
-  it('26 个底层能力全部可经门面到达，且没有指向未登记操作', () => {
+  it('27 个底层能力全部可经门面到达，且没有指向未登记操作', () => {
     const targets = new Set()
     for (const actions of Object.values(FACADE_ACTIONS)) {
       for (const target of Object.values(actions)) targets.add(target)
     }
-    assert.equal(targets.size, 26, '映射目标数必须等于底层能力数')
+    assert.equal(targets.size, 27, '映射目标数必须等于底层能力数')
     for (const name of LOW_LEVEL) assert.ok(targets.has(name), '缺少门面动作：' + name)
     for (const target of targets) assert.ok(LOW_LEVEL.includes(target), '指向未登记操作：' + target)
   })
@@ -183,9 +184,9 @@ describe('阶段三 · 四门面收敛', () => {
     }
   })
 
-  it('内部目录仍保留 30 个操作（底层实现没有被删除，26 底层 + 4 门面）', () => {
+  it('内部目录仍保留 31 个操作（底层实现没有被删除，27 底层 + 4 门面）', () => {
     const tools = createCatalog(() => {})
-    assert.equal(tools.length, 30)
+    assert.equal(tools.length, 31)
     for (const name of LOW_LEVEL) assert.ok(tools.some((t) => t.name === name), '内部目录缺少：' + name)
   })
 })
