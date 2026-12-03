@@ -317,7 +317,7 @@ T-79「越界直接阻断派发」的修复，选点不是"派发前"而是**"�
 
 1. **`v2.11.1` tag 指向有缺陷的提交**（bridge 无 `windowsHide`、冒烟测试语法错误）。已被 v2.11.2 取代，且因版本一致性检查拦下从未上过 npm；实际影响仅限"按该 tag 回退会拿到坏代码"。**建议**：把 `./check-all.sh` 设为推 tag 的本地前置步骤。
 2. **推 tag 即发布**这件事至今仍靠人记住。应把"推 tag 前必须跑 check-all.sh + sync:version"写进发布文档或做成 pre-push 钩子。
-3. **多副本治理未收尾**：`_carlos-flow-remote`、`carlos-flow-mcp`、`_backup-carlos-mcp-20261104` 等仍留在 `D:/cindy` 下，需确认哪些是历史归档、哪些仍是活跃来源。
+3. **多副本治理未收尾**：`_carlos-flow-remote`、`carlos-flow-mcp`、`_backup-carlos-mcp-20261104` 等仍留在某开发机项目目录下，需确认哪些是历史归档、哪些仍是活跃来源。
 4. **11-07~11-13 之间大量研究性产物**（`cindy-architecture-study/` 的对标分析、优化方案）尚未转化为已落地的门禁或功能。
 
 ---

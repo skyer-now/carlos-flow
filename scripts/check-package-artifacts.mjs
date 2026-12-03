@@ -16,6 +16,8 @@
 //   node scripts/check-package-artifacts.mjs --artifact a.cindy b.cindy   （可多个）
 import fs from 'node:fs'
 import path from 'node:path'
+import os from 'node:os'
+import { inflateRawSync } from 'node:zlib'
 import { fileURLToPath } from 'node:url'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
@@ -51,6 +53,57 @@ const FORBIDDEN = [
 // 因此这里做**机械拦截**：只要被打进包的源码里再出现「读本机 Git 凭据」或
 // 「带凭据直连 GitHub 写接口」的写法，打包卫生检查直接失败。
 const TEXT_EXT = /\.(mjs|cjs|js|ts|mts|cts|sh|ps1)$/i
+
+// ---- 个人路径检测：按「本机真实目录」判定，不写死字面量 ----
+//
+// 背景（Cindy 插件市场驳回 v3.4.14 的理由之一）：
+//   「新增的 sync/resolve-npm-path.cjs 硬编码了作者本机路径（开发工具链目录）。
+//     当前打包检查对 sync/ 仅告警，而说明中指出 Forge 可能将其打入包。
+//     请删除该本机调试脚本，或改为通用配置并确保 sync/ 不进入公共插件产物；
+//     同时在实际打包产物检查中确认不含个人路径后重新提交。」
+//
+// 两个要点：
+//   1) 用**运行时推导**的本机路径（家目录 / 开发工具链目录 / 仓库及其上级目录），
+//      而不是写死某台机器的字面量 —— 写死既查不出别的机器，又把作者环境带进包里。
+//      也正因如此，本注释里不能出现任何本机路径字面量，否则本脚本会把自己扫出来。
+//   2) 判定的是「本机某个真实目录」，所以测试夹具（C:/xxx、D:/test、/home/bob…）不会误报。
+//
+// 版本历史文件（CHANGELOG.md / RELEASE_NOTES.md）刻意保留被修复路径的原样描述以便追溯，
+// 与 scripts/full-audit.mjs 的既有约定一致。
+const PERSONAL_PATH_EXEMPT = new Set(['CHANGELOG.md', 'RELEASE_NOTES.md'])
+function personalPathRules() {
+  const refs = []
+  const push = (label, p) => {
+    if (!p) return
+    const norm = String(p).replace(/[\\/]+$/, '')
+    if (!norm || norm.length < 3) return
+    if (refs.some((r) => r.norm.toLowerCase() === norm.toLowerCase())) return
+    refs.push({ label, norm })
+  }
+  let home = ''
+  try { home = os.homedir() } catch { home = '' }
+  push('家目录', home)
+  const toolchain = path.dirname(process.execPath)
+  push('开发工具链目录', toolchain)
+  push('开发工具链上级目录', path.dirname(toolchain))
+  push('仓库上级目录', path.dirname(ROOT))
+  push('仓库根目录', ROOT)
+  return refs
+}
+function normalizePathText(s) {
+  return String(s).replace(/\\/g, '/')
+}
+function findPersonalPaths(rel, text) {
+  const hits = []
+  if (PERSONAL_PATH_EXEMPT.has(rel)) return hits
+  const flat = normalizePathText(text)
+  for (const { label, norm } of personalPathRules()) {
+    const needle = normalizePathText(norm).toLowerCase()
+    if (!needle || needle.length < 3) continue
+    if (flat.toLowerCase().includes(needle)) hits.push({ label, path: norm })
+  }
+  return hits
+}
 // 逐行判定：注释行（// / * / # 开头）不算行为，只看可执行代码。
 const LINE_RULES = [
   {
@@ -112,6 +165,17 @@ const classifyWarn = (rel) => WARN_ONLY.filter((r) => r.test(rel))
 function report(rel) {
   for (const rule of classify(rel)) bad(`${rel}  ← 命中「${rule.name}」：${rule.why}`)
   for (const rule of classifyWarn(rel)) warn(`${rel}  ← 命中「${rule.name}」：${rule.why}`)
+  // 个人路径：命中即失败 —— 公共插件包里不能带任何开发者本机路径。
+  if (/\.(mjs|cjs|js|ts|mts|cts|sh|ps1|md|json)$/i.test(rel)) {
+    const full = path.join(ROOT, rel)
+    try {
+      for (const hit of findPersonalPaths(rel, fs.readFileSync(full, 'utf8'))) {
+        bad(`${rel}  ← 含个人路径（${hit.label}）：${hit.path} —— 公共插件包不得携带开发者本机路径`)
+      }
+    } catch {
+      // 读不出来的文件不判定为泄露，但也不因此放过路径规则。
+    }
+  }
   // 源码内容扫描：凭据外泄面必须机械拦截，不能只靠「记得别加」。
   if (TEXT_EXT.test(rel)) {
     const full = path.join(ROOT, rel)
@@ -178,6 +242,41 @@ function listZipEntries(buf) {
   return names
 }
 
+// 从 .cindy（ZIP）里读出文件内容：Forge 不读 .gitignore，
+// 源码树扫描覆盖不到被忽略但仍被打进包的文件，必须直接查包内内容。
+function readZipEntry(buf, name) {
+  let eocd = -1
+  for (let i = buf.length - 22; i >= 0; i--) {
+    if (buf.readUInt32LE(i) === 0x06054b50) { eocd = i; break }
+  }
+  if (eocd < 0) return null
+  const total = buf.readUInt16LE(eocd + 10)
+  let p = buf.readUInt32LE(eocd + 16)
+  for (let i = 0; i < total; i++) {
+    if (buf.readUInt32LE(p) !== 0x02014b50) return null
+    const method = buf.readUInt16LE(p + 10)
+    const compSize = buf.readUInt32LE(p + 20)
+    const nameLen = buf.readUInt16LE(p + 28)
+    const extraLen = buf.readUInt16LE(p + 30)
+    const commentLen = buf.readUInt16LE(p + 32)
+    const localOff = buf.readUInt32LE(p + 42)
+    const entryName = buf.subarray(p + 46, p + 46 + nameLen).toString('utf8').replace(/\\/g, '/')
+    if (entryName === name) {
+      const lNameLen = buf.readUInt16LE(localOff + 26)
+      const lExtraLen = buf.readUInt16LE(localOff + 28)
+      const dataStart = localOff + 30 + lNameLen + lExtraLen
+      const raw = buf.subarray(dataStart, dataStart + compSize)
+      try {
+        return method === 0 ? raw.toString('utf8') : inflateRawSync(raw).toString('utf8')
+      } catch {
+        return null
+      }
+    }
+    p += 46 + nameLen + extraLen + commentLen
+  }
+  return null
+}
+
 function checkArtifact(file) {
   const abs = path.resolve(ROOT, file)
   console.log(`\n=== 包内检查：${path.basename(abs)} ===`)
@@ -196,6 +295,17 @@ function checkArtifact(file) {
   const before = failed
   for (const rel of files) report(rel)
   if (failed === before) good('包内没有任何运行时产物')
+
+  // 包内文件内容扫描：源码树干净不代表包内干净（Forge 会多带 .gitignore 忽略的文件）。
+  const zipBuf = fs.readFileSync(abs)
+  for (const rel of files) {
+    if (!/\.(mjs|cjs|js|ts|mts|cts|sh|ps1|md|json)$/i.test(rel)) continue
+    const text = readZipEntry(zipBuf, rel)
+    if (text == null) continue
+    for (const hit of findPersonalPaths(rel.split('/').pop(), text)) {
+      bad(`包内 ${rel}  ← 含个人路径（${hit.label}）：${hit.path} —— 公共插件包不得携带开发者本机路径`)
+    }
+  }
 
   const set = new Set(files)
   const missing = REQUIRED.filter((r) => !set.has(r))

@@ -121,7 +121,7 @@ node scripts/failure-memory.mjs qa-sheet --session <会话ID> --out <绝对输�
 
 ## 最终证据
 
-- 最终证据目录：`D:/cindy/task-evidence/stage2-validation-20261122-233727/`
+- 最终证据目录：`<证据目录>/stage2-validation-20261122-233727/`
 - 完整日志：`full.log`，SHA256 `ad23cd24e4b2512d2a529b2dd2218f20e735ba7dbec0b9925987003d373e7850`
 - 开始 `2026-11-22T23:37:27+08:00`，结束 `2026-11-22T23:46:18+08:00`
 - `TEST_ALL_EXIT=0`（`full.log:1473`）、`CHECK_FULL_EXIT=0`（`full.log:1491`）

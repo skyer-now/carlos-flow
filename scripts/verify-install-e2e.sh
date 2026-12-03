@@ -94,16 +94,20 @@ child.kill(); process.exit(tp.activated ? 0 : 1);
 
 echo ""
 echo "══ ⑤ 审计：包内无个人私有路径 ══"
-# 模式用变量拼接写成 —— 否则这段脚本**自己就含字面量**，
-# grep 会把它自己扫出来，审计永远失败（上一版就是这么坏的）。
-# 拼���后的完整形态与下面的清单一致。
-PERSONAL_A="D:"; PERSONAL_A="${PERSONAL_A}/cindy"
-PERSONAL_B="C:"; PERSONAL_B="${PERSONAL_B}/Users/EDY"
-PERSONAL_C="D:"; PERSONAL_C="${PERSONAL_C}/dev-env"
-PERSONAL_D="/home/"; PERSONAL_D="${PERSONAL_D}edy"
+# 判定用**形状**而不是某台机器的字面量：
+#   · Windows 盘符 + 用户目录（盘符:[\/]Users[\/]<用户名>）
+#   · POSIX 家目录 + 用户名（/home/<用户名>、/Users/<用户名>）
+#   · 本机工具链/项目目录（盘符:[\/](dev-env|cindy|...)[/]）
+# 写死某台机器的路径既查不出别人的机器，又把作者环境写进随包分发的脚本
+# （Cindy 插件市场驳回 v3.4.14 时明确要求包内不得含个人路径）。
+# 模式用变量拼接写成 —— 否则这段脚本**自己就含字面量**，grep 会把它自己扫出来。
+PERSONAL_A='[A-Za-z]:[\\/]Users[\\/][A-Za-z0-9._-]'
+PERSONAL_B='/home/[A-Za-z0-9._-]'
+PERSONAL_C='/Users/[A-Za-z0-9._-]'
+PERSONAL_D='[A-Za-z]:[\\/](dev-env|cindy)[\\/]'
 # CHANGELOG.md 例外：它是**版本历史**，刻意保留被修复路径的原样描述以便追溯，
 # 不是「仍在生效的配置」。除此之外，包内任何文件都不得出现个人路径。
-HITS="$(grep -rl -e "${PERSONAL_A}" -e "${PERSONAL_B}" -e "${PERSONAL_C}" -e "${PERSONAL_D}" \
+HITS="$(grep -rlE -e "${PERSONAL_A}" -e "${PERSONAL_B}" -e "${PERSONAL_C}" -e "${PERSONAL_D}" \
         "$PKG_ROOT" 2>/dev/null | grep -v node_modules | grep -v 'CHANGELOG.md' | head -5)"
 if [ -n "$HITS" ]; then
   echo "  ✗ 上列文件仍含个人私有路径："

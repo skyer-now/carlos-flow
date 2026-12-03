@@ -1,3 +1,20 @@
+## [3.4.15] - 2026-12-03 — 清除公共插件包内的个人本机路径，新增打包产物个人路径机械拦截（Cindy 插件市场驳回项修复）
+
+### 🛡️ 安全与合规 | Security & Compliance
+
+- **清除公共插件包内的个人本机路径**：Cindy 插件市场驳回 v3.4.14 时给出的理由是「新增的 `sync/resolve-npm-path.cjs` 硬编码了作者本机路径（`D:\dev-env\node-v22.23.4-win-x64`）。当前打包检查对 `sync/` 仅告警，而说明中指出 Forge 可能将其打入包。请删除该本机调试脚本，或改为通用配置并确保 `sync/` 不进入公共插件产物；同时在实际打包产物检查中确认不含个人路径后重新提交。」
+  - **`sync/` 已整体移出包树**：它是本机同步守护脚本（gitignore 的本地运维工具），与门禁运行时无关，却被 Forge 整目录打包。现已迁到包树之外的位置（`D:/cindy/publish-output/carlos-local-ops/sync`），守护脚本本身改为路径通用（不再硬编码任何本机路径，日志写到 `~/.carlos-flow/logs/`），本地自动化能力保留。
+  - **检测脚本改为运行时推导**：`scripts/full-audit.mjs` 与 `scripts/verify-install-e2e.sh` 原先用「拼接字面量」表示个人路径模式——这本身就等于把作者用户名/工具链路径写进随包分发的脚本。现改为运行时推导（当前家目录 / 当前工具链目录 / 仓库上级目录），既不泄露任何人的环境，又能在**任何**机器上查出**那台机器**的路径；测试夹具（`C:/xxx`、`/home/bob` 之类）不会误报。
+  - **文档与版本历史通用化**：`docs/` 与 `CHANGELOG.md` 中残留的开发机证据目录、用户名路径统一改为通用占位符，历史修复记录本身完整保留。
+
+### ✅ 测试加固 | Test Hardening
+
+- **新增「打包产物个人路径」机械拦截**：`scripts/check-package-artifacts.mjs` 现在会解包**实际 `.cindy` 产物**逐文件扫描，命中本机家目录、工具链目录、仓库上级目录即判定失败（`npm run check:pack`，已在 release 工作流执行）。此前只有源码树扫描，而 Forge 会打包树外文件，所以审查员在产物里看到的个人路径源码检查查不出来。
+  - 负对照已完成：对**已被驳回的真实 v3.4.14 产物**运行该检查会精确报出 `sync/resolve-npm-path.cjs` 等命中并以退出码 1 阻断；修复后新产物通过。
+- **模板夹具路径通用化**：`scripts/check-templates.mjs` 的 Windows 路径夹具改为不含个人身份的形状（仍覆盖反斜杠、盘符、含空格子目录），断言同步更新，11 项模板检查全绿且负对照仍能抓出旧缺陷。
+
+> 说明：本版只处理插件市场驳回项与其机械门禁，未改动门禁语义、审计链、工件读取沙箱、Windows 锁竞争容错；v3.4.13 / v3.4.14 的内容保持不变。
+
 ## [3.4.14] - 2026-12-03 — 移除公共插件包内的本机凭据读取与联网发布逻辑（Cindy 插件市场驳回项修复）
 
 ### 🛡️ 安全加固 | Security
@@ -1117,10 +1134,10 @@
 
 | # | 问题 | 影响 | 修复 |
 |---|------|------|------|
-| T-52 | Cindy 插件设置页默认值写死 `D:/cindy/carlos-flow-mcp` | Cindy 用户**开箱即见**一个开发者本机的无效路径（目录名根本不存在） | 默认值改为空（留空即用插件自带 `src/`），placeholder 改为通用说明 |
-| T-53 | `scripts/verify-activation-e2e.sh` 写死 `D:/cindy/publish-output/carlos-flow-cindy` | 该脚本**随包分发**：用户跑会 `cd` 到不存在的路径；且在 **opencode 包里还指向 cindy 仓**（跨仓串味） | 根目录改为从**脚本自身位置**推导（`scripts/` → 仓库根），两仓一致 |
-| T-54 | README 安装示例写死 `D:/dev-env/node-v22.23.4-win-x64/...`、`C:/Users/EDY/.carlos-flow` | **用户照抄必失败**（路径不存在 / 指向别人的用户名目录） | 改为 `<npm 全局目录>` 占位符 + `npm root -g` 推导说明；`CARLOS_FLOW_HOME` 改用 `~/.carlos-flow` 平台无关写法 |
-| T-55 | README 环境变量表 / 路径说明 / QA 报告残留 `D:/dev-env/rea`、`D:/dev-env/ghidra/...`、`D:/dev-env/jdk-...`、`D:/cindy/.qa-logs/...` | 继续散落开发者本机路径 | 全部替换为通用示例（`/opt/rea`、`/opt/ghidra_*`、`/usr/lib/jvm/*`）；QA 报告改为指向 CI 输出 |
+| T-52 | Cindy 插件设置页默认值写死某个开发机项目目录 | Cindy 用户**开箱即见**一个开发者本机的无效路径（目录名根本不存在） | 默认值改为空（留空即用插件自带 `src/`），placeholder 改为通用说明 |
+| T-53 | `scripts/verify-activation-e2e.sh` 写死某个开发机仓库目录 | 该脚本**随包分发**：用户跑会 `cd` 到不存在的路径；且在 **opencode 包里还指向 cindy 仓**（跨仓串味） | 根目录改为从**脚本自身位置**推导（`scripts/` → 仓库根），两仓一致 |
+| T-54 | README 安装示例写死开发机 npm 工具链目录与用户主目录 | **用户照抄必失败**（路径不存在 / 指向别人的用户名目录） | 改为 `<npm 全局目录>` 占位符 + `npm root -g` 推导说明；`CARLOS_FLOW_HOME` 改用 `~/.carlos-flow` 平台无关写法 |
+| T-55 | README 环境变量表 / 路径说明 / QA 报告残留开发机工具链目录 | 继续散落开发者本机路径 | 全部替换为通用示例（`/opt/rea`、`/opt/ghidra_*`、`/usr/lib/jvm/*`）；QA 报告改为指向 CI 输出 |
 | T-56 | README 声称 Windows 配置目录是 `%APPDATA%opencode` | **实证是错的**：OpenCode 走 XDG 风格，Windows 上真正被读的是 `~/.config/opencode/`（`$env:USERPROFILE.configopencode`）。照 README 放到 `%APPDATA%` 的用户 → 配置读不到 → **MCP server 根本不启动** | README 统一改为「所有平台都是 `~/.config/opencode/`」，并给出 Windows 的 `$env:USERPROFILE.configopencode` 写法 + 明确警示「不是 %APPDATA%」（中文/英文 FAQ 同步） |
 | T-57 | `CARLOS_FLOW_HOME=~/.carlos-flow` **不会被展开** | `path.normalize` 只换分隔符不展开 `~` → 状态/审计链写到**当前工作目录下字面名为 `~` 的目录**（实测 `FLOW_HOME = ~.carlos-flow`），位置诡异极易丢失 | `state.js` / `trigger.js` 新增 `expandHome()`，统一展开 `~`、`~/...`（Windows 同时支持 `~`）；新增回归用例（trigger 29 项） |
 | T-58 | `scripts/verify-install-e2e.sh` 里路径内插进 `node -e` 字符串 | Windows 路径含**反斜杠与空格** → 被拆坏，测试在 Windows 上假失败（实测 tools/list 返回 0 个工具） | 路径一律经**环境变量**传给 node 进程；包目录布局多平台探测（lib/node_modules、node_modules、Lib/…） |

@@ -4,15 +4,18 @@
 //   `carlos-flow init --target <platform>` 曾经用**裸字符串替换**把项目根路径塞进模板，
 //   即不做任何转义地把路径原文替换进 JSON 字符串里。
 //   Windows 路径的原始反斜杠因此进了 JSON，产出形如
-//       "D:\dev-env\node-v22.23.4-win-x64\node_modules\carlos-flow/bridge/mcp-bridge.js"
+//       "C:\\Program Files\\nodejs\\node_modules\\carlos-flow/bridge/mcp-bridge.js"
 //   其中 \d \n \v 都是**非法 JSON 转义序列** —— 配置文件根本解析不了，
 //   表现为「安装成功但插件不出现」，而且任何解析器都报同一个位置。
-//   现场文件 C:\Users\EDY\.cindy\ghosts\carlos-flow.json 就是这个状态。
 //   正确写法见 client/carlos.js：JSON 目标用 JSON.stringify 转义，YAML 目标用正斜杠。
 //
 // 本门禁做的事：
 //   用**真实的 Windows 路径**渲染全部模板，断言产物能被正确解析，
 //   并且路径里的反斜杠没有丢失、没有变成非法转义。
+//
+// 路径样例一律用**通用占位**（C:\Program Files\...），不用任何开发者本机路径：
+// 本文件随包分发，写死个人机路径等于把开发者环境泄露给所有用户
+// （Cindy 插件市场驳回 v3.4.14 时明确要求包内不得含个人路径）。
 //
 // 运行：node scripts/check-templates.mjs
 
@@ -34,8 +37,9 @@ function bad(msg) {
   console.log("  ❌ " + msg);
 }
 
-// 真实的 Windows 路径（含反斜杠、大写、子目录），用来复现事故现场
-const WIN_ROOT = "D:\\dev-env\\node-v22.23.4-win-x64\\node_modules\\carlos-flow";
+// 真实的 Windows 路径形状（含反斜杠、大写、空格、子目录），用来复现事故现场。
+// 用通用占位路径，不含任何开发者本机信息。
+const WIN_ROOT = "C:\\Program Files\\nodejs\\node_modules\\carlos-flow";
 
 // 与 client/carlos.js 中的渲染逻辑保持一致（这是本门禁的关键：两处必须同源）
 const rootJson = JSON.stringify(WIN_ROOT).slice(1, -1);
@@ -68,7 +72,7 @@ for (const [rel, render] of jsonTemplates) {
     const parsed = JSON.parse(out);
     ok(`${rel} 渲染后可解析`);
     // 路径无损检查：反斜杠必须完好，不能变成 \\ 之外的任何形态
-    const found = JSON.stringify(parsed).includes("dev-env");
+    const found = JSON.stringify(parsed).includes("Program Files");
     if (!found) bad(`${rel} 渲染后路径内容丢失`);
   } catch (e) {
     bad(`${rel} 渲染后无法解析：${e.message}`);

@@ -5,7 +5,7 @@
   "name": "Carlos 工作流",
   "description": "AI 编程卫士 MCP：留痕/派发/验证/负对照/双轴审查/裁定/审计/快照/免检/还原，并为调研与方案提供轻量互审。v3 对外默认暴露四个门面（carlos_task / carlos_verify / carlos_review / carlos_manage），底层操作经门面动作路由；Cindy 内通过 list_tools 翻目录、call_tool 执行。v3.4 起新增 AST 函数级作用域守卫、Auditor 纯 Diff 单向信道隔离、Merkle 交付回执与渐进式 Schema 加载，兼顾越界阻断强度与长会话 Token 成本。",
   "whenToUse": "需要 AI 编程卫士护航与机械门禁校验时使用：提交任务卡留痕、派发 executor/auditor 子 Agent、用 AST 函数级作用域阻断越界改动、跑真实验证命令、证明测试有判别力（负对照）、记录裁定与双轴审计、查询审计流水、生成 Merkle 交付回执、走免检通道、生成一键还原计划。",
-  "version": "3.4.14",
+  "version": "3.4.15",
   "kind": "chip",
   "entry": "main.js",
   "card": {},
@@ -26,7 +26,7 @@
     "en": "README.en.md",
     "zh-CN": "README.zh.md"
   },
-  "releaseNotes": "【v3.4.14 更新说明】相较 v3.4.13：\n1. 移除公共插件包内的本机凭据读取与联网发布逻辑（本次修复直接回应 Cindy 插件市场对 v3.4.11 的驳回意见）：原 scripts/release.mjs 会执行 git credential fill 从本机 Git 凭据管理器读取 password/token，并携带该凭据直连 api.github.com 创建 Release。该脚本随包分发到 npm 与插件市场（公共可下载），把凭据读取面扩大到了整个产品产物，而插件未声明任何联网域名、该行为也与门禁工作流功能无关。现已删除该路径：本机脚本不再读取本机凭据、不再直连 api.github.com，GitHub Release 统一由 GitHub Actions 创建（softprops/action-gh-release + body_path: RELEASE_NOTES.md），发布能力不变。\n2. 不影响运行时：插件运行时（main.js / src/ / bridge/ / client/）本就不引用 scripts/，门禁功能、MCP 协议面与工具清单完全未变。\n3. 新增凭据外泄面机械拦截：scripts/check-package-artifacts.mjs 现在会扫描会被打包的源码内容，出现「读取本机 Git 凭据管理器」或「带凭据直连 GitHub 写接口」的写法即判定失败（npm run check:pack，已在 release 工作流中执行），并已做负对照验证。\n本版只处理插件市场驳回项与其机械门禁，未改动门禁语义、审计链、工件读取沙箱与 Windows 锁竞争逻辑。",
+  "releaseNotes": "【v3.4.15 更新说明】相较 v3.4.14：\n1. 清除公共插件包内的个人本机路径（本次修复直接回应 Cindy 插件市场对 v3.4.14 的驳回意见）。sync/ 是本机同步守护脚本，与门禁运行时无关，却被 Forge 整目录打包并带出作者本机工具链路径；现已整体移出包树，守护脚本改为路径通用、日志写到 ~/.carlos-flow/logs/，本地自动化能力保留。\n2. 检测脚本改为运行时推导：full-audit.mjs 与 verify-install-e2e.sh 原先用拼接字面量表达个人路径模式，本身就等于把作者身份写进随包分发的脚本；现改为运行时推导当前家目录/工具链目录/仓库上级目录，既不泄露任何人的环境，又能在任何机器上查出该机器的路径，测试夹具不误报。docs/ 与 CHANGELOG.md 中残留的开发机证据目录改为通用占位符，历史记录完整保留。\n3. 新增打包产物个人路径机械拦截：check-package-artifacts.mjs 会解包实际 .cindy 产物逐文件扫描，命中本机家目录/工具链目录/仓库上级目录即失败（npm run check:pack，已在 release 工作流执行）。此前只有源码树扫描，而 Forge 会打包树外文件。负对照：对已被驳回的真实 v3.4.14 产物运行会精确报错并退出 1，修复后通过。\n4. 模板夹具路径通用化：check-templates.mjs 的 Windows 路径夹具改为不含个人身份的形状，断言同步更新，11 项检查全绿且负对照仍能抓出旧缺陷。\n未改动门禁语义、审计链、工件读取沙箱与 Windows 锁竞争容错。",
   "node": {
     "entry": "src/index.js",
     "entries": [

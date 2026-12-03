@@ -33,7 +33,7 @@
   - 退出码：0 无退化 / 1 发现退化 / 2 无法判断。
 - 新增 `test/ast-negative-control.test.mjs`（9 项），包含计划要求的真实负例：**候选实现是坏的（排序没生效）但唯一能发现它的断言被删掉，直接跑候选测试仍然退出 0**，AST 比较必须检出（退出 1）。另有 skip 检出、弱化检出、重命名不误报、改期望值检出、语法错误退出 2、无断言退出 2、缺参退出 2。
 - 依赖取舍：**不新增 npm 依赖**，改为随包携带 acorn；理由是 Cindy 插件以 `.cindy` 形态运行、宿主不保证安装 `node_modules`（已实测本机插件目录无依赖）。
-- 打包实测：`npm pack` 产物解包后**没有 node_modules**，直接运行 `scripts/ast-negative-control.mjs` 仍能检出断言删除（退出 1）与无退化（退出 0）。回执见 `D:/cindy/task-evidence/acorn-pack-verify-20261123-072337/receipt.json`：tarball SHA256 `496b6f53…`、vendored acorn SHA256 `b4c8c702…`、`node_modules_present=false`。
+- 打包实测：`npm pack` 产物解包后**没有 node_modules**，直接运行 `scripts/ast-negative-control.mjs` 仍能检出断言删除（退出 1）与无退化（退出 0）。回执见 `<证据目录>/acorn-pack-verify-20261123-072337/receipt.json`：tarball SHA256 `496b6f53…`、vendored acorn SHA256 `b4c8c702…`、`node_modules_present=false`。
 
 ## 3. 单人任务 Git Worktree 隔离
 
@@ -48,7 +48,7 @@
 
 ## 验证证据
 
-- 证据目录：`D:/cindy/task-evidence/stage3-final-20261123-081826/`
+- 证据目录：`<证据目录>/stage3-final-20261123-081826/`
 - 完整日志：`full.log`，SHA256 `fe2c1b72c1a9a03f4e5e6ee9ef2089f4c75a8590e056fd834ce27d9db43a78a7`
 - 开始 `2026-11-23T08:18:26+08:00`，结束 `2026-11-23T08:24:54+08:00`
 - `TEST_ALL_EXIT=0`（`full.log:1806`）、`check:params` 0（`:1829`）、`check:no-dead-handler` 0（`:1849`）、`check:readme` 0（`:1860`）、`check:identity` 0（`:1932`）、`check:ast` 0（`:1938`）、`smoke-test.js` 0（`:1945`）、`CHECK_FULL_EXIT=0`（`:1963`）

@@ -23,7 +23,9 @@ import { createContext, Script } from 'node:vm'
 import { parseTools, loadImplementationSource } from './check-no-dead-handler.mjs'
 import { readFileSync, existsSync, readdirSync, statSync } from "node:fs";
 import { join, resolve, dirname } from "node:path";
+import path from "node:path";
 import { execFileSync } from "node:child_process";
+import os from "node:os";
 import { fileURLToPath } from "node:url";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -39,15 +41,35 @@ const readJson = (p) => { const t = read(p); if (!t) return null; try { return J
 const pkg = readJson("package.json");
 const VERSION = pkg?.version;
 
-// ---- 个人路径模式：用「拼接」表达，避免本脚本自己被扫出来 ----
-const PERSONAL_PATTERNS = [
-  // 描述文字里也不能出现完整字面量 —— 否则本脚本自己会被扫出来。
-  ["D:" + "/cindy", "硬编码开发者机路径（盘符 + 项目目录）"],
-  ["D:" + "/dev-env", "硬编码开发者机路径（盘符 + 工具链目录）"],
-  ["C:" + "/Users/EDY", "硬编码开发者机路径（盘符 + 用户目录）"],
-  ["/home/" + "edy", "硬编码开发者机路径（家目录 + 用户名）"],
-  ["opencode-" + "backups", "硬编码开发者机目录（旧备份目录名）"],
-];
+// ---- 个人路径模式：**运行时推导**，脚本里不写死任何本机路径字面量 ----
+//
+// 为什么不用字面量（Cindy 插件市场驳回 v3.4.14 的理由之一）：
+//   写死某台机器的路径有两个问题 ——
+//     1) 它本身就是「个人路径」，随包分发等于把作者环境泄露给所有用户；
+//     2) 只能查出那台机器的路径，别人的本机路径一律漏过。
+//   改成**运行时推导**（当前家目录 / 当前开发工具链目录 / 仓库上级目录）后，
+//   既不泄露任何人的环境，又能在**任何**机器上查出**那台机器**的路径。
+//
+// 判定的是「本机某个真实目录」，因此测试夹具（C:/xxx、D:/test、/home/bob…）不会误报。
+const personalPathRefs = () => {
+  const refs = [];
+  const push = (desc, p) => {
+    if (!p) return;
+    const norm = String(p).replace(/[\\/]+$/, "");
+    if (norm.length < 3) return;
+    if (refs.some((r) => r[0].toLowerCase() === norm.toLowerCase())) return;
+    refs.push([norm, desc]);
+  };
+  let home = "";
+  try { home = os.homedir(); } catch { home = ""; }
+  push("硬编码开发者机路径（家目录）", home);
+  push("硬编码开发者机路径（开发工具链目录）", path.dirname(process.execPath));
+  push("硬编码开发者机路径（仓库上级目录）", path.dirname(ROOT));
+  // 旧备份目录名是历史遗留的目录约定，与个人身份无关，仍单独列出。
+  refs.push(["opencode-" + "backups", "硬编码开发者机目录（旧备份目录名）"]);
+  return refs;
+};
+const PERSONAL_PATTERNS = personalPathRefs();
 
 // ---- 旧包名：迁移文档里提及是正当的 ----
 const LEGACY_NAMES = ["carlos-flow-" + "cindy", "carlos-flow-" + "opencode"];

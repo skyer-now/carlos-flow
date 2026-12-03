@@ -738,8 +738,8 @@ async function legacyInitTemplateReference(target) {
   // --- __ROOT__ 渲染：必须按目标格式转义 ---
   //
   // 背景（2026-11-13 实测）：旧实现直接 `.replace(/__ROOT__/g, ROOT_ABS)`，
-  // 把 Windows 路径的**原始反斜杠**嵌进 JSON 模板，产出
-  //   "D:\dev-env\node-v22.23.4-win-x64\node_modules\carlos-flow/bridge/mcp-bridge.js"
+  // 把 Windows 路径的**原始反斜杠**嵌进 JSON 模板，产出形如
+  //   "C:\\Program Files\\nodejs\\node_modules\\carlos-flow/bridge/mcp-bridge.js"
   // 其中 `\d` `\n` `\v` 都是**非法 JSON 转义序列** —— 文件根本解析不了，
   // 表现为「安装成功但插件不出现」，而且任何 JSON 解析器都报同一个位置。
   //
