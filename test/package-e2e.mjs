@@ -152,6 +152,8 @@ try {
     if (visited.has(file)) return;
     visited.add(file);
     if (!existsSync(join(pkgRoot, file)) || !tarEntries.has('package/' + file)) { moduleClosure = false; return; }
+    // 随包第三方打包文件（vendor/）只核对存在与入包，不扫描其内部字符串（压缩产物里的报错文案会被误当成 import）。
+    if (file.startsWith('vendor/')) return;
     for (const ref of readFileSync(join(pkgRoot, file), 'utf8').matchAll(/(?:\bfrom\s*|\bimport\s*\(|\brequire\s*\(|\bimport\s+)["'](\.[^"']+)["']/g)) {
       const target = resolve(dirname(join(pkgRoot, file)), ref[1]);
       if (!target.startsWith(resolve(pkgRoot) + pathSeparator)) { moduleClosure = false; continue; }

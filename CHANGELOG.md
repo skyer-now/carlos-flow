@@ -18,6 +18,8 @@
 ### 🔧 修复 | Fixed
 
 - **`plugins/carlos-flow-trigger.js`**：补 V2 契约（`session.hook('prompt')`）；不再用 `process.execPath` 拉起 MCP（桌面端插件运行时是 Bun，那样会把 opencode 自己当 MCP server 导致握手失败），改为显式解析 node。
+- **变异体 M25 存活（上一版即存在，非本版引入）**：新增 `test/output-truncate.test.mjs` 直接覆盖输出截断，并接入 `test:hardening`；对 M25 注入后该套件失败（检出），还原后通过。
+- 包级测试的依赖闭包检查不再扫描 `vendor/` 压缩产物内部字符串（其报错文案会被误当成 import），仍核对存在与入包。
 - 工具目录计数、`handler-parity`、`facade-surface`、`check-no-dead-handler` 的领域清单纳入 `flow_judge`。
 
 ### ✅ 测试 | Tests

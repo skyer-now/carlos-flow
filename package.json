@@ -72,7 +72,7 @@
     "test:falsify": "node test/falsify-restore.mjs",
     "test:mcp": "node test/mcp-stdio.mjs",
     "test:dispatch": "node test/cindy-dispatch.mjs",
-    "test:hardening": "node test/hardening.mjs",
+    "test:hardening": "node test/hardening.mjs && node --test test/output-truncate.test.mjs",
     "test:cas": "node test/verify-cas.mjs",
     "test:roll": "node test/audit-roll.mjs",
     "test:prune": "node test/prune.mjs",
