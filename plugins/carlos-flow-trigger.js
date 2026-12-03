@@ -32,7 +32,7 @@
 //     激活后仍需补齐 scope / acceptance / verify.cmd 才能派发（闸门不放松）；
 //   · 任何异常都只记日志、绝不阻断用户消息（插件出错不应该让 OpenCode 挂掉）。
 
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve, dirname } from "node:path";
@@ -77,10 +77,24 @@ function findMcpServer() {
   return null;
 }
 
+// 找 node：OpenCode 桌面端的插件运行时是 Bun，process.execPath 是 opencode 自己，
+// 不能拿来拉 MCP server（会变成"用 opencode 当 MCP server"，握手失败）。
+function findNodeExe() {
+  const base = String(process.execPath || "").split(/[\\/]/).pop().toLowerCase();
+  if (/^node(\.exe)?$/.test(base)) return process.execPath;
+  if (process.env.CARLOS_NODE && existsSync(process.env.CARLOS_NODE)) return process.env.CARLOS_NODE;
+  try {
+    const r = spawnSync(process.platform === "win32" ? "where" : "which", ["node"], { encoding: "utf8", windowsHide: true });
+    const first = String(r.stdout || "").split(/\r?\n/).find((l) => l.trim());
+    if (first && existsSync(first.trim())) return first.trim();
+  } catch {}
+  return "node";
+}
+
 // 以 MCP 的 stdio 协议调一个工具（一次性拉起，用完即退）
 async function callMcpTool(serverPath, toolName, args, timeoutMs = 15000) {
   return new Promise((resolvePromise) => {
-    const child = spawn(process.execPath, [serverPath], {
+    const child = spawn(findNodeExe(), [serverPath], {
       stdio: ["pipe", "pipe", "pipe"],
       windowsHide: true,
     });
@@ -215,4 +229,37 @@ export const CarlosFlowTriggerPlugin = async ({ client, $, worktree, directory }
       }
     },
   };
+};
+
+// ---------- V2（桌面端 2.2.1+）：default { id, setup } ----------
+// V2 契约没有字符串钩子 chat.message，改用 session.hook("prompt") 拿用户原话。
+export const id = "carlos-flow-trigger";
+
+export default {
+  id: "carlos-flow-trigger",
+  // V1 兼容层：1.18.x 要求 default export 带 server()
+  server: async (input) => CarlosFlowTriggerPlugin(input || {}),
+  setup: async (context) => {
+    const serverPath = findMcpServer();
+    if (!serverPath) console.error("[carlos-flow-trigger] 未找到 MCP server（src/index.js），自动触发未启用");
+    try {
+      context.session.hook("prompt", async (ev) => {
+        try {
+          if (!ENABLED || !serverPath) return;
+          const message = ev && ev.prompt && typeof ev.prompt.text === "string" ? ev.prompt.text.trim() : "";
+          if (!message) return;
+          const res = await callMcpTool(serverPath, "flow_trigger_check", {
+            sessionId: ev.sessionID || "default",
+            message,
+            cwd: (context.location && context.location.directory) || process.cwd(),
+          });
+          if (DEBUG) console.error("[carlos-flow-trigger] v2", res.ok ? JSON.stringify(res.data).slice(0, 200) : res.error);
+        } catch (e) {
+          if (DEBUG) console.error("[carlos-flow-trigger] 异常:", e && e.message ? e.message : e);
+        }
+      });
+    } catch (e) {
+      console.error("[carlos-flow-trigger] v2 注册失败:", e && e.message ? e.message : e);
+    }
+  },
 };

@@ -47,7 +47,13 @@ const TOOLS = [
           return ok({ op: a.op, recorded: r.targets.length > 0, tool: use.tool, files: r.targets.length, truncated: use.truncated })
         }
         if (a.op === 'checkpoint') {
-          const r = await onIdle(base)
+          const cfg = loadConfig({})
+          // Cindy 出口钩子会改写用户可见回复：模式取 checkpoint 与 exitRewrite 中更保守的一个（只会更严）。
+          const rank = { off: 0, shadow: 1, enforce: 2 }
+          const mode = a.platform === 'cindy'
+            ? (rank[cfg.features.exitRewrite] < rank[cfg.features.checkpoint] ? cfg.features.exitRewrite : cfg.features.checkpoint)
+            : undefined
+          const r = await onIdle({ ...base, mode })
           return ok({ op: a.op, ran: r.ran, passed: r.ok, text: r.text, capped: r.capped, reasons: r.reasons, findings: r.findings })
         }
         if (a.op === 'status') {

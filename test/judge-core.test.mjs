@@ -163,7 +163,8 @@ test('配置：默认值、非法值退回默认、损坏文件不放宽、环�
   assert.equal(c.strictScaleN <= c.scaleN, true) // 严格阈值不会比常规更宽
 
   c = config.loadConfig({ env: { ...env, CARLOS_JUDGE: 'off' } })
-  assert.deepEqual(Object.values(c.features), ['off', 'off', 'off', 'off'])
+  assert.equal(Object.values(c.features).length >= 5, true)
+  assert.equal(Object.values(c.features).every((m) => m === 'off'), true)
 })
 
 test('配置：项目级设置只认 judge.json，scaleN 只能更严，最长前缀匹配', () => {

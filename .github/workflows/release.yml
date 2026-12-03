@@ -117,7 +117,7 @@ jobs:
           CARLOS_FLOW_MCP_ROOT: ${{ github.workspace }}
           CARLOS_FLOW_HOME: ${{ runner.temp }}/carlos-flow-release-home
       - name: 测试·四门面收敛（动作全覆盖 / 真实路由）
-        run: ( npm run test:facade && npm run test:judge ) 2>&1 | tee "$RUNNER_TEMP/logs/suite-16.log"
+        run: ( npm run test:facade && npm run test:judge && npm run test:cindy-judge ) 2>&1 | tee "$RUNNER_TEMP/logs/suite-16.log"
         env:
           CARLOS_FLOW_MCP_ROOT: ${{ github.workspace }}
           CARLOS_FLOW_HOME: ${{ runner.temp }}/carlos-flow-release-home

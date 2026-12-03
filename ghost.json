@@ -1,6 +1,6 @@
 {
   "schemaVersion": 3,
-  "minCindyVersion": "0.1.139",
+  "minCindyVersion": "0.1.150",
   "id": "carlos-flow",
   "name": "Carlos 工作流",
   "description": "AI 编程卫士 MCP：留痕/派发/验证/负对照/双轴审查/裁定/审计/快照/免检/还原，并为调研与方案提供轻量互审。v3 对外默认暴露四个门面（carlos_task / carlos_verify / carlos_review / carlos_manage），底层操作经门面动作路由；Cindy 内通过 list_tools 翻目录、call_tool 执行。v3.4 起新增 AST 函数级作用域守卫、Auditor 纯 Diff 单向信道隔离、Merkle 交付回执与渐进式 Schema 加载，兼顾越界阻断强度与长会话 Token 成本。",
@@ -38,9 +38,12 @@
     "idleTimeoutSeconds": 300
   },
   "subscribe": {
+    "topics": [
+      "tool-execution"
+    ],
     "hooks": [
       "will-user-message",
-      "will-start-turn"
+      "will-assistant-message"
     ]
   },
   "launch": "resident",

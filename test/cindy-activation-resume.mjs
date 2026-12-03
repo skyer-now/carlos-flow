@@ -80,9 +80,15 @@ try {
     assert.equal(req.maxTotalMs, 1600)
     assert.equal(req.params.arguments.cwd, undefined, '事件没有可信目录，不得猜测')
     assert.equal(req.params.arguments.recentMessages, undefined, '事件没有历史，不得补造')
-    assert.equal(req.params.arguments.action, 'trigger_check', '不能偷偷运行验证或覆盖旧卡')
+    assert.ok(['trigger_check', 'judge'].includes(req.params.arguments.action), '不能偷偷运行验证或覆盖旧卡')
   }
-  assert.equal(calls.length, 7, '每次事件仍只发一次后端请求')
+  assert.equal(calls.filter((r) => r.params.arguments.action === 'trigger_check').length, 7, '每次事件仍只发一次触发请求')
+  const judgeCalls = calls.filter((r) => r.params.arguments.action === 'judge')
+  assert.equal(judgeCalls.length, 7, '每次事件另发一次判定登记（并行，不增加串行耗时）')
+  for (const r of judgeCalls) {
+    assert.equal(r.params.arguments.op, 'user_message')
+    assert.equal(r.params.arguments.platform, 'cindy')
+  }
   console.log('通过：请求数和预算不增加，不伪造目录与历史')
 
   // ---- 诊断：与裁决一致、有界、不含正文 ----

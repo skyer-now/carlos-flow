@@ -18,11 +18,12 @@ const tools = createCatalog(() => { throw new Error('目录体检不得执行门
 const schemas = tools.map(({ name, description, inputSchema }) => ({ name, description, inputSchema }))
 // v3.1 起：底层 22 个操作保持原顺序与契约；4 个门面新增了动作（advisory_*），
 // 另有 3 个内部互审操作与 1 个工件句柄化读取操作（flow_read_artifact）追加在对应类目。
-assert.equal(tools.length, 30)
+assert.equal(tools.length, 31)
 assert.equal(createHash('sha256').update(JSON.stringify(schemas.slice(0, 22))).digest('hex'), 'd6f7614ba6790cc6fd12e611756caa85e19638ccdb7cafd58ca65a0de5368942', '底层 22 个操作的顺序、描述、Schema 固定摘要')
 const facadeNames = tools.filter(t => t.name.startsWith('carlos_')).map(t => t.name)
 assert.deepEqual(facadeNames, ['carlos_task', 'carlos_verify', 'carlos_review', 'carlos_manage'], '四个门面顺序固定')
 assert.ok(tools.some(t => t.name === 'flow_read_artifact'), '工件读取工具 flow_read_artifact 必须存在')
+assert.ok(tools.some(t => t.name === 'flow_judge'), 'flow_judge 必须存在')
 assert.ok(tools.some(t => t.name === 'flow_advisory_axes'), 'flow_advisory_axes 必须存在')
 assert.ok(tools.some(t => t.name === 'flow_advisory_submit'), 'flow_advisory_submit 必须存在')
 assert.ok(tools.some(t => t.name === 'flow_advisory_guard'), 'flow_advisory_guard 必须存在')

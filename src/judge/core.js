@@ -233,7 +233,8 @@ export async function onIdle(ctx) {
   try {
     const cfg = ctx.cfg || loadConfig({ env })
     const st = S.loadSession(ctx.sid, env, { platform: ctx.platform, agent: ctx.agent, cwd: ctx.cwd })
-    const mode = cfg.features.checkpoint
+    // ctx.mode 只能比配置更严（由入口按 min 合成），不会放宽。
+    const mode = ctx.mode || cfg.features.checkpoint
     if (mode === 'off' || cfg.skipAgents.includes(String(ctx.agent || st.agent || ''))) {
       S.endTurn(st)
       S.saveSession(st, env)

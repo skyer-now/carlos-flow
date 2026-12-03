@@ -19,6 +19,7 @@ export const DEFAULT_CONFIG = Object.freeze({
     scale: 'shadow', //     规模升级：同会话累计代码文件达阈值时拦一次（默认只记录，待校准）
     checkpoint: 'enforce', // 回合末检查点（L1）：失败才打扰，通过则静默
     emotion: 'enforce', //   情绪姿态：只收紧
+    exitRewrite: 'shadow', // Cindy 出口钩子：把检查点问题追加到回复末尾（改写用户可见回复，默认只记录）
   }),
   scaleN: 5,
   strictScaleN: 2,
@@ -75,6 +76,7 @@ export function loadConfig(opts = {}) {
       scale: pickMode(f.scale, d.features.scale),
       checkpoint: pickMode(f.checkpoint, d.features.checkpoint),
       emotion: pickMode(f.emotion, d.features.emotion),
+      exitRewrite: pickMode(f.exitRewrite, d.features.exitRewrite),
     },
     scaleN: pickInt(raw.scaleN, d.scaleN, 1, 50),
     strictScaleN: pickInt(raw.strictScaleN, d.strictScaleN, 1, 50),

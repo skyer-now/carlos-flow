@@ -84,8 +84,9 @@ var CATEGORIES = [
     rules: [
       '由宿主在收到用户消息时调用；达标时会实际激活（写用户原话 + 开占位卡），而不只是打分。',
       '未达阈值只如实返回评分与决策，不做任何写入 —— 不要把它当「无条件开卡」用。',
+      'flow_judge 是判定核心的入口（用户消息登记、旁听记账、回合末检查），通常由宿主钩子自动调用，不需要手动触发。',
     ],
-    members: ['flow_trigger_check'],
+    members: ['flow_trigger_check', 'flow_judge'],
   },
 ];
 
@@ -448,7 +449,7 @@ async function staleAction(msg) {
   }
 }
 
-// ---- 自动激活：will-user-message 消息钩子 + will-start-turn 控制节点 ----
+// ---- 自动激活：will-user-message 消息钩子；智能判定：did-tool-execution 旁听 + will-assistant-message 出口钩子 ----
 //
 // 背景：以前自动触发只能靠 OpenCode 的 chat.message 插件，Cindy 侧从未接线，
 // 导致最近 7 天 81 个真实会话里 activation = 0（全部靠用户手敲 $门禁）。
@@ -462,9 +463,8 @@ async function staleAction(msg) {
 //     `orcaRole == null`**。Orca Lead / Worker 会话（orcaRole 非空）直接按 allow
 //     放行，**根本不会询问本钩子** —— 这是宿主设计，插件侧无法绕过。
 //     所以在 Orca 会话里看不到自动激活提示是预期行为，不是本插件的故障。
-//   · `will-start-turn` 不是消息钩子，而是**控制节点**：只有用户在任务「前置检查」
-//     里显式选定本插件时才被询问（`runtime.ts` 的 `screenGhostControlPoint`），
-//     普通用户消息永远不会走这个分支。
+//   · v3.5.0 起不再订阅 `will-start-turn`（它只在用户于「前置检查」里显式选定本插件时才被询问，
+//     普通消息不会走它，且会读取每轮消息；用不到就不申请）。
 //
 // 预算：宿主对 `will-` 钩子的契约是 3 秒内回裁决、超时按 allow 放行；
 // 宿主 cindy.node.request 硬约束：timeoutMs 必须在 1000–120000 毫秒之间。
@@ -513,7 +513,59 @@ async function activateOnTurn(msg, diag) {
   return null;
 }
 
+// ---- 智能判定（flow_judge）----
+// 判定核心跑在随包 Node 里；沙箱只转发。任何失败都静默降级：判定出问题不能影响用户对话。
+async function judgeCall(args, timeoutMs) {
+  try {
+    var res = await cindy.node.request({
+      method: 'tools/call',
+      params: { name: 'carlos_verify', arguments: Object.assign({ action: 'judge', platform: 'cindy' }, args) },
+      timeoutMs: timeoutMs,
+      maxTotalMs: timeoutMs + 100,
+    });
+    if (res && res.ok && res.result && res.result.content && res.result.content[0] && res.result.content[0].text) {
+      return JSON.parse(res.result.content[0].text);
+    }
+  } catch (e) { /* 静默降级 */ }
+  return null;
+}
+
+// 用户消息：登记情绪姿态，并取回"上一轮检查点遗留问题"的一次性提醒。
+async function judgeOnUserMessage(msg) {
+  var data = (msg && msg.data) || {};
+  if (typeof data.text !== 'string' || typeof data.sessionId !== 'string' || !data.sessionId) return null;
+  return judgeCall({ op: 'user_message', sessionId: data.sessionId, text: data.text }, TURN_TRIGGER_TIMEOUT_MS);
+}
+
+var TOOL_EVENT_TIMEOUT_MS = 5000;
+var EXIT_HOOK_TIMEOUT_MS = 90000;
+var EXIT_REWRITE_MAX_CHARS = 15500;
+
 cindy.onHostMessage(async function (msg) {
+  if (msg && msg.type === 'event' && msg.name === 'did-tool-execution') {
+    // 旁听：只记账，不判定、不拦截（事件发生在工具执行之后）。
+    var td = msg.data || {};
+    if (td.eventType === 'tool_use' && typeof td.sessionId === 'string' && td.sessionId) {
+      await judgeCall({ op: 'tool_event', sessionId: td.sessionId, event: td }, TOOL_EVENT_TIMEOUT_MS);
+    }
+    return;
+  }
+  if (msg && msg.type === 'event' && msg.name === 'will-assistant-message') {
+    // 出口钩子：回合末检查。通过时静默放行；有问题且已启用改写时，把检查结果追加到回复末尾。
+    var verdict = { type: 'event-verdict', hookId: msg.hookId, action: 'allow' };
+    try {
+      var ad = msg.data || {};
+      var cp = typeof ad.sessionId === 'string' && ad.sessionId
+        ? await judgeCall({ op: 'checkpoint', sessionId: ad.sessionId }, EXIT_HOOK_TIMEOUT_MS)
+        : null;
+      var original = typeof ad.text === 'string' ? ad.text : '';
+      if (cp && typeof cp.text === 'string' && cp.text && original && original.length + cp.text.length + 8 <= EXIT_REWRITE_MAX_CHARS) {
+        verdict = { type: 'event-verdict', hookId: msg.hookId, action: 'rewrite', text: original + '\n\n---\n' + cp.text };
+      }
+    } catch (e) { /* 失败即放行 */ }
+    try { cindy.send(verdict); } catch (e) { /* 回包失败由宿主 fail-open */ }
+    return;
+  }
   if (msg && msg.type === 'event' && msg.name === 'will-user-message') {
     // 有界诊断：只记状态与耗时，不存正文/cwd/命令/原始错误。
     var hookStartedAt = Date.now();
@@ -533,8 +585,14 @@ cindy.onHostMessage(async function (msg) {
       duration_ms: null,
     };
     var promptInfo = null;
+    var judgeInfo = null;
     try {
-      promptInfo = await activateOnTurn(msg, diag);
+      var both = await Promise.all([
+        activateOnTurn(msg, diag).catch(function (e) { diag.error_class = classifyHookError(e); return null; }),
+        judgeOnUserMessage(msg),
+      ]);
+      promptInfo = both[0];
+      judgeInfo = both[1];
     } catch (e) {
       // 超时/服务未就绪：静默放过，不阻断用户本轮消息。只记白名单分类。
       diag.error_class = classifyHookError(e);
@@ -547,15 +605,21 @@ cindy.onHostMessage(async function (msg) {
     try {
       if (promptInfo && promptInfo.activated === true && promptInfo.should_trigger === true) {
         var goal = promptInfo.activationPlan && promptInfo.activationPlan.goal ? promptInfo.activationPlan.goal : (promptInfo.goal || '工程开发任务');
+        var judgeReminder = judgeInfo && typeof judgeInfo.reminder === 'string' && judgeInfo.reminder ? '\n\n' + judgeInfo.reminder : '';
         var hint = '\n\n[Carlos 门禁已自动激活：已登记占位卡「' + goal + '」。请先调用 carlos_task 或 flow_submit_requirement 补齐 scope、acceptance 与 verify.cmd，再进行开发派发与验证。]';
-        cindy.send({ type: 'event-verdict', hookId: msg.hookId, action: 'rewrite', text: msg.data.text + hint });
+        cindy.send({ type: 'event-verdict', hookId: msg.hookId, action: 'rewrite', text: msg.data.text + hint + judgeReminder });
         diag.decision = 'rewrite_activation';
         diag.verdict_sent = true;
       } else if (promptInfo && promptInfo.should_trigger === true && promptInfo.resume_required === true) {
         // 只提示重新读取状态，不把已有卡认作本轮授权，也不重复开卡或验证。
         var resumeHint = '\n\n[Carlos 门禁提示：会话已有任务卡，本次未新开卡。请先调用 carlos_manage(action:"status") 核对当前任务和证据，再判断本轮是续接还是新需求；不得仅凭本提示覆盖旧卡，不要自动重验或重复执行已完成步骤。]';
-        cindy.send({ type: 'event-verdict', hookId: msg.hookId, action: 'rewrite', text: msg.data.text + resumeHint });
+        cindy.send({ type: 'event-verdict', hookId: msg.hookId, action: 'rewrite', text: msg.data.text + resumeHint + (judgeInfo && typeof judgeInfo.reminder === 'string' && judgeInfo.reminder ? '\n\n' + judgeInfo.reminder : '') });
         diag.decision = 'rewrite_resume';
+        diag.verdict_sent = true;
+      } else if (judgeInfo && typeof judgeInfo.reminder === 'string' && judgeInfo.reminder) {
+        // 没有触发开卡，但上一轮检查点有遗留问题：只提醒一次。
+        cindy.send({ type: 'event-verdict', hookId: msg.hookId, action: 'rewrite', text: msg.data.text + '\n\n' + judgeInfo.reminder });
+        diag.decision = 'rewrite_judge_reminder';
         diag.verdict_sent = true;
       } else {
         // 分清两类 allow：node 失败/未解析 vs 后端正常但未触发。
@@ -572,17 +636,6 @@ cindy.onHostMessage(async function (msg) {
     }
     diag.duration_ms = Date.now() - hookStartedAt;
     recordHookDiag(diag);
-    return;
-  }
-  if (msg && msg.type === 'event' && msg.name === 'will-start-turn') {
-    // 控制节点分支：仅当用户在任务「前置检查」里选了本插件时才会收到。
-    // 它不能替代 will-user-message（后者才覆盖普通用户消息）。
-    try {
-      await activateOnTurn(msg);
-    } catch (e) {}
-    try {
-      cindy.send({ type: 'event-verdict', hookId: msg.hookId, action: 'allow' });
-    } catch (e) {}
     return;
   }
   if (msg && msg.type === 'event' && msg.name === 'card-action') {
