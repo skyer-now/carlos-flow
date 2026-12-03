@@ -11,6 +11,7 @@
 // 传输形态：逐行 JSON-RPC 2.0（MCP stdio 规范），stdout 只写协议消息，日志走 stderr。
 import readline from "node:readline";
 import { captureHashContext } from './state.js'
+import { setPlatform } from './platform.js'
 
 // 声明的协议版本：客户端请求里的版本若在支持列表内就回声，否则回最新的。
 const SUPPORTED_PROTOCOLS = ["2025-06-18", "2025-03-26", "2024-11-05"];
@@ -81,6 +82,8 @@ export class StdioServer {
         const asked = message.params && message.params.protocolVersion;
         const protocolVersion = SUPPORTED_PROTOCOLS.includes(asked) ? asked : LATEST_PROTOCOL;
         this.initialized = true;
+        // 记录宿主平台标识（只取 clientInfo.name 并清洗），让审计事件可按平台统计。
+        setPlatform(message.params && message.params.clientInfo && message.params.clientInfo.name);
         this.reply(id, {
           protocolVersion,
           capabilities: { tools: { listChanged: false } },

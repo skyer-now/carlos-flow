@@ -1569,6 +1569,21 @@ function withAuditLock(fn) {
   return result
 }
 
+// 审计事件的平台字段：调用方已显式给出 platform 时不覆盖；
+// 没有任何平台来源时不写该字段（不伪造，也不影响既有记录形态）。
+//
+// 为什么不 import ./platform.js：本文件被多个测试单独复制到临时目录运行，
+// 必须保持自包含（只依赖 node: 内置模块）。平台标识由 platform.js 在握手时
+// 写入进程级 Symbol 槽，这里只读该槽，两端不产生模块依赖。
+const PLATFORM_SLOT = Symbol.for('carlos-flow.platform')
+function platformField(fields) {
+  if (fields && fields.platform !== undefined) return {}
+  const raw = globalThis[PLATFORM_SLOT] || process.env.CARLOS_PLATFORM
+  if (typeof raw !== 'string') return {}
+  const platform = raw.toLowerCase().replace(/[^a-z0-9._-]/g, '').slice(0, 40)
+  return platform ? { platform } : {}
+}
+
 // 返回的 persisted 是回执元数据，不参与落盘哈希。
 export function audit(type, sid, fields = {}) {
   // P0 分流：框架遥测与高频运维事件异步分流至 telemetry.jsonl，不参与核心 prevHash 串联
@@ -1578,6 +1593,7 @@ export function audit(type, sid, fields = {}) {
       ts: new Date().toISOString(),
       type,
       sessionID: sanitizeId(sid),
+      ...platformField(fields),
       ...sanitized,
     }
     try {
@@ -1598,6 +1614,7 @@ export function audit(type, sid, fields = {}) {
     ts: new Date().toISOString(),
     type,
     sessionID: sanitizeId(sid),
+    ...platformField(fields),
     ...sanitized,
   }
   try {
