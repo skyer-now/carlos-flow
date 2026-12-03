@@ -220,4 +220,4 @@ function autoSyncDocs() {
 //   并携带该凭据请求 api.github.com」的逻辑都属于凭据外泄面，且与门禁工作流功能无关。
 //   插件未声明任何联网域名，更不能带联网发布逻辑。发布走 CI 即可，无需本地双保险。
 autoSyncDocs();
-console.log("  · GitHub Release 由 GitHub Actions 自动创建（本机不再直连 api.github.com）");
+console.log("  · GitHub Release 由 GitHub Actions 自动创建（本机不再直连 GitHub API）");

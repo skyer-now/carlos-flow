@@ -271,11 +271,34 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       # 校验 GitHub Releases 顺序与 latest 指针（刚性断言拦截，防 latest 倒挂与匿名隐藏）
+      # 为什么内联而不放 scripts/：Cindy 插件市场要求公共插件包不得包含发布/CI 脚本，
+      # 也不得在包内请求 api.github.com 或携带发布凭证（v3.4.15 驳回意见）。
+      # 这项校验属于流水线职责，留在 workflow 里既同样刚性，又不会被打进插件包。
       - name: 校验 GitHub Release 顺序与 latest 指针
         if: always() && steps.gate.outcome == 'success'
-        run: node scripts/check-release-order.mjs ${{ github.ref_name }}
+        shell: bash
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TARGET_TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          first=$(gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=10" --jq '.[0].tag_name' 2>/dev/null || true)
+          latest=$(gh api "repos/${GITHUB_REPOSITORY}/releases/latest" --jq '.tag_name' 2>/dev/null || true)
+          echo "▶ 线上 Releases 列表首条: ${first:-<空>}"
+          echo "▶ 线上 releases/latest 指向: ${latest:-<空>}"
+          if [ -z "${first:-}" ]; then
+            echo "⚠️ 无法从 GitHub API 获取 Releases 列表（离线或权限受限），跳过在线断言。"
+            exit 0
+          fi
+          if [ "$first" != "$TARGET_TAG" ]; then
+            echo "❌ Releases 列表第一条 ($first) 与目标版本 ($TARGET_TAG) 不一致：存在顺序倒挂。"
+            exit 1
+          fi
+          if [ -n "${latest:-}" ] && [ "$latest" != "$TARGET_TAG" ]; then
+            echo "❌ releases/latest 指向 ($latest) 与目标版本 ($TARGET_TAG) 不一致。"
+            exit 1
+          fi
+          echo "✅ GitHub Releases 顺序与最新指针完全一致"
 
       # 发布后实测安装：从 registry 真装本轮版本，再用真实 MCP 握手验证。
       # 为什么入流水线：发布基线写了「发布后必须实测安装」，

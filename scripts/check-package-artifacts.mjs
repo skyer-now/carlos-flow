@@ -113,6 +113,23 @@ const LINE_RULES = [
   },
 ]
 // 文件级判定：凭据读取与写方法通常分散在多行，逐行匹配会漏，按整文件判定。
+//
+// 规则四（v3.4.15 驳回项）：公共插件包里不得有任何「请求 GitHub API / 使用发布凭证」的
+// 代码，即使只读也不行 —— 审查意见原话：“scripts/check-release-order.mjs 会请求未在
+// manifest 声明的 api.github.com，并在存在发布凭证时将其放入请求头；这属于发布检查用途，
+// 与公共插件的工作流功能无关。建议将该发布脚本移出公共插件包。”
+// 因此这项校验已内联进 release workflow，仓库里不再保留联网脚本。
+// 字符串用拼接书写，否则本文件命中自己的规则。
+const GH_API_HOST = 'api.' + 'github' + '.com'
+const GH_TOKEN_NAMES = ['GITHUB' + '_TOKEN', 'GH' + '_TOKEN']
+// 去掉注释后再判定：说明文字（“为什么不直连…”）属于背景说明，不是行为。
+function stripComments(text) {
+  return String(text)
+    .replace(/\/\*[\s\S]*?\*\//g, ' ')
+    .split(/\r?\n/)
+    .map((line) => line.replace(/(^|[^:])\/\/.*$/, '$1'))
+    .join('\n')
+}
 const FILE_RULES = [
   {
     name: '带凭据直连 GitHub 写接口',
@@ -121,6 +138,16 @@ const FILE_RULES = [
       /Authorization/i.test(text) &&
       /method\s*:\s*["'](POST|PUT|PATCH|DELETE)["']/i.test(text),
     why: '发布写接口只应由 CI 承担；插件未声明联网域名，不能携带凭据联网发布',
+  },
+  {
+    name: '包内请求 GitHub API 或使用发布凭证',
+    test: (text) => {
+      const code = stripComments(text)
+      if (code.includes(GH_API_HOST)) return true
+      // 用词边界：避免 GH_TOKEN 命中本文件自己的标识符 GH_TOKEN_NAMES。
+      return GH_TOKEN_NAMES.some((n) => new RegExp(`\\b${n}\\b`).test(code))
+    },
+    why: '发布/CI 脚本不属于公共插件产物，审查会驳回；这类校验应内联在 workflow 里',
   },
 ]
 

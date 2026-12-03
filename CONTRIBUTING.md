@@ -71,7 +71,7 @@ npm run test:e2e  # 端到端测试（需配置环境变量）
 - 根因：GitHub Releases 的 `make_latest` 指针在历史 patch 编辑后未正确更新，导致 release 列表索引与 `isLatest` 对象冲突。
 
 **修复规程**：
-- 发布流水线已内置 `scripts/check-release-order.mjs`，在创建 Release 后刚性断言列表首条；
+- 发布流水线已在 workflow 内联刚性断言 Releases 列表首条与 latest 指针（校验代码不进公共插件包）；
 - 若需手动自愈，可在 Actions 中运行 `Release Order Guard` 工作流（`.github/workflows/release-order-guard.yml`），通过 `PATCH make_latest` 指针一键复位，绝不修改发布内容或删除历史版本。
 
 ## 🤝 行为准则
