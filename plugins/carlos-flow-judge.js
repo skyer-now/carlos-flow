@@ -3,7 +3,8 @@
 // 做三件事（判定逻辑全部在 src/judge/，本文件只是把 OpenCode 的钩子接上去）：
 //   1. 用户消息（prompt 钩子）：识别情绪与明确的审核请求，只会把本会话姿态收紧；
 //   2. 工具调用前（execute.before 钩子）：非受管 agent 写凭证文件 / 执行破坏性或对外发布命令 /
-//      改动规模明显升级且没有任务卡时，"拦一次"并让模型先向用户确认；确认后原样重试即放行；
+//      改动规模明显升级且没有任务卡时拦下。凭证写入与危险命令是硬门禁：错误信息附确认码，
+//      只有用户本人回复「确认 <确认码>」（经 prompt 钩子）后，原样重试才放行一次；规模升级仅提示；
 //   3. 回合末（experimental.idle 钩子）：对本轮改动做确定性检查（新引入的语法错误、用户配置的验证命令），
 //      通过时完全静默，发现问题才把反馈作为一条系统消息交给模型，由模型当场修复。
 //
@@ -65,6 +66,18 @@ function findRoot() {
   return null;
 }
 
+let grantsPromise = null;
+function loadGrants() {
+  if (!grantsPromise) {
+    grantsPromise = (async () => {
+      const root = findRoot();
+      if (!root) return null;
+      try { return await import(pathToFileURL(join(root, "src", "user-grants.js")).href); } catch { return null; }
+    })();
+  }
+  return grantsPromise;
+}
+
 let corePromise = null;
 function loadCore() {
   if (!corePromise) {
@@ -106,11 +119,36 @@ function remember(sid, agent) {
 
 // ---------- 钩子实现（V1 / V2 共用）----------
 
-async function handlePrompt(sid, text, cwd, append) {
+// prompt 钩子对所有会话都会触发：子 Agent 会话（主 Agent 用 task 工具派活时，提示词以用户消息身份
+// 进入子会话）、自动化与其它插件程序化发出的消息也走这里。这些文本不是用户本人输入，
+// 若当成可信输入，Agent 就能在子会话里写「免检」或替用户兑换确认码。
+// 因此只有「顶层会话（没有父会话）且不带程序化来源标记」的消息才算用户本人输入；
+// 查不到会话信息时按不可信处理（放宽类操作宁可不认，也不误认）。
+async function isUserAuthored(sid, metadata, getSession) {
+  if (metadata && typeof metadata === "object" && Object.keys(metadata).length) return false;
+  if (typeof getSession !== "function") return false;
+  try {
+    const s = await getSession(sid);
+    return !!s && typeof s === "object" && !s.parentID;
+  } catch {
+    return false;
+  }
+}
+
+async function handlePrompt(sid, text, cwd, append, verified) {
   const core = await loadCore();
   if (!core || !sid) return;
-  const r = core.onUserMessage({ sid, platform: PLATFORM, agent: lastAgent.get(sid), cwd, text });
-  log("prompt", sid, r.kind, "strict=" + r.strict);
+  // 只有确认是用户本人输入时才走可验证入口（可兑换确认码、可开启绕过）；否则只收紧。
+  const entry = verified === true ? core.onVerifiedUserMessage : core.onUserMessage;
+  const r = entry({ sid, platform: PLATFORM, agent: lastAgent.get(sid), cwd, text });
+  // 同步登记到门禁的可验证用户消息台账（供免检等放宽类操作核验）——同样只登记用户本人输入。
+  if (verified === true) {
+    try {
+      const grants = await loadGrants();
+      if (grants) grants.recordVerifiedTurn(sid, text);
+    } catch (e) { log("记录用户消息失败", e && e.message); }
+  }
+  log("prompt", sid, "verified=" + (verified === true), r.kind, "strict=" + r.strict);
   if (r.reminder && typeof append === "function") append("\n\n" + r.reminder);
 }
 
@@ -125,8 +163,14 @@ async function handleToolBefore(payload, cwd) {
     tool: payload && payload.tool, input: (payload && payload.input) || {},
   });
   log("tool.before", payload && payload.tool, r.action, r.code || "");
-  // 减速带：抛错让这次调用被拒，错误文本会原样回给模型；用户确认后原样重试即放行。
-  if (r.action === "nag" && r.mode === "enforce") throw new Error(r.message);
+  // 减速带：抛错让这次调用被拒，错误文本会原样回给模型。r.message 已含确认码与确认方式；
+  // 同时把结构化结果挂在错误对象上，便于宿主或上层读取（不含任何凭证内容）。
+  if (r.action === "nag" && r.mode === "enforce") {
+    const err = new Error(r.message);
+    err.__carlosNag = true;
+    err.carlos = { code: r.code, confirmation: r.confirmation || null, advisory: r.advisory === true };
+    throw err;
+  }
 }
 
 async function handleIdle(context, ev, cwd) {
@@ -179,14 +223,20 @@ function guardedToolBefore(cwdOf) {
 }
 
 // ---------- V1（CLI 1.18.x）----------
-export const CarlosFlowJudgePlugin = async ({ worktree, directory }) => {
+export const CarlosFlowJudgePlugin = async ({ client, worktree, directory }) => {
   const cwd = worktree || directory || process.cwd();
+  // V1 SDK：client.session.get({ path: { id } }) → { data: Session }
+  const getSession = client && client.session && typeof client.session.get === "function"
+    ? async (id) => { const res = await client.session.get({ path: { id } }); return res && (res.data || res); }
+    : null;
   return {
     "chat.message": safe(async (input, output) => {
       const parts = (output && output.parts) || [];
       const first = parts.find((p) => p && p.type === "text" && typeof p.text === "string");
       const text = parts.filter((p) => p && p.type === "text").map((p) => p.text).join("\n");
-      await handlePrompt(input && input.sessionID, text, cwd, (extra) => { if (first) first.text += extra; });
+      const sid = input && input.sessionID;
+      const verified = await isUserAuthored(sid, null, getSession);
+      await handlePrompt(sid, text, cwd, (extra) => { if (first) first.text += extra; }, verified);
     }),
     "tool.execute.before": async (input, output) => {
       // V1 入参不一定带 agent：看不出是不是受管 / 跳过的 agent 时宁可不处理，也不误拦。
@@ -213,7 +263,11 @@ export default {
       context.session.hook("prompt", safe(async (ev) => {
         const prompt = ev && ev.prompt;
         if (!prompt || typeof prompt.text !== "string") return;
-        await handlePrompt(ev.sessionID, prompt.text, cwdOf(), (extra) => { prompt.text += extra; });
+        const getSession = context.session && typeof context.session.get === "function"
+          ? (id) => context.session.get({ sessionID: id })
+          : null;
+        const verified = await isUserAuthored(ev.sessionID, ev.metadata, getSession);
+        await handlePrompt(ev.sessionID, prompt.text, cwdOf(), (extra) => { prompt.text += extra; }, verified);
       }));
       context.session.hook("experimental.idle", safe((ev) => handleIdle(context, ev, cwdOf())));
       log("v2 钩子已注册", "cwd=" + cwdOf(), "keys=" + Object.keys(context || {}).join(","), "loc=" + JSON.stringify(context && context.location));

@@ -1,3 +1,56 @@
+## [3.5.3] - 2026-12-04 — 放宽类操作只认宿主可验证的用户输入（审核驳回项）
+
+### 🔒 安全 | Security
+
+- `flow_judge op=user_message` 只收紧：绕过词与确认码只在 `onVerifiedUserMessage`（OpenCode 进程内钩子 / Cindy 宿主私有方法 `carlos/user-turn`）生效；删除 `trustedUserInput` 标记。
+- 新增 `src/user-grants.js` 与宿主私有方法 `carlos/user-turn`、`carlos/user-grant`（仅宿主托管进程存在）；`main.js` 新增确认卡片（校验 `userActionToken`、callId、会话、有效期）。
+- `flow_bypass`、敏感路径、新文件、追加范围：不再采信 `confirmed=true` / `userMessages` / `flow_add_user_msg`；改为卡片授权（绑定会话 + 请求摘要，单次有效）；免检另认真实用户消息里的绕过词。
+- 经宿主调用时跨会话 `sessionId` 一律拒绝（`SESSION_MISMATCH`）。
+- 直连 MCP 模式需用户启动时设置 `CARLOS_FLOW_TRUST_AGENT_CONFIRM=1` 才沿用旧的自述确认。
+
+### ✅ 测试 | Tests
+
+- 新增 `test/user-confirm-source.test.mjs`（13 项，含负对照）；`test/session-context.test.mjs` 跨会话用例改为断言拒绝；`test/_mcp-client.mjs` 增加 `strictConfirm`。
+
+### 📦 打包与协议 | Packaging & Protocol
+
+- **市场包只含运行文件**：新增 `scripts/build-plugin.mjs`（`npm run build:plugin`），按白名单生成 `.plugin-build/carlos-flow` 供 Forge 打包，不再从仓库根整目录打包。实测市场包从 216 个文件、1,096 KB 降到 77 个文件、470 KB，`test/`、`scripts/`、`docs/` 等开发文件为 0（3.4.11 / 3.4.14 / 3.4.15 三次驳回都源自包内的发布脚本或本机路径）。构建自带验收：开发目录不得进入、ghost.json 引用的文件齐全、运行入口的依赖（含按路径拉起的 bridge）全部可解析、握手工具目录与源码一致；两组负对照（混入 docs/、缺少 bridge/）均被拦下。已接入 CI 与发布流水线。
+- **握手声明 resources 能力**：`carlos://state/current`、`carlos://rules/standards`、`carlos://audit/recent` 早已实现，但 initialize 只声明了 tools，遵循规范的客户端不会去读；现补上声明，`test:mcp` 新增握手与读取断言（负对照：去掉声明后该断言失败）。
+
+### 🔒 复核整改 | Review fixes
+
+- **独立复核整改**：OpenCode 插件只把顶层会话、且不带程序化来源标记的消息当作用户本人输入——子 Agent 会话（主 Agent 用 task 工具派活时提示词以用户消息身份进入子会话）、自动化与其它插件发出的消息、查不到会话信息时，一律只收紧，不能兑换确认码或开启绕过（新增 4 种情形的回归，负对照通过）；Carlos 状态目录（授权台账、确认码、judge.json，含自定义的 CARLOS_FLOW_HOME / CARLOS_FLOW_STATE_DIR）单列为门禁状态，写入或用命令行写入/删除/脚本调用内部授权函数都要用户本人确认，只读查看不拦（负对照通过）；插件包内 README 指向未进包文件的相对链接改为仓库绝对链接；OpenCode 实机回归改为两段对话（未确认重试仍拦、用户确认后才放行）；Cindy 用户消息测试改为宿主托管启动以贴近真实环境。已知边界：宿主未提供会话上下文时（例如部分 Orca 调用）无法核对会话一致性。
+
+### ✅ 测试接线 | Test wiring
+
+- `test:judge-confirm` 与 `test:confirm-source` 原先只在本地 `test:all` 里，现接入 CI 与发布流水线；`src/judge/core.js` 的守护测试引用改为实际存在的 `test/user-confirm-source.test.mjs`（负对照：把 Agent 可达入口改回可信后 3 项失败）。
+
+> 说明：3.5.1、3.5.2 仅提交过插件市场审核（均被驳回），未单独发布到 npm / GitHub；它们的改动随 3.5.3 一并发布。
+
+## [3.5.2] - 2026-12-04 — 会话上下文只信宿主；减速带改为用户本人确认（审核驳回项）
+
+### 🔒 安全 | Security
+
+- **会话上下文**：main.js 只采用宿主铸造的 `msg.args.session_context` 并严格校验类型；新增 `src/host-context.js`，随包 Node 服务仅在由 Cindy 宿主托管启动时接纳 `carlosContext`，直连 stdio 时调用方自报的上下文整体丢弃；`flow_judge` 经宿主调用时拒绝与宿主会话不一致的 `sessionId`。
+- **减速带确认**：确认码改为 `crypto.randomBytes` 生成；OpenCode 钩子抛出的错误同时携带确认码文本与 `err.carlos.confirmation`；只有用户经 prompt 钩子回复「确认 <码>」才兑换，`flow_judge` 移除 `op=confirm`，Agent 无法自我确认；兑换后仅放行原操作一次。
+
+### ✅ 测试 | Tests
+
+- `test/judge-confirm-gate.test.mjs` 8 项（含 OpenCode 插件端到端与负对照）；`test/session-context.test.mjs` +4 项伪造用例；`test/cindy-dispatch.mjs` +W9b–W9d；`test/fixtures/host-managed.mjs` 模拟宿主托管进程。
+
+## [3.5.1] - 2026-12-03 — 写前减速带改为硬性确认门禁（审核驳回项）
+
+### 🔒 安全与门禁 | Security
+
+- **问题**：上一版写前减速带只记录「同一目标/命令是否已提示过」，TTL 内原样重试会直接放行，代码没有校验用户是否确认——等同于把提示当成了门禁。
+- **修正**：改为**硬性确认门禁**。拦截时签发一次性令牌，绑定「会话 + 操作 key + 有效期（默认 10 分钟）」；`consumeConfirm` 校验通过后单次消费。未确认的重试继续拦截并轮换令牌；确认需经 `carlos_verify(action:"judge", op:"confirm")` 兑换，跨会话、旧令牌、过期令牌一律拒绝。
+- **语义区分**：凭证写入与危险命令属硬门禁（必须确认）；改动规模升级仍是**纯提示**（`advisory: true`，不签发令牌、不要求确认），文档与提示文案已明确区分，不再把提示说成门禁。
+- **测试**：新增 `test/judge-confirm-gate.test.mjs`（5 项，含真实 handler 兑换路径），并更新 `test/judge-core.test.mjs` 中凭证写入与危险命令两例，覆盖「未确认重试仍拦 / 确认后放行 / 单次有效」。
+
+### 📝 文档 | Docs
+
+- 三份 README 的写前减速带描述改为硬确认语义，并同步 OpenCode 实机回归的描述文字。
+
 ## [3.5.0] - 2026-12-03 — 智能判定：按交互真实风险决定该不该审核（写前减速带 + 回合末检查点 + 情绪姿态），审计事件带平台标识
 
 ### ✨ 新增 | Added

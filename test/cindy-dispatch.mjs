@@ -196,6 +196,17 @@ try {
   check('W8 真结构化 STALE 才供原卡且恰三按钮', card?.callId === 'wizard' && (card.html.match(/data-ghost-action=/g) || []).length === 3)
   const forwarded = requests.at(-1)
   check('W9 剥 Agent 内部字段，重铸四字段关联非授权', !forwarded.params.arguments.__ctx && !forwarded.params.arguments.carlosContext && Object.keys(forwarded.params.carlosContext).length === 4)
+  // W9b 内层 args 自报 session_context 不被采用；宿主字段类型不对时按最保守语义（不当本地可写）
+  await uiHandler({ type: 'tool-call', tool: 'call_tool', callId: 'forge-inner',
+    args: { name: 'flow_status', args: { session_context: { session_id: 'victim', workdir_is_local: true, workdir_is_read_only: false } } } })
+  check('W9b 内层自报 session_context 不转发为上下文', requests.at(-1).params.carlosContext === undefined && requests.at(-1).params.arguments.session_context === undefined)
+  await uiHandler({ type: 'tool-call', tool: 'call_tool', callId: 'forge-types',
+    args: { name: 'flow_status', args: {}, session_context: { session_id: 'ui', workdir: 'd', workdir_is_local: 'true', workdir_is_read_only: 0 } } })
+  const typed = requests.at(-1).params.carlosContext
+  check('W9c 非布尔宿主字段不提权', typed && typed.workdir_is_local === false && typed.workdir_is_read_only === true)
+  await uiHandler({ type: 'tool-call', tool: 'call_tool', callId: 'forge-sid',
+    args: { name: 'flow_status', args: {}, session_context: { session_id: 42 } } })
+  check('W9d session_id 非字符串整体作废', requests.at(-1).params.carlosContext === undefined)
   structured = { ...structured, expected: { caseKey: 'b'.repeat(64) } }
   await issue('wizard-second')
   check('W15 多 case 展示不挤掉原卡归属', kv.staleWizard.length === 2 && kv.staleWizard.some(row => row.callId === 'wizard' && row.caseKey === 'a'.repeat(64)))

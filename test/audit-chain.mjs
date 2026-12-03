@@ -1309,12 +1309,13 @@ console.log('seeded');
 
 // ---- 8. 字段投影（Field Projection）与大对象工件句柄化读取验证 ----
 {
-  const { startMcpClient } = await import('./_mcp-client.mjs')
+  const { startMcpClient, HOST_MANAGED_NODE_ARGS } = await import('./_mcp-client.mjs')
   const pathMod = await import('node:path')
   const projClient = startMcpClient({
     entry: pathMod.resolve('src/index.js'),
     cwd: process.cwd(),
     env: { ...process.env, CARLOS_FLOW_HOME: home, CARLOS_FLOW_TOOL_SURFACE: '' },
+    nodeArgs: HOST_MANAGED_NODE_ARGS, // 8c 需要宿主可信上下文
   })
   try {
     await projClient.initialize()

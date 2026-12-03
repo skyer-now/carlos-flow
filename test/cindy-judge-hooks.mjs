@@ -111,6 +111,8 @@ try {
   // 6. 请求预算：每个钩子都满足宿主 1000–120000ms 约束
   for (const req of calls) {
     assert.ok(req.timeoutMs >= 1000 && req.timeoutMs <= 120000, '超时必须在宿主允许范围内：' + req.timeoutMs)
+    // 用户消息走宿主私有方法（不是工具调用），参数里只有会话与原文
+    if (req.method === 'carlos/user-turn') { assert.deepEqual(Object.keys(req.params).sort(), ['sessionId', 'text']); continue }
     assert.equal(req.params.arguments.action, req.params.arguments.action === 'trigger_check' ? 'trigger_check' : 'judge')
   }
   console.log('通过：请求预算合规')

@@ -16,7 +16,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawn, spawnSync } from 'node:child_process'
-import { startMcpClient } from "./_mcp-client.mjs";
+import { startMcpClient, HOST_MANAGED_NODE_ARGS } from "./_mcp-client.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, "..");
@@ -434,7 +434,7 @@ if (process.platform !== 'win32') {
   check('W5 128代预留claim后满额拒绝，不淘汰历史', full)
 
   // 真业务 marker 后换卡/更新旧验证：旧命令允许完成，但结果不得覆盖新证据。
-  const receiptServer = startMcpClient({ entry: SERVER, cwd: ROOT, env: { CARLOS_FLOW_HOME: durableHome } })
+  const receiptServer = startMcpClient({ entry: SERVER, cwd: ROOT, env: { CARLOS_FLOW_HOME: durableHome }, nodeArgs: HOST_MANAGED_NODE_ARGS })
   try {
     await receiptServer.initialize()
     for (const change of ['card', 'verify', 'ordinary-verify']) {
@@ -462,7 +462,7 @@ if (process.platform !== 'win32') {
       check(`W17 ${change} 完成CAS拒绝旧结果`, response.result?.isError === true &&
         (change === 'card' ? current.card.goal === '后来新卡' && current.last_verify.output_hash === '原输出' : current.last_verify.output_hash === '后来验证'))
     }
-    const peer = startMcpClient({ entry: SERVER, cwd: ROOT, env: { CARLOS_FLOW_HOME: durableHome } })
+    const peer = startMcpClient({ entry: SERVER, cwd: ROOT, env: { CARLOS_FLOW_HOME: durableHome }, nodeArgs: HOST_MANAGED_NODE_ARGS })
     try {
       await peer.initialize()
       const physicalMarker = path.join(cwd, 'physical.marker')

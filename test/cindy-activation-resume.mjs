@@ -5,14 +5,15 @@ import os from 'node:os'
 import path from 'node:path'
 import vm from 'node:vm'
 import { fileURLToPath } from 'node:url'
-import { startMcpClient } from './_mcp-client.mjs'
+import { startMcpClient, HOST_MANAGED_NODE_ARGS } from './_mcp-client.mjs'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'carlos-activation-resume-'))
 process.env.CARLOS_FLOW_HOME = home
 const { defaultState, saveState, resolveSessionDir } = await import('../src/state.js')
 const source = fs.readFileSync(path.join(root, 'main.js'), 'utf8')
-const server = startMcpClient({ entry: path.join(root, 'src/index.js'), cwd: root,
+// 与真实 Cindy 一致：由宿主托管启动（宿主私有方法 carlos/user-turn 只在这种进程里存在）。
+const server = startMcpClient({ nodeArgs: HOST_MANAGED_NODE_ARGS, entry: path.join(root, 'src/index.js'), cwd: root,
   env: { CARLOS_FLOW_HOME: home }, surface: 'default' })
 const message = '实现工作流门禁功能，修改代码并运行测试验证，修复bug和重构模块'
 let handler
@@ -78,16 +79,21 @@ try {
   for (const req of calls) {
     assert.equal(req.timeoutMs, 1500, '符合宿主 1000–120000ms 约束')
     assert.equal(req.maxTotalMs, 1600)
+  }
+  const toolCalls = calls.filter((r) => r.method === 'tools/call')
+  const userTurns = calls.filter((r) => r.method === 'carlos/user-turn')
+  assert.equal(toolCalls.length + userTurns.length, calls.length, '只允许工具调用与宿主私有方法两类请求')
+  for (const req of toolCalls) {
     assert.equal(req.params.arguments.cwd, undefined, '事件没有可信目录，不得猜测')
     assert.equal(req.params.arguments.recentMessages, undefined, '事件没有历史，不得补造')
-    assert.ok(['trigger_check', 'judge'].includes(req.params.arguments.action), '不能偷偷运行验证或覆盖旧卡')
+    assert.equal(req.params.arguments.action, 'trigger_check', '工具调用只做触发检查，不能偷偷运行验证或覆盖旧卡')
   }
-  assert.equal(calls.filter((r) => r.params.arguments.action === 'trigger_check').length, 7, '每次事件仍只发一次触发请求')
-  const judgeCalls = calls.filter((r) => r.params.arguments.action === 'judge')
-  assert.equal(judgeCalls.length, 7, '每次事件另发一次判定登记（并行，不增加串行耗时）')
-  for (const r of judgeCalls) {
-    assert.equal(r.params.arguments.op, 'user_message')
-    assert.equal(r.params.arguments.platform, 'cindy')
+  assert.equal(toolCalls.length, 7, '每次事件仍只发一次触发请求')
+  // 真实用户消息改走宿主私有方法登记（Agent 的工具调用到不了这里），不再经 tools/call 的 flow_judge。
+  assert.equal(userTurns.length, 7, '每次事件另发一次真实用户消息登记（并行，不增加串行耗时）')
+  for (const r of userTurns) {
+    assert.equal(typeof r.params.sessionId, 'string')
+    assert.equal(typeof r.params.text, 'string')
   }
   console.log('通过：请求数和预算不增加，不伪造目录与历史')
 

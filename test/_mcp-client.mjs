@@ -7,11 +7,16 @@
 import { spawn } from "node:child_process";
 
 // surface: 'legacy'（默认，覆盖 26 个底层操作）或 'default'（不注入，验证 v3 默认四门面）。
-export function startMcpClient({ entry, cwd, env = {}, surface = 'legacy' }) {
+export function startMcpClient({ entry, cwd, env = {}, surface = 'legacy', nodeArgs = [], strictConfirm = false }) {
   const baseEnv = { ...process.env };
+  // 历史用例大多在直连模式下用 confirmed=true 驱动「路径/新文件校验规则」本身。
+  // 直连模式没有宿主可验证的确认入口，需用户启动时显式设置信任开关；这里默认打开以保留这些规则用例，
+  // 专门验证「确认来源」的用例传 strictConfirm:true（见 test/user-confirm-source.test.mjs）。
+  delete baseEnv.CARLOS_FLOW_TRUST_AGENT_CONFIRM;
+  if (!strictConfirm) baseEnv.CARLOS_FLOW_TRUST_AGENT_CONFIRM = '1';
   delete baseEnv.CARLOS_FLOW_TOOL_SURFACE;
   if (surface === 'legacy') baseEnv.CARLOS_FLOW_TOOL_SURFACE = 'legacy';
-  const child = spawn(process.execPath, [entry], {
+  const child = spawn(process.execPath, [...nodeArgs, entry], {
     cwd,
     stdio: ["pipe", "pipe", "pipe"],
     env: { ...baseEnv, ...env },
@@ -105,3 +110,10 @@ export function startMcpClient({ entry, cwd, env = {}, surface = 'legacy' }) {
 
   return client;
 }
+
+// 以「宿主托管工作进程」方式启动服务端的 node 参数（预加载 test/fixtures/host-managed.mjs）。
+// 只有这样启动，params.carlosContext 才会被当作宿主上下文；直连启动时一律丢弃。
+export const HOST_MANAGED_NODE_ARGS = [
+  "--import",
+  new URL("./fixtures/host-managed.mjs", import.meta.url).href,
+];

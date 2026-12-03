@@ -258,14 +258,14 @@ async function main() {
   r = await call("flow_diff_hunks", { cwd: ROOT, paths: ["README.md"] });
   check("10. flow_diff_hunks", r.ok && r.data?.ok === true, r.ok ? `files=${r.data.files?.length}` : r.error);
 
-  // 11. flow_bypass（开启必须显式 confirmed=true）
+  // 11. flow_bypass（v3.5.3：开启只认宿主可验证的用户授权；直连且未显式信任时，Agent 自述 confirmed=true 也被拒）
   r = await call("flow_bypass", { sessionId: SID, on: true, confirmed: false, reason: "未确认应被拒" });
   const denied = r.ok === false;
-  r = await call("flow_bypass", { sessionId: SID, on: true, confirmed: true, reason: "端测" });
-  const byOn = r.ok && r.data?.bypass === true;
+  r = await call("flow_bypass", { sessionId: SID, on: true, confirmed: true, reason: "Agent 自述确认" });
+  const selfReportedDenied = r.ok === false && /用户本人|CARLOS_FLOW_TRUST_AGENT_CONFIRM/.test(String(r.error || ''));
   r = await call("flow_bypass", { sessionId: SID, on: false, reason: "端测结束" });
-  check("11. flow_bypass 开关", denied && byOn && r.ok && r.data?.bypass === false,
-    r.ok ? (denied ? "未确认被拒，开→关正常" : "未确认未被拒") : r.error);
+  check("11. flow_bypass 开关", denied && selfReportedDenied && r.ok && r.data?.bypass === false,
+    r.ok ? (selfReportedDenied ? "未确认与自述确认均被拒，关闭正常" : "自述确认未被拒") : r.error);
 
   // 12. flow_revert_plan
   r = await call("flow_revert_plan", { sessionId: SID });

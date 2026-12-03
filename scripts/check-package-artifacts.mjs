@@ -23,7 +23,7 @@ import { fileURLToPath } from 'node:url'
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 
 // 不参与扫描的目录：要么本来就不打包，要么体积大且与产物无关
-const TREE_SKIP_DIRS = new Set(['node_modules', '.git', '.cindy-worktrees'])
+const TREE_SKIP_DIRS = new Set(['node_modules', '.git', '.cindy-worktrees', '.plugin-build'])
 
 // 禁止进入发布包的文件/目录规则。每条都写明「为什么」，避免以后被当成多余删掉。
 const FORBIDDEN = [

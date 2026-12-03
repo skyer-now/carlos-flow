@@ -1,4 +1,6 @@
 // infra 领域：真实工具实现与原始契约。
+import { requestDigest, userAuthorized } from '../user-grants.js'
+import { attachConfirmRequest } from './user-auth.js'
 import {
   audit,
   bindAuditVersion,
@@ -453,7 +455,8 @@ const TOOLS = [
     description:
       '开关免检模式（bypass）。当用户明确说“直接干 / 跳过门禁 / 免检 / 别管流程”时调用。' +
       'on=true 打开，on=false 关闭，每次开关都会写入审计流水并留下时间戳与理由。' +
-      '仅在用户明确授权时使用，不要自行开启。',
+      '开启需要用户本人授权：用户在对话中明确说过绕过词（宿主钩子登记），或在确认卡片上点击允许；' +
+      'Agent 传 confirmed=true 不能代替用户授权。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -461,7 +464,7 @@ const TOOLS = [
         on: { type: 'boolean', description: 'true 开启免检，false 关闭' },
         confirmed: {
           type: 'boolean',
-          description: '开启免检时必须为 true（表示用户已明确授权）',
+          description: '兼容字段：Agent 自述，不能代替用户授权（宿主托管时忽略；直连仅在用户启动时设置 CARLOS_FLOW_TRUST_AGENT_CONFIRM=1 才采用）',
         },
         reason: {
           type: 'string',
@@ -482,15 +485,19 @@ const TOOLS = [
           )
         }
 
-        // Phase 1-1: 开启免检必须显式确认，不允许隐式触发
-        if (a.on === true && a.confirmed !== true) {
-          audit('decision', sessionId, {
-            kind: 'bypass_denied',
-            reason: '未确认',
-          })
-          return fail(
-            '开启免检需要显式确认：用户必须明确授权后，传入 confirmed=true。',
-          )
+        // 开启免检属于放宽类操作：只认宿主可验证的用户授权——
+        //   · 近 30 分钟内真实用户消息（宿主钩子登记）里明确说了「直接干 / 跳过门禁 / 免检」；或
+        //   · 用户在确认卡片上点击了「允许本次」（与本会话、当前任务卡绑定）。
+        // Agent 传入的 confirmed=true / reason 原话不能代替用户授权（直连模式需用户启动时显式信任）。
+        let bypassAuth = { ok: true, via: null }
+        const bypassDigest = requestDigest('bypass', sessionId, { card_ts: state.card_ts || 0 })
+        if (a.on === true) {
+          bypassAuth = userAuthorized(sessionId, 'bypass', bypassDigest, { agentConfirmed: a.confirmed === true })
+          if (!bypassAuth.ok) {
+            audit('decision', sessionId, { kind: 'bypass_denied', reason: '无可验证的用户授权' })
+            return attachConfirmRequest(fail('开启免检需要用户本人授权。'), sessionId, 'bypass', bypassDigest,
+              '开启免检：本任务卡下一次派发跳过门禁校验')
+          }
         }
 
         let bypassNow = false
@@ -507,7 +514,7 @@ const TOOLS = [
         audit('decision', sessionId, {
           kind: state.bypass ? 'bypass_on' : 'bypass_off',
           reason: a.reason,
-          confirmed: a.confirmed === true,
+          confirmed_via: bypassAuth.via,
         })
         if (state.bypass && state.card && state.card.quote) {
           try {
@@ -531,7 +538,8 @@ const TOOLS = [
 {
     name: 'flow_add_user_msg',
     description:
-      '写入一条用户原话到会话消息文件，供 quote 锚点校验使用。' +
+      '写入一条用户原话到会话消息文件，仅供 quote 留痕锚点校验使用；' +
+      '它由 Agent 写入，不作为任何授权依据（免检、敏感路径、新文件、追加范围均不采信）。' +
       '在提交任务卡之前调用，把用户消息原文存下来。',
     inputSchema: {
       type: 'object',

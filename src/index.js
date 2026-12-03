@@ -285,8 +285,18 @@ async function callTool(toolName, args = {}, context, runtime) {
   // 会话身份：宿主在真实任务内注入 session_context，调用方未显式给 sessionId 时沿用它。
   // 不补这一步，所有门禁状态都会落到 'unknown' 名下：卡片、审计流水与验证回执互相看不见，
   // 且 quote 锚点找不到原话而拒绝留痕。显式传入的 sessionId 优先，不被覆盖。
-  if (context && typeof context.session_id === 'string' && context.session_id && !args.sessionId) {
-    args = { ...args, sessionId: context.session_id }
+  // 宿主可信会话存在时（只有宿主托管进程才可能有，见 host-context.js），调用方自报的 sessionId
+  // 必须与之一致：否则 A 会话里的 Agent 能改写 B 会话的任务卡、免检与确认状态。
+  if (context && typeof context.session_id === 'string' && context.session_id) {
+    if (args.sessionId !== undefined && args.sessionId !== null && args.sessionId !== '' &&
+        String(args.sessionId) !== context.session_id) {
+      return {
+        content: [{ type: 'text', text: 'ERROR: sessionId 与宿主会话不一致，已拒绝（只能操作当前会话）' }],
+        isError: true,
+        structuredContent: { ok: false, code: 'SESSION_MISMATCH' },
+      }
+    }
+    if (!args.sessionId) args = { ...args, sessionId: context.session_id }
   }
 
   // 项目级敏感路径扩展：从 cwd 逐级向上找 `.carlos.json`（只追加，不能缩减）。

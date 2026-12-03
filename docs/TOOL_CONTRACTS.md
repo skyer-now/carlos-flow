@@ -490,8 +490,8 @@ v2.15.0 在 ubuntu CI 上挂的两处（`URL.pathname` 取路径、超时只杀�
 - 还原时 `created:true` 的条目按「删除该文件」处理（只删普通文件，见 `flow_falsify`）
 - 派发合同的「任务边界」必须**列出获授权的新文件**：执行者只看得到 prompt，
   看不到卡片字段 —— 不列出来就等于没授权
-- `appendScope` 分支同样可追加新文件授权（仍需 `confirmed=true` + `newFilesReason`，
-  且说明同样要在用户原话中可定位），追加后既有派发次数、快照、角色与证据保持不变
+- `appendScope` 分支同样可追加新文件授权（需用户本人确认——宿主确认卡片点击——外加 `newFilesReason`，
+  且说明要能在**可验证的**用户原话中定位；用户在卡片上看到完整清单并允许时，清单本身即授权依据），追加后既有派发次数、快照、角色与证据保持不变
 - **逐文件保留授权依据**：每个获授权新文件各自记一条说明（`card.new_files_reasons`）。
   追加授权时旧文件的说明**不得被新说明覆盖** —— 覆盖等于抹掉历史授权依据。
   `card.new_files_reason` 保留首次授权的说明作为汇总字段。
@@ -824,7 +824,7 @@ v2.15.0 在 ubuntu CI 上挂的两处（`URL.pathname` 取路径、超时只杀�
 | 维度 | 内容 |
 |---|---|
 | **状态门** | 只读 `card` 判存在性；写 `bypass` / `bypass_ts`。派发后自动清零 |
-| **问题层** | 用户说"直接干 / 跳过门禁 / 免检"时的**逃生阀**。必须显式 `confirmed:true`，不能隐式触发 |
+| **问题层** | 用户说"直接干 / 跳过门禁 / 免检"时的**逃生阀**。只认宿主可验证的用户授权，Agent 自述 `confirmed:true` 不算 |
 | **读写字段** | 读：`card`。写：`bypass, bypass_ts` |
 | **测试覆盖** | 2 个文件：`e2e-carlos.mjs`、`p0-gates.mjs`（4 处调用） |
 
@@ -832,7 +832,8 @@ v2.15.0 在 ubuntu CI 上挂的两处（`URL.pathname` 取路径、超时只杀�
 
 **关键约束**
 - 无卡时不允许开启（免检只能在已留痕的前提下使用）
-- `on=true` 必须 `confirmed=true`，否则拒绝并记录审计
+- `on=true` 需要宿主可验证的用户授权：近 30 分钟内真实用户消息（Cindy will-user-message / OpenCode prompt 钩子登记）里明确说了绕过词（否定式不算），或用户在确认卡片上点击「允许本次」（与会话、当前任务卡绑定，单次有效）；否则返回 `USER_CONFIRM_REQUIRED` 并记录 `bypass_denied`
+- 直连 stdio 模式没有可验证入口：只有用户在启动 MCP 服务时设置 `CARLOS_FLOW_TRUST_AGENT_CONFIRM=1`，才沿用 Agent 自述 `confirmed=true`（宿主托管时忽略该变量）
 - 每次 dispatch 后自动清零，防止"忘记关免检"长期生效
 
 ---
@@ -1125,3 +1126,23 @@ npm run test:all            # 全量测试（含 sensitive / lock / falsify）
 | `docs/AUDIT_REVIEW.md` | v2.6.3 第三方审查报告的逐条核实 |
 | `docs/RETROSPECTIVE-2026-11-13.md` | 多副本治理与发布门禁的复盘 |
 | `AGENTS.md` | Agent 侧的工作流约束与红线 |
+
+---
+
+## 用户确认来源（v3.5.3）
+
+凡是会**放宽**限制的状态变更，只认宿主可验证的用户输入，不认调用方（Agent）自报：
+
+| 放宽类操作 | 可验证来源 | 不再采信 |
+|---|---|---|
+| 写前减速带绕过（`bypass`） | 真实用户消息里的绕过词：OpenCode prompt 钩子（进程内 `onVerifiedUserMessage`）、Cindy will-user-message 钩子（宿主私有方法 `carlos/user-turn`） | `flow_judge op=user_message` 的 text、任何自封的可信字段 |
+| 减速带确认码 | 同上（用户回复「确认 <码>」） | 同上 |
+| 门禁免检 `flow_bypass on=true` | 同上的绕过词，或确认卡片点击（`carlos/user-grant`） | `confirmed=true`、`reason`、`flow_add_user_msg` 写入的文本 |
+| 敏感路径 / 新文件 / 追加范围 | 确认卡片点击（与会话 + scope + 新文件清单的摘要绑定，单次有效） | `confirmed=true`、`userMessages`、`flow_add_user_msg` |
+
+- `carlos/user-turn` / `carlos/user-grant` 是**宿主私有 JSON-RPC 方法**，不是 MCP 工具：只在由 Cindy 宿主托管启动的进程里存在（`globalThis.__CINDY_NODE__`），
+  此时 stdin 只有宿主在写；Agent 的调用只能以 `tools/call` 到达。直连 stdio 时这两个方法返回 `-32601`。
+- `carlos/user-grant` 只由 `main.js` 在宿主下发 `userActionToken`（真实点击）且点击属于本次签发的卡片、同一会话、未过期时调用。
+- 经宿主调用时，调用方自报的 `sessionId` 必须与宿主会话一致，否则拒绝（`SESSION_MISMATCH`）。
+- 直连模式没有可验证入口；只有用户启动 MCP 服务时设置 `CARLOS_FLOW_TRUST_AGENT_CONFIRM=1`，才沿用 Agent 自述 `confirmed=true`。
+- 回归测试：`test/user-confirm-source.test.mjs`（含 Agent 伪造绕过词仍被拦截、直连无私有方法、handlers 不引用可验证入口，并做过负对照）。

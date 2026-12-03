@@ -250,6 +250,20 @@ async function listTools(msg) {
   };
 }
 
+function hostSessionContext(msg) {
+  var raw = msg && msg.args ? msg.args.session_context : undefined;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  if (typeof msg.callId !== 'string' || !msg.callId) return undefined; // 只在真实 tool-call 内有效
+  if (typeof raw.session_id !== 'string' || !raw.session_id.trim() || raw.session_id.length > 256) return undefined;
+  var workdir = typeof raw.workdir === 'string' && raw.workdir && raw.workdir.length <= 4096 ? raw.workdir : undefined;
+  return {
+    session_id: raw.session_id,
+    workdir: workdir,
+    workdir_is_local: raw.workdir_is_local === true && workdir !== undefined,
+    workdir_is_read_only: raw.workdir_is_read_only !== false,
+  };
+}
+
 async function callToolRequest(msg) {
   var args = msg.args || {};
   var name = args.name;
@@ -281,13 +295,11 @@ async function callToolRequest(msg) {
   Object.keys(callArgs || {}).forEach(function (key) {
     if (!/^__/.test(key) && ['session_context', 'carlosContext', 'cindy', 'hostContext'].indexOf(key) < 0) payload[key] = callArgs[key]
   })
-  var suppliedContext = args.session_context
-  var context = suppliedContext && typeof suppliedContext.session_id === 'string' ? {
-    session_id: suppliedContext.session_id,
-    workdir: suppliedContext.workdir,
-    workdir_is_local: suppliedContext.workdir_is_local === true,
-    workdir_is_read_only: suppliedContext.workdir_is_read_only !== false,
-  } : undefined
+  // 会话上下文只取宿主铸造的那一份：msg.args.session_context 由 Cindy 主机在 tool-call 时注入，
+  // Agent 或上游自报的同名字段会被主机剥除后重铸（ghost.json 声明 sessionContext:true）。
+  // 内层 args.args 里任何 session_context / carlosContext / cindy / hostContext / __* 字段都已在上面剔除，
+  // 不会进入 payload，也不会被当作上下文。这里再做严格形状校验，不合法就不转发任何上下文。
+  var context = hostSessionContext(msg)
 
   // 参数形状自查：只提示，不改写（真正的校验在服务端 validateToolArgs）。
   var lacks = [];
@@ -331,6 +343,12 @@ async function callToolRequest(msg) {
         context.workdir_is_read_only === false && Number.isFinite(stale.expiresAt) && stale.expiresAt > Date.now()) {
       await rememberStale(msg.callId, context.session_id, stale)
     }
+    var need = res.result && res.result.structuredContent
+    if (need && need.code === 'USER_CONFIRM_REQUIRED' && need.mode === 'card' && need.request &&
+        typeof need.request.requestId === 'string' && /^[a-f0-9]{24}$/.test(need.request.requestId) &&
+        context && typeof context.session_id === 'string' && context.session_id) {
+      issueGrantCard(msg.callId, context.session_id, need.request)
+    }
     // 原样透传 MCP 结果：工具自身失败用 isError 表达，宿主会按错误内容展示，
     // 这保证了「直接声明工具」与「经 call_tool 转发」两条路径的语义一致。
     return { type: 'tool-result', callId: msg.callId, ok: true, result: { mcpResult: res.result } };
@@ -342,6 +360,63 @@ async function callToolRequest(msg) {
 function rulesOf(toolName) {
   var cat = CATEGORY_BY_TOOL[toolName];
   return cat ? cat.rules : [];
+}
+
+// ---- 用户确认卡片（放宽类操作的唯一可验证确认入口）----
+// 门禁返回 USER_CONFIRM_REQUIRED 时，在原工具结果下展示「允许本次 / 不允许」。
+// 只有用户真实点击时宿主才下发 userActionToken；我们再核对：点击属于本次签发的卡（callId）、
+// 同一宿主会话（sessionId）、未过期、未处理过。全部满足才经宿主私有方法 carlos/user-grant 记录授权。
+// 签发记录只在内存（插件常驻），不落盘、不接受 Agent 传入。
+var grantIssued = Object.create(null)
+
+function escHtml(t) {
+  return String(t == null ? '' : t).replace(/[&<>"']/g, function (c) {
+    return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]
+  })
+}
+
+function issueGrantCard(callId, sid, request) {
+  var exp = Date.parse(request.expires_at)
+  grantIssued[callId] = { callId: callId, sid: sid, requestId: request.requestId,
+    summary: String(request.summary || '').slice(0, 600), expiresAt: Number.isFinite(exp) ? exp : Date.now() + 600000, done: false }
+  drawGrant(callId, '需要你确认：' + grantIssued[callId].summary + '。允许后，Agent 原样重试同一请求时仅放行这一次（10 分钟内有效）。', false)
+}
+
+function drawGrant(callId, text, hide) {
+  var buttons = hide ? '' : '<div style="display:flex;gap:8px;flex-wrap:wrap"><button data-ghost-action="grant-allow" data-ghost-primary>允许本次</button><button data-ghost-action="grant-deny">不允许</button></div>'
+  cindy.send({
+    type: 'card-update', callId: callId, v: 2, state: 'done', height: 160,
+    html: '<div style="padding:12px;color:var(--text-primary,#222)"><p>' + escHtml(text) + '</p>' + buttons + '</div>',
+  })
+}
+
+async function grantAction(msg) {
+  if (['grant-allow', 'grant-deny'].indexOf(msg.actionId) < 0) return false
+  var issued = grantIssued[msg.callId]
+  if (!issued || issued.done || issued.sid !== msg.sessionId || issued.expiresAt <= Date.now()) return true
+  if (msg.actionId === 'grant-deny') {
+    issued.done = true
+    drawGrant(msg.callId, '已拒绝；该操作不会被放行。', true)
+    return true
+  }
+  if (!msg.userActionToken) return true // 不是宿主认可的真实用户点击
+  issued.done = true
+  try {
+    var res = await cindy.node.request({
+      method: 'carlos/user-grant',
+      params: { sessionId: issued.sid, requestId: issued.requestId },
+      timeoutMs: 10000,
+    })
+    if (!res || !res.ok || !res.result || res.result.ok !== true) throw new Error('授权未记录')
+    drawGrant(msg.callId, '已允许本次；正在请原会话原样重试。', true)
+    await cindy.agent.run({ mode: 'continue', userActionToken: msg.userActionToken,
+      promptTemplate: '用户选择：{{user_message}}\n用户已在确认卡片上允许本次操作。请原样重试刚才被要求确认的同一个 Carlos 请求（参数不变），仅放行这一次；不要扩大范围。',
+      userMessage: '允许本次',
+    })
+  } catch (error) {
+    drawGrant(msg.callId, '授权状态未知；不会自动重试，请让 Agent 重新发起请求。', true)
+  }
+  return true
 }
 
 // KV 仅为有界展示缓存，LWW 不参与执行领取；绝不保存命令、路径、diff 或点击票。
@@ -534,7 +609,18 @@ async function judgeCall(args, timeoutMs) {
 async function judgeOnUserMessage(msg) {
   var data = (msg && msg.data) || {};
   if (typeof data.text !== 'string' || typeof data.sessionId !== 'string' || !data.sessionId) return null;
-  return judgeCall({ op: 'user_message', sessionId: data.sessionId, text: data.text }, TURN_TRIGGER_TIMEOUT_MS);
+  // 这是宿主 will-user-message 事件（真实用户消息）。走宿主私有方法 carlos/user-turn，
+  // 不走 tools/call：Agent 的工具调用无法到达该方法，因此只有真实用户消息能登记绕过词与确认依据。
+  try {
+    var res = await cindy.node.request({
+      method: 'carlos/user-turn',
+      params: { sessionId: data.sessionId, text: data.text },
+      timeoutMs: TURN_TRIGGER_TIMEOUT_MS,
+      maxTotalMs: TURN_TRIGGER_TIMEOUT_MS + 100,
+    });
+    if (res && res.ok && res.result && res.result.ok === true) return { reminder: res.result.reminder || null };
+  } catch (e) { /* 静默降级：不阻断用户消息 */ }
+  return null;
 }
 
 var TOOL_EVENT_TIMEOUT_MS = 5000;
@@ -640,6 +726,7 @@ cindy.onHostMessage(async function (msg) {
   }
   if (msg && msg.type === 'event' && msg.name === 'card-action') {
     try {
+      if (await grantAction(msg)) return
       await staleAction(msg)
     } catch (error) {
       drawStale(msg.callId, '向导状态未知；请查看原任务，不自动重试。', true)

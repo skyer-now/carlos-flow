@@ -65,8 +65,23 @@ function degrade(env, where, e, ctx) {
  * reminder 是"上一轮有未处理的检查点问题"的一次性提醒文本（调用方可附到消息末尾）。
  */
 export function onUserMessage(ctx) {
+  // Agent 可达入口（flow_judge user_message 经 MCP 工具到这里）：只能收紧，不能放宽。
+  // 绕过词与确认码在这里一律不生效，ctx 上的任何「可信」字段也被忽略。
+  return processUserMessage(ctx, false)
+}
+
+/**
+ * 可验证的真实用户消息入口：只供 OpenCode 插件的 prompt/chat.message 钩子（进程内）与
+ * Cindy will-user-message 宿主钩子经私有 RPC（carlos/user-turn，仅宿主托管进程存在）调用。
+ * 它不是 MCP 工具，handlers/ 下没有任何代码引用它（由 test/user-confirm-source.test.mjs 守护）。
+ */
+export function onVerifiedUserMessage(ctx) {
+  return processUserMessage(ctx, true)
+}
+
+function processUserMessage(ctx, verified) {
   const env = ctx.env || process.env
-  const out = { kind: 'neutral', strict: false, auditRequest: false, selfVerify: false, bypass: false, reminder: null }
+  const out = { kind: 'neutral', strict: false, auditRequest: false, selfVerify: false, bypass: false, reminder: null, confirmed: 0 }
   try {
     const cfg = ctx.cfg || loadConfig({ env })
     const st = S.loadSession(ctx.sid, env, { platform: ctx.platform, agent: ctx.agent, cwd: ctx.cwd })
@@ -76,7 +91,17 @@ export function onUserMessage(ctx) {
     if (st.turn.active && now - st.turn.startedAt > STALE_TURN_MS) S.endTurn(st)
     S.beginTurn(st, now)
 
-    if (cfg.bypassWords.some((w) => hasAffirmative(text, w))) {
+    // 确认码兑换：只在可验证的真实用户消息入口生效。
+    if (verified) {
+      const redeemed = S.redeemFromUserText(st, text, now)
+      if (redeemed.length) {
+        out.confirmed = redeemed.length
+        emitEvent('confirm_redeemed', { sid: st.sid, platform: ctx.platform, count: redeemed.length }, env)
+      }
+    }
+
+    // 绕过词：同样只在可验证入口生效；普通工具调用传入的文本不得开启 bypass。
+    if (verified && cfg.bypassWords.some((w) => hasAffirmative(text, w))) {
       S.activateBypass(st, cfg.bypassTtlMs, now)
       out.bypass = true
       emitEvent('bypass_on', { sid: st.sid, platform: ctx.platform, ttlMs: cfg.bypassTtlMs }, env)
@@ -107,12 +132,18 @@ export function onUserMessage(ctx) {
 
 // ---- 写前 -------------------------------------------------------------------
 
-function nagMessage(code, detail) {
+function nagMessage(code, detail, confirmCode, ttlMs) {
+  const how = confirmCode
+    ? `需要用户本人在对话里回复「确认 ${confirmCode}」（${Math.round((ttlMs || 600000) / 60000)} 分钟内有效，仅放行原操作一次）；收到确认后再原样重试。Agent 无法代替用户确认，未确认前直接重试仍会被拦截。`
+    : ''
   if (code === 'credential_write') {
-    return `[Carlos 减速带] 即将写入凭证类文件：${detail}。请先用提问工具向用户确认这是明确要求；用户确认后，原样重试同一操作即可放行（同一目标 10 分钟内只提示一次）。`
+    return `[Carlos 减速带] 即将写入凭证类文件：${detail}。请先向用户说明这次写入的目的，${how}`
+  }
+  if (code === 'gate_state_write') {
+    return `[Carlos 减速带] 即将改写 Carlos 门禁状态文件：${detail}（授权台账、确认码与判定配置都在这里，改动会影响门禁判断）。请先向用户说明原因，${how}`
   }
   if (code === 'danger_shell') {
-    return `[Carlos 减速带] 该命令有破坏性或对外发布效果：${detail}。请先向用户确认；用户确认后，原样重试同一命令即可放行（同一命令 10 分钟内只提示一次）。`
+    return `[Carlos 减速带] 该命令有破坏性或对外发布效果：${detail}。请先向用户说明命令及影响，${how}`
   }
   return `[Carlos 减速带] ${detail}`
 }
@@ -147,14 +178,17 @@ export function onToolBefore(ctx) {
     if (tclass === 'write') {
       const ex = extractWriteTargets(ctx.tool, ctx.input, ctx.cwd)
       result.unknownTarget = ex.unknown
-      const targets = ex.targets.map((t) => ({ ...t, cls: classifyPath(t.path) }))
+      const targets = ex.targets.map((t) => ({ ...t, cls: classifyPath(t.path, env) }))
       result.targets = targets
       if (ex.unknown) st.turn.gap = true
 
       if (!governed && !bypass) {
         const cred = targets.find((t) => t.cls === 'credential')
+        const gate = targets.find((t) => t.cls === 'gate_state')
         if (cred && cfg.features.preWrite !== 'off') {
-          nag = { code: 'credential_write', mode: cfg.features.preWrite, detail: short(cred.path, ctx.cwd), key: 'cred|' + pathKey(cred.path) }
+          nag = { code: 'credential_write', hard: true, mode: cfg.features.preWrite, detail: short(cred.path, ctx.cwd), key: 'cred|' + pathKey(cred.path) }
+        } else if (gate && cfg.features.preWrite !== 'off') {
+          nag = { code: 'gate_state_write', hard: true, mode: cfg.features.preWrite, detail: short(gate.path, ctx.cwd), key: 'gate|' + pathKey(gate.path) }
         }
         if (!nag && cfg.features.scale !== 'off') {
           const known = new Set(st.session.distinct.map(pathKey))
@@ -170,10 +204,10 @@ export function onToolBefore(ctx) {
         }
       }
     } else if (tclass === 'shell') {
-      const c = classifyShell(ctx.input && (ctx.input.command ?? ctx.input.cmd), { cwd: ctx.cwd })
+      const c = classifyShell(ctx.input && (ctx.input.command ?? ctx.input.cmd), { cwd: ctx.cwd, env })
       if (!governed && !bypass && c.danger.length && cfg.features.preWrite !== 'off') {
         nag = {
-          code: 'danger_shell', mode: cfg.features.preWrite,
+          code: 'danger_shell', hard: true, mode: cfg.features.preWrite,
           detail: c.danger.map((d) => d.why).join('；'),
           key: 'shell|' + hash8(ctx.input && (ctx.input.command ?? ctx.input.cmd)),
         }
@@ -189,20 +223,43 @@ export function onToolBefore(ctx) {
     }
 
     if (nag) {
-      const already = S.seenNag(st, nag.key, cfg.nagTtlMs, now)
-      emitEvent(already ? 'nag_passed' : 'nag', { sid: st.sid, platform: ctx.platform, agent, code: nag.code, mode: nag.mode, tool: ctx.tool }, env)
-      if (!already && nag.mode === 'enforce') {
-        Object.assign(result, { action: 'nag', mode: 'enforce', code: nag.code, message: nagMessage(nag.code, nag.detail) })
-        S.saveSession(st, env) // 被拦的写入没有发生：不记入账本与快照
-        return result
+      if (nag.hard) {
+        // 硬门禁：只有"本会话 + 本操作 key"的确认记录能放行；确认单次有效。
+        const confirmed = S.consumeConfirm(st, nag.key, now)
+        emitEvent(confirmed ? 'nag_confirmed' : 'nag', { sid: st.sid, platform: ctx.platform, agent, code: nag.code, mode: nag.mode, tool: ctx.tool }, env)
+        if (!confirmed && nag.mode === 'enforce') {
+          const issued = S.issueConfirm(st, nag.key, cfg.nagTtlMs, now)
+          Object.assign(result, {
+            action: 'nag', mode: 'enforce', code: nag.code,
+            message: nagMessage(nag.code, nag.detail, issued.code, cfg.nagTtlMs),
+            confirmation: {
+              code: issued.code,
+              expires_at: new Date(issued.expiresAt).toISOString(),
+              ttl_ms: cfg.nagTtlMs,
+              how_to_confirm: `请用户本人在对话中回复「确认 ${issued.code}」；收到后原样重试同一操作，仅放行一次`,
+            },
+          })
+          S.saveSession(st, env) // 被拦的写入没有发生：不记入账本与快照
+          return result
+        }
+        if (!confirmed && nag.mode === 'shadow') result.mode = 'shadow'
+      } else {
+        // 纯提示（如规模升级）：只提示一次，不拦截、不需要确认。
+        const already = S.seenNag(st, nag.key, cfg.nagTtlMs, now)
+        emitEvent(already ? 'nag_passed' : 'nag', { sid: st.sid, platform: ctx.platform, agent, code: nag.code, mode: nag.mode, tool: ctx.tool }, env)
+        if (!already && nag.mode === 'shadow') result.mode = 'shadow'
+        if (!already && nag.mode === 'enforce') {
+          Object.assign(result, { action: 'nag', mode: 'enforce', code: nag.code, message: nagMessage(nag.code, nag.detail), advisory: true })
+          S.saveSession(st, env)
+          return result
+        }
       }
-      if (!already && nag.mode === 'shadow') result.mode = 'shadow'
     }
 
     if (tclass === 'write' && result.targets.length) {
       for (const t of result.targets) {
         // 凭证类绝不做快照：否则会把密钥副本存进快照目录。scratch 也不值得留。
-        if (!observe && t.cls !== 'credential' && t.cls !== 'scratch' && cfg.features.checkpoint !== 'off') {
+        if (!observe && t.cls !== 'credential' && t.cls !== 'gate_state' && t.cls !== 'scratch' && cfg.features.checkpoint !== 'off') {
           preImage(st.sid, t.path, { turn: st.turn.n, env })
         }
         S.recordWrite(st, { path: t.path, op: t.op, cls: t.cls, tool: ctx.tool, ts: now })

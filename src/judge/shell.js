@@ -6,7 +6,7 @@
 //   · 删除类命令：目标全部落在 scratch（临时/缓存）路径时视为良性；
 //   · 其它风险（git push / reset --hard / clean、格式化、注册表与权限变更、
 //     npm publish 等对外发布、管道直通 shell）仍标记，由上层决定"拦一次并要求确认"。
-import { normalizePath, classifyPath } from './paths.js'
+import { normalizePath, classifyPath, gateStateRoots } from './paths.js'
 
 /** 按引号切分成词（轻量，够用于风险判定，不追求完整 shell 语法）。 */
 export function shellTokens(segment) {
@@ -52,13 +52,13 @@ const DELETE_CMDS = new Set(['rm', 'remove-item', 'ri', 'del', 'erase', 'rd', 'r
 // 注意不能写成 /^[-/][a-z]/：那样会把 /tmp/foo 这种路径也当成开关吞掉。
 const FLAG_TOKEN = /^(-{1,2}[a-z][\w-]*|\/[a-z]{1,2})$/i
 
-function isBenignDelete(tokens, cwd) {
+function isBenignDelete(tokens, cwd, env) {
   const args = tokens.slice(1).filter((t) => !FLAG_TOKEN.test(t))
   if (args.length === 0) return false
   return args.every((a) => {
     if (/[*?]/.test(a)) return false
     const abs = normalizePath(a, cwd)
-    return !!abs && classifyPath(abs) === 'scratch'
+    return !!abs && classifyPath(abs, env) === 'scratch'
   })
 }
 
@@ -100,7 +100,7 @@ export function classifyShell(command, opts = {}, depth = 0) {
 
     if (DELETE_CMDS.has(head)) {
       // 目标全部落在 scratch（临时/缓存）路径才算良性；通配符、无目标、含非 scratch 目标一律标记。
-      if (!isBenignDelete(tokens, cwd)) danger.push({ code: 'delete', why: '删除文件或目录' })
+      if (!isBenignDelete(tokens, cwd, opts.env || process.env)) danger.push({ code: 'delete', why: '删除文件或目录' })
       continue
     }
     if (head === 'git') {
@@ -155,5 +155,18 @@ export function classifyShell(command, opts = {}, depth = 0) {
     /\b(npm|yarn|pnpm)\s+(i|install|uninstall|add|remove)\b/i.test(text) ||
     /\bgit\s+(apply|checkout|restore|commit|merge|rebase|stash|pull|cherry-pick)\b/i.test(text)
 
+  // 门禁状态目录（授权台账、确认码、判定配置）：命令里涉及它且会写入或执行脚本时，必须用户确认。
+  // 只读查看（cat / type / ls）不拦，避免误伤日常排查。
+  if (depth === 0) {
+    const lowText = text.replace(/\\/g, '/').toLowerCase()
+    const touchesGate = lowText.includes('.carlos-flow') || lowText.includes('user-grants') ||
+      gateStateRoots(opts.env || process.env).some((r) => r && lowText.includes(r))
+    const scripted = /\b(node|bun|deno|python3?|py|pwsh|powershell|perl|ruby)\b/i.test(text)
+    const internals = /\b(recordVerifiedTurn|recordGrant|activateBypass|redeemFromUserText)\b/.test(text)
+    const deletes = /(^|[\s;&|(])(rm|del|erase|rd|rmdir|remove-item|ri)(\s|$)/i.test(text)
+    if ((touchesGate && (writes || scripted || deletes || danger.length)) || internals) {
+      danger.push({ code: 'gate_tamper', why: '改写 Carlos 门禁状态（授权台账、确认码或判定配置）' })
+    }
+  }
   return { danger, publish, writes }
 }

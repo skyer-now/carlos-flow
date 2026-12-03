@@ -31,8 +31,9 @@ function runTestWithMutatedFile(relativePath, mutatedContent) {
     // 复制整个项目核心目录与文件，避免 ESM 解析缺少依赖目录（如 ui/）
     copyRecursiveSync(path.join(cwd, 'src'), path.join(tmpDir, 'src'))
     copyRecursiveSync(path.join(cwd, 'test'), path.join(tmpDir, 'test'))
-    if (fs.existsSync(path.join(cwd, 'ui'))) {
-      copyRecursiveSync(path.join(cwd, 'ui'), path.join(tmpDir, 'ui'))
+    // ui/ 与 vendor/（acorn 等随包依赖）都是运行时 ESM 依赖，缺了会在加载阶段就失败
+    for (const dir of ['ui', 'vendor']) {
+      if (fs.existsSync(path.join(cwd, dir))) copyRecursiveSync(path.join(cwd, dir), path.join(tmpDir, dir))
     }
     fs.copyFileSync(path.join(cwd, 'package.json'), path.join(tmpDir, 'package.json'))
 

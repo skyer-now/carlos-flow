@@ -90,6 +90,7 @@ try {
   check("1c. 回传协议版本（客户端支持的版本优先）",
     info.protocolVersion === "2025-06-18", String(info.protocolVersion));
   check("1d. 声明 tools 能力", !!(info.capabilities && info.capabilities.tools));
+  check("1e. 声明 resources 能力（已实现 resources/list 与 resources/read，不声明客户端就不会读）", !!(info.capabilities && info.capabilities.resources));
 
   // 2. 工具目录
   const listed = await client.request("tools/list", {});
@@ -155,7 +156,9 @@ try {
   // 8. 能力探测的空列表应答（宿主会问，不能报错）
   const res = await client.request("resources/list", {});
   const prompts = await client.request("prompts/list", {});
-  check("8a. resources/list 回空列表", Array.isArray(res.result && res.result.resources));
+  check("8a. resources/list 返回已实现的资源", Array.isArray(res.result && res.result.resources) && res.result.resources.some((r) => r.uri === "carlos://rules/standards"));
+  const rd = await client.request("resources/read", { uri: "carlos://rules/standards" });
+  check("8c. resources/read 能读到资源内容", !!(rd.result && rd.result.contents && rd.result.contents[0] && rd.result.contents[0].text));
   check("8b. prompts/list 回空列表", Array.isArray(prompts.result && prompts.result.prompts));
 
   // 8b. 宿主用 require() 加载随包入口 —— 有顶层 await 就会 ERR_REQUIRE_ASYNC_MODULE

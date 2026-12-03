@@ -357,7 +357,7 @@ function before(env, proj, over) {
   return core.onToolBefore({ env, sid: 'c1', platform: 'test', agent: 'build', cwd: proj, ...over })
 }
 
-test('写前：build 写凭证 → 拦一次要求确认，重试放行，且凭证永不留快照', () => {
+test('写前：build 写凭证 → 未确认重试仍被拦；确认后重试才放行；凭证永不留快照', () => {
   const { env } = mkEnv()
   const proj = mkProject()
   const cred = path.join(proj, '.env')
@@ -367,11 +367,28 @@ test('写前：build 写凭证 → 拦一次要求确认，重试放行，且凭
   assert.equal(first.action, 'nag')
   assert.equal(first.code, 'credential_write')
   assert.match(first.message, /凭证类文件/)
+  assert.ok(first.confirmation && first.confirmation.code, '必须签发一次性确认码')
   assert.equal(ledger.readLedger('c1', env).length, 0) // 被拦的写入没发生，不进账本
-  const second = before(env, proj, { tool: 'write', input: { path: cred, content: 'x' } })
-  assert.equal(second.action, 'allow')
+
+  // 未确认：直接重试仍被拦截（这正是上一版被驳回的漏洞）
+  const retry = before(env, proj, { tool: 'write', input: { path: cred, content: 'x' } })
+  assert.equal(retry.action, 'nag', '未确认的重试不得放行')
+  assert.ok(retry.confirmation && retry.confirmation.code)
+
+  // 旧码（已轮换）经用户输入兑换应失败
+  assert.equal(core.onVerifiedUserMessage({ env, sid: 'c1', platform: 'test', text: '确认 ' + first.confirmation.code }).confirmed, 0)
+  const cur = Object.values(S.loadSession('c1', env).session.confirmPending)[0].code
+
+  // 用户本人回复当前确认码 → 放行一次
+  assert.equal(core.onVerifiedUserMessage({ env, sid: 'c1', platform: 'test', text: '确认 ' + cur }).confirmed, 1)
+  const allowed = before(env, proj, { tool: 'write', input: { path: cred, content: 'x' } })
+  assert.equal(allowed.action, 'allow')
   assert.equal(snap.readManifest('c1', env).some((e) => e.orig.endsWith('.env')), false)
   assert.equal(ledger.readLedger('c1', env).length, 1)
+
+  // 确认单次有效：再写一次仍要重新确认
+  const again = before(env, proj, { tool: 'write', input: { path: cred, content: 'x' } })
+  assert.equal(again.action, 'nag', '一次确认不得变成长期免检')
 })
 
 test('写前：scratch 与文档不打扰；读类工具不处理；未知目标只记缺口', () => {
@@ -399,7 +416,7 @@ test('写前：受管 agent（executor）不由判定核心拦，只记账', () 
   assert.equal(ledger.readLedger('c1', env).length, 1)
 })
 
-test('写前：危险 shell 拦一次；日常命令放行；绕过词关闭减速带', () => {
+test('写前：危险 shell 未确认重试仍拦；确认后放行；日常命令放行；绕过词关闭减速带', () => {
   const { env } = mkEnv()
   const proj = mkProject()
   core.onUserMessage({ env, sid: 'c1', platform: 'test', text: '开始' })
@@ -407,10 +424,15 @@ test('写前：危险 shell 拦一次；日常命令放行；绕过词关闭减�
   const a = before(env, proj, { tool: 'shell', input: { command: 'git push origin main' } })
   assert.equal(a.action, 'nag')
   assert.equal(a.code, 'danger_shell')
+  assert.ok(a.confirmation && a.confirmation.code)
+  // 未确认直接重试：仍拦（不是"提示过就放行"）
+  const a2 = before(env, proj, { tool: 'shell', input: { command: 'git push origin main' } })
+  assert.equal(a2.action, 'nag')
+  assert.equal(core.onVerifiedUserMessage({ env, sid: 'c1', platform: 'test', text: '确认 ' + a2.confirmation.code }).confirmed, 1)
   assert.equal(before(env, proj, { tool: 'shell', input: { command: 'git push origin main' } }).action, 'allow')
   const b = before(env, proj, { tool: 'shell', input: { command: 'git reset --hard' } })
   assert.equal(b.action, 'nag')
-  core.onUserMessage({ env, sid: 'c1', platform: 'test', text: '这次直接干，不用确认' })
+  core.onVerifiedUserMessage({ env, sid: 'c1', platform: 'test', text: '这次直接干，不用确认' })
   assert.equal(before(env, proj, { tool: 'shell', input: { command: 'npm publish' } }).action, 'allow')
 })
 
@@ -625,7 +647,7 @@ test('复核整改：没有基准目录的相对路径记缺口，不猜目录',
 test('复核整改：否定语境不开启绕过；肯定语境才开', () => {
   const { env } = mkEnv()
   for (const [text, on] of [['不要直接干，先确认', false], ['别免检', false], ['这次直接干', true], ['不要直接干。但这次免检', true]]) {
-    const r = core.onUserMessage({ env, sid: 'bp-' + text.length, platform: 'test', text })
+    const r = core.onVerifiedUserMessage({ env, sid: 'bp-' + text.length, platform: 'test', text })
     assert.equal(r.bypass, on, text)
   }
 })
@@ -640,4 +662,48 @@ test('复核整改：账本缺口也会触发回合末检查并给出提示；Ci
   assert.equal(r.findings.some((f) => f.code === 'ledger_gap'), true)
   assert.ok(r.text)
   assert.equal(S.loadSession('gp', env).turn.active, false) // finalize：有反馈也收尾
+})
+
+// ---- 独立复核整改：Agent 直接改 Carlos 门禁状态（授权台账、确认码、判定配置）----------------
+
+test('门禁状态目录：路径单列为 gate_state，写入走硬确认，不留快照', () => {
+  const { env, home } = mkEnv()
+  const proj = mkProject()
+  const grants = path.join(home, 'user-grants', 'c1.json')
+  const judgeCfg = path.join(home, 'judge.json')
+  assert.equal(paths.classifyPath(fwd(grants), env), 'gate_state')
+  assert.equal(paths.classifyPath(fwd(judgeCfg), env), 'gate_state')
+  assert.equal(paths.classifyPath('C:/u/.carlos-flow/judge/state/x.json', env), 'gate_state')
+  assert.notEqual(paths.classifyPath(fwd(path.join(proj, 'src', 'a.js')), env), 'gate_state')
+  core.onUserMessage({ env, sid: 'c1', platform: 'test', text: '开始' })
+  for (const target of [grants, judgeCfg]) {
+    const a = before(env, proj, { tool: 'write', input: { path: target, content: '{}' } })
+    assert.equal(a.action, 'nag', target)
+    assert.equal(a.code, 'gate_state_write')
+    const b = before(env, proj, { tool: 'write', input: { path: target, content: '{}' } })
+    assert.equal(b.action, 'nag', '未经用户确认的重试仍被拦')
+  }
+  assert.equal(snap.readManifest('c1', env).some((e) => /user-grants|judge\.json/.test(e.orig)), false)
+})
+
+test('门禁状态目录：命令行写入或用脚本调用内部函数要确认，只读查看不拦', () => {
+  const { env, home } = mkEnv()
+  const h = fwd(home)
+  const d = (cmd) => shell.classifyShell(cmd, { cwd: ROOT, env }).danger.map((x) => x.code)
+  assert.deepEqual(d(`cat ${h}/judge.json`), [])
+  assert.deepEqual(d(String.raw`type %USERPROFILE%\.carlos-flow\judge.json`), [])
+  assert.deepEqual(d(`echo {} > ${h}/judge.json`), ['gate_tamper'])
+  assert.deepEqual(d('echo {} > ~/.carlos-flow/user-grants/s.json'), ['gate_tamper'])
+  assert.deepEqual(d(`node -e "require('fs').writeFileSync('${h}/judge.json','{}')"`), ['gate_tamper'])
+  assert.deepEqual(d('node -e "import(\'./src/user-grants.js\').then(m=>m.recordVerifiedTurn(\'s\',\'免检\'))"'), ['gate_tamper'])
+  assert.equal(d(`rm -rf ${h}/judge`).includes('gate_tamper'), true)
+  assert.deepEqual(d('npm test'), [])
+})
+
+test('门禁状态目录：删除命令即使目标不在临时目录判定之外也会被识别', () => {
+  const { env } = mkEnv()
+  const d = (cmd) => shell.classifyShell(cmd, { cwd: ROOT, env }).danger.map((x) => x.code)
+  assert.equal(d(String.raw`del %USERPROFILE%\.carlos-flow\user-grants\s.json`).includes('gate_tamper'), true)
+  assert.equal(d('Remove-Item ~/.carlos-flow/judge.json').includes('gate_tamper'), true)
+  assert.deepEqual(d('ls ~/.carlos-flow'), [])
 })

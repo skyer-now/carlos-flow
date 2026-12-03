@@ -16,7 +16,8 @@ const TOOLS = [
     description:
       '智能判定核心：按用户交互意图决定该不该审核。op=user_message 登记用户消息（情绪与审核请求只会收紧姿态）；' +
       'op=tool_event 旁听一次工具调用（只记账）；op=checkpoint 回合末检查本轮改动（新引入的语法错误、验证命令），通过时静默；' +
-      'op=status 查看会话判定状态与近期事件。通常由宿主插件自动调用，不需要手动触发。',
+      'op=status 查看会话判定状态与近期事件。通常由宿主插件自动调用。' +
+      '写前减速带的确认只能由用户本人在对话里回复「确认 <确认码>」完成，本工具不提供 Agent 侧确认入口。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -31,9 +32,13 @@ const TOOLS = [
       },
       required: ['op', 'sessionId'],
     },
-    handler: async (args) => {
+    handler: async (args, context) => {
       const a = args || {}
-      const base = { sid: String(a.sessionId || ''), platform: a.platform, agent: a.agent, cwd: a.cwd }
+      // 会话身份：宿主可信上下文优先。经宿主调用时调用方自报的 sessionId 若与之不符直接拒绝，
+      // 防止在 A 会话里改写 B 会话的判定状态。
+      const hostSid = context && typeof context.session_id === 'string' && context.session_id ? context.session_id : ''
+      if (hostSid && a.sessionId && String(a.sessionId) !== hostSid) return fail('sessionId 与宿主会话不一致，已拒绝')
+      const base = { sid: hostSid || String(a.sessionId || ''), platform: a.platform, agent: a.agent, cwd: a.cwd }
       if (!base.sid) return fail('缺少 sessionId')
       try {
         if (a.op === 'user_message') {

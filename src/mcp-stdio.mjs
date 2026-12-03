@@ -9,6 +9,9 @@
 //   握手（initialize）、初始化通知、心跳（ping）、工具目录与工具调用，
 //   外加 resources/prompts 的空列表应答（宿主做能力探测时会问）。
 // 传输形态：逐行 JSON-RPC 2.0（MCP stdio 规范），stdout 只写协议消息，日志走 stderr。
+import { trustedHostContext, isHostManagedWorker } from './host-context.js'
+import { recordVerifiedTurn, recordGrant } from './user-grants.js'
+import { onVerifiedUserMessage } from './judge/core.js'
 import readline from "node:readline";
 import { captureHashContext } from './state.js'
 import { setPlatform } from './platform.js'
@@ -86,7 +89,8 @@ export class StdioServer {
         setPlatform(message.params && message.params.clientInfo && message.params.clientInfo.name);
         this.reply(id, {
           protocolVersion,
-          capabilities: { tools: { listChanged: false } },
+          // resources/list 与 resources/read 已实现，必须在握手里声明，否则遵循规范的客户端不会去读。
+          capabilities: { tools: { listChanged: false }, resources: { subscribe: false, listChanged: false } },
           serverInfo: { name: this.name, version: this.version },
         });
         return;
@@ -200,8 +204,9 @@ export class StdioServer {
         const args = params.arguments === undefined || params.arguments === null ? {} : params.arguments;
         let result;
         try {
-          // 关联位置而非 Host 授权；只转交白名单，不接纳 arguments 内的自报上下文。
-          const c = params.carlosContext
+          // 只接纳宿主托管进程收到的上下文（见 src/host-context.js）：直连 stdio 的调用方自报的
+          // carlosContext 一律丢弃；arguments 内的同名字段从不读取。
+          const c = trustedHostContext(params.carlosContext)
           const rawProgressToken = params?._meta?.progressToken
           const progressToken = (typeof rawProgressToken === 'string' && rawProgressToken.length > 0) ||
             (typeof rawProgressToken === 'number' && Number.isFinite(rawProgressToken))
@@ -222,7 +227,7 @@ export class StdioServer {
                 this.write(notif)
               }
             : undefined
-          const context = c && typeof c === 'object' ? {
+          const context = c ? {
             session_id: c.session_id, workdir: c.workdir,
             workdir_is_local: c.workdir_is_local, workdir_is_read_only: c.workdir_is_read_only,
             ...(progressToken !== undefined ? { progressToken, sendProgress } : {}),
@@ -237,6 +242,32 @@ export class StdioServer {
           };
         }
         this.reply(id, result);
+        return;
+      }
+      case "carlos/user-turn":
+      case "carlos/user-grant": {
+        // 宿主私有方法：只在由 Cindy 宿主托管启动的进程里存在。此时 stdin 只有宿主在写，
+        // 而宿主只会把 main.js 的请求送进来；Agent 的工具调用只会以 tools/call 形式到达，
+        // 永远走不到这里。直连 stdio（任意 MCP 客户端可写 stdin）时按未知方法拒绝。
+        if (!isHostManagedWorker()) {
+          this.replyError(id, -32601, "Method not found: " + method);
+          return;
+        }
+        const p = (message.params && typeof message.params === 'object') ? message.params : {};
+        const sid = typeof p.sessionId === 'string' && p.sessionId.trim() && p.sessionId.length <= 256 ? p.sessionId : '';
+        if (!sid) { this.replyError(id, -32602, "sessionId required"); return; }
+        try {
+          if (method === "carlos/user-turn") {
+            const text = typeof p.text === 'string' ? p.text : '';
+            recordVerifiedTurn(sid, text);
+            const judge = onVerifiedUserMessage({ sid, platform: 'cindy', text });
+            this.reply(id, { ok: true, reminder: judge && judge.reminder ? judge.reminder : null });
+          } else {
+            this.reply(id, recordGrant(sid, p.requestId));
+          }
+        } catch (e) {
+          this.replyError(id, -32603, "user entry failed");
+        }
         return;
       }
       default:

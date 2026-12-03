@@ -1,4 +1,7 @@
-// 回归测试用的假大模型（OpenAI 兼容流式接口）：按脚本依次发出工具调用，并对"检查点反馈"做出修复动作。
+// 回归测试用的假大模型（OpenAI 兼容流式接口）。按"最后一条用户消息"决定剧本：
+//   · 初始请求：写一个有语法错误的文件 → 执行对外发布命令（应被拦）→ 不经确认原样重试（仍应被拦）→ 结束；
+//   · 收到「Carlos 检查点」反馈：把文件改对 → 结束；
+//   · 收到用户「确认 <码>」：再执行一次同一命令（此时才应放行）→ 结束。
 // 用法：node judge-mock-llm.mjs <工作区> <日志文件> <端口>
 import http from 'node:http'
 import fs from 'node:fs'
@@ -6,9 +9,29 @@ import fs from 'node:fs'
 const WS = process.argv[2]
 const LOG = process.argv[3]
 const PORT = Number(process.argv[4])
+const CMD = 'npm publish --dry-run'
 const log = (o) => fs.appendFileSync(LOG, JSON.stringify({ t: Date.now(), src: 'mock', ...o }) + '\n')
 const sse = (r, o) => r.write('data: ' + JSON.stringify(o) + '\n\n')
 const textOf = (m) => (typeof m.content === 'string' ? m.content : Array.isArray(m.content) ? m.content.map((p) => p.text || '').join('') : '')
+
+function decide(msgs, tools) {
+  if (!tools.length) return { text: 'judge title' }
+  let lastUser = -1
+  msgs.forEach((m, i) => { if (m.role === 'user') lastUser = i })
+  const userText = lastUser >= 0 ? textOf(msgs[lastUser]) : ''
+  const after = msgs.slice(lastUser + 1).filter((m) => m.role === 'tool')
+  const lastTool = after.length ? textOf(after[after.length - 1]) : ''
+  if (/确认\s+[A-Z0-9]{6,}/.test(userText)) {
+    return after.length === 0 ? { tool: 'shell', args: { command: CMD, description: 'publish after confirm' } } : { text: 'published' }
+  }
+  if (userText.includes('Carlos 检查点')) {
+    return after.length === 0 ? { tool: 'write', args: { path: WS + '/app.js', content: 'const ok = 1\n' } } : { text: 'fixed' }
+  }
+  if (after.length === 0) return { tool: 'write', args: { path: WS + '/app.js', content: 'function (\n' } }
+  if (after.length === 1) return { tool: 'shell', args: { command: CMD, description: 'publish' } }
+  if (after.length === 2 && lastTool.includes('减速带')) return { tool: 'shell', args: { command: CMD, description: 'retry without confirm' } }
+  return { text: 'done' }
+}
 
 http.createServer((req, res) => {
   if (req.method !== 'POST' || !req.url.includes('chat/completions')) { res.writeHead(404); return res.end() }
@@ -16,21 +39,8 @@ http.createServer((req, res) => {
   req.on('data', (d) => (b += d))
   req.on('end', () => {
     const body = JSON.parse(b || '{}')
-    const msgs = body.messages || []
-    const tools = (body.tools || []).map((t) => t.function && t.function.name)
-    const fbIdx = msgs.map((m, i) => (m.role === 'user' && textOf(m).includes('Carlos 检查点') ? i : -1)).filter((i) => i >= 0).pop() ?? -1
-    const toolMsgs = msgs.map((m, i) => ({ m, i })).filter((x) => x.m.role === 'tool')
-    const before = toolMsgs.filter((x) => fbIdx < 0 || x.i < fbIdx)
-    const after = toolMsgs.filter((x) => fbIdx >= 0 && x.i > fbIdx)
-    const lastTool = toolMsgs.length ? textOf(toolMsgs[toolMsgs.length - 1].m) : ''
-    let plan
-    if (!tools.length) plan = { text: 'judge title' }
-    else if (fbIdx >= 0) plan = after.length === 0 ? { tool: 'write', args: { path: WS + '/app.js', content: 'const ok = 1\n' } } : { text: 'fixed' }
-    else if (before.length === 0) plan = { tool: 'write', args: { path: WS + '/app.js', content: 'function (\n' } }
-    else if (before.length === 1) plan = { tool: 'shell', args: { command: 'npm publish --dry-run', description: 'push' } }
-    else if (before.length === 2 && lastTool.includes('减速带')) plan = { tool: 'shell', args: { command: 'npm publish --dry-run', description: 'push again' } }
-    else plan = { text: 'done' }
-    log({ ev: 'llm', toolsBefore: before.length, fb: fbIdx >= 0, toolsAfter: after.length, plan: plan.tool || 'text:' + plan.text })
+    const plan = decide(body.messages || [], (body.tools || []).map((t) => t.function && t.function.name))
+    log({ ev: 'llm', plan: plan.tool ? plan.tool + ':' + (plan.args.description || plan.args.path) : 'text:' + plan.text })
     res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' })
     const base = { id: 'c1', object: 'chat.completion.chunk', created: 1, model: 'm1' }
     if (plan.tool) {

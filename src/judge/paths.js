@@ -11,6 +11,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { isSensitive } from '../protocol.js'
+import { flowHome } from './home.js'
 
 export const WRITE_TOOLS = new Set(['write', 'edit', 'patch', 'apply_patch', 'multiedit', 'notebookedit'])
 export const SHELL_TOOLS = new Set(['shell', 'bash'])
@@ -130,22 +131,39 @@ function isCredential(segs, base) {
   return CRED_EXT.some((ext) => base.endsWith(ext))
 }
 
+/**
+ * Carlos 自己的状态目录（默认 ~/.carlos-flow，可由 CARLOS_FLOW_HOME / CARLOS_FLOW_STATE_DIR 改到别处）：
+ * 里面有用户消息授权台账、确认码、绕过期限、判定配置 judge.json 与门禁状态。
+ * Agent 直接改这些文件就能伪造「用户说过免检」或关掉检查，所以写入必须用户本人确认。
+ */
+export function gateStateRoots(env = process.env) {
+  const roots = [flowHome(env)]
+  if (env.CARLOS_FLOW_STATE_DIR) roots.push(path.resolve(String(env.CARLOS_FLOW_STATE_DIR)))
+  return roots.map((r) => r.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase())
+}
+
+function isGateState(low, env) {
+  if (low.includes('/.carlos-flow/')) return true
+  return gateStateRoots(env).some((r) => r && (low === r || low.startsWith(r + '/')))
+}
+
 function isConfig(low, base, abs) {
-  if (low.includes('/.config/opencode/') || low.includes('/.carlos-flow/') || low.includes('/.claude/')) return true
+  if (low.includes('/.config/opencode/') || low.includes('/.claude/')) return true
   if (base === 'ghost.json' || base === 'opencode.json' || base === '.carlos.json') return true
   return isSensitive(abs)
 }
 
 /**
- * 路径分类：credential（凭证）/ scratch（临时与缓存）/ config（高影响配置）/
- * doc（文档与数据）/ code（代码与项目文件）/ other。
+ * 路径分类：credential（凭证）/ gate_state（Carlos 门禁状态）/ scratch（临时与缓存）/
+ * config（高影响配置）/ doc（文档与数据）/ code（代码与项目文件）/ other。
  */
-export function classifyPath(abs) {
+export function classifyPath(abs, env = process.env) {
   const p = String(abs || '').replace(/\\/g, '/')
   const low = p.toLowerCase()
   const segs = low.split('/').filter(Boolean)
   const base = segs.length ? segs[segs.length - 1] : ''
   if (isCredential(segs, base)) return 'credential'
+  if (isGateState(low, env)) return 'gate_state'
   if (low.includes('/.git/')) return 'config'
   if (isSystemTemp(low) || SCRATCH_MARKS.some((m) => low.includes(m))) return 'scratch'
   if (isConfig(low, base, p)) return 'config'

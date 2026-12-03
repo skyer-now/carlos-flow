@@ -42,7 +42,8 @@ git("commit", "-q", "-m", "初始提交");
 const child = spawn(process.execPath, [SERVER], {
   cwd: repo,
   stdio: ["pipe", "pipe", "pipe"],
-  env: { ...process.env, CARLOS_FLOW_HOME: join(repo, ".flowhome") },
+  // 本文件验证新文件/范围规则本身（直连模式）；确认来源另由 user-confirm-source.test.mjs 覆盖
+  env: { ...process.env, CARLOS_FLOW_HOME: join(repo, ".flowhome"), CARLOS_FLOW_TRUST_AGENT_CONFIRM: "1" },
 });
 let buf = ""; const pending = new Map(); let id = 1;
 child.stdout.on("data", (d) => {

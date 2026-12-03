@@ -67,6 +67,9 @@ jobs:
           npm run test:facade
           npm run test:judge
           npm run test:cindy-judge
+          npm run test:judge-confirm
+          npm run test:confirm-source
+          npm run build:plugin
           npm run check:ast
           # 互审体系（含变异测试）与 Windows 运行时：必须进 CI ——
           # 这两个套件此前只在发布流水线跑，等于没被日常守护；
