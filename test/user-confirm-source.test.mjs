@@ -106,7 +106,7 @@ describe('写前减速带：Agent 伪造绕过词仍被拦截（驳回项）', (
     const dir = path.join(ROOT, 'src', 'handlers')
     for (const f of fs.readdirSync(dir)) {
       const src = fs.readFileSync(path.join(dir, f), 'utf8')
-      for (const sym of ['onVerifiedUserMessage', 'recordVerifiedTurn', 'recordGrant'])
+      for (const sym of ['onVerifiedUserMessage', 'recordVerifiedTurn', 'recordGrant', 'hostAssistantTurn', 'hostToolEvent', 'host-entry'])
         assert.equal(src.includes(sym), false, `${f} 不得引用 ${sym}`)
     }
   })

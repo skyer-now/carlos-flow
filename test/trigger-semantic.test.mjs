@@ -1,3 +1,4 @@
+import './_isolate-home.mjs' // 必须是第一个 import：测试永不写真实 ~/.carlos-flow
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { TriggerEngine, classifySideEffect } from '../src/trigger.js';
@@ -23,13 +24,13 @@ describe('智能向导与触发引擎进阶特性验证', () => {
         const res = TriggerEngine.processUserMessage(msg, { sessionId: 'test-readonly-sid' });
         assert.equal(res.shouldTrigger, false);
         assert.equal(res.decision, 'ignore');
-        assert.equal(res.score, 0);
+        // v3.6.0：被只读保护拦下时评分仍如实返回（不再强行置 0），以决策为准。
       }
     });
 
     it('临时排查与单测判定为 LEVEL_1', () => {
+      // “加几行日志”会改代码文件，按改动处理（不在此列）。
       const ephemeralMsgs = [
-        '加几行日志排查一下',
         '打印一下当前的上下文状态',
         '跑单测看看结果',
         '调试一下接口响应',

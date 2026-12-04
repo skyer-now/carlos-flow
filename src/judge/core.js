@@ -37,6 +37,19 @@ function hash8(text) {
   return createHash('sha256').update(String(text)).digest('hex').slice(0, 8)
 }
 
+/**
+ * 调用方身份是否可信（v3.6.0）。
+ *
+ * 只有宿主适配层（OpenCode 进程内插件、Cindy 宿主私有 RPC、Claude Code 钩子脚本）带来的
+ * agent / platform / cwd 才能影响判定；经 MCP 工具（Agent 可达）进来的上下文一律标 untrusted:true，
+ * 其自报的 agent / platform 既不参与“跳过 / 受管放行 / 降级 / 结束本轮”，也不写进会话状态。
+ */
+export function identityOf(ctx) {
+  if (ctx && ctx.untrusted === true) return { agent: '', platform: 'mcp', cwd: ctx.hostCwd || '', persist: {} }
+  const agent = String((ctx && ctx.agent) || '')
+  return { agent, platform: ctx && ctx.platform, cwd: ctx && ctx.cwd, persist: { platform: ctx && ctx.platform, agent: ctx && ctx.agent, cwd: ctx && ctx.cwd } }
+}
+
 /** 该 agent 是否由原有闸门管辖（carlos / executor）。 */
 export function isGoverned(cfg, agent) {
   return cfg.governedAgents.includes(String(agent || ''))
@@ -84,7 +97,8 @@ function processUserMessage(ctx, verified) {
   const out = { kind: 'neutral', strict: false, auditRequest: false, selfVerify: false, bypass: false, reminder: null, confirmed: 0 }
   try {
     const cfg = ctx.cfg || loadConfig({ env })
-    const st = S.loadSession(ctx.sid, env, { platform: ctx.platform, agent: ctx.agent, cwd: ctx.cwd })
+    const id = identityOf(ctx)
+    const st = S.loadSession(ctx.sid, env, id.persist)
     const now = Date.now()
     const text = String(ctx.text || '')
 
@@ -96,7 +110,7 @@ function processUserMessage(ctx, verified) {
       const redeemed = S.redeemFromUserText(st, text, now)
       if (redeemed.length) {
         out.confirmed = redeemed.length
-        emitEvent('confirm_redeemed', { sid: st.sid, platform: ctx.platform, count: redeemed.length }, env)
+        emitEvent('confirm_redeemed', { sid: st.sid, platform: identityOf(ctx).platform, count: redeemed.length }, env)
       }
     }
 
@@ -104,14 +118,14 @@ function processUserMessage(ctx, verified) {
     if (verified && cfg.bypassWords.some((w) => hasAffirmative(text, w))) {
       S.activateBypass(st, cfg.bypassTtlMs, now)
       out.bypass = true
-      emitEvent('bypass_on', { sid: st.sid, platform: ctx.platform, ttlMs: cfg.bypassTtlMs }, env)
+      emitEvent('bypass_on', { sid: st.sid, platform: identityOf(ctx).platform, ttlMs: cfg.bypassTtlMs }, env)
     }
 
     if (cfg.features.emotion !== 'off') {
       const e = classifyEmotion(text, { prevTurnWrote: st.session.lastTurnWrote })
       Object.assign(out, { kind: e.kind, strict: e.strict, auditRequest: e.auditRequest, selfVerify: e.selfVerify })
       if (e.kind !== 'neutral') {
-        emitEvent('emotion', { sid: st.sid, platform: ctx.platform, kind: e.kind, strict: e.strict, auditRequest: e.auditRequest, mode: cfg.features.emotion }, env)
+        emitEvent('emotion', { sid: st.sid, platform: identityOf(ctx).platform, kind: e.kind, strict: e.strict, auditRequest: e.auditRequest, mode: cfg.features.emotion }, env)
       }
       if (cfg.features.emotion === 'enforce') {
         if (e.strict) S.setStrict(st, e.kind, cfg.postureTurns, now)
@@ -160,13 +174,14 @@ export function onToolBefore(ctx) {
   const result = { action: 'allow', mode: 'enforce', targets: [], unknownTarget: false }
   try {
     const cfg = ctx.cfg || loadConfig({ env })
-    const agent = String(ctx.agent || '')
-    if (cfg.skipAgents.includes(agent)) return result
+    const id = identityOf(ctx)
+    const agent = id.agent
+    if (agent && cfg.skipAgents.includes(agent)) return result
     const tclass = toolClass(ctx.tool)
     if (tclass === 'read' || tclass === 'other') return result
 
     pruneOld(env)
-    const st = S.loadSession(ctx.sid, env, { platform: ctx.platform, agent, cwd: ctx.cwd })
+    const st = S.loadSession(ctx.sid, env, id.persist)
     const now = Date.now()
     // observe=true：宿主只旁听（事件发生在工具执行之后），不判定、不拦、也拿不到改动前快照，只记账。
     const observe = ctx.observe === true
@@ -218,7 +233,7 @@ export function onToolBefore(ctx) {
       const code = String(ctx.input && ctx.input.code || '')
       if (/\bBun\.write\b|\bBun\.file\s*\(/.test(code)) {
         st.turn.gap = true
-        emitEvent('codemode_write_unknown', { sid: st.sid, platform: ctx.platform, agent }, env)
+        emitEvent('codemode_write_unknown', { sid: st.sid, platform: identityOf(ctx).platform, agent }, env)
       }
     }
 
@@ -226,7 +241,7 @@ export function onToolBefore(ctx) {
       if (nag.hard) {
         // 硬门禁：只有"本会话 + 本操作 key"的确认记录能放行；确认单次有效。
         const confirmed = S.consumeConfirm(st, nag.key, now)
-        emitEvent(confirmed ? 'nag_confirmed' : 'nag', { sid: st.sid, platform: ctx.platform, agent, code: nag.code, mode: nag.mode, tool: ctx.tool }, env)
+        emitEvent(confirmed ? 'nag_confirmed' : 'nag', { sid: st.sid, platform: identityOf(ctx).platform, agent, code: nag.code, mode: nag.mode, tool: ctx.tool }, env)
         if (!confirmed && nag.mode === 'enforce') {
           const issued = S.issueConfirm(st, nag.key, cfg.nagTtlMs, now)
           Object.assign(result, {
@@ -246,7 +261,7 @@ export function onToolBefore(ctx) {
       } else {
         // 纯提示（如规模升级）：只提示一次，不拦截、不需要确认。
         const already = S.seenNag(st, nag.key, cfg.nagTtlMs, now)
-        emitEvent(already ? 'nag_passed' : 'nag', { sid: st.sid, platform: ctx.platform, agent, code: nag.code, mode: nag.mode, tool: ctx.tool }, env)
+        emitEvent(already ? 'nag_passed' : 'nag', { sid: st.sid, platform: identityOf(ctx).platform, agent, code: nag.code, mode: nag.mode, tool: ctx.tool }, env)
         if (!already && nag.mode === 'shadow') result.mode = 'shadow'
         if (!already && nag.mode === 'enforce') {
           Object.assign(result, { action: 'nag', mode: 'enforce', code: nag.code, message: nagMessage(nag.code, nag.detail), advisory: true })
@@ -263,7 +278,7 @@ export function onToolBefore(ctx) {
           preImage(st.sid, t.path, { turn: st.turn.n, env })
         }
         S.recordWrite(st, { path: t.path, op: t.op, cls: t.cls, tool: ctx.tool, ts: now })
-        if (!appendLedger(st.sid, { kind: 'write', platform: ctx.platform, agent, tool: ctx.tool, path: t.path, op: t.op, cls: t.cls, turn: st.turn.n }, env)) {
+        if (!appendLedger(st.sid, { kind: 'write', platform: identityOf(ctx).platform, agent, tool: ctx.tool, path: t.path, op: t.op, cls: t.cls, turn: st.turn.n }, env)) {
           st.turn.gap = true
         }
       }
@@ -300,10 +315,13 @@ export async function onIdle(ctx) {
   const out = { ran: false, ok: true, findings: [], text: null, capped: false, reasons: [] }
   try {
     const cfg = ctx.cfg || loadConfig({ env })
-    let st = S.loadSession(ctx.sid, env, { platform: ctx.platform, agent: ctx.agent, cwd: ctx.cwd })
+    const id = identityOf(ctx)
+    let st = S.loadSession(ctx.sid, env, id.persist)
     // ctx.mode 由入口合成：Cindy 出口钩子要改写用户可见回复，两个开关都启用才算 enforce（取较弱者）。
-    const mode = ctx.mode || cfg.features.checkpoint
-    if (mode === 'off' || cfg.skipAgents.includes(String(ctx.agent || st.agent || ''))) {
+    // 不可信调用方（MCP 工具）不得自带 mode 降级，也不得凭自报 agent 跳过检查。
+    const mode = (ctx.untrusted === true ? null : ctx.mode) || cfg.features.checkpoint
+    const skipBy = ctx.untrusted === true ? String(st.agent || '') : String(id.agent || st.agent || '')
+    if (mode === 'off' || (skipBy && cfg.skipAgents.includes(skipBy))) {
       S.endTurn(st)
       S.saveSession(st, env)
       return out
@@ -313,7 +331,7 @@ export async function onIdle(ctx) {
     const turnFiles = st.turn.writes.filter((w) => riskClass(w.cls))
     const carry = st.turn.userAuditRequest || S.isStrict(st) ? st.session.unaudited.map((p) => ({ path: p, op: 'update' })) : []
     const files = [...turnFiles.map((w) => ({ path: w.path, op: w.op })), ...carry]
-    const proj = projectSettings(cfg, ctx.cwd || st.cwd)
+    const proj = projectSettings(cfg, id.cwd || st.cwd)
     const touched = st.turn.writes.length > 0 || st.turn.shellWrites > 0
 
     if (files.length) out.reasons.push('code_writes')
@@ -330,12 +348,12 @@ export async function onIdle(ctx) {
 
     const card = files.length ? findCardScope(files[0].path, env) : null
     const l1 = await runL1({
-      sid: st.sid, turn: st.turn.n, files, cwd: ctx.cwd || st.cwd, card,
+      sid: st.sid, turn: st.turn.n, files, cwd: id.cwd || st.cwd, card,
       verifyCmd: proj.verifyCmd, verifyTimeoutMs: cfg.verifyTimeoutMs, env,
     })
     // 验证命令运行期间用户可能又发了消息（姿态被收紧）：重读状态再写，避免用旧状态覆盖。
     const hadGap = st.turn.gap
-    st = S.loadSession(ctx.sid, env, { platform: ctx.platform, agent: ctx.agent, cwd: ctx.cwd })
+    st = S.loadSession(ctx.sid, env, id.persist)
     if (hadGap) {
       l1.findings.push({ level: 'warn', code: 'ledger_gap', path: '', message: '本轮有无法逐文件核对的写入（例如解析不到目标路径或沙箱内直接写文件），请人工确认改动范围。' })
     }
@@ -345,7 +363,7 @@ export async function onIdle(ctx) {
 
     const injectable = l1.findings.some((f) => f.level === 'fail' || f.level === 'warn')
     emitEvent('checkpoint', {
-      sid: st.sid, platform: ctx.platform, agent: ctx.agent || st.agent, mode, ok: l1.ok, injectable,
+      sid: st.sid, platform: identityOf(ctx).platform, agent: id.agent || st.agent, mode, ok: l1.ok, injectable,
       files: l1.filesChecked, ms: l1.durationMs, reasons: out.reasons,
       codes: l1.findings.map((f) => f.code), posture: st.posture.level,
     }, env)
@@ -363,11 +381,11 @@ export async function onIdle(ctx) {
       } else if (mode === 'enforce') {
         out.capped = true
         st.session.unresolved = true // 注入已达上限：下一条用户消息时再提醒一次
-        emitEvent('inject_capped', { sid: st.sid, platform: ctx.platform }, env)
+        emitEvent('inject_capped', { sid: st.sid, platform: identityOf(ctx).platform }, env)
       }
     }
     // 回合要等模型处理完注入反馈才算结束；宿主没有第二次 idle（ctx.finalize，如 Cindy 出口钩子）时当场收尾。
-    if (!out.text || ctx.finalize) S.endTurn(st)
+    if (!out.text || (ctx.finalize && ctx.untrusted !== true)) S.endTurn(st)
     S.saveSession(st, env)
   } catch (e) {
     degrade(env, 'onIdle', e, ctx)

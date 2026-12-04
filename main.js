@@ -588,19 +588,19 @@ async function activateOnTurn(msg, diag) {
   return null;
 }
 
-// ---- 智能判定（flow_judge）----
+// ---- 智能判定（宿主私有通道）----
 // 判定核心跑在随包 Node 里；沙箱只转发。任何失败都静默降级：判定出问题不能影响用户对话。
-async function judgeCall(args, timeoutMs) {
+// v3.6.0：出口钩子与工具旁听改走宿主私有方法（carlos/assistant-turn、carlos/tool-event），
+// 不再经 tools/call —— 后者 Agent 可达，自报 platform/agent 不能再触发“降级 / 收尾”。
+async function hostCall(method, params, timeoutMs) {
   try {
     var res = await cindy.node.request({
-      method: 'tools/call',
-      params: { name: 'carlos_verify', arguments: Object.assign({ action: 'judge', platform: 'cindy' }, args) },
+      method: method,
+      params: params,
       timeoutMs: timeoutMs,
       maxTotalMs: timeoutMs + 100,
     });
-    if (res && res.ok && res.result && res.result.content && res.result.content[0] && res.result.content[0].text) {
-      return JSON.parse(res.result.content[0].text);
-    }
+    if (res && res.ok && res.result && typeof res.result === 'object' && res.result.ok === true) return res.result;
   } catch (e) { /* 静默降级 */ }
   return null;
 }
@@ -632,7 +632,7 @@ cindy.onHostMessage(async function (msg) {
     // 旁听：只记账，不判定、不拦截（事件发生在工具执行之后）。
     var td = msg.data || {};
     if (td.eventType === 'tool_use' && typeof td.sessionId === 'string' && td.sessionId) {
-      await judgeCall({ op: 'tool_event', sessionId: td.sessionId, event: td }, TOOL_EVENT_TIMEOUT_MS);
+      await hostCall('carlos/tool-event', { sessionId: td.sessionId, event: td }, TOOL_EVENT_TIMEOUT_MS);
     }
     return;
   }
@@ -641,10 +641,10 @@ cindy.onHostMessage(async function (msg) {
     var verdict = { type: 'event-verdict', hookId: msg.hookId, action: 'allow' };
     try {
       var ad = msg.data || {};
-      var cp = typeof ad.sessionId === 'string' && ad.sessionId
-        ? await judgeCall({ op: 'checkpoint', sessionId: ad.sessionId }, EXIT_HOOK_TIMEOUT_MS)
-        : null;
       var original = typeof ad.text === 'string' ? ad.text : '';
+      var cp = typeof ad.sessionId === 'string' && ad.sessionId
+        ? await hostCall('carlos/assistant-turn', { sessionId: ad.sessionId, text: original.slice(0, 16000) }, EXIT_HOOK_TIMEOUT_MS)
+        : null;
       if (cp && typeof cp.text === 'string' && cp.text && original && original.length + cp.text.length + 8 <= EXIT_REWRITE_MAX_CHARS) {
         verdict = { type: 'event-verdict', hookId: msg.hookId, action: 'rewrite', text: original + '\n\n---\n' + cp.text };
       }

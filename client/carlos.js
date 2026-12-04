@@ -34,7 +34,8 @@ const PID_FILE = pidFile(BRIDGE_PORT);
 // 实际使用的 bridge 端口：pickBridgePort 选定后写入，后续 callMCP 一律用它。
 // 早先 callMCP 写死 BRIDGE_PORT，而 bridge 可能起在别的端口 → 连不上。
 let ACTIVE_PORT = BRIDGE_PORT;
-const BRIDGE_TOKEN_FILE = () => join(DEFAULT_FLOW_HOME, "bridge-token");
+// 与 bridge 子进程、gate-state 同一口径：显式 CARLOS_FLOW_HOME 优先（v3.6.0 修：此前固定写 ~/.carlos-flow）。
+const BRIDGE_TOKEN_FILE = () => join(process.env.CARLOS_FLOW_HOME || DEFAULT_FLOW_HOME, "bridge-token");
 
 // 读取或生成 Bridge token。
 //

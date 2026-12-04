@@ -1,3 +1,4 @@
+import './_isolate-home.mjs' // 必须是第一个 import：测试永不写真实 ~/.carlos-flow
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {

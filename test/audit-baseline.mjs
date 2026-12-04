@@ -10,6 +10,7 @@
 //
 // 这是纯函数级测试（不拉 Bridge），所以跑得快、断点清楚；
 // 与双轴门禁的端到端行为（test/e2e-carlos.mjs 第 29 组）互补。
+import './_isolate-home.mjs' // 必须是第一个 import：测试永不写真实 ~/.carlos-flow
 import { buildContractPrompt, SMELL_BASELINE } from "../src/dispatch.js";
 
 let pass = 0;

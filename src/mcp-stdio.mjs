@@ -12,6 +12,7 @@
 import { trustedHostContext, isHostManagedWorker } from './host-context.js'
 import { recordVerifiedTurn, recordGrant } from './user-grants.js'
 import { onVerifiedUserMessage } from './judge/core.js'
+import { hostAssistantTurn, hostToolEvent } from './judge/host-entry.js'
 import readline from "node:readline";
 import { captureHashContext } from './state.js'
 import { setPlatform } from './platform.js'
@@ -245,6 +246,8 @@ export class StdioServer {
         return;
       }
       case "carlos/user-turn":
+      case "carlos/assistant-turn":
+      case "carlos/tool-event":
       case "carlos/user-grant": {
         // 宿主私有方法：只在由 Cindy 宿主托管启动的进程里存在。此时 stdin 只有宿主在写，
         // 而宿主只会把 main.js 的请求送进来；Agent 的工具调用只会以 tools/call 形式到达，
@@ -262,6 +265,12 @@ export class StdioServer {
             recordVerifiedTurn(sid, text);
             const judge = onVerifiedUserMessage({ sid, platform: 'cindy', text });
             this.reply(id, { ok: true, reminder: judge && judge.reminder ? judge.reminder : null });
+          } else if (method === "carlos/assistant-turn") {
+            // Cindy 出口钩子：回合末检查（较弱模式 + 当场收尾只在这条宿主私有通道生效）。
+            this.reply(id, await hostAssistantTurn({ sid, platform: 'cindy', text: typeof p.text === 'string' ? p.text : '' }));
+          } else if (method === "carlos/tool-event") {
+            // Cindy did-tool-execution 旁听：只记账。
+            this.reply(id, hostToolEvent({ sid, platform: 'cindy', event: p.event && typeof p.event === 'object' ? p.event : null }));
           } else {
             this.reply(id, recordGrant(sid, p.requestId));
           }

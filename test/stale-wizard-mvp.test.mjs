@@ -1,3 +1,4 @@
+import './_isolate-home.mjs' // 必须是第一个 import：测试永不写真实 ~/.carlos-flow
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import vm from 'node:vm'

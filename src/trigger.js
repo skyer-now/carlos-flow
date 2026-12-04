@@ -284,94 +284,99 @@ const DEV_FAILURE_WORDS = [
 ];
 
 /**
- * 本地隐式强化学习与规则自适应管理器（带半衰期衰减与硬上界自愈）
+ * 本地学习管理器（v3.6.0 重做：只收紧，不自动放松）
+ *
+ * v3.5.x 的问题（见 docs/ACTIVATION.md）：
+ *   · 撤卡 / 免检一律记为“误触发”，把句子前 30 字写进 suppressed_patterns，之后同类句子强制静默；
+ *     本机实测 16 条抑制规则里至少 10 条是真实的改代码指令 —— 学习方向是错的，且属于“放宽”；
+ *   · threshold_offset / boosted_patterns 只写不读。
+ *
+ * v3.6.0 规则：
+ *   1. 抑制池不再参与任何放行判断（isSuppressed 恒为 false）；
+ *   2. 首次加载旧版（version 1）文件时做一次性迁移：原文件完整备份到
+ *      $CARLOS_FLOW_HOME/backups/learned-rules.v1-<时间戳>.json，再清空抑制池 / 强化池 / 阈值偏移；
+ *   3. 撤卡、免检、PASS 只计数（供“放松建议”统计），不改变任何判定；
+ *   4. 自动学习只允许收紧（tighten_patterns，见 P3）；放松只能由用户在对话里显式确认。
  */
 export class LearnedRulesManager {
+  static emptyV2(now = Date.now()) {
+    return { version: 2, tighten_patterns: [], signals: { negative: 0, positive: 0, last_ts: 0 }, migrated: null, created_ts: now }
+  }
+
+  /**
+   * 一次性迁移旧版学习文件。返回迁移信息（未迁移返回 null）。
+   * 备份失败时**不清空**原文件（宁可保留旧数据，也不丢证据）；但无论如何旧抑制池都不再参与判定。
+   */
+  static migrateIfLegacy(data, now = Date.now()) {
+    if (!data || typeof data !== 'object' || data.version === 2) return null
+    const backupDir = join(TRIGGER_HOME, 'backups')
+    const stamp = new Date(now).toISOString().replace(/[:.]/g, '-')
+    const backup = join(backupDir, `learned-rules.v1-${stamp}.json`)
+    try {
+      mkdirSync(backupDir, { recursive: true })
+      writeFileSync(backup, JSON.stringify(data, null, 2), 'utf8')
+    } catch {
+      return { ok: false, reason: 'backup_failed' }
+    }
+    const next = this.emptyV2(now)
+    next.migrated = {
+      from_version: Number(data.version) || 1,
+      at: now,
+      backup,
+      cleared: {
+        suppressed_patterns: Array.isArray(data.suppressed_patterns) ? data.suppressed_patterns.length : 0,
+        boosted_patterns: Array.isArray(data.boosted_patterns) ? data.boosted_patterns.length : 0,
+        threshold_offset: Number(data.threshold_offset) || 0,
+      },
+    }
+    this.save(next)
+    return { ok: true, backup, cleared: next.migrated.cleared }
+  }
+
   static load() {
     try {
       if (existsSync(LEARNED_RULES_FILE)) {
-        const data = JSON.parse(readFileSync(LEARNED_RULES_FILE, 'utf8'));
-        // 自动衰减：若已超过 24 小时或存在过高偏移量，按半衰期衰减收敛至 <= 5
-        const now = Date.now();
-        const lastDecay = data.last_decay_ts || now;
-        if (now - lastDecay > 24 * 60 * 60 * 1000 || (data.threshold_offset || 0) > 5) {
-          data.threshold_offset = Math.min(5, Math.floor((data.threshold_offset || 0) * 0.5));
-          data.last_decay_ts = now;
-          this.save(data);
-        }
-        return data;
+        const data = JSON.parse(readFileSync(LEARNED_RULES_FILE, 'utf8'))
+        if (data && data.version === 2) return data
+        const m = this.migrateIfLegacy(data)
+        if (m && m.ok) return JSON.parse(readFileSync(LEARNED_RULES_FILE, 'utf8'))
+        return this.emptyV2()
       }
-    } catch {}
-    return { version: 1, suppressed_patterns: [], boosted_patterns: [], threshold_offset: 0, last_decay_ts: Date.now() };
+    } catch { /* 损坏：按空处理（不放宽，只是少了收紧规则） */ }
+    return this.emptyV2()
   }
 
   static save(data) {
     try {
-      ensureHome();
-      writeFileSync(LEARNED_RULES_FILE, JSON.stringify(data, null, 2), 'utf8');
-    } catch {}
+      ensureHome()
+      writeFileSync(LEARNED_RULES_FILE, JSON.stringify(data, null, 2), 'utf8')
+    } catch { /* 不可写：本次不持久化 */ }
   }
 
-  /**
-   * 记录负向行为信号（用户叫停/撤销/老化），硬封顶 +5
-   */
-  static recordNegativeFeedback(triggerMessage, reason = 'hard_negative') {
-    const data = this.load();
-    const text = String(triggerMessage || '').trim();
-    if (!text) return;
-    
-    const clean = text.slice(0, 30).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    if (!data.suppressed_patterns.includes(clean)) {
-      data.suppressed_patterns.push(clean);
-      if (data.suppressed_patterns.length > 50) data.suppressed_patterns.shift();
-    }
-    // 动态惩罚硬封顶为最大 +5 分（防止历史错误永久锁死）
-    data.threshold_offset = Math.min(5, (data.threshold_offset || 0) + (reason === 'hard_negative' ? 2 : 1));
-    this.save(data);
+  static bump(kind) {
+    const data = this.load()
+    if (!data.signals || typeof data.signals !== 'object') data.signals = { negative: 0, positive: 0, last_ts: 0 }
+    data.signals[kind] = (Number(data.signals[kind]) || 0) + 1
+    data.signals.last_ts = Date.now()
+    this.save(data)
+    return data.signals
   }
 
-  /**
-   * 记录正向履约信号（正常完成 claim -> verdict PASS），自愈回拨
-   */
+  /** 负向信号（撤卡 / 免检）：只计数，不再写抑制规则、不再抬阈值。 */
+  static recordNegativeFeedback(triggerMessage) {
+    if (!String(triggerMessage || '').trim()) return null
+    return this.bump('negative')
+  }
+
+  /** 正向信号（PASS 裁定）：只计数。 */
   static recordPositiveFeedback(triggerMessage) {
-    const data = this.load();
-    const text = String(triggerMessage || '').trim();
-    if (!text) return;
-    const clean = text.slice(0, 30).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    if (!data.boosted_patterns.includes(clean)) {
-      data.boosted_patterns.push(clean);
-      if (data.boosted_patterns.length > 50) data.boosted_patterns.shift();
-    }
-    // 自愈回拨
-    if (data.threshold_offset > 0) {
-      data.threshold_offset = Math.max(0, data.threshold_offset - 1);
-    }
-    this.save(data);
+    if (!String(triggerMessage || '').trim()) return null
+    return this.bump('positive')
   }
 
-  /**
-   * 检查是否命中抑制模式
-   */
-  static isSuppressed(message) {
-    const data = this.load();
-    const s = String(message || '').toLowerCase();
-    // 2026-12-01 FIX-2：抑制清单不得压掉真实工作请求。
-    //
-    // 背景：在线学习会把“用户否定了这次触发”的消息写进 suppressed_patterns，
-    // 但实测 16 条抑制里有 9 条本身是“请立即完成验收/实施以下任务/直接更新”这类
-    // 明确工作指令，导致同类需求下次永远不触发。
-    // 边界：只要消息里出现任何改动动词（含英文），就不采信抑制规则 —— 宁可多问一次，
-    // 不可把“让我干活”永久拉黑。
-    const mutating = config.mutatingActionWords || [];
-    if (mutating.some((w) => s.includes(String(w).toLowerCase()))) return false;
-    for (const pat of data.suppressed_patterns || []) {
-      try {
-        if (new RegExp(pat, 'i').test(s)) return true;
-      } catch {
-        if (s.includes(pat.toLowerCase())) return true;
-      }
-    }
-    return false;
+  /** 冻结：抑制池不再参与放行（v3.6.0）。保留方法以兼容旧调用点。 */
+  static isSuppressed() {
+    return false
   }
 }
 
@@ -385,10 +390,7 @@ export function classifySideEffect(message, context = {}) {
   const s = String(message || '').toLowerCase();
   if (!s) return 'LEVEL_0';
 
-  // 0. 在线学习抑制规则拦截（历史误触句式强制静默）
-  if (LearnedRulesManager.isSuppressed(s)) {
-    return 'LEVEL_0';
-  }
+  // 0.（v3.6.0 删除）在线学习抑制规则不再参与判定：它属于“放宽”，且实测多为真实工作指令。
 
   // 分句：逗号/分号/句号/转折词。"但"单字也算分隔符，否则
   // 「不要推送但可以提交」会被当成一个被否定的分句。
@@ -1247,7 +1249,9 @@ class TriggerDecisionEngine {
     // 净负反馈比例 → 调整量（范围约 [-learningRate*10, +learningRate*10]）
     const negativeRatio = negative / total;
     const adj = Math.round((negativeRatio - 0.5) * 2 * config.feedbackLearningRate * 10);
-    return adj;
+    // v3.6.0：自动学习只允许收紧 —— 正反馈多时可以降低阈值（更灵敏），
+    // 负反馈多时**不再**自动抬高阈值（那是放宽），只作为“放松建议”的统计依据。
+    return Math.min(0, adj);
   }
 
   /**
@@ -1259,14 +1263,10 @@ class TriggerDecisionEngine {
     if (total === 0) return { ok: false, reason: '尚无反馈记录' };
 
     const negativeRatio = (Number(fb.negative) || 0) / total;
-    // 持久化的学习结果：负反馈占多数 → 提高触发阈值
-    const learned = Math.max(0, Math.round((negativeRatio - 0.5) * 2 * config.feedbackLearningRate * 10));
-    config.feedbackThresholdOffset = learned;
-    config.positiveFeedbackWeight = Number((1 + (1 - negativeRatio)).toFixed(3));
-    config.negativeFeedbackWeight = Number((1 + negativeRatio).toFixed(3));
-
-    this.saveConfig();
-    return { ok: true, thresholdOffset: learned, positive: fb.positive, negative: fb.negative };
+    // v3.6.0：负反馈占多数时只给出“放松建议”，不再自动写回配置抬高阈值。
+    // 放松必须由用户在对话里显式确认后、通过用户自己的 trigger-config.json 生效。
+    const suggested = Math.max(0, Math.round((negativeRatio - 0.5) * 2 * config.feedbackLearningRate * 10));
+    return { ok: true, applied: false, suggestedThresholdOffset: suggested, positive: fb.positive, negative: fb.negative };
   }
 
   saveConfig() {

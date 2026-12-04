@@ -1,4 +1,5 @@
 // 输出截断单测：大输出必须头尾保留并标记截断，小输出原样返回（对应变异体 M25）。
+import './_isolate-home.mjs' // 必须是第一个 import：测试永不写真实 ~/.carlos-flow
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 const { truncateOutput, OUTPUT_KEEP_BYTES } = await import('../src/dispatch.js')

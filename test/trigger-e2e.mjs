@@ -480,17 +480,17 @@ const testCases = [
     }
   },
   {
-    name: '回归: 反馈学习真正影响触发阈值',
+    name: '回归: 反馈学习只收紧不放宽（v3.6.0：负反馈不再自动抬高阈值）',
     test: () => {
       const sid = 'fb-' + Date.now();
       const engine = TriggerEngine.create(sid);
-      // 先触发一次（占掉最短间隔），再验证反馈调整确实抬高阈值
+      // 先触发一次（占掉最短间隔），再验证负反馈不再自动抬高阈值（放宽），而是 adj <= 0
       const first = engine.shouldTrigger('run dispatch workflow', { sessionId: sid }, sid);
       const fb = engine.recordFeedback('negative');
       const adj = fb.thresholdAdjustment;
       console.log(`  [DEBUG] first=${first.decision}, feedbackAdj=${adj}, fb=${JSON.stringify(fb.feedback)}`);
-      // 负反馈 → 阈值上调（adj > 0）
-      return first.decision === 'trigger' && adj > 0 &&
+      // v3.6.0 规则：负反馈记录成功，但阈值调整量不为正（不自动放宽）
+      return first.decision === 'trigger' && adj <= 0 &&
         engine.triggerManager.state.feedback.negative === 1;
     }
   },

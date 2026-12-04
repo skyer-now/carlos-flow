@@ -4,6 +4,7 @@
 //   · 正常 UTF-8 输出行为不变（严格 UTF-8 解码成功就直接用）；
 //   · GBK/GB18030 字节才走回退解码；
 //   · 命令本身、shell、退出码、超时与进程树回收都不改。
+import './_isolate-home.mjs' // 必须是第一个 import：测试永不写真实 ~/.carlos-flow
 import { describe, it, after } from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'

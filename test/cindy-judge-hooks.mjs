@@ -10,7 +10,7 @@ import os from 'node:os'
 import path from 'node:path'
 import vm from 'node:vm'
 import { fileURLToPath } from 'node:url'
-import { startMcpClient } from './_mcp-client.mjs'
+import { startMcpClient, HOST_MANAGED_NODE_ARGS } from './_mcp-client.mjs'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'carlos-cindy-judge-'))
@@ -19,7 +19,7 @@ fs.mkdirSync(work, { recursive: true })
 process.env.CARLOS_FLOW_HOME = home
 delete process.env.CARLOS_JUDGE
 const source = fs.readFileSync(path.join(root, 'main.js'), 'utf8')
-const server = startMcpClient({ entry: path.join(root, 'src/index.js'), cwd: root, env: { CARLOS_FLOW_HOME: home }, surface: 'default' })
+const server = startMcpClient({ entry: path.join(root, 'src/index.js'), cwd: root, env: { CARLOS_FLOW_HOME: home }, surface: 'default', nodeArgs: HOST_MANAGED_NODE_ARGS })
 let handler
 const sent = []
 const calls = []
@@ -113,6 +113,10 @@ try {
     assert.ok(req.timeoutMs >= 1000 && req.timeoutMs <= 120000, '超时必须在宿主允许范围内：' + req.timeoutMs)
     // 用户消息走宿主私有方法（不是工具调用），参数里只有会话与原文
     if (req.method === 'carlos/user-turn') { assert.deepEqual(Object.keys(req.params).sort(), ['sessionId', 'text']); continue }
+    // v3.6.0：出口钩子与工具旁听走宿主私有方法，不再经 Agent 可达的 tools/call
+    if (req.method === 'carlos/assistant-turn') { assert.deepEqual(Object.keys(req.params).sort(), ['sessionId', 'text']); continue }
+    if (req.method === 'carlos/tool-event') { assert.deepEqual(Object.keys(req.params).sort(), ['event', 'sessionId']); continue }
+    assert.equal(req.method, 'tools/call')
     assert.equal(req.params.arguments.action, req.params.arguments.action === 'trigger_check' ? 'trigger_check' : 'judge')
   }
   console.log('通过：请求预算合规')

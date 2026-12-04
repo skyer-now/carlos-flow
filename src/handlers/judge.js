@@ -23,8 +23,8 @@ const TOOLS = [
       properties: {
         op: { type: 'string', enum: ['user_message', 'tool_event', 'checkpoint', 'status'], description: '操作类型' },
         sessionId: { type: 'string', description: '会话 ID' },
-        platform: { type: 'string', description: '宿主平台标识' },
-        agent: { type: 'string', description: '当前 agent 名称' },
+        platform: { type: 'string', description: '宿主平台标识（仅记录，不影响判定）' },
+        agent: { type: 'string', description: '当前 agent 名称（仅记录，不影响判定）' },
         cwd: { type: 'string', description: '工作目录' },
         text: { type: 'string', description: '用户消息原文（user_message）' },
         event: { type: 'object', description: 'Cindy did-tool-execution 的 data（tool_event）' },
@@ -38,12 +38,17 @@ const TOOLS = [
       // 防止在 A 会话里改写 B 会话的判定状态。
       const hostSid = context && typeof context.session_id === 'string' && context.session_id ? context.session_id : ''
       if (hostSid && a.sessionId && String(a.sessionId) !== hostSid) return fail('sessionId 与宿主会话不一致，已拒绝')
-      const base = { sid: hostSid || String(a.sessionId || ''), platform: a.platform, agent: a.agent, cwd: a.cwd }
+      // v3.6.0 安全修复：本工具 Agent 可达，调用方自报的 platform / agent 只作记录（claimed），
+      // 不参与任何判定分支；cwd 优先取宿主可信上下文的 workdir。放宽类分支（跳过、受管放行、
+      // 降级为只记录、结束本轮）只由宿主私有通道（carlos/assistant-turn 等）或进程内插件触发。
+      const claimed = { platform: typeof a.platform === 'string' ? a.platform.slice(0, 40) : null, agent: typeof a.agent === 'string' ? a.agent.slice(0, 40) : null }
+      const hostCwd = context && typeof context.workdir === 'string' && context.workdir ? context.workdir : (typeof a.cwd === 'string' ? a.cwd : '')
+      const base = { sid: hostSid || String(a.sessionId || ''), untrusted: true, hostCwd, cwd: hostCwd }
       if (!base.sid) return fail('缺少 sessionId')
       try {
         if (a.op === 'user_message') {
           const r = onUserMessage({ ...base, text: String(a.text || '') })
-          return ok({ op: a.op, ...r })
+          return ok({ op: a.op, ...r, claimed })
         }
         if (a.op === 'tool_event') {
           const use = extractCindyToolUse(a.event)
@@ -52,15 +57,10 @@ const TOOLS = [
           return ok({ op: a.op, recorded: r.targets.length > 0, tool: use.tool, files: r.targets.length, truncated: use.truncated })
         }
         if (a.op === 'checkpoint') {
-          const cfg = loadConfig({})
-          // Cindy 出口钩子会改写用户可见回复：模式取 checkpoint 与 exitRewrite 中较弱的一个，
-          // 即两个开关都启用才会真的改写；任一为 off 则整个检查关闭，为 shadow 则只记录。
-          const rank = { off: 0, shadow: 1, enforce: 2 }
-          const mode = a.platform === 'cindy'
-            ? (rank[cfg.features.exitRewrite] < rank[cfg.features.checkpoint] ? cfg.features.exitRewrite : cfg.features.checkpoint)
-            : undefined
-          const r = await onIdle({ ...base, mode, finalize: a.platform === 'cindy' })
-          return ok({ op: a.op, ran: r.ran, passed: r.ok, text: r.text, capped: r.capped, reasons: r.reasons, findings: r.findings })
+          // 经 MCP 调用的检查点：模式恒取 checkpoint 开关本身（不因自报 platform 降级），且不结束本轮。
+          // Cindy 出口钩子的“较弱者 + 当场收尾”语义只在宿主私有方法 carlos/assistant-turn 里生效。
+          const r = await onIdle({ ...base })
+          return ok({ op: a.op, ran: r.ran, passed: r.ok, text: r.text, capped: r.capped, reasons: r.reasons, findings: r.findings, claimed })
         }
         if (a.op === 'status') {
           const cfg = loadConfig({})

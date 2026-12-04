@@ -1,5 +1,6 @@
 // Windows 原子写回归：rename 被 Defender/索引器短暂占用（EBUSY/EPERM/EACCES）
 // 时必须重试而不是直接失败；不可重试错误必须立刻上抛；失败不留临时文件。
+import './_isolate-home.mjs' // 必须是第一个 import：测试永不写真实 ~/.carlos-flow
 import { describe, it, after } from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
