@@ -547,21 +547,37 @@ async function staleAction(msg) {
 // 改为 1500ms（既满足 >= 1000ms 规范，又远在宿主 3000ms 钩子整体超时内）。
 var TURN_TRIGGER_TIMEOUT_MS = 1500;
 
+// 用户消息历史环形缓冲区（最多保留 5 轮宿主可信用户消息）
+var recentUserMessages = {};
+
+function pushUserMessageHistory(sessionId, text) {
+  if (!sessionId || typeof text !== 'string') return;
+  if (!recentUserMessages[sessionId]) recentUserMessages[sessionId] = [];
+  recentUserMessages[sessionId].push(text);
+  if (recentUserMessages[sessionId].length > 5) {
+    recentUserMessages[sessionId].shift();
+  }
+}
+
 async function activateOnTurn(msg, diag) {
   var data = (msg && msg.data) || {};
   var text = typeof data.text === 'string' ? data.text : '';
   var sid = typeof data.sessionId === 'string' ? data.sessionId : '';
   if (!text.trim()) return null;
+  pushUserMessageHistory(sid, text);
+  var history = recentUserMessages[sid] ? recentUserMessages[sid].slice(0, -1) : [];
+  var args = {
+    action: 'trigger_check',
+    message: text,
+    sessionId: sid || undefined,
+    execute: true,
+  };
+  if (history.length > 0) args.recentMessages = history;
   var res = await cindy.node.request({
     method: 'tools/call',
     params: {
       name: 'carlos_verify',
-      arguments: {
-        action: 'trigger_check',
-        message: text,
-        sessionId: sid || undefined,
-        execute: true,
-      },
+      arguments: args,
     },
     timeoutMs: TURN_TRIGGER_TIMEOUT_MS,
     maxTotalMs: TURN_TRIGGER_TIMEOUT_MS + 100,
