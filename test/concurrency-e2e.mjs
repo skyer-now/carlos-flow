@@ -16,7 +16,7 @@
 
 import { AssertionError } from "node:assert";
 import { spawn } from "node:child_process";
-import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { tmpdir } from "node:os";
@@ -461,11 +461,90 @@ console.log("done");
     log("CLASSIFICATION MUTEX_VIOLATION_WITH_SECONDARY_UNKNOWN (early callback is primary; subsequent probe faults retained)");
   } else log("CLASSIFICATION " + (enteredEarly ? "MUTEX_VIOLATION" : "PROBES_COMPLETE"));
 
+  // ---- 用例 5（v3.6.1）：已结案旧卡 → 明确新任务换卡 · 两个真实 flow_trigger_check 处理器并发 ----
+  // 两个独立进程都读到「权威完成的旧卡」、都完成观察与候选归档后，才一起进入 withStateLock；
+  // 屏障放在 withStateLock 入口（首次 mkdirSync(RUNS_DIR)），而不是持有 transition gate 时睡眠——
+  // 后者会把对方挡在 gate 外，变成假串行。只有 execute:true 的真实保存才算数。
+  const switchSid = "switch-race-" + Date.now();
+  const switchBarrier = join(HOME, "switch-barrier");
+  const infraURL = pathToFileURL(join(REPO_ROOT, "src", "handlers", "infra.js")).href;
+  const MSG_A = "新任务：重构 src/auth/login.js 的会话刷新逻辑并发布";
+  const MSG_B = "新增导出Excel报表功能并更新测试，完成后发布";
+  let switchDetail = "未执行";
+  let switchOk = false;
+  let switchError;
+  try {
+    mkdirSync(switchBarrier, { recursive: true });
+    // 关闭触发间隔限流：两个进程对同一会话几乎同时评分，不能让第二个被「时间间隔不足」挡在观察旧卡之前。
+    writeFileSync(join(HOME, "trigger-config.json"), JSON.stringify({ minTriggerIntervalSeconds: 0 }));
+    const seedRun = runProbe("switch-seed", `
+import { saveState, defaultState } from ${JSON.stringify(stateURL)};
+saveState(${JSON.stringify(switchSid)}, { ...defaultState(),
+  card: { goal: "实现导出CSV功能", quote: "请实现导出CSV", scope: ["src/export.js"], acceptance: ["可导出"], confirmed: true, env: { project: process.cwd() } },
+  card_ts: Date.now() - 360000, tier: "cross_module", completed_ok: true, verdict: "PASS", verdict_role: "auditor", dispatch_count: 2,
+  last_verify: { ok: true, cmd: "node -v" } });
+console.log("SEEDED");
+`);
+    await waitClose(seedRun);
+    if (bad(seedRun.record) || !seedRun.record.stdout.includes("SEEDED")) throw unknown("switch seed", [seedRun.record]);
+    const racer = (tag, msg) => `
+import fs from "node:fs";
+import path from "node:path";
+const { TOOLS } = await import(${JSON.stringify(infraURL)});
+const { RUNS_DIR } = await import(${JSON.stringify(stateURL)});
+const sid = ${JSON.stringify(switchSid)};
+const barrier = ${JSON.stringify(switchBarrier)};
+const sleepSync = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+let gated = false;
+const realMkdir = fs.mkdirSync;
+fs.mkdirSync = (p, ...a) => {
+  if (!gated && String(p) === RUNS_DIR && fs.existsSync(path.join(RUNS_DIR, sid, "history"))) {
+    gated = true;
+    fs.writeFileSync(path.join(barrier, "at-lock-${tag}"), "1");
+    const until = Date.now() + 20000;
+    while (fs.readdirSync(barrier).filter((f) => f.startsWith("at-lock-")).length < 2 && Date.now() < until) sleepSync(5);
+  }
+  return realMkdir(p, ...a);
+};
+const tool = TOOLS.find((t) => t.name === "flow_trigger_check");
+const res = await tool.handler({ sessionId: sid, message: ${JSON.stringify(msg)}, execute: true, cwd: process.cwd() });
+const o = JSON.parse(res.content.find((p) => p.type === "text").text);
+console.log("@@SWITCH@@" + JSON.stringify({ tag: "${tag}", decision: o.decision, activated: o.activated, resume: o.resume_required === true, sw: o.card_switch || null }));
+`;
+    const ra = runProbe("switch-racer-A", racer("A", MSG_A));
+    const rb = runProbe("switch-racer-B", racer("B", MSG_B));
+    await Promise.all([waitClose(ra), waitClose(rb)]);
+    const parsed = [ra, rb].map((p) => {
+      const i = p.record.stdout.lastIndexOf("@@SWITCH@@");
+      return i >= 0 ? JSON.parse(p.record.stdout.slice(i + 10).trim().split("\n")[0]) : null;
+    });
+    if ([ra, rb].some((p) => bad(p.record)) || parsed.some((x) => !x)) throw unknown("switch racers", [ra.record, rb.record]);
+    const winners = parsed.filter((x) => x.activated === true);
+    const losers = parsed.filter((x) => x.activated !== true);
+    const final = readState(switchSid);
+    const histDir = join(HOME, "gate-state", "runs", switchSid, "history");
+    let histFiles = [];
+    try { histFiles = readdirSync(histDir); } catch { /* 没有历史目录 = 0 份归档 */ }
+    const jsonFiles = histFiles.filter((f) => f.endsWith(".json"));
+    const w = winners[0];
+    const expectGoal = w && (w.tag === "A" ? "login.js" : "Excel");
+    switchOk = parsed.every((x) => x.decision === "trigger" || x.decision === "auto") &&
+      winners.length === 1 && losers.length === 1 &&
+      losers[0].resume === true && !!losers[0].sw && losers[0].sw.status === "cas_conflict" &&
+      !!final && !!final.card && typeof final.card.goal === "string" && final.card.goal.includes(expectGoal) &&
+      !!final.previous_card && jsonFiles.length === 1 && final.previous_card.archive_file === jsonFiles[0] &&
+      histFiles.length === jsonFiles.length &&
+      final.completed_ok === false && !final.last_verify;
+    switchDetail = `胜者=${winners.length} 败者=${losers.length} 败者状态=${losers[0] && losers[0].sw && losers[0].sw.status} 归档=${jsonFiles.length} 最终卡含胜者目标=${!!final && !!final.card && String(final.card.goal).includes(expectGoal)}`;
+  } catch (e) { switchError = e; switchDetail = "异常：" + String(e && e.message || e).slice(0, 80); }
+  if (switchError) rawErrors.push({ label: "switch-race", error: errorRecord(switchError) });
+
   return { enteredEarly, cases: [
     { name: "并发提交后闸门不得被清空（零泄漏）", ok: leaked === 0, detail: `泄漏=${leaked}/${rounds}` },
     { name: "并发后字段不全的卡不得被放行派发（零利用）", ok: exploited === 0, detail: `利用=${exploited}` },
     { name: "并发用例确实执行了（轮次 > 0）", ok: rounds > 0, detail: `轮次=${rounds}` },
     { name: "锁排他性：跨进程读-改-写零丢更新（M12 盲区）", ok: lockLost === 0 && !enteredEarly, detail: `丢更新=${lockLost} B提前进入=${enteredEarly}` },
+    { name: "已结案卡换卡并发：两个真实处理器都观察旧卡，仅一个成功且败者不覆盖胜者", ok: switchOk && !switchError, detail: switchDetail },
   ], evidences };
 }
 
@@ -565,10 +644,10 @@ function emitFinal(result) {
   const cases = result.outcome.cases;
   for (const c of cases) emit(`${c.ok ? "✅" : "❌"} ${c.name}  ${c.detail}`);
   const failed = cases.filter(c => !c.ok).length;
-  emit("总测试数: 4");
-  emit(`✅ 通过: ${4 - failed}`);
+  emit(`总测试数: ${cases.length}`);
+  emit(`✅ 通过: ${cases.length - failed}`);
   emit(`❌ 失败: ${failed}`);
-  emit(`📈 通过率: ${((4 - failed) / 4 * 100).toFixed(1)}%`);
+  emit(`📈 通过率: ${((cases.length - failed) / cases.length * 100).toFixed(1)}%`);
   if (result.classification === "FAIL") {
     emit(result.outcome.enteredEarly
       ? "FATAL AssertionError 跨进程锁互斥违反：A尚未授权释放时B回调已进入"

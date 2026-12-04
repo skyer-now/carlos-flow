@@ -105,6 +105,29 @@ describe('阶段三 · 四门面收敛', () => {
     assert.deepEqual(calls[0].args.appendScope, ['src/a.js'])
   })
 
+  it('文档卡 kind 经门面透传：schema 枚举与底层一致，submit / start / pipeline_start 都不丢 kind', async () => {
+    const all = createCatalog(() => {})
+    const inner = all.find((t) => t.name === 'flow_submit_requirement').inputSchema.properties.kind
+    const facade = createExternalCatalog(() => {}).find((t) => t.name === 'carlos_task').inputSchema.properties.kind
+    assert.ok(inner && facade, '底层与门面都必须声明 kind')
+    assert.deepEqual(facade.enum, ['code', 'doc'])
+    assert.deepEqual(facade.enum, inner.enum, '门面与底层的 kind 枚举必须一致')
+    for (const action of ['submit', 'start', 'pipeline_start']) {
+      const calls = []
+      const probe = createExternalCatalog(async (name, args) => {
+        calls.push({ name, args })
+        return { ok: true, routed: name, content: [{ type: 'text', text: JSON.stringify({ ok: true }) }] }
+      })
+      await probe.find((t) => t.name === 'carlos_task').handler(
+        { action, kind: 'doc', scope: ['docs/a.md'], goal: 'g', quote: 'q', acceptance: ['a'], sessionId: 'kind-probe' },
+        {}, {},
+      )
+      assert.equal(calls[0].name, 'flow_submit_requirement', `${action} 应路由到 flow_submit_requirement`)
+      assert.equal(calls[0].args.kind, 'doc', `${action} 必须把 kind 透传给底层`)
+      assert.equal(calls[0].args.action, undefined)
+    }
+  })
+
   it('门面 schema 的 action 枚举与路由表一致', () => {
     const tools = createExternalCatalog(() => {})
     for (const tool of tools) {

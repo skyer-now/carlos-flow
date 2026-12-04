@@ -49,6 +49,14 @@ auditor 报告 ≤200 字，五段式：裁定 / 失败类型 / scope 标注 / �
   BYPASS_WORDS: `["直接干","跳过门禁","免检","别管流程","不用走流程"]`,
 
   CARD_TEMPLATE: `FLOW_CARD:{"goal":"一句话目标","quote":"用户原话摘录","scope":["只准改的文件"],"acceptance":["可判定的验收标准"],"unknowns":[],"assumptions":[],"files":[{"path":"a/b.py","line":1}],"verify":{"cmd":"pytest -q tests/x.py"},"confirmed":false}`,
+
+  // 文档卡：kind 只改变「怎么验收」，不改变「能写哪些文件」。
+  DOC_CARD: `文档卡（kind:"doc"，独立于风险档位）：纯文档任务用它避免被代码验证 / 负对照卡死。
+1. 只能写明确文档后缀（.md/.markdown/.txt/.rst/.adoc）且通过路径保护的文件；scope 写已存在的文档，新文档逐路径写 newFiles（须 newFilesReason + 用户本人确认）。scope:[] 且无 newFiles = 零授权，会被拒绝。
+2. 敏感/凭据/配置/代码/可执行文件、AGENTS.md/CLAUDE.md 等提示指令文件、包元数据、.github、.env、符号链接与硬链接、路径逃逸一律拒绝；不能靠自报 kind:"doc" 绕过——每条路径都会重新判定，裁定时再判定一次。
+3. 不跑 verify / 负对照（卡内不得带 verify.cmd，PASS 结果里 code_checks=not_applicable，不会伪造 verify_passed）；范围检查、auditor 角色、两轴审查、派发留痕都照常要求。两轴 evidence 必须逐个包含授权文档「当前内容」的摘要令牌（<路径>@<sha256 前 12 位>，PASS 被拒时会列出），文档在审查之后再变就要重新审查——这只证明证据绑定了当前内容，不证明审查者独立。
+4. 每个授权文档在 PASS 时必须真实存在且是普通文件（授权新建却没建出来、被删除、被换成链接都不放行）。派发前就已脏的 scope 外文件会在派发时记录内容摘要，PASS 时必须与之完全一致；夹带代码、越界、基线文件被改动一律不放行。
+卡片示例：FLOW_CARD:{"kind":"doc","goal":"一句话目标","quote":"用户原话摘录","scope":["docs/a.md"],"acceptance":["可检查的内容验收标准"],"confirmed":false}`,
 };
 
 // 敏感文件名单（三种匹配方式：文件名命中 / 路径段命中 / 扩展名命中）
@@ -277,6 +285,78 @@ export function isSensitive(rel) {
     if (normalized === prefix.slice(0, -1) || normalized.startsWith(prefix)) return true;
   }
   return false;
+}
+
+// ---- 文档卡（kind:'doc'）的路径保护 -----------------------------------------
+//
+// 文档卡独立于风险档位：它只决定「验证方式」（免代码 verify / 负对照，改走内容验收），
+// 不放宽任何范围授权。所以文档路径必须同时满足两层，缺一不可：
+//   ① 后缀白名单：只认明确的普通文档后缀（.json / .yml 等配置后缀不在其中）；
+//   ② 路径保护：敏感文件、凭据、CI/工作流、包元数据、Agent 提示指令文件、
+//      隐藏文件、以及会被系统别名解析走的写法（NTFS 流、8.3 短名、设备名）一律拒绝。
+// 这里只做**词法**判定（纯函数、无磁盘访问）；符号链接 / 硬链接 / 真实落点由 card.js 复核。
+// 绝不信任 Agent 自报 kind:'doc'：卡内每一条路径都要重新过这两层。
+export const DOC_EXTENSIONS = Object.freeze([".md", ".markdown", ".txt", ".rst", ".adoc"]);
+
+// 文件名黑名单：Agent 提示 / 指令文件、构建脚本伪装成 .txt/.md 的常见名。
+const DOC_DENY_NAMES = new Set([
+  "agents.md", "claude.md", "gemini.md", "codex.md", "qwen.md", "copilot-instructions.md",
+  "skill.md", "cmakelists.txt",
+]);
+// 目录段黑名单：Agent 配置 / 提示目录、版本控制与 CI、依赖与编辑器配置。
+const DOC_DENY_SEGMENTS = new Set([
+  ".git", ".github", ".gitlab", ".claude", ".cursor", ".windsurf", ".opencode", ".codex",
+  ".agents", ".gemini", ".kiro", ".roo", ".clinerules", ".vscode", ".idea", ".husky",
+  ".carlos", "node_modules",
+]);
+// Windows 设备名：写入它们不会得到文件，而是别名到设备。
+const WINDOWS_DEVICE = /^(con|prn|aux|nul|com[0-9]|lpt[0-9])$/;
+
+/**
+ * 词法判定：这条「仓库根相对路径」能不能进文档卡。
+ * 返回 { ok:true } 或 { ok:false, reason }；reason 是给人看的拒绝原因。
+ */
+export function classifyDocPath(rel) {
+  if (typeof rel !== "string" || !rel.trim()) return { ok: false, reason: "路径为空" };
+  const raw = rel.trim().replace(/\\/g, "/");
+  if (raw.includes("#")) return { ok: false, reason: "文档卡不支持符号级（#）范围：" + rel };
+  if (/[\u0000-\u001f<>"|?*:]/.test(raw)) {
+    return { ok: false, reason: "路径含不允许的字符（控制符 / NTFS 流 / 通配）：" + rel };
+  }
+  if (raw.startsWith("/") || /^[A-Za-z]:/.test(raw)) {
+    return { ok: false, reason: "文档卡路径必须是仓库内相对路径：" + rel };
+  }
+  const normalized = raw.toLowerCase();
+  const segments = normalized.split("/").filter((s) => s.length > 0 && s !== ".");
+  if (segments.length === 0) return { ok: false, reason: "路径为空" };
+  if (segments.includes("..")) return { ok: false, reason: "路径越出仓库：" + rel };
+  for (const seg of segments) {
+    // 末尾点 / 空格会被 Windows 悄悄去掉，写入的其实是另一个名字。
+    if (/[. ]$/.test(seg)) return { ok: false, reason: "路径段以点或空格结尾（会被系统改名）：" + rel };
+    // 8.3 短名别名（PROGRA~1）：无法词法证明它指向哪里。
+    if (/~[0-9]/.test(seg)) return { ok: false, reason: "路径含 8.3 短名别名：" + rel };
+  }
+  const base = segments[segments.length - 1];
+  if (base.startsWith(".")) return { ok: false, reason: "不接受隐藏文件作为文档：" + rel };
+  const dot = base.lastIndexOf(".");
+  const ext = dot > 0 ? base.slice(dot) : "";
+  if (!DOC_EXTENSIONS.includes(ext)) {
+    return { ok: false, reason: "不是受支持的文档后缀（仅 " + DOC_EXTENSIONS.join(" / ") + "）：" + rel };
+  }
+  if (WINDOWS_DEVICE.test(base.slice(0, dot))) {
+    return { ok: false, reason: "路径是 Windows 设备名：" + rel };
+  }
+  if (DOC_DENY_NAMES.has(base) || /^(requirements|constraints)[-_.a-z0-9]*\.txt$/.test(base)) {
+    return { ok: false, reason: "该文件名属于提示指令 / 构建依赖文件，不能按文档处理：" + rel };
+  }
+  for (const seg of segments.slice(0, -1)) {
+    if (DOC_DENY_SEGMENTS.has(seg)) {
+      return { ok: false, reason: "路径位于受保护目录（" + seg + "）：" + rel };
+    }
+  }
+  // 敏感名单（内置基线 + 项目 .carlos.json 追加规则）一律不当文档。
+  if (isSensitive(raw)) return { ok: false, reason: "敏感路径不能按文档处理：" + rel };
+  return { ok: true };
 }
 
 export function riskTier(scope) {

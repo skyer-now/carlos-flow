@@ -5,6 +5,8 @@ import { readFileSync, writeFileSync, existsSync, mkdirSync, rmSync, readdirSync
 import { join, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import os from 'node:os';
+// v3.6.1：文本特征与线性意图模型真实接入评分主链路（零依赖，纯离线）
+import { extractTextFeatures, scoreIntentLinear, detectTaskForm } from './judge/text-features.js';
 
 // 触发器状态/配置目录：与 state.js 的 FLOW_HOME 保持同一约定，避免污染仓库目录
 const TRIGGER_HOME = (() => {
@@ -69,7 +71,9 @@ const DEFAULT_CONFIG = {
     'trigger': 2, 'start': 1, 'run': 1, 'execute': 2,
     // 中文流程词
     '工作流': 3, '门禁': 4, '任务卡': 3, '派发': 3, '子代理': 3,
-    '流程': 2, '触发': 2, '执行': 2, '调度': 2,
+    // v3.6.1（05 方案 T5）：「流程」是极宽泛的非工程词（外呼流程/审批流程/招聘流程），降为 1；
+    // 强流程词（工作流/门禁/任务卡/派发…）权重不变，仍能让明确走门禁的请求触发。
+    '流程': 1, '触发': 2, '执行': 2, '调度': 2,
     '审计': 2, '复核': 2, '留痕': 2, '裁定': 2,
     // 真实开发与工程交付高频动作词（基于700条语料库挖掘对齐）
     '提交': 4, '推送': 4, '发布': 4, '发版': 4, '上线': 4,
@@ -77,7 +81,8 @@ const DEFAULT_CONFIG = {
     '更新': 2, '修改': 2, '改动': 2, '回滚': 3, '撤销': 3,
     'commit': 3, 'push': 3, 'release': 4, 'publish': 4, 'deploy': 3,
     // 2026-12-01 补词：实测漏报的 6 类高频动作（自动场景 +6 条触发）
-    '改成': 3, '实现': 3, '新增': 3, '优化': 3, '清理': 2,
+    // v3.6.1：「优化」同属宽泛词（优化话术/优化流程/优化建议），3 → 2。
+    '改成': 3, '实现': 3, '新增': 3, '优化': 2, '清理': 2,
     '删除': 3, '写个': 2, '修一下': 3, '补齐': 3,
     // 英文交付动作补齐（原表只有 commit/push/release/publish/deploy）
     'fix': 4, 'update': 4, 'refactor': 3, 'implement': 3,
@@ -121,6 +126,22 @@ const DEFAULT_CONFIG = {
   },
   sentimentWeight: 0.25,            // 综合评分中情绪维度的权重
 
+  // 线性意图模型（v3.6.1）：extractTextFeatures + scoreIntentLinear 真实参与评分与抑制。
+  //   mode: 'enforce' = 模型车道参与评分、抑制车道生效；'shadow' = 只算并写入 breakdown.model，不影响分数与决策；'off' = 关闭（完全旧分数）。
+  //   ⚠️ 这里的 mode 只是“新评分车道的参与模式”，与 gate.mode(pro/guide)、judge 的 off/shadow/enforce 完全无关，
+  //      不会切换用户现有的向导/影子设置，也不改任何门禁强度。
+  //   概率 → 分数用分段线性映射，锚点：reviewProb→lowConfidenceThreshold，triggerProb→triggerThreshold，autoProb→autoTriggerThreshold，1.0→maxScore。
+  //   ⚠️ 由于锚点随阈值一起移动，同一概率在任何 triggerThreshold 下都恰好落在触发线上：triggerThreshold 只影响旧分数车道；
+  //      想把模型车道调严，要调 intentModel.triggerProb / autoProb。默认 15/25 下“概率 ≥ 0.35 判触发”与阈值 15 同口径。
+  intentModel: {
+    mode: 'enforce',
+    floorProb: 0.24,   // 不高于此概率（≈截距 sigmoid(-1.2)=0.2315）视为“无模型证据”，不贡献分数
+    reviewProb: 0.25,
+    triggerProb: 0.35,
+    autoProb: 0.60,
+    maxScore: 43,
+  },
+
   // 决策阈值
   triggerThreshold: 15,             // 触发阈值（0-100）
   autoTriggerThreshold: 25,         // 自动触发阈值（高中意图时）
@@ -141,7 +162,9 @@ const DEFAULT_CONFIG = {
     'explain', 'describe', 'analyse', 'analyze', 'summarize', 'summarise',
     'what', 'why', 'how', 'understand', 'overview', 'compare', 'inspect',
     'read', '查找', '解释', '分析', '总结', '为什么', '是什么', '调研', '对比', '了解', '查看', '读一下', '看看',
-    '看一下', '看下', '参考', '浏览', '评估'
+    '看一下', '看下', '参考', '浏览', '评估',
+    // v3.6.1：补常见只读/咨询引导词（评测里被当成改动请求的高频漏网项）
+    '讲讲', '讲一讲', '阅读', '请问', '请教', '告诉我', '统计', '搜索', '复盘', '怎么理解', '问问', '看一眼', '查一下', '查查', '查下'
   ],
   mutatingActionWords: [
     'fix', 'refactor', 'change', 'update', 'implement', 'add', 'remove',
@@ -195,6 +218,26 @@ if (existsSync(CONFIG_PATH)) {
         config.keywordWeights = { ...DEFAULT_CONFIG.keywordWeights };
       }
     }
+    // intentModel 必须是对象才能合并；只接受 mode 与数值锚点，类型不对就回退默认（不能因为坏配置让模型车道静默失效或崩溃）。
+    if (loaded.intentModel !== undefined) {
+      const lm = loaded.intentModel;
+      if (lm && typeof lm === 'object' && !Array.isArray(lm)) {
+        const merged = { ...DEFAULT_CONFIG.intentModel };
+        if (['enforce', 'shadow', 'off'].includes(lm.mode)) merged.mode = lm.mode;
+        for (const k of ['floorProb', 'reviewProb', 'triggerProb', 'autoProb', 'maxScore']) {
+          if (typeof lm[k] === 'number' && Number.isFinite(lm[k]) && lm[k] > 0) merged[k] = lm[k];
+        }
+        // 锚点必须递增，否则回退默认锚点
+        if (!(merged.floorProb < merged.reviewProb && merged.reviewProb < merged.triggerProb && merged.triggerProb < merged.autoProb && merged.autoProb < 1)) {
+          console.warn('[Carlos Trigger] intentModel 概率锚点必须满足 floorProb < reviewProb < triggerProb < autoProb < 1，已回退默认锚点');
+          Object.assign(merged, { floorProb: DEFAULT_CONFIG.intentModel.floorProb, reviewProb: DEFAULT_CONFIG.intentModel.reviewProb, triggerProb: DEFAULT_CONFIG.intentModel.triggerProb, autoProb: DEFAULT_CONFIG.intentModel.autoProb });
+        }
+        config.intentModel = merged;
+      } else {
+        console.warn('[Carlos Trigger] intentModel 必须是对象，已忽略该配置项（使用默认模型配置）');
+        config.intentModel = { ...DEFAULT_CONFIG.intentModel };
+      }
+    }
     for (const key of ['readOnlyIntentWords', 'mutatingActionWords']) {
       if (Array.isArray(loaded[key]) && Array.isArray(DEFAULT_CONFIG[key])) {
         config[key] = [...new Set([...DEFAULT_CONFIG[key], ...loaded[key]])];
@@ -227,6 +270,10 @@ if (existsSync(CONFIG_PATH)) {
 const COMPOUND_NOUN_PHRASES = [
   /开源实现/g, /技术实现/g, /功能实现/g, /架构实现/g, /如何实现/g, /怎么实现/g,
   /方案设计/g, /系统设计/g, /设计方案/g, /重构计划/g, /修改建议/g, /更新说明/g,
+  // v3.6.1：“谁提交的/提交记录/发布说明”里的提交、发布是名词（查历史），不是要执行的动作。
+  /(是谁|谁)(提交|修改|发布|更新|推送)/g, /(提交|修改|发布|更新|推送)(记录|历史|信息|说明|日志|人|者)/g,
+  // “数据同步 / 同步机制”里的同步、“看看它的实现”里的实现都是名词，不是要执行的动作。
+  /(数据|主从|双向|增量|全量)同步/g, /同步(机制|逻辑|策略|方案|任务|服务)/g, /(的|它的|其)实现(?![一-龥])/g,
   // 咨询式提问（“如何发布 npm 包”）：把“如何/怎么 + 交付动词”当成名词短语洗掉，
   // 否则纯咨询会因为含交付动词被当成改动意图。
   /(如何|怎么|怎样|为什么|为啥|要不要)(发布|发版|提交|推送|上线|部署|修改|重构|改|删|新建)/g
@@ -387,8 +434,13 @@ export class LearnedRulesManager {
  * LEVEL_2: MUTATING (真实改动/重构/新增，进入工作流门禁)
  */
 export function classifySideEffect(message, context = {}) {
-  const s = String(message || '').toLowerCase();
-  if (!s) return 'LEVEL_0';
+  // v3.6.1：围栏代码块与长引号引用里的内容是被引述的材料（日志、报错、示例），不是用户意图，先剥离再分析。
+  // 注意：只剥围栏块和 10 字以上的引号串；行内代码保留，避免把“请执行 `git push --force`”里的动作整个抹掉。
+  const s = String(message || '')
+    .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/["“‘][^"”’\n]{10,}["”’]/g, ' ')
+    .toLowerCase();
+  if (!s.trim()) return 'LEVEL_0';
 
   // 0.（v3.6.0 删除）在线学习抑制规则不再参与判定：它属于“放宽”，且实测多为真实工作指令。
 
@@ -473,13 +525,24 @@ export function classifySideEffect(message, context = {}) {
   const stripConsultation = (text) =>
     String(text).replace(/(如何|怎么|怎样|为什么|为啥|要不要)(发布|发版|提交|推送|上线|部署|修改|重构|改|删|新建)/g, '');
   const isConsultation = stripConsultation(s) !== s;
-  const hasAffirmativeEdit = clauses.some((c) => affirmativeEditClause(stripConsultation(c)));
+  // v3.6.1：名词性复合短语（数据同步/的实现/提交记录…）不算肯定式改动动词；但不参与 isConsultation 判定，
+  // 否则“优化数据同步逻辑”会被误当成咨询式提问。
+  const stripNounPhrases = (text) => COMPOUND_NOUN_PHRASES.reduce((t, reg) => t.replace(reg, ''), String(text));
+  const hasAffirmativeEdit = clauses.some((c) => affirmativeEditClause(stripNounPhrases(stripConsultation(c))));
 
   // 1. 严格否定模式：只在没有任何“肯定式改动分句”时才整句静默。
   // 修正：“先别改代码，但请更新文档” 不能因为命中一个严格否定短语就被整句抹掉。
   if (!hasAffirmativeEdit && STRICT_NEGATION_PATTERNS.some((q) => s.includes(q.toLowerCase()))) {
     return 'LEVEL_0';
   }
+
+  // 1.5 任务形态分流（v3.6.1 · 05 方案 T6）：
+  //   非代码形态（视频/图片/话术/外呼/设计方案…）且**没有强代码实体**、也没有显式 Carlos 工作流词 → 静默 LEVEL_0，不开卡。
+  //   高风险工程明确规则不被绕过：文件后缀/路径/bug/单测/函数/接口/git 等强实体，或「门禁/任务卡/carlos」等显式词一旦命中，
+  //   detectTaskForm 就不会判为 nonCodeNoEntity，后面的改动/发布判定照常执行。
+  if (detectTaskForm(message).nonCodeNoEntity) return 'LEVEL_0';
+  // 1.6 进度询问（“现在什么进度了”）：只问状态、不带改动请求 → 静默，不能当新任务开卡。
+  if (extractTextFeatures(message, Array.isArray(context.recentMessages) ? context.recentMessages : []).isProgressQuery) return 'LEVEL_0';
 
   // 2. 纯标点刷屏或 why 刷屏：本身不携带任何开发上下文，不应当仅凭情绪建卡。
   if (/^[?？\s!！why]+$/i.test(s.trim())) {
@@ -494,6 +557,22 @@ export function classifySideEffect(message, context = {}) {
   // 必须在槽位级联前判定，否则“发布”会被当成改动动词提前返回。
   const isConsultationQuery = isConsultation;
   if (isConsultationQuery && !hasAffirmativeEdit) {
+    return 'LEVEL_0';
+  }
+
+  // 2.6 纯问句（v3.6.1）：问句形态（？/吗/呢/什么/怎么/几步…）且没有祈使请求口吻，也不是对已有交付的投诉
+  //     （连续问号/失败类词）→ 只读。例：“发布流程一般分几步？”“删除操作是软删还是硬删”“门禁卡丢了怎么办”。
+  const QUESTION_CUE = /([?？]\s*$|吗[？?。!！]*$|呢[？?。!！]*$|是否|哪些|哪个|哪种|什么|怎么|怎样|如何|为什么|多少|几天|几步|多久|是怎样|有没有|区别|边界|分几步|软删还是)/;
+  const IMPERATIVE_CUE = /(帮我|帮忙|请(?!问|教|解释|说明|告诉|分析|讲)|麻烦|替我|直接|立即|马上|务必|必须|开始吧|动手|能不能(?:帮|给|把)|可不可以(?:帮|给|把)|能否(?:帮|给|把)|please|could you|can you|go ahead)/;
+  const hasFailureCue = /[?？]{2,}/.test(String(message)) || DEV_FAILURE_WORDS.some((w) => s.includes(w));
+  if (QUESTION_CUE.test(s) && !IMPERATIVE_CUE.test(s) && !hasFailureCue) {
+    return 'LEVEL_0';
+  }
+  // 2.7 分析类开头（v3.6.1）：以“评估/调研/分析/对比/阅读/统计…”开头、没有祈使口吻、也没有“并/然后/再 + 改动动词”的后续动作，
+  //     整句是在要分析结论（“评估一下重构数据同步所需要的工作量与风险”里的“重构”是被评估的对象，不是要做的动作）。
+  const ANALYSIS_HEAD = /^(评估|调研|分析|对比|阅读|统计|搜索|复盘|讲讲|了解|梳理|review|analy[sz]e|compare|investigate)/;
+  const WORK_AFTER_CONNECTOR = /(并且|并|然后|再|接着|之后|顺便|同时|\band\b|and then|then)[^，。,.;；]{0,8}(修复|修改|重构|实现|新增|添加|删除|提交|推送|发布|改|fix|refactor|implement|commit|push|publish)/;
+  if (ANALYSIS_HEAD.test(s.trim()) && !IMPERATIVE_CUE.test(s) && !WORK_AFTER_CONNECTOR.test(s)) {
     return 'LEVEL_0';
   }
 
@@ -548,6 +627,16 @@ export function classifySideEffect(message, context = {}) {
   if (!hasAffirmativeEdit && negatedCount > 0 && negatedCount === clauses.length) {
     return 'LEVEL_0';
   }
+  // v3.6.1：“不要提交，也不要推送，只是看看 diff”——否定分句之外的剩余分句全是只读表达（命中只读词），
+  // 同样整句静默。剩余分句若是别的指令（如“给我看任务卡”不含只读词）仍按原逻辑处理，不抵销前面的工作指令。
+  if (!hasAffirmativeEdit && negatedCount > 0) {
+    const rest = clauses.filter((c) => !negatedEditClause(c));
+    // “先记一条 issue / 回头再说”这类暂缓、留档的表述同样不是工作指令。
+    const NOOP_RE = /(记一条|记录|记下|记个|issue|备忘|先放着|回头|以后再|稍后|晚点|暂缓|之后再说|先挂着|先不管)/;
+    if (rest.length > 0 && rest.every((c) => ro.some((w) => c.includes(String(w).toLowerCase())) || NOOP_RE.test(c))) {
+      return 'LEVEL_0';
+    }
+  }
 
   // 4. 纯只读疑问引导词判断（若不含改动动词且无强烈质问标点，判定为 LEVEL_0）
   const hasDevFailure = /[?？!！]{2,}/.test(s) && DEV_FAILURE_WORDS.some((w) => s.includes(w));
@@ -587,8 +676,12 @@ function isReadOnlyIntent(message, context = {}) {
  * 从用户原话与命中关键词推导一个粗粒度目标。
  * 引擎无法知道真实目标，因此这只是**占位推断**，必须由 Agent 确认或改写。
  */
-function deriveGoal(message, matchedKeywords = []) {
+function deriveGoal(message, matchedKeywords = [], proposalSummary = null) {
   const text = String(message || '').trim();
+  // 短确认（“继续/就这么干”）本身不是目标：目标取自它所确认的方案摘要（只是占位推断，quote 仍是用户原话）。
+  if (proposalSummary && text.length <= 12) {
+    return `执行 Carlos 工作流任务：确认继续既定方案（${String(proposalSummary).slice(0, 40)}）`;
+  }
   const head = text.split(/[\n\r。.;；!?！？]/)[0].trim();
   const kw = matchedKeywords.length ? `（命中：${matchedKeywords.join(', ')}）` : '';
   const base = head ? head.slice(0, 60) : '待补充目标';
@@ -779,6 +872,46 @@ class DynamicTriggerManager {
   }
 }
 
+// ============ 线性意图模型辅助（v3.6.1）============
+
+/**
+ * 概率 → 触发分数（分段线性、单调、阈值对齐）：
+ *   p < reviewProb               → 0 … lowConfidenceThreshold-1   （严格低于复核线，即 ignore 区）
+ *   reviewProb ≤ p < triggerProb → lowConfidenceThreshold … triggerThreshold-1（review 区，不会提前越过触发线）
+ *   triggerProb ≤ p < autoProb   → triggerThreshold … autoTriggerThreshold-1
+ *   p ≥ autoProb                 → autoTriggerThreshold … maxScore（p=1）
+ * 锚点分数取自当前配置的三个阈值，因此「概率 ≥ triggerProb ⇔ 分数 ≥ triggerThreshold」恒成立——
+ * 调高 triggerThreshold 不会让模型车道更严（只影响旧分数车道）；要调严模型车道请调 intentModel.triggerProb / autoProb。
+ */
+function probToScore(p, mc) {
+  const sl = Number(config.lowConfidenceThreshold) || 10;
+  const st = Math.max(sl + 1, Number(config.triggerThreshold) || 15);
+  const sa = Math.max(st + 1, Number(config.autoTriggerThreshold) || 25);
+  const sm = Math.max(sa + 1, Number(mc.maxScore) || 43);
+  const seg = (x, x0, x1, y0, y1) => y0 + (y1 - y0) * ((x - x0) / (x1 - x0));
+  const prob = Math.min(1, Math.max(0, Number(p) || 0));
+  // 无任何模型证据的中性消息（概率不高于截距概率）不贡献分数，避免“hello”也带 9 分底噪
+  if (prob <= (Number(mc.floorProb) || 0)) return 0;
+  if (prob < mc.reviewProb) return Math.min(sl - 1, Math.max(0, Math.floor(seg(prob, 0, mc.reviewProb, 0, sl))));
+  if (prob < mc.triggerProb) return Math.min(st - 1, Math.floor(seg(prob, mc.reviewProb, mc.triggerProb, sl, st)));
+  if (prob < mc.autoProb) return Math.min(sa - 1, Math.floor(seg(prob, mc.triggerProb, mc.autoProb, st, sa)));
+  return Math.min(sm, Math.round(seg(prob, mc.autoProb, 1, sa, sm)));
+}
+
+/**
+ * 把特征压成一个意图类别，供 intent 字段与目标推导使用（不参与评分，评分只看概率与抑制）。
+ */
+function classifyIntentKind(f) {
+  if (f.isProgressQuery) return 'progress_query';
+  if (f.nonCodeForm) return 'non_code';
+  if (f.isShortConfirmation) return 'confirm_continue';
+  if (f.hasNegation && !f.hasReaffirm) return 'negated';
+  const verbs = (f.matchedStrongMutating || []).length + (f.matchedHighRisk || []).length;
+  if ((f.hasDiscussion || f.hasHypothesis || f.hasReadOnly) && verbs <= 1 && !f.hasReaffirm) return 'question';
+  if (verbs > 0) return 'work';
+  return 'other';
+}
+
 // ============ L2: TriggerScorer ============
 class TriggerScorer {
   constructor() {
@@ -865,7 +998,9 @@ class TriggerScorer {
     // 简单实现：基于用户行为模式
     const userIntentCandidates = {
       'workflow': ['dispatch', 'run', 'execute', 'trigger', 'start', '执行', '派发', '触发', '工作流', '门禁'],
-      'automation': ['auto', 'automate', 'workflow', 'process', '自动', '流程', '调度'],
+      // v3.6.1（05 方案 T5）：移除「auto / process / 自动 / 流程」这类宽泛词（自动外呼、招聘流程会把非工程需求误判成自动化），
+      // 只保留强工程词。
+      'automation': ['automate', 'automation', 'workflow', '自动化', '调度', 'ci/cd', 'cron', '定时任务'],
       'management': ['manage', 'control', 'monitor', 'track', '管理', '监控']
     };
 
@@ -969,7 +1104,25 @@ class TriggerScorer {
 
     // 情绪与怀疑度额外叠加增益（0-15分），在用户不满或质问时为触发增力
     const sentimentBonus = (sentimentResult.score / (sentimentResult.maxSentimentScore || 40)) * 15;
-    const totalScore = Math.min(100, Math.round(baseScore + sentimentBonus));
+    const legacyScore = Math.min(100, Math.round(baseScore + sentimentBonus));
+
+    // ===== v3.6.1：线性意图模型真实接线（05 方案 T9/T10）=====
+    // 两条车道取较大者：
+    //   · 旧车道（关键词/语境/意图/情绪）擅长“走门禁/派发/审计”这类显式工作流请求；
+    //   · 模型车道（text-features 线性模型）擅长“修 bug / 重构 / 发布”等自然语言工程请求，概率平滑、无 *5 封顶。
+    // 抑制车道：非代码形态/进度询问 → 分数压到复核线以下（情绪强烈质问除外：那是对已有交付的投诉，不是新话题）。
+    // 只收紧原则：模型车道只会把“更像工程请求”的分数抬高；抑制只作用于特征层已确认的非工程消息，
+    // 不碰任何硬门禁，不产生任何授权。
+    const model = this.calculateModelLane(message, context);
+    let totalScore = legacyScore;
+    if (model && model.mode === 'enforce') {
+      totalScore = Math.max(legacyScore, model.score);
+      if (model.suppressed && sentimentResult.level !== 'high_doubt') {
+        totalScore = Math.min(totalScore, Math.max(0, (Number(config.lowConfidenceThreshold) || 10) - 1));
+        model.suppressApplied = true;
+      }
+    }
+    if (model) model.legacyScore = legacyScore;
 
     return {
       score: totalScore,
@@ -977,20 +1130,64 @@ class TriggerScorer {
         keyword: keywordResult,
         context: contextResult,
         intent: intentResult,
-        sentiment: sentimentResult
+        sentiment: sentimentResult,
+        model
       },
-      confidence: this.calculateConfidence(keywordResult, contextResult, intentResult, sentimentResult)
+      confidence: this.calculateConfidence(keywordResult, contextResult, intentResult, sentimentResult, model)
     };
+  }
+
+  /**
+   * 模型车道：extractTextFeatures → scoreIntentLinear → 分段线性映射到触发分数。
+   * mode='off' 返回 null（完全旧分数）；mode='shadow' 只返回结果，不参与评分。
+   * 模型内部任何异常都退化成 null（旧分数），不能让触发引擎因特征提取失败而整体不可用。
+   */
+  calculateModelLane(message, context = {}) {
+    const mc = config.intentModel || DEFAULT_CONFIG.intentModel;
+    if (!mc || mc.mode === 'off') return null;
+    try {
+      const recent = Array.isArray(context.recentMessages) ? context.recentMessages.slice(-5) : [];
+      // context.proposal 是宿主将来可选提供的显式方案摘要；目前宿主没有此字段，方案语境只从 recentMessages 保守推断。
+      const explicitProposal = context.proposal && typeof context.proposal === 'object' ? context.proposal : null;
+      const feats = extractTextFeatures(message, recent, explicitProposal);
+      const lin = scoreIntentLinear(feats, explicitProposal || feats.proposal);
+      return {
+        mode: mc.mode,
+        prob: Number(lin.prob.toFixed(4)),
+        logit: Number(lin.logit.toFixed(3)),
+        score: probToScore(lin.prob, mc),
+        suppressed: feats.suppressActivation === true,
+        intentKind: classifyIntentKind(feats),
+        hasProposal: feats.hasProposal === true,
+        proposalSource: feats.proposal && feats.proposal.source ? feats.proposal.source : (feats.hasProposal ? 'host' : null),
+        proposalSummary: feats.proposal && feats.proposal.summary ? String(feats.proposal.summary).slice(0, 80) : null,
+        evidenceCount: feats.evidenceCount,
+        strongVerbs: feats.matchedStrongMutating,
+        weakVerbs: feats.matchedWeakMutating,
+        highRisk: feats.matchedHighRisk,
+        strongEntities: feats.strongEntityHits,
+        nonCodeHits: feats.nonCodeHits,
+        isShortConfirmation: feats.isShortConfirmation,
+        isProgressQuery: feats.isProgressQuery
+      };
+    } catch (e) {
+      return null;
+    }
   }
 
   /**
    * 计算置信度
    */
-  calculateConfidence(keyword, context, intent, sentiment = null) {
+  calculateConfidence(keyword, context, intent, sentiment = null, model = null) {
+    // v3.6.1：模型车道的证据条数（强改动词/高风险词/强代码实体/方案语境下的确认）也计入命中项，
+    // 否则“修复 src/a.js 的 bug 并推送”这类强工程请求会因为没命中流程词而永远停在中等置信度。
+    // 被抑制的消息不加证据。
+    const modelEvidence = (model && model.mode === 'enforce' && !model.suppressed) ? Math.min(Number(model.evidenceCount) || 0, 3) : 0;
     const allMatched = keyword.matchedKeywords.length + 
                       context.matchedContext.length + 
                       (intent.intentType !== 'generic' ? 1 : 0) +
-                      (sentiment && sentiment.matchedPatterns.length > 0 ? 1 : 0);
+                      (sentiment && sentiment.matchedPatterns.length > 0 ? 1 : 0) +
+                      modelEvidence;
     
     if (allMatched === 0) return 0.3; // 低置信度
     if (allMatched <= 2) return 0.6;  // 中等置信度
@@ -1106,6 +1303,17 @@ class TriggerDecisionEngine {
                     ? `评分${score}接近阈值${effectiveThreshold}（建议手动触发）`
                     : `评分${score}低于阈值${effectiveThreshold}`)))
     };
+    // v3.6.1：把“这条消息是什么意图”显式交给调用方（只增字段，不改既有字段语义）。
+    //   isExplicitNewTask 仅在 trigger 且意图是“新的工程请求”时为 true；“继续/就这么干”这类短确认、进度询问、
+    //   非代码形态一律为 false——不能把“继续”当成可以换卡的明确新任务。
+    const modelInfo = impulseResult.breakdown && impulseResult.breakdown.model;
+    outcome.intent = {
+      kind: modelInfo ? modelInfo.intentKind : 'unknown',
+      modelMode: modelInfo ? modelInfo.mode : 'off',
+      suppressed: !!(modelInfo && modelInfo.suppressApplied),
+      hasProposal: !!(modelInfo && modelInfo.hasProposal),
+      isExplicitNewTask: decision === 'trigger' && !!modelInfo && !['progress_query', 'non_code', 'confirm_continue', 'negated', 'question'].includes(modelInfo.intentKind)
+    };
     // 决策 → 激活：把判定翻译成可执行的 MCP 动作序列
     outcome.activationPlan = this.buildActivationPlan(outcome, message, sid, context);
     return outcome;
@@ -1157,7 +1365,8 @@ class TriggerDecisionEngine {
 
     const matched = (result.breakdown && result.breakdown.keyword &&
       result.breakdown.keyword.matchedKeywords) || [];
-    const goal = deriveGoal(message, matched);
+    const modelInfo = result.breakdown && result.breakdown.model;
+    const goal = deriveGoal(message, matched, modelInfo && modelInfo.intentKind === 'confirm_continue' ? modelInfo.proposalSummary : null);
 
     // 自动步骤 1：写入用户原话（quote 锚点的唯一数据源，必须先于开卡）
     const steps = [
@@ -1327,15 +1536,43 @@ class TriggerDecisionEngine {
 export { TriggerScorer, TriggerDecisionEngine, DynamicTriggerManager };
 
 /**
- * 能否安全清退一张过期占位卡。
+ * 能否安全清退一张过期占位卡或已结案已归档卡。
  *
- * 只在「可证明是自动触发产生、且从未被用户确认/认领/派发/写入」时才允许：
- * 任何一项证据缺失或不成立（包括字段缺失、NaN、负值、未来时间）均不退出。
+ * 1. 占位卡安全清退（Auto-Discard）：
+ *    只在「可证明是自动触发产生、且从未被用户确认/认领/派发/写入」时才允许；
+ *    任何一项证据缺失或不成立（包括字段缺失、NaN、负值、未来时间）均不退出。
+ *
+ * 2. 已结案任务安全换卡（Completed-Transition）：
+ *    当当前卡片已获得 PASS 裁定且 completed_ok === true，且无未确认审计（audit_pending 为空），
+ *    且本次意图判定为明确新任务（opts.isNewTask === true）时，允许安全归档旧卡并衔接新卡。
+ *    未完成任务（completed_ok !== true）坚决不清退。
  */
 export function canRetireAutoPlaceholder(state, opts = {}) {
   const now = Number.isFinite(opts.now) ? opts.now : Date.now();
   const s = state && typeof state === 'object' ? state : null;
   if (!s || !s.card) return { retire: false, reason: 'no_card' };
+
+  // 分支 2：已结案任务遇到明确新需求时安全换卡
+  if (s.completed_ok === true) {
+    if (s.verdict !== 'PASS') return { retire: false, reason: 'completed_without_pass' };
+    if (s.audit_pending && typeof s.audit_pending === 'object') {
+      const entries = Array.isArray(s.audit_pending.entries) ? s.audit_pending.entries : [s.audit_pending];
+      if (entries.length > 0) return { retire: false, reason: 'audit_pending_unresolved' };
+    }
+    const cardTs = s.card_ts;
+    if (typeof cardTs !== 'number' || !Number.isFinite(cardTs) || cardTs <= 0) return { retire: false, reason: 'bad_ts' };
+    if (cardTs > now) return { retire: false, reason: 'future_ts' };
+    if (opts.expectedCardTs !== undefined && cardTs !== opts.expectedCardTs) {
+      return { retire: false, reason: 'card_changed' };
+    }
+    // 只有明确是新任务意图才允许换卡；若未提供明确新任务信号，保守保持原卡
+    if (opts.isNewTask === true) {
+      return { retire: true, kind: 'completed_transition', cardTs, ageMs: now - cardTs };
+    }
+    return { retire: false, reason: 'not_new_task' };
+  }
+
+  // 未完成任务坚决不自动归档/清退
   // 可信自动来源：老状态没有这个标记，宁可不清退（缺证据不退出）。
   if (s.activation_source !== 'auto_trigger') return { retire: false, reason: 'source_untrusted' };
   if (s.activation_activated !== true) return { retire: false, reason: 'not_activated' };
@@ -1375,7 +1612,7 @@ export function canRetireAutoPlaceholder(state, opts = {}) {
   }
   const ttl = Number(config.placeholderTtlMs) || 300000;
   if (now - cardTs <= ttl) return { retire: false, reason: 'not_expired' };
-  return { retire: true, cardTs, ageMs: now - cardTs, ttl };
+  return { retire: true, kind: 'placeholder_expired', cardTs, ageMs: now - cardTs, ttl };
 }
 
 /**

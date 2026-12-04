@@ -11,7 +11,9 @@
 //
 // 跑法：node test/scope-enforcement.mjs
 import { spawn, spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync, mkdirSync, symlinkSync, existsSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync, mkdirSync, symlinkSync, existsSync, linkSync, utimesSync, realpathSync, readFileSync, statSync } from "node:fs";
+import fs from "node:fs";
+import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join, resolve, dirname } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -518,6 +520,495 @@ check("enforceScope 函数体内确实包含未跟踪文件扫描（ls-files）"
 
   // 还原
   git("checkout", "--", "ast-target.js", "in-scope.txt");
+}
+
+// ════════════════════════════════════════════════════════════════════════════
+// 用例 17：文档卡（kind:doc）全链路 + 登记根一致性（T8）+ 角色拒绝下一步（T12）
+//
+// 文档卡只改变「怎么验收」（免代码 verify / 负对照），不放宽范围授权：
+//   · 只认明确文档后缀且过路径保护的路径；自报 kind:doc 不能绕过；
+//   · 范围检查 / 双轴审查（须带内容验收证据）/ auditor 角色 / 派发留痕照常要求。
+// 下面全部走真实 MCP 服务端 + 真实 git 仓库 + 真实文件改动。
+// ════════════════════════════════════════════════════════════════════════════
+console.log("\n── 文档卡（kind:doc）全链路 ──");
+{
+  const fwd = (p) => p.split(String.fromCharCode(92)).join("/");
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  // 要结构化内容（next_step）时用原始结果
+  const toolRaw = async (name, args) => (await req("tools/call", { name, arguments: args })).result || {};
+
+  mkdirSync(join(repo, "docs"), { recursive: true });
+  writeFileSync(join(repo, "docs", "guide.md"), "# guide\n");
+  writeFileSync(join(repo, "docs", "second.md"), "# second\n");
+  git("add", "docs");
+  git("commit", "-q", "-m", "docs 夹具");
+
+  const DOC_Q = "更新 docs/guide.md 的说明文字，只改文档";
+  const submitDoc = async (sid, extra) => {
+    await tool("flow_add_user_msg", { sessionId: sid, text: DOC_Q });
+    return tool("flow_submit_requirement", {
+      sessionId: sid, goal: "更新文档", quote: DOC_Q, acceptance: ["说明文字已更新且与现状一致"],
+      kind: "doc", cwd: repo, confirmed: true, ...extra,
+    });
+  };
+  // 文档卡的两轴证据必须带「授权文档当前内容」的摘要令牌 <路径>@<sha256 前 12 位>
+  const tok = (p) => p + "@" + createHash("sha256").update(readFileSync(join(repo, p))).digest("hex").slice(0, 12);
+  const axesRaw = async (sid, ev1, ev2) => {
+    await tool("flow_audit_axes", { sessionId: sid });
+    await tool("flow_audit_submit", { sessionId: sid, axis: "standards", verdict: "PASS", findings: ["文档规范"], evidence: ev1 });
+    await tool("flow_audit_submit", { sessionId: sid, axis: "spec", verdict: "PASS", findings: ["验收满足"], evidence: ev2 });
+  };
+  const axes = async (sid, paths) => {
+    const t = paths.map(tok).join(" ");
+    await axesRaw(sid, "逐条对照验收标准检查了当前内容：" + t, "验收标准均已满足，核对对象：" + t);
+  };
+  const passed = (v) => v.ok === true && v.completed_ok === true;
+  // 代码卡提交（先登记用户原话，quote 才能锚定）
+  const submitCode = async (sid, extra) => {
+    await tool("flow_add_user_msg", { sessionId: sid, text: QUOTE });
+    return tool("flow_submit_requirement", { sessionId: sid, goal: "g", quote: QUOTE, acceptance: ["a"], confirmed: true, ...extra });
+  };
+
+  // ---- 17a：现有文档的文档卡可落卡；不自动推断 verify.cmd；kind 落盘；档位独立 ----
+  const sidA = "doc-a-" + Date.now();
+  const subA = await submitDoc(sidA, { scope: ["docs/guide.md"] });
+  check("用例17a：现有文档可落文档卡（kind=doc、档位独立于 kind、不自动塞 verify.cmd）",
+    subA.ok === true && subA.card?.kind === "doc" && subA.tier === "single_file" &&
+      !(subA.card?.verify && subA.card.verify.cmd),
+    JSON.stringify({ ok: subA.ok, kind: subA.card?.kind, tier: subA.tier, verify: subA.card?.verify, reason: subA.reason }));
+
+  // ---- 17b：派发 → 改文档 → 角色/双轴/证据逐道闸 → PASS（全程不跑 verify / falsify）----
+  await tool("flow_claim", { sessionId: sidA, role: "executor" });
+  const dA = await tool("flow_dispatch", { sessionId: sidA, role: "executor", run: false });
+  check("用例17b：文档卡可领取并派发（留痕与快照照常）",
+    dA.ok === true && Array.isArray(dA.snapshot) && dA.snapshot.length === 1, dA.__raw || JSON.stringify(dA).slice(0, 120));
+  writeFileSync(join(repo, "docs", "guide.md"), "# guide\n新增说明段落\n");
+  // T12：executor 身份直接落 PASS → 拒绝，且带可操作下一步
+  const roleDeny = await toolRaw("flow_verdict", { sessionId: sidA, verdict: "PASS", cwd: repo });
+  const roleText = String(roleDeny.content?.[0]?.text || "");
+  check("用例17b/T12：角色不符被拒，并给出「下一步」与结构化 next_step",
+    roleDeny.isError === true && /下一步/.test(roleText) && /flow_claim\(role="auditor"\)/.test(roleText) &&
+      roleDeny.structuredContent?.code === "VERDICT_ROLE_REQUIRED" && /两轴审查/.test(roleDeny.structuredContent?.next_step || "") &&
+      !/flow_falsify/.test(roleDeny.structuredContent?.next_step || ""),
+    roleText.slice(0, 200));
+  await tool("flow_claim", { sessionId: sidA, role: "auditor" });
+  const noAxes = await tool("flow_verdict", { sessionId: sidA, verdict: "PASS", cwd: repo });
+  check("用例17b：文档卡免验证但双轴不免（未提交两轴被拒）",
+    !passed(noAxes) && /两轴/.test(noAxes.__raw || noAxes.reason || ""), (noAxes.__raw || "").slice(0, 120));
+  await axesRaw(sidA, "看过了，没问题，文字很通顺，符合要求，可以放行", "验收标准满足，没有发现遗漏，可以放行了");
+  const thin = await tool("flow_verdict", { sessionId: sidA, verdict: "PASS", cwd: repo });
+  check("用例17b：两轴证据不带当前内容摘要令牌被拒，并列出需要引用的令牌",
+    !passed(thin) && /没有绑定当前文档内容/.test(thin.__raw || thin.reason || "") && (thin.__raw || "").includes(tok("docs/guide.md")),
+    (thin.__raw || "").slice(0, 200));
+  await axes(sidA, ["docs/guide.md"]);
+  const okA = await tool("flow_verdict", { sessionId: sidA, verdict: "PASS", cwd: repo });
+  check("用例17b：证据绑定当前内容后文档卡 PASS（未跑 verify / falsify）", passed(okA), okA.__raw || JSON.stringify(okA).slice(0, 160));
+  check("用例17b：PASS 结果把「代码检查不适用」与内容验收摘要分开表达（不伪造 verify_passed）",
+    okA.code_checks === "not_applicable" && okA.doc_acceptance?.code_checks === "not_applicable" &&
+      okA.doc_acceptance?.content_digests?.[0]?.path === "docs/guide.md" && !("verify_passed" in okA),
+    JSON.stringify(okA.doc_acceptance || {}).slice(0, 200));
+  const stA = await tool("flow_status", { sessionId: sidA });
+  check("用例17b：状态里确实没有代码验证与负对照记录（免的是适用不了的检查）",
+    stA.verify_state === "not_run" && !stA.last_falsify, JSON.stringify({ v: stA.verify_state, f: stA.last_falsify }).slice(0, 120));
+  git("checkout", "--", "docs/guide.md");
+
+  // ---- 17c：证据早于文档最后一次改动 → 不放行 ----
+  const sidC = "doc-c-" + Date.now();
+  await submitDoc(sidC, { scope: ["docs/guide.md"] });
+  await tool("flow_claim", { sessionId: sidC, role: "executor" });
+  await tool("flow_dispatch", { sessionId: sidC, role: "executor", run: false });
+  writeFileSync(join(repo, "docs", "guide.md"), "# guide\n第一版\n");
+  await tool("flow_claim", { sessionId: sidC, role: "auditor" });
+  await axes(sidC, ["docs/guide.md"]);
+  // 审查之后文档内容又变了（并把 mtime 回设成改动前，证明判定不靠 mtime）
+  const oldTimes = statSync(join(repo, "docs", "guide.md"));
+  writeFileSync(join(repo, "docs", "guide.md"), "# guide\n第二版：审查之后偷偷改了\n");
+  utimesSync(join(repo, "docs", "guide.md"), oldTimes.atime, oldTimes.mtime);
+  const stale = await tool("flow_verdict", { sessionId: sidC, verdict: "PASS", cwd: repo });
+  check("用例17c：审查之后内容又变（mtime 已回设）→ 旧证据令牌对不上，拒绝 PASS",
+    !passed(stale) && /没有绑定当前文档内容/.test(stale.__raw || stale.reason || ""), (stale.__raw || "").slice(0, 140));
+  git("checkout", "--", "docs/guide.md");
+
+  // ---- 17d：空授权 / 文档卡带 verify.cmd / 非法 cardText 的 kind ----
+  const empty = await submitDoc("doc-d1-" + Date.now(), { scope: [] });
+  check("用例17d：scope:[] 且无 newFiles = 零授权，文档卡被拒",
+    empty.ok === false && /零授权|至少一个文档路径/.test(empty.reason || ""), empty.reason || empty.__raw);
+  const withVerify = await submitDoc("doc-d2-" + Date.now(), { scope: ["docs/guide.md"], verify: { cmd: "node -e \"process.exit(0)\"" } });
+  check("用例17d：文档卡不得带 verify.cmd（不能把命令塞进免验证的卡）",
+    withVerify.ok === false && /verify\.cmd/.test(withVerify.reason || ""), withVerify.reason || withVerify.__raw);
+  const badKindCard = await tool("flow_submit_requirement", {
+    sessionId: "doc-d3-" + Date.now(), cwd: repo,
+    cardText: 'FLOW_CARD:{"kind":"weird","goal":"g","quote":"' + QUOTE + '","scope":["in-scope.txt"],"acceptance":["a"],"confirmed":true}',
+  });
+  check("用例17d：cardText 里的非法 kind 被拒", badKindCard.ok !== true && /kind/.test(badKindCard.__raw || badKindCard.reason || ""), (badKindCard.__raw || badKindCard.reason || "").slice(0, 120));
+  const kindConflict = await tool("flow_submit_requirement", {
+    sessionId: "doc-d4-" + Date.now(), cwd: repo, kind: "doc",
+    cardText: 'FLOW_CARD:{"kind":"code","goal":"g","quote":"' + QUOTE + '","scope":["in-scope.txt"],"acceptance":["a"],"confirmed":true}',
+  });
+  check("用例17d：参数 kind 与 cardText kind 冲突被拒", kindConflict.ok !== true && /冲突/.test(kindConflict.__raw || kindConflict.reason || ""), (kindConflict.__raw || kindConflict.reason || "").slice(0, 120));
+
+  // ---- 17e：自报 doc 不能绕过：代码 / 配置 / 敏感 / 提示指令 / 隐藏 / 流 / 路径逃逸 ----
+  writeFileSync(join(repo, "AGENTS.md"), "# 给 Agent 的指令\n");
+  writeFileSync(join(repo, "settings.json"), "{}\n");
+  writeFileSync(join(repo, "run.sh"), "echo hi\n");
+  mkdirSync(join(repo, ".github", "workflows"), { recursive: true });
+  writeFileSync(join(repo, ".github", "workflows", "ci.md"), "# ci\n");
+  writeFileSync(join(repo, "docs", ".hidden.md"), "# hidden\n");
+  const evasions = [
+    ["代码文件", "ast-target.js"],
+    ["配置 json", "settings.json"],
+    ["脚本", "run.sh"],
+    ["AGENTS 提示指令", "AGENTS.md"],
+    ["CI 目录下的 .md", ".github/workflows/ci.md"],
+    ["隐藏文件", "docs/.hidden.md"],
+    ["路径逃逸", "../outside.md"],
+    ["符号级范围", "docs/guide.md#symbol"],
+  ];
+  for (const [label, p] of evasions) {
+    const r = await submitDoc("doc-e-" + Math.random().toString(36).slice(2), { scope: [p] });
+    check("用例17e：文档卡拒绝 " + label + "（" + p + "）", r.ok !== true, r.reason || r.__raw || "竟然放行");
+  }
+  // 不带 kind 的代码卡仍按原规则走（未被文档卡逻辑放宽，也不多出 kind 字段）
+  const codeCard = await submitCode("doc-e-code-" + Date.now(), { scope: ["in-scope.txt"], verify: { cmd: VERIFY }, cwd: repo });
+  check("用例17e：不带 kind 的代码卡行为不变（仍可落卡、无 kind 字段）",
+    codeCard.ok === true && codeCard.card && !("kind" in codeCard.card), JSON.stringify(codeCard.card?.kind));
+  // 同一份 .md 文档走代码卡且不带 verify：PASS 仍要求验证（不会因为是 .md 就被免掉）
+  {
+    const sid = "doc-e-md-as-code-" + Date.now();
+    await tool("flow_add_user_msg", { sessionId: sid, text: DOC_Q });
+    await tool("flow_submit_requirement", { sessionId: sid, goal: "g", quote: DOC_Q, scope: ["docs/guide.md"], acceptance: ["a"], cwd: repo, confirmed: true });
+    await tool("flow_claim", { sessionId: sid, role: "executor" });
+    await tool("flow_dispatch", { sessionId: sid, role: "executor", run: false });
+    await tool("flow_claim", { sessionId: sid, role: "auditor" });
+    await axesRaw(sid, "核对了 docs/guide.md，满足验收标准", "验收标准逐条满足，无遗漏");
+    const v = await tool("flow_verdict", { sessionId: sid, verdict: "PASS", cwd: repo });
+    check("用例17e：不自报 doc 的 .md 代码卡仍要求验证（免检只给显式文档卡）",
+      !passed(v) && /验证/.test(v.__raw || v.reason || ""), (v.__raw || v.reason || "").slice(0, 140));
+  }
+
+  // ---- 17f：链接别名 / 硬链接 / 逃逸 junction 不算文档 ----
+  const other = mkdtempSync(join(tmpdir(), "carlos-scope-other-"));
+  const gitO = (...a) => spawnSync("git", a, { cwd: other, encoding: "utf8" });
+  gitO("init", "-q"); gitO("config", "user.email", "t@t"); gitO("config", "user.name", "t");
+  writeFileSync(join(other, "x.md"), "# x\n");
+  gitO("add", "-A"); gitO("commit", "-q", "-m", "init");
+  try { symlinkSync(join(repo, "docs"), join(repo, "alias-docs"), "junction"); } catch (e) { /* 平台不允许时跳过下一条 */ }
+  if (existsSync(join(repo, "alias-docs"))) {
+    const r = await submitDoc("doc-f1-" + Date.now(), { scope: ["alias-docs/guide.md"] });
+    check("用例17f：经 junction/链接别名到别处的路径不算文档", r.ok !== true, r.reason || r.__raw || "竟然放行");
+  }
+  try { symlinkSync(other, join(repo, "out-link"), "junction"); } catch (e) { /* 同上 */ }
+  if (existsSync(join(repo, "out-link"))) {
+    const r = await submitDoc("doc-f2-" + Date.now(), { scope: ["out-link/x.md"] });
+    check("用例17f：经 junction 落到仓库外的路径被拒", r.ok !== true, r.reason || r.__raw || "竟然放行");
+  }
+  try { linkSync(join(repo, "docs", "second.md"), join(repo, "docs", "hard.md")); } catch (e) { /* 平台不允许时跳过 */ }
+  if (existsSync(join(repo, "docs", "hard.md"))) {
+    const r = await submitDoc("doc-f3-" + Date.now(), { scope: ["docs/second.md"] });
+    check("用例17f：存在硬链接的文档被拒（可能与别的文件共用内容）", r.ok !== true && /硬链接/.test(r.reason || ""), r.reason || r.__raw || "竟然放行");
+    rmSync(join(repo, "docs", "hard.md"), { force: true });
+  }
+  try { rmSync(join(repo, "alias-docs"), { recursive: true, force: true }); } catch {}
+  try { rmSync(join(repo, "out-link"), { recursive: true, force: true }); } catch {}
+
+  // ---- 17g：只授权新文档（scope:[]）：逐路径、须说明、过文档白名单；代码卡仍不允许空 scope ----
+  const NEW_REASON = "用户原话：允许新建 docs/new-note.md";
+  const sidG = "doc-g-" + Date.now();
+  await tool("flow_add_user_msg", { sessionId: sidG, text: NEW_REASON });
+  const subG = await submitDoc(sidG, { scope: [], newFiles: ["docs/new-note.md"], newFilesReason: NEW_REASON });
+  check("用例17g：scope:[] 仅授权一个新文档可落卡（tier 不落 read_only）",
+    subG.ok === true && subG.card?.new_files?.[0] === "docs/new-note.md" && subG.tier === "single_file",
+    JSON.stringify({ ok: subG.ok, nf: subG.card?.new_files, tier: subG.tier, reason: subG.reason }));
+  await tool("flow_claim", { sessionId: sidG, role: "executor" });
+  const dG = await tool("flow_dispatch", { sessionId: sidG, role: "executor", run: false });
+  check("用例17g：只授权新文档的卡可领取并派发", dG.ok === true, dG.__raw || JSON.stringify(dG).slice(0, 120));
+  writeFileSync(join(repo, "docs", "new-note.md"), "# 新笔记\n");
+  await tool("flow_claim", { sessionId: sidG, role: "auditor" });
+  await axes(sidG, ["docs/new-note.md"]);
+  const okG = await tool("flow_verdict", { sessionId: sidG, verdict: "PASS", cwd: repo });
+  check("用例17g：新文档卡 PASS（scope:[] 不授予其他路径，授权的新文件不判越界）", passed(okG), okG.__raw || JSON.stringify(okG).slice(0, 160));
+  rmSync(join(repo, "docs", "new-note.md"), { force: true });
+  const badNew = [
+    ["代码新文件", "docs/new.js"],
+    ["配置新文件", "docs/new.json"],
+    ["受保护目录新文件", ".github/new.md"],
+    ["提示指令新文件", "docs/CLAUDE.md"],
+  ];
+  for (const [label, p] of badNew) {
+    const reason = "用户原话：允许新建 " + p;
+    const sid = "doc-g-bad-" + Math.random().toString(36).slice(2);
+    await tool("flow_add_user_msg", { sessionId: sid, text: reason });
+    const r = await submitDoc(sid, { scope: [], newFiles: [p], newFilesReason: reason });
+    check("用例17g：新文档授权拒绝 " + label + "（" + p + "）", r.ok !== true, r.reason || r.__raw || "竟然放行");
+  }
+  {
+    const sid = "code-g-empty-" + Date.now();
+    await tool("flow_add_user_msg", { sessionId: sid, text: NEW_REASON });
+    const r = await tool("flow_submit_requirement", {
+      sessionId: sid, goal: "g", quote: NEW_REASON, scope: [], acceptance: ["a"], cwd: repo, confirmed: true,
+      newFiles: ["docs/new-note.md"], newFilesReason: NEW_REASON,
+    });
+    check("用例17g：代码卡（无 kind）空 scope 仍不能授权新文件（未被文档卡放宽）",
+      r.ok !== true && /空 scope|fail-closed/.test(r.reason || r.__raw || ""), r.reason || r.__raw || "竟然放行");
+  }
+
+  // ---- 17h：夹带代码 / 增量改动不放行 ----
+  const sidH = "doc-h-" + Date.now();
+  await submitDoc(sidH, { scope: ["docs/guide.md"] });
+  await tool("flow_claim", { sessionId: sidH, role: "executor" });
+  await tool("flow_dispatch", { sessionId: sidH, role: "executor", run: false });
+  writeFileSync(join(repo, "docs", "guide.md"), "# guide\n正常文档改动\n");
+  writeFileSync(join(repo, "ast-target.js"), "export function allowedFunc() { return 'smuggled' }\n");
+  await tool("flow_claim", { sessionId: sidH, role: "auditor" });
+  await axes(sidH, ["docs/guide.md"]);
+  const smuggle = await tool("flow_verdict", { sessionId: sidH, verdict: "PASS", cwd: repo });
+  check("用例17h：文档卡夹带代码改动 → 越界，拒绝 PASS",
+    !passed(smuggle) && /越界/.test(smuggle.__raw || smuggle.reason || ""), (smuggle.__raw || "").slice(0, 140));
+  git("checkout", "--", "docs/guide.md", "ast-target.js");
+
+  // 控制组：派发前就已脏（用户自己的改动）且之后没再动 → 不得误判
+  writeFileSync(join(repo, "ast-target.js"), "export function allowedFunc() { return 'user-own-edit' }\n");
+  const sidH2 = "doc-h2-" + Date.now();
+  await submitDoc(sidH2, { scope: ["docs/guide.md"] });
+  await tool("flow_claim", { sessionId: sidH2, role: "executor" });
+  await tool("flow_dispatch", { sessionId: sidH2, role: "executor", run: false });
+  writeFileSync(join(repo, "docs", "guide.md"), "# guide\n正常文档改动 2\n");
+  await tool("flow_claim", { sessionId: sidH2, role: "auditor" });
+  await axes(sidH2, ["docs/guide.md"]);
+  const ctrl = await tool("flow_verdict", { sessionId: sidH2, verdict: "PASS", cwd: repo });
+  check("用例17h：派发前已有的用户改动、之后未再动 → 不误判（PASS）", passed(ctrl), ctrl.__raw || JSON.stringify(ctrl).slice(0, 160));
+  git("checkout", "--", "docs/guide.md");
+
+  // 增量：派发前已脏的非授权文件，派发之后被继续改动（名字在基线里，introducedChanges 看不见）
+  const sidH3 = "doc-h3-" + Date.now();
+  await submitDoc(sidH3, { scope: ["docs/guide.md"] });
+  await tool("flow_claim", { sessionId: sidH3, role: "executor" });
+  await tool("flow_dispatch", { sessionId: sidH3, role: "executor", run: false });
+  await sleep(50);
+  const astTimes = statSync(join(repo, "ast-target.js"));
+  writeFileSync(join(repo, "docs", "guide.md"), "# guide\n正常文档改动 3\n");
+  writeFileSync(join(repo, "ast-target.js"), "export function allowedFunc() { return 'incremental-smuggle' }\n");
+  utimesSync(join(repo, "ast-target.js"), astTimes.atime, astTimes.mtime); // 回设 mtime：判定不能靠 mtime
+  await tool("flow_claim", { sessionId: sidH3, role: "auditor" });
+  await axes(sidH3, ["docs/guide.md"]);
+  const incr = await tool("flow_verdict", { sessionId: sidH3, verdict: "PASS", cwd: repo });
+  check("用例17h：派发前已脏的非授权文件在派发后内容又变（mtime 已回设）→ 按内容摘要拒绝 PASS",
+    !passed(incr) && /内容发生了变化/.test(incr.__raw || incr.reason || ""), (incr.__raw || "").slice(0, 160));
+  git("checkout", "--", "docs/guide.md", "ast-target.js");
+
+  // 同上，但脏文件被删除（派发前已脏 → 派发后消失）也算变化
+  writeFileSync(join(repo, "ast-target.js"), "export function allowedFunc() { return 'user-own-edit-2' }\n");
+  const sidH4 = "doc-h4-" + Date.now();
+  await submitDoc(sidH4, { scope: ["docs/guide.md"] });
+  await tool("flow_claim", { sessionId: sidH4, role: "executor" });
+  await tool("flow_dispatch", { sessionId: sidH4, role: "executor", run: false });
+  writeFileSync(join(repo, "docs", "guide.md"), "# guide\n正常文档改动 4\n");
+  rmSync(join(repo, "ast-target.js"), { force: true });
+  await tool("flow_claim", { sessionId: sidH4, role: "auditor" });
+  await axes(sidH4, ["docs/guide.md"]);
+  const delBase = await tool("flow_verdict", { sessionId: sidH4, verdict: "PASS", cwd: repo });
+  check("用例17h：派发前已脏的非授权文件在派发后被删除 → 拒绝 PASS",
+    !passed(delBase) && /内容发生了变化|基线/.test(delBase.__raw || delBase.reason || ""), (delBase.__raw || "").slice(0, 160));
+  git("checkout", "--", "docs/guide.md", "ast-target.js");
+
+  // 授权新建的文档没有真的建出来 → 不能因「文件不存在」被忽略后放行
+  const NEWFILE2 = "用户原话：允许新建 docs/never-created.md";
+  const sidL = "doc-l-" + Date.now();
+  await tool("flow_add_user_msg", { sessionId: sidL, text: NEWFILE2 });
+  await submitDoc(sidL, { scope: [], newFiles: ["docs/never-created.md"], newFilesReason: NEWFILE2 });
+  await tool("flow_claim", { sessionId: sidL, role: "executor" });
+  await tool("flow_dispatch", { sessionId: sidL, role: "executor", run: false });
+  await tool("flow_claim", { sessionId: sidL, role: "auditor" });
+  await axesRaw(sidL, "核对了新文档，符合验收标准，没有问题", "验收标准逐条满足，没有遗漏的地方");
+  const notCreated = await tool("flow_verdict", { sessionId: sidL, verdict: "PASS", cwd: repo });
+  check("用例17l：授权新建但没有建出来 → 拒绝 PASS（不因文件不存在而忽略）",
+    !passed(notCreated) && /不存在/.test(notCreated.__raw || notCreated.reason || ""), (notCreated.__raw || "").slice(0, 160));
+
+  // 授权文档在领取之后被换成硬链接别名 → 复核时拒绝（无需符号链接权限也能覆盖「链接替换」）
+  const sidM = "doc-m-" + Date.now();
+  await submitDoc(sidM, { scope: ["docs/second.md"] });
+  await tool("flow_claim", { sessionId: sidM, role: "executor" });
+  await tool("flow_dispatch", { sessionId: sidM, role: "executor", run: false });
+  rmSync(join(repo, "docs", "second.md"), { force: true });
+  linkSync(join(repo, "docs", "guide.md"), join(repo, "docs", "second.md")); // 换成指向别的文件的硬链接
+  await tool("flow_claim", { sessionId: sidM, role: "auditor" });
+  await axes(sidM, ["docs/second.md"]);
+  const swapped = await tool("flow_verdict", { sessionId: sidM, verdict: "PASS", cwd: repo });
+  check("用例17m：授权文档被换成链接别名 → 拒绝 PASS",
+    !passed(swapped) && /硬链接|复核未通过/.test(swapped.__raw || swapped.reason || ""), (swapped.__raw || "").slice(0, 160));
+  rmSync(join(repo, "docs", "second.md"), { force: true });
+  git("checkout", "--", "docs/second.md", "docs/guide.md");
+
+  // ---- 17i：占位卡补齐 → 文档卡（待补项不再要求 verify.cmd）----
+  const sidI = "doc-i-" + Date.now();
+  await tool("flow_add_user_msg", { sessionId: sidI, text: DOC_Q });
+  const ph = await tool("flow_submit_requirement", { sessionId: sidI, goal: "占位", quote: DOC_Q, activation: true, cwd: repo });
+  check("用例17i：激活占位卡建立，待补项含 scope/acceptance/verify.cmd",
+    ph.ok === true && Array.isArray(ph.state?.activation_pending) && ph.state.activation_pending.includes("verify.cmd"),
+    JSON.stringify(ph.state?.activation_pending));
+  const phClaim = await tool("flow_claim", { sessionId: sidI, role: "executor" });
+  check("用例17i：占位卡未补齐不能领取", phClaim.__isError === true || phClaim.ok === false, (phClaim.__raw || "").slice(0, 100));
+  const fill = await submitDoc(sidI, { scope: ["docs/guide.md"] });
+  check("用例17i：按文档卡补齐后闸门解除（无需 verify.cmd）",
+    fill.ok === true && Array.isArray(fill.state?.activation_pending) && fill.state.activation_pending.length === 0,
+    JSON.stringify({ ok: fill.ok, pending: fill.state?.activation_pending, reason: fill.reason }));
+  const fillClaim = await tool("flow_claim", { sessionId: sidI, role: "executor" });
+  check("用例17i：补齐后的文档卡可领取", fillClaim.ok === true, (fillClaim.__raw || "").slice(0, 100));
+
+  // ---- 17j：追加范围不能把代码文件塞进文档卡 ----
+  const appendBad = await tool("flow_submit_requirement", {
+    sessionId: sidI, cwd: repo, appendScope: ["ast-target.js"], reason: DOC_Q, confirmed: true,
+  });
+  check("用例17j：向文档卡追加代码文件被拒（kind 不可被追加改变）",
+    appendBad.ok !== true && /文档|后缀/.test(appendBad.__raw || appendBad.reason || ""), (appendBad.__raw || appendBad.reason || "").slice(0, 160));
+  const appendOk = await tool("flow_submit_requirement", {
+    sessionId: sidI, cwd: repo, appendScope: ["docs/second.md"], reason: DOC_Q, confirmed: true,
+  });
+  check("用例17j：向文档卡追加另一个文档可以", appendOk.ok === true, (appendOk.__raw || appendOk.reason || "").slice(0, 160));
+
+  // ---- 17k：T8 绝对路径 scope 与登记项目根一致性 ----
+  const absGuide = fwd(join(repo, "docs", "guide.md"));
+  const absOther = fwd(join(other, "x.md"));
+  // 不传 cwd（服务端进程目录恰好就是本仓库）：单仓绝对路径 → 采用该仓库根，scope 规范化成仓库根相对路径
+  const t8sid = "t8-a-" + Date.now();
+  const t8a = await submitCode(t8sid, { scope: [absGuide], acceptance: ["a"], verify: { cmd: VERIFY }, confirmed: true, });
+  check("用例17k/T8：单仓绝对路径正确识别仓库根并规范化为相对路径",
+    t8a.ok === true && fwd(realpathSync(t8a.card?.env?.project || "")) === fwd(realpathSync(repo)) && t8a.card?.scope?.[0] === "docs/guide.md",
+    JSON.stringify({ ok: t8a.ok, env: t8a.card?.env, scope: t8a.card?.scope, reason: t8a.reason }));
+  const absoluteSelfCheck = await tool("flow_check_scope", { sessionId: t8sid, paths: [absGuide], cwd: repo });
+  const relativeSelfCheck = await tool("flow_check_scope", { sessionId: t8sid, paths: ["docs/guide.md"], cwd: repo });
+  check("用例17k/T8：自查绝对与相对授权路径结果一致", absoluteSelfCheck.ok === true && relativeSelfCheck.ok === true);
+  const foreignSelfCheck = await tool("flow_check_scope", { sessionId: t8sid, paths: [absOther], cwd: repo });
+  check("用例17k/T8：自查他仓绝对路径仍拒绝", foreignSelfCheck.__isError === true && /项目范围/.test(foreignSelfCheck.__raw || foreignSelfCheck.reason || ""));
+  // 绝对路径在另一个仓库（无 cwd）：采用它所在的仓库根，而不是把 scope 当成本仓库路径
+  const t8b = await submitCode("t8-b-" + Date.now(), { scope: [absOther], acceptance: ["a"], verify: { cmd: "node -e \"process.exit(0)\"" }, confirmed: true, });
+  check("用例17k/T8：绝对路径属于另一个仓库（无显式 cwd）→ 登记那个仓库根",
+    t8b.ok === true && fwd(realpathSync(t8b.card?.env?.project || "")) === fwd(realpathSync(other)) && t8b.card?.scope?.[0] === "x.md",
+    JSON.stringify({ ok: t8b.ok, env: t8b.card?.env, scope: t8b.card?.scope, reason: t8b.reason }));
+  // 显式 cwd 与绝对路径不一致 → 拒绝（尊重显式项目选择，不改写）
+  const t8c = await submitCode("t8-c-" + Date.now(), { scope: [absOther], acceptance: ["a"], verify: { cmd: VERIFY }, confirmed: true, cwd: repo, });
+  check("用例17k/T8：显式 cwd 与绝对路径所属仓库不一致 → 拒绝", t8c.ok !== true && /显式项目根/.test(t8c.reason || t8c.__raw || ""), t8c.reason || t8c.__raw || "竟然放行");
+  // 混仓
+  const t8d = await submitCode("t8-d-" + Date.now(), { scope: [absGuide, absOther], acceptance: ["a"], verify: { cmd: VERIFY }, confirmed: true, });
+  check("用例17k/T8：绝对路径横跨两个仓库（混仓）→ 拒绝", t8d.ok !== true && /混仓/.test(t8d.reason || t8d.__raw || ""), t8d.reason || t8d.__raw || "竟然放行");
+  // 相对 + 另一仓库绝对路径混用：项目根有歧义
+  const t8e = await submitCode("t8-e-" + Date.now(), { scope: ["in-scope.txt", absOther], acceptance: ["a"], verify: { cmd: VERIFY }, confirmed: true, });
+  check("用例17k/T8：相对路径与他仓绝对路径混用 → 拒绝（歧义，不盲提升到父目录）", t8e.ok !== true && /歧义|混用/.test(t8e.reason || t8e.__raw || ""), t8e.reason || t8e.__raw || "竟然放行");
+  // 绝对路径指向不在任何 Git 仓库的目录：无法证明归属
+  const t8f = await submitCode("t8-f-" + Date.now(), { scope: [fwd(join(tmpdir(), "carlos-no-such-dir-xyz", "a.md"))], acceptance: ["a"], verify: { cmd: VERIFY }, confirmed: true, });
+  check("用例17k/T8：绝对路径不在任何 Git 仓库内 → 拒绝（无法证明项目根）", t8f.ok !== true, t8f.reason || t8f.__raw || "竟然放行");
+  // ---- 17n：新卡不继承旧卡的任务证据（freshCardState 白名单）----
+  // 同一会话先让一张代码卡真实走到「验证 + 负对照 + 双轴」都有结论，再提交新卡：
+  // last_verify / last_falsify / audit_axes / verdict / 派发代 / 文档卡基线都不得跟到新卡上。
+  {
+    const sidN = "carry-" + Date.now();
+    await tool("flow_add_user_msg", { sessionId: sidN, text: QUOTE });
+    await tool("flow_submit_requirement", {
+      sessionId: sidN, goal: "旧卡", quote: QUOTE, scope: ["in-scope.txt"], acceptance: ["改对了"],
+      verify: { cmd: VERIFY }, cwd: repo, confirmed: true,
+    });
+    await tool("flow_claim", { sessionId: sidN, role: "executor" });
+    await tool("flow_dispatch", { sessionId: sidN, role: "executor", run: false });
+    writeFileSync(join(repo, "in-scope.txt"), "changed by agent\n");
+    const fal = await tool("flow_falsify", { sessionId: sidN, cwd: repo });
+    await tool("flow_claim", { sessionId: sidN, role: "auditor" });
+    await tool("flow_audit_axes", { sessionId: sidN });
+    await tool("flow_audit_submit", { sessionId: sidN, axis: "standards", verdict: "PASS", findings: ["ok"], evidence: "旧卡审查" });
+    await tool("flow_audit_submit", { sessionId: sidN, axis: "spec", verdict: "PASS", findings: ["ok"], evidence: "旧卡审查" });
+    const stOld = await tool("flow_status", { sessionId: sidN });
+    check("用例17n：旧卡确实带着验证 / 负对照 / 双轴证据（前提成立）",
+      fal.verdict === "meaningful" && stOld.verify_passed === true && stOld.axes_ready === true,
+      JSON.stringify({ falsify: fal.verdict, vp: stOld.verify_passed, axes: stOld.axes_ready }));
+    // 同一会话换一张新卡（文档卡 / 代码卡各验一次）
+    await tool("flow_add_user_msg", { sessionId: sidN, text: DOC_Q });
+    const newDoc = await tool("flow_submit_requirement", {
+      sessionId: sidN, goal: "新卡（文档）", quote: DOC_Q, scope: ["docs/guide.md"], acceptance: ["x"], kind: "doc", cwd: repo, confirmed: true,
+    });
+    const stNew = await tool("flow_status", { sessionId: sidN });
+    check("用例17n：新卡（文档卡）不继承旧卡的验证 / 负对照 / 双轴 / 裁定 / 派发代",
+      newDoc.ok === true && stNew.verify_passed === false && stNew.verify_state === "not_run" &&
+        stNew.axes_ready !== true && stNew.verdict === null && stNew.dispatch_count === 0 && stNew.completed_ok === false &&
+        !(stNew.audit_axes && (stNew.audit_axes.standards || stNew.audit_axes.spec)),
+      JSON.stringify({ submit: newDoc.ok ? "ok" : newDoc.reason || newDoc.__raw, vp: stNew.verify_passed, vs: stNew.verify_state, axes: stNew.audit_axes, verdict: stNew.verdict, d: stNew.dispatch_count }));
+    const stuck = await tool("flow_verdict", { sessionId: sidN, verdict: "PASS", cwd: repo });
+    check("用例17n：新卡不能靠旧卡证据直接落 PASS（尚未派发被拒）",
+      !(stuck.ok === true && stuck.completed_ok === true) && /尚未派发|派发/.test(stuck.__raw || stuck.reason || ""),
+      (stuck.__raw || stuck.reason || "").slice(0, 120));
+    git("checkout", "--", "in-scope.txt");
+  }
+
+  // ---- 17o：git 采样失败时文档卡 PASS 必须 fail-closed ----
+  // 文档卡不走验证指纹，git 采样是唯一的改动清单来源；采样失败时 enforceScope 返回 ok:false 且无 violations，
+  // 若不拦截，第二次比对会拿到空清单而误得 ok:true（假 PASS）。
+  // 故障只注入「隔离子进程」里对真实 child_process.spawnSync 的包装，生产代码没有任何测试开关；
+  // 主服务端（无包装）作为对照：同一张卡、同一份磁盘状态，去掉注入后可以 PASS。
+  {
+    const faultDir = mkdtempSync(join(tmpdir(), "carlos-gitfault-"));
+    const flag = join(faultDir, "inject");
+    const wrapper = join(faultDir, "fault-server.mjs");
+    writeFileSync(wrapper, [
+      "import cp from 'node:child_process';",
+      "import fs from 'node:fs';",
+      "import { syncBuiltinESMExports } from 'node:module';",
+      "const orig = cp.spawnSync;",
+      "cp.spawnSync = (cmd, args, ...rest) => {",
+      "  if (fs.existsSync(" + JSON.stringify(flag) + ") && cmd === 'git' && Array.isArray(args) && args[0] === 'diff' && args.includes('--name-only')) {",
+      "    return { status: 128, stdout: '', stderr: 'fatal: injected git failure', error: undefined, signal: null, pid: 0, output: [null, '', 'fatal: injected git failure'] };",
+      "  }",
+      "  return orig(cmd, args, ...rest);",
+      "};",
+      "syncBuiltinESMExports();",
+      "await import(" + JSON.stringify(pathToFileURL(join(ROOT, "src", "index.js")).href) + ");",
+      "",
+    ].join("\n"));
+    const fchild = spawn(process.execPath, [wrapper], {
+      cwd: repo, stdio: ["pipe", "pipe", "pipe"],
+      env: { ...process.env, CARLOS_FLOW_HOME: join(repo, ".flowhome"), CARLOS_FLOW_TRUST_AGENT_CONFIRM: "1" },
+    });
+    let fbuf = ""; const fpending = new Map(); let fid = 1;
+    fchild.stdout.on("data", (d) => {
+      fbuf += d.toString(); let i;
+      while ((i = fbuf.indexOf("\n")) >= 0) {
+        const line = fbuf.slice(0, i); fbuf = fbuf.slice(i + 1);
+        if (!line.trim()) continue;
+        try { const m = JSON.parse(line); if (m.id && fpending.has(m.id)) { fpending.get(m.id)(m); fpending.delete(m.id); } } catch {}
+      }
+    });
+    fchild.stderr.on("data", () => {});
+    const freq = (method, params) => new Promise((r) => {
+      const rid = fid++;
+      const timer = setTimeout(() => { if (fpending.has(rid)) { fpending.delete(rid); r({ error: "TIMEOUT " + method }); } }, 30000);
+      fpending.set(rid, (m) => { clearTimeout(timer); r(m); });
+      fchild.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: rid, method, params }) + "\n");
+    });
+    await freq("initialize", { protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "fault", version: "1" } });
+    await freq("notifications/initialized", {});
+
+    const sidO = "doc-o-" + Date.now();
+    await submitDoc(sidO, { scope: ["docs/guide.md"] });
+    await tool("flow_claim", { sessionId: sidO, role: "executor" });
+    await tool("flow_dispatch", { sessionId: sidO, role: "executor", run: false });
+    writeFileSync(join(repo, "docs", "guide.md"), "# guide\n采样失败场景\n");
+    await tool("flow_claim", { sessionId: sidO, role: "auditor" });
+    await axes(sidO, ["docs/guide.md"]);
+
+    writeFileSync(flag, "1");
+    const fr = await freq("tools/call", { name: "flow_verdict", arguments: { sessionId: sidO, verdict: "PASS", cwd: repo } });
+    const ftext = String(fr.result?.content?.[0]?.text || "");
+    check("用例17o：git 采样失败时文档卡 PASS 被拒（fail-closed，不得因空改动清单假 PASS）",
+      fr.result?.isError === true && /git 采样失败/.test(ftext), ftext.slice(0, 160));
+    const stO = await tool("flow_status", { sessionId: sidO });
+    check("用例17o：被拒后旧卡不出现 completed / verdict", stO.completed_ok === false && stO.verdict === null,
+      JSON.stringify({ completed_ok: stO.completed_ok, verdict: stO.verdict }));
+    fs.unlinkSync(flag);
+    const okO = await tool("flow_verdict", { sessionId: sidO, verdict: "PASS", cwd: repo });
+    check("用例17o：对照——去掉注入后同一张卡可以 PASS（证明上面是采样失败所致）", passed(okO), okO.__raw || JSON.stringify(okO).slice(0, 120));
+    fchild.kill();
+    try { rmSync(faultDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 200 }); } catch {}
+    git("checkout", "--", "docs/guide.md");
+  }
+
+  try { rmSync(other, { recursive: true, force: true, maxRetries: 3, retryDelay: 200 }); } catch {}
 }
 
 child.kill();

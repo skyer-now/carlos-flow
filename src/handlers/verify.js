@@ -262,6 +262,9 @@ const TOOLS = [
       try {
         const a = args || {}
         const sessionId = a.sessionId || 'unknown'
+        if (sessionId === 'unknown') {
+          return fail('拒绝在 unknown 会话执行负对照（防止跨会话备份与还原串扰），请提供明确的 sessionId。')
+        }
         const state = readAuditState(sessionId)
         if (!state.card) return fail('没有留痕，无法做负对照。')
         if (!state.card.verify || !state.card.verify.cmd)
@@ -274,6 +277,13 @@ const TOOLS = [
         const workdir = a.cwd || cardProject || undefined
 
         const falsifiedIdentity = evidenceIdentity(state, true)
+        const activeCardTs =
+          (typeof state.card_ts === 'number' && Number.isSafeInteger(state.card_ts) && state.card_ts > 0)
+            ? state.card_ts
+            : null
+        if (!activeCardTs) {
+          return fail('当前任务卡缺少有效的服务端状态卡号（state.card_ts），拒绝执行负对照。')
+        }
         let r
         try {
           r = await runNegativeControl(
@@ -285,6 +295,7 @@ const TOOLS = [
               isolateHome: a.isolateHome,
               sendProgress: context?.sendProgress,
               progressToken: context?.progressToken,
+              cardTs: activeCardTs,
             },
           )
         } catch (e) {

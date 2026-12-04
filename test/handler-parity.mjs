@@ -19,7 +19,30 @@ const schemas = tools.map(({ name, description, inputSchema }) => ({ name, descr
 // v3.1 起：底层 22 个操作保持原顺序与契约；4 个门面新增了动作（advisory_*），
 // 另有 3 个内部互审操作与 1 个工件句柄化读取操作（flow_read_artifact）追加在对应类目。
 assert.equal(tools.length, 31)
-assert.equal(createHash('sha256').update(JSON.stringify(schemas.slice(0, 22))).digest('hex'), 'd6f7614ba6790cc6fd12e611756caa85e19638ccdb7cafd58ca65a0de5368942', '底层 22 个操作的顺序、描述、Schema 固定摘要')
+// 受限契约对照（文档卡 kind 引入后；2026-12-05 审定）：
+//   旧的单一固定摘要 d6f7614b… 在 HEAD 上就已不成立（HEAD 实算 9561bd84…），本次不盲改，
+//   而是把 22 个底层操作拆成可逐项解释的三部分，再给出新的完整摘要：
+//     ① 其余 21 个操作：与 HEAD 逐项一致，摘要 f1d0b472…；
+//     ② flow_submit_requirement 去掉本次新增（kind 属性 + 描述后缀）后与 HEAD 逐字段相等，摘要 a66f70fb…；
+//        「减少重复确认」改动不在本版范围，原敏感路径确认描述和实现均保留；
+//     ③ 本次受限新增：kind 属性（首位，枚举 code/doc）与描述后缀，下面逐字断言。
+const first22 = schemas.slice(0, 22)
+const sha = value => createHash('sha256').update(JSON.stringify(value)).digest('hex')
+assert.equal(sha(first22.filter(t => t.name !== 'flow_submit_requirement')), 'f1d0b472520c565b1ebd685bf8e034bcc88af8c63455aa36b0f33a4bf87e9bfa', '其余 21 个底层操作与 HEAD 逐项一致')
+const submitContract = structuredClone(first22.find(t => t.name === 'flow_submit_requirement'))
+assert.equal(Object.keys(submitContract.inputSchema.properties)[0], 'kind', 'kind 是 flow_submit_requirement 的首个属性')
+assert.deepEqual(submitContract.inputSchema.properties.kind, {
+  type: 'string',
+  enum: ['code', 'doc'],
+  description: '任务卡类型（独立于风险档位）：缺省/code=代码卡；doc=纯文档卡，仅限已授权的文档路径，不带 verify.cmd，改走双轴内容验收。自报 doc 不能绕过路径与源码验证',
+})
+const kindSuffix = '纯文档任务可传 kind:"doc"：工作文件清单只许是明确文档后缀且过路径保护的文件，免代码验证与负对照，但双轴审查与 auditor 角色照常要求（见 flow_protocol 的 DOC_CARD）。'
+assert.ok(submitContract.description.endsWith(kindSuffix), 'kind 描述后缀逐字固定')
+assert.ok(!submitContract.inputSchema.required, 'kind 是可选参数：缺省必须等价于代码卡，不得变成必填')
+submitContract.description = submitContract.description.slice(0, -kindSuffix.length)
+delete submitContract.inputSchema.properties.kind
+assert.equal(sha(submitContract), 'a66f70fbe2c5c860391501a7d58e5f4ce29c86b5a9fa7e071a53297cb5c4ceb2', 'flow_submit_requirement 去掉 kind 新增后的剩余契约')
+assert.equal(sha(first22), '9127d4c720e36f24977ba173eb7b8ad8bbf7a6c51eeca6aa9d85a67599a45e0e', '底层 22 个操作的顺序、描述、Schema 固定摘要（含 kind）')
 const facadeNames = tools.filter(t => t.name.startsWith('carlos_')).map(t => t.name)
 assert.deepEqual(facadeNames, ['carlos_task', 'carlos_verify', 'carlos_review', 'carlos_manage'], '四个门面顺序固定')
 assert.ok(tools.some(t => t.name === 'flow_read_artifact'), '工件读取工具 flow_read_artifact 必须存在')
@@ -41,6 +64,8 @@ const cases = [
   ['flow_run_verify', { timeoutMs: 0 }], ['flow_falsify', { timeoutMs: 1000.5 }],
   ['flow_run_verify', { expected: {} }], ['flow_run_verify', { expected: { caseKey: 'x', extra: true } }],
   ['flow_submit_requirement', { verify: [] }],
+  ['flow_submit_requirement', { kind: 'weird' }],
+  ['carlos_task', { action: 'submit', kind: 'doc ' }],
 ]
 const requests = [ { jsonrpc: '2.0', id: 1, method: 'initialize', params: {} },
   { jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} },
@@ -90,6 +115,50 @@ const raceReplies = race.stdout.trim().split('\n').map(JSON.parse)
 assert.equal(raceReplies.filter(r => r.id < 3 && !r.result.isError).length, 1, '单 claim 并发只能派发一次')
 assert.equal(loadState('dispatch-race').dispatch_count, 1)
 assert.equal(raceReplies.find(r => r.id === 3).result.isError, true, '显式异仓范围检查拒绝')
+// ── kind 缺省 / code 不弱化门禁；doc 不是后门（真实 MCP RPC + 真实 git 仓库）──
+{
+  const kindRepo = path.join(home, 'kind-repo')
+  mkdirSync(path.join(kindRepo, 'docs'), { recursive: true })
+  const git = (...args) => spawnSync('git', args, { cwd: kindRepo, encoding: 'utf8', windowsHide: true })
+  git('init', '-q'); git('config', 'user.email', 't@t'); git('config', 'user.name', 't')
+  writeFileSync(path.join(kindRepo, 'docs', 'a.md'), '# a\n')
+  writeFileSync(path.join(kindRepo, 'code.js'), 'export const x = 1\n')
+  git('add', '-A'); git('commit', '-q', '-m', 'init')
+  const quote = '只改 docs/a.md 文档'
+  const newReason = '用户原话：允许新建 docs/new.md'
+  const sid = 'kind-neg'
+  const base = { sessionId: sid, goal: 'g', quote, acceptance: ['a'], cwd: kindRepo, confirmed: true }
+  const calls = [
+    ['flow_add_user_msg', { sessionId: sid, text: quote }],
+    ['flow_add_user_msg', { sessionId: sid, text: newReason }],
+    ['flow_submit_requirement', { ...base, scope: [], newFiles: ['docs/new.md'], newFilesReason: newReason }],                    // 2 缺省
+    ['flow_submit_requirement', { ...base, kind: 'code', scope: [], newFiles: ['docs/new.md'], newFilesReason: newReason }],      // 3 显式 code
+    ['flow_submit_requirement', { ...base, kind: 'doc', scope: ['docs/a.md'], verify: { cmd: 'node -e "process.exit(0)"' } }],   // 4 doc 带命令
+    ['flow_submit_requirement', { ...base, kind: 'doc', scope: ['code.js'] }],                                                    // 5 doc 伪装代码
+    ['flow_submit_requirement', { ...base, kind: 'code', scope: ['docs/a.md'], verify: { cmd: 'node -e "process.exit(0)"' } }],  // 6 显式 code 正常落卡
+    ['flow_submit_requirement', { ...base, scope: ['docs/a.md'], verify: { cmd: 'node -e "process.exit(0)"' } }],                // 7 缺省正常落卡
+  ]
+  const input = calls.map(([name, args], i) => JSON.stringify({ jsonrpc: '2.0', id: i + 1, method: 'tools/call', params: { name, arguments: args } })).join('\n') + '\n'
+  const out = spawnSync(process.execPath, [path.join(root, 'src/index.js')], {
+    input, encoding: 'utf8', windowsHide: true, timeout: 60000,
+    env: { ...process.env, CARLOS_FLOW_TOOL_SURFACE: 'legacy', CARLOS_FLOW_TRUST_AGENT_CONFIRM: '1' },
+  })
+  assert.equal(out.status, 0, out.stderr)
+  const byId = new Map(out.stdout.trim().split('\n').map(line => JSON.parse(line)).map(r => [r.id, r.result]))
+  const body = id => JSON.parse(byId.get(id).content[0].text)
+  const noKind = body(3), codeKind = body(4), docVerify = body(5), docCode = body(6), codeOk = body(7), noKindOk = body(8)
+  assert.equal(noKind.ok, false, '缺省（代码卡）空 scope 授权新文件必须仍被拒绝')
+  assert.match(noKind.reason, /空 scope|fail-closed/)
+  assert.equal(codeKind.ok, false, "显式 kind:'code' 与缺省一样，不得因此放宽空 scope 新文件授权")
+  assert.equal(codeKind.reason, noKind.reason, "kind:'code' 与缺省的拒绝口径逐字一致")
+  assert.equal(docVerify.ok, false, '文档卡不得带 verify.cmd')
+  assert.match(docVerify.reason, /verify\.cmd/)
+  assert.equal(docCode.ok, false, '自报 doc 不能把代码文件当文档')
+  assert.match(docCode.reason, /文档后缀|文档卡/)
+  assert.equal(codeOk.ok, true, "显式 kind:'code' 的正常代码卡仍可落卡")
+  assert.equal(noKindOk.ok, true, '缺省的正常代码卡仍可落卡')
+  assert.ok(!('kind' in codeOk.card) && !('kind' in noKindOk.card), "code 与缺省等价：卡上都不落 kind 字段")
+}
 const versionFixture = path.join(home, 'version-fixture')
 mkdirSync(path.join(versionFixture, 'scripts'), { recursive: true })
 for (const name of ['package.json', 'package-lock.json', 'ghost.json', 'CHANGELOG.md']) cpSync(path.join(root, name), path.join(versionFixture, name))

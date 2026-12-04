@@ -1,7 +1,7 @@
 # Carlos 工作流 (Carlos-Flow)
 
 [![Build Status](https://img.shields.io/badge/build-passing-brightgreen)](https://github.com/skyer-now/carlos-flow)
-[![Version](https://img.shields.io/badge/version-3.6.0-blue)](https://www.npmjs.com/package/carlos-flow)
+[![Version](https://img.shields.io/badge/version-3.6.1-blue)](https://www.npmjs.com/package/carlos-flow)
 [![Glama](https://glama.ai/mcp/servers/skyer-now/carlos-flow/badge)](https://glama.ai/mcp/servers/skyer-now/carlos-flow)
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
@@ -26,7 +26,23 @@
 
 ---
 
-## 🌟 核心特性与亮点 (v3.6.0)
+## 🌟 核心特性与亮点 (v3.6.1)
+
+### v3.6.1 更新说明
+
+> 本节描述 3.6.1 源码变更；没有线上对照，渠道发布与安装状态以实际回执为准。完整候选正文见 [RELEASE_NOTES.md](./RELEASE_NOTES.md)，接口契约增量见 [docs/TOOL_CONTRACTS.md](./docs/TOOL_CONTRACTS.md) 顶部。
+
+* **触发识别真实接入线性意图模型**（`src/trigger.js` + `src/judge/text-features.js`）：v3.6.0 里这个模型只有钩子脚本和评测在用，没有进入触发主链路，当时的评测指标测的是线上不生效的模型。候选版的 `flow_trigger_check` / `TriggerEngine.processUserMessage` 真实调用它：
+  * **双车道兼容，不是替换**：旧的关键词 / 上下文 / 意图 / 情绪公式完整保留，最终取旧分与模型分较大者；另有「非代码形态 / 进度询问」抑制车道。
+  * **非代码需求不开卡**：视频、图片、话术、外呼、设计方案，以及“撰写使用说明文档 / 写操作手册”这类明确的文档体裁，在没有强代码实体（文件后缀、bug、函数、接口、git…）也没有显式门禁词时静默；带代码的混合请求（如“修改 src/a.js 并更新文档”）照常触发。“流程”“优化”等宽泛词已降权。
+  * **单句低信息量请求只建议、不开卡**：如“重构一下支付模块”只落到 review（建议手动启动门禁），有第二条证据（代码实体、路径、第二个动词、祈使口吻）才触发。这是刻意折中，**不是“单动词即刻精准触发”**。
+  * **短确认只认真实上下文**：“继续 / 就这么干 / 选 A”只有 `recentMessages` 里确有方案语境才可能触发；无上下文不开卡，也不会被当作“明确新任务”（不能据此换卡）。宿主工具目前没有 proposal 字段，**不保证所有宿主都能提供可用的多轮上下文**。
+  * **`intentModel.mode`（`enforce` / `shadow` / `off`）只是这条新评分车道的参与模式**，与 `gate.mode`（pro / guide）、`judge.json` 里各特征的 `off|shadow|enforce` 无关，不会切换你现有的向导 / 影子设置，也不改门禁强度。`triggerThreshold` 只影响旧分数车道，调严模型车道要调 `intentModel.triggerProb`。
+* **离线评测证据**（生产入口 `processUserMessage`，每个样本独立会话）：单轮 **778** 条，TP 288 / FP 0 / TN 473 / FN 17，精确率 100%、召回率 94.43%；多轮 **160** 组（只传 `recentMessages`）135/135 召回、0 误触；无上下文 / 无方案语境的短确认 **90** 种组合 0 误开卡。
+  * **请按这个口径理解**：真实日志样本只有 **3 条负例 + 1 条正例**；其余大量是程序化模板，且调规则时看过失败集，存在过拟合；**没有线上对照**；17 条漏报都是单句低信息量请求；**不提供任何“整体提速”保证**。
+* **负对照 / 快照与换卡边界**：快照 manifest、负对照改动后态记录与恢复日志都绑定 `state.card_ts`；`unknown` 会话、无有效任务卡、无该卡快照一律拒绝；缺卡号的旧记录不会被恢复，只保留作诊断；快照只覆盖卡片 scope + new_files 的授权文件，**不是全层沙箱**。已完成的卡只有「权威完成（PASS 由 auditor 落下、已派发、无未决审计）」且本条是带具体新对象的明确新需求才可能换卡；“继续”、泛词流程指令、进度询问、报错重试都不换卡；候选归档不等于已换卡，写入失败或无法确认时旧卡保留。
+* **`src/worktree.js` 现状**：`resolveTaskWorkdir` / `markTaskRunning` / `clearTaskRunning` 已有 gate / verify / infra / dispatch 的生产引用；工作区的创建与移除是显式、独立的生命周期，**不做自动回收**；通用代码不等于 macOS / Linux 已验证。
+* **v3.6.0 表述更正**：旧说明里“单动词改动需求即刻精准触发”“短指令无损继承前序方案风险（含全部宿主多轮无损）”以及当时的 650 条评测指标，不再作为承诺或发布指标。
 
 ### 0. 智能判定：该审核时审核，不该审核时不打扰 (v3.5.0)
 * **要解决的问题**：以前要么靠用户手敲「门禁」，要么把所有改动一律拦住——前者漏审，后者拖慢日常开发。v3.5.0 新增判定核心（`src/judge/`，纯函数 + 本地账本，不用大模型），按**这次交互的真实风险**决定审不审：

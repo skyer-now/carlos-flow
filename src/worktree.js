@@ -9,6 +9,18 @@
  * - 任务标识与路径做白名单校验，拒绝越界与符号链接逃逸；
  * - 只清理本工具登记过的工作区，用 Git 原生 `worktree remove`，不做全局 prune；
  * - 登记失败或创建中断留下可恢复的登记文件，不静默当作成功。
+ *
+ * 接线现状（v3.6.1 候选，2026-12-05 读代码核对；不是“未接线”，也不是“自动回收”）：
+ * - 已有生产引用的是「读取/标记」三件套：
+ *   · resolveTaskWorkdir：src/dispatch.js（把任务工作区路径写进执行者合同）、src/handlers/gate.js（派发前确认任务卡声明的工作区仍已登记且可用，否则拒绝派发）、
+ *     src/handlers/verify.js（验证命令必须在任务工作区里跑；声明了工作区但登记缺失/路径不符时 fail-closed，不回落主目录）；
+ *   · markTaskRunning：src/handlers/verify.js（真实验证命令运行期间写运行标记，存在即拒绝清理）；
+ *   · clearTaskRunning：src/handlers/verify.js（验证失败或异常时清除）、src/handlers/gate.js（裁定落盘后）、src/handlers/infra.js（取消任务时）。
+ * - 工作区的「创建 / 移除 / 列出」（createTaskWorktree / removeTaskWorktree / listTaskWorktrees）是显式、独立的生命周期：
+ *   目前没有任何 MCP 工具或 handler 会自动调用它们——不会在派发时自动创建，也不会自动回收或批量清理孤儿工作区；
+ *   只由调用方显式调用（仓库内现有调用方是 test/worktree-isolation.test.mjs）。需要清理时必须显式 remove，且仍受运行标记与未交付改动保护。
+ * - 任务卡没有声明 env.worktree 时，读取函数返回 null，调用方沿用原目录，行为与未启用隔离一致。
+ * - 平台：本文件用的是通用 Git / Node 写法，不等于 macOS / Linux 已验证；当前只在 Windows 上验证（见 docs/PORTABILITY.md）。
  */
 import fs from 'node:fs'
 import path from 'node:path'

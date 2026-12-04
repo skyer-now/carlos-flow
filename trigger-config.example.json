@@ -28,8 +28,13 @@
     "_说明": "取消下面三行的 _ 前缀即可生效"
   },
 
+  "_线性意图模型_v3.6.1": {
+    "_intentModel": { "mode": "enforce", "floorProb": 0.24, "reviewProb": 0.25, "triggerProb": 0.35, "autoProb": 0.60, "maxScore": 43 },
+    "_说明": "mode: enforce=模型车道参与评分并启用非代码/进度抑制（默认）；shadow=只记录 breakdown.model 不改决策；off=完全旧分数。概率锚点必须满足 floorProb < reviewProb < triggerProb < autoProb < 1，否则回退默认。取消 _intentModel 的 _ 前缀即可生效。"
+  },
+
   "_默认词表_一般不需要写": {
-    "_keywordWeights": "英文 work/flow/carlos/dispatch/trigger/start/run/execute；中文 工作流/门禁/任务卡/派发/子代理/流程/触发/执行/调度/审计/复核/留痕/裁定",
+    "_keywordWeights": "英文 work/flow/carlos/dispatch/trigger/start/run/execute；中文 工作流/门禁/任务卡/派发/子代理/流程(权重 1)/触发/执行/调度/审计/复核/留痕/裁定",
     "_说明": "以上中英文流程词已内置在代码里（v2.5.5 起），无需再写进本文件。"
   }
 }

@@ -2,9 +2,16 @@
 // Node ESM. 只依赖 Node 内置模块（fs），不依赖任何第三方包。
 
 import fs from 'node:fs';
-import { join, isAbsolute } from 'node:path';
+import { createHash } from 'node:crypto';
+import { join, isAbsolute, resolve as pathResolve } from 'node:path';
+import { classifyDocPath } from './protocol.js';
 
 export const CARD_MARKER = 'FLOW_CARD:';
+
+// 任务卡类型：kind 只决定「怎么验收」，与风险档位（riskTier）互相独立。
+//   · 缺省 / 'code'：代码卡（真实 verify + 负对照）；
+//   · 'doc'：纯文档卡（免代码 verify / 负对照，范围与双轴审查照常）。
+export const CARD_KINDS = ['code', 'doc'];
 
 const SENSITIVE_NAMES = new Set([
   '.env', '.env.local', '.env.development', '.env.production', '.env.test',
@@ -312,8 +319,10 @@ function newFilesPreconditions(raw, scope, root, opts) {
   const rootKey = pathKey(rootNorm);
 
   // ③ 空 scope = fail-closed：不允许在「什么都不许改」的卡上开新文件的口子。
+  //    例外：文档卡（docOnly）允许「scope 为空、只授权若干新文档」——
+  //    但每个新文档仍须逐路径过文档白名单（checkNewFileEntry），且 scope:[] 不授予任何其他路径。
   const scopeArr = Array.isArray(scope) ? scope : [];
-  if (scopeArr.length === 0) {
+  if (scopeArr.length === 0 && opts.docOnly !== true) {
     return reject(
       'scope 为空时不允许授权新文件（空 scope 按 fail-closed 处理）',
       '空 scope 不能授权新文件',
@@ -392,6 +401,11 @@ function checkNewFileEntry(p, ctx, opts) {
       '新文件授权路径与 scope 重复：' + p,
       '新文件授权路径与 scope 重复：' + p,
     );
+  }
+  // 文档卡：每个新文件都要重新过文档白名单（后缀 + 路径保护 + 链接别名复核）。
+  if (opts.docOnly === true) {
+    const docBad = checkDocPathFs(ctx.rootNorm, rel, { mustExist: false });
+    if (docBad) return reject('文档卡新文件不合规：' + docBad, '文档卡新文件不合规：' + docBad);
   }
 
   // 真实路径边界：父目录是符号链接 / junction 且指向仓库外时必须拒绝。
@@ -517,6 +531,373 @@ export function riskTier(scope) {
   if (scope.some((p) => isSensitive(p))) return 'sensitive';
   if (scope.length === 1) return 'single_file';
   return 'cross_module';
+}
+
+// ---- 文档卡（kind:'doc'）-----------------------------------------------------
+//
+// 文档卡只改变验收方式（免代码 verify / 负对照），**不放宽范围授权**：
+//   · 每条 scope / new_files 路径都要重新过 protocol.js 的 classifyDocPath（后缀 + 路径保护）；
+//   · 磁盘层再复核：真实落点必须仍在仓库根内，且不是符号链接 / junction / 硬链接 /
+//     经别名解析到别处的路径（链接指向仓库内的代码文件同样是逃逸）；
+//   · scope:[] 且没有 new_files = 零授权，直接拒绝。
+//
+// 返回 null = 通过；否则返回拒绝原因（人话）。
+function checkDocPathFs(rootNorm, rel, opts) {
+  const mustExist = !(opts && opts.mustExist === false);
+  const relNorm = normalizeRelPath(rel);
+  const lex = classifyDocPath(relNorm);
+  if (!lex.ok) return lex.reason;
+  const abs = resolveRelUnderRoot(rootNorm, relNorm);
+  const boundary = realBoundaryCheck(rootNorm, abs);
+  if (!boundary.ok) return boundary.reason;
+  let rootReal;
+  try {
+    rootReal = fs.realpathSync(rootNorm);
+  } catch (e) {
+    return '无法解析仓库根的真实路径（按保守口径拒绝）：' + ((e && e.message) ? e.message : String(e));
+  }
+  const real = realTargetPath(abs);
+  if (real.error) return '无法解析文档真实路径（按保守口径拒绝）：' + real.error;
+  const expected = resolveRelUnderRoot(rootReal.replace(/\\/g, '/'), relNorm);
+  if (pathKey(real.path) !== pathKey(expected)) {
+    return '文档路径经符号链接 / junction / 别名解析到别处（' + real.path + '），不能按文档处理：' + rel;
+  }
+  let st = null;
+  try {
+    st = fs.lstatSync(abs);
+  } catch {
+    st = null;
+  }
+  if (!st) return mustExist ? '文档不存在：' + rel : null;
+  if (st.isSymbolicLink()) return '文档是符号链接，拒绝经链接写到别处：' + rel;
+  if (!st.isFile()) return '文档路径不是普通文件：' + rel;
+  if (st.nlink > 1) return '文档存在硬链接（可能与代码文件共用同一份内容），拒绝：' + rel;
+  return null;
+}
+
+/**
+ * 文档卡的路径复核（落卡 / 领取 / 裁定三处共用的唯一口径）。
+ * 注意：它只证明「卡里列的路径现在都是安全文档」，不替代范围检查与双轴审查。
+ */
+export function validateDocCardPaths(card, root) {
+  const reject = (reason) => ({ ok: false, reason: reason, findings: [reason] });
+  const rootRaw = typeof root === 'string' ? root.trim() : '';
+  if (!rootRaw) return reject('文档卡校验缺少仓库根上下文（按保守口径拒绝）');
+  const rootNorm = rootRaw.replace(/\\/g, '/').replace(/\/+$/, '');
+  const scope = card && Array.isArray(card.scope) ? card.scope : [];
+  const newFiles = card && Array.isArray(card.new_files) ? card.new_files : [];
+  if (scope.length + newFiles.length === 0) {
+    return reject('文档卡必须显式授权至少一个文档路径（scope:[] 且无 newFiles 视为零授权）');
+  }
+  for (const p of scope) {
+    if (typeof p !== 'string' || !p.trim()) return reject('scope 里有空路径');
+    const bad = checkDocPathFs(rootNorm, p, { mustExist: true });
+    if (bad) return reject('文档卡 scope 不合规：' + bad);
+  }
+  for (const p of newFiles) {
+    if (typeof p !== 'string' || !p.trim()) return reject('new_files 里有空路径');
+    const bad = checkDocPathFs(rootNorm, p, { mustExist: false });
+    if (bad) return reject('文档卡 new_files 不合规：' + bad);
+  }
+  return { ok: true, reason: 'ok', findings: [] };
+}
+
+// ---- 文档卡的内容基线与内容证据（只对 kind:'doc' 启用）----------------------------
+//
+// 为什么需要：文档卡免了代码验证，PASS 的可信度全靠「范围没被突破」+「审查看的就是当前内容」。
+//   · git 只告诉我们「哪些文件是脏的」；派发前就已脏的 scope 外文件（用户自己的并行改动）
+//     名字在基线里，派发后被继续改动，按文件名比对看不出来。mtime 可以回设、同精度更新、
+//     文件可被删除，不能当内容边界 —— 所以这里记录内容 sha256 / 不存在 / 类型。
+//   · 两轴审查的证据必须带「授权文档当前内容的摘要」，文档在审查之后再变，摘要就对不上。
+// 约束：IO 全部在调用方的锁外完成；超出上限（文件数 / 单文件 / 总量）一律拒绝派发，
+// 不声称支持并行脏代码，也不在读不了的时候放行。
+const DOC_BASELINE_LIMITS = Object.freeze({
+  files: 500,
+  perFileBytes: 16 * 1024 * 1024,
+  totalBytes: 128 * 1024 * 1024,
+});
+
+async function hashFileStream(abs) {
+  const h = createHash('sha256');
+  for await (const chunk of fs.createReadStream(abs)) h.update(chunk);
+  return h.digest('hex');
+}
+
+// 单个路径的内容摘要：{ t:'file'|'absent'|'link'|'other'|'toobig'|'error', sha?, size?, why? }
+//   file=普通文件（sha=内容摘要）；absent=不存在；link=符号链接（sha=链接目标的摘要，不跟随）；
+//   other=目录等无法逐字节核对的类型；toobig=超过单文件上限；error=读取失败（不是「不存在」）。
+async function digestEntry(rootNorm, rel) {
+  const abs = resolveRelUnderRoot(rootNorm, normalizeRelPath(rel));
+  let st;
+  try {
+    st = await fs.promises.lstat(abs);
+  } catch (e) {
+    if (e && (e.code === 'ENOENT' || e.code === 'ENOTDIR')) return { t: 'absent' };
+    return { t: 'error', why: (e && e.code) || String(e) };
+  }
+  try {
+    if (st.isSymbolicLink()) {
+      const target = await fs.promises.readlink(abs);
+      return { t: 'link', sha: createHash('sha256').update(String(target)).digest('hex') };
+    }
+    if (!st.isFile()) return { t: 'other' };
+    if (st.size > DOC_BASELINE_LIMITS.perFileBytes) return { t: 'toobig', size: st.size };
+    return { t: 'file', sha: await hashFileStream(abs), size: st.size };
+  } catch (e) {
+    return { t: 'error', why: (e && e.code) || String(e) };
+  }
+}
+
+function sameDigest(a, b) {
+  return !!a && !!b && a.t === b.t && (a.sha || '') === (b.sha || '');
+}
+
+const keyOf = (p) => pathKey(normalizeRelPath(p));
+
+/**
+ * 派发时捕获文档卡基线（锁外 IO）。
+ *   baselineFiles ：派发时的 git 改动清单（仓库根相对路径）
+ *   allowedFiles  ：本卡授权的文件（scope + new_files）
+ * 返回 { ok:true, baseline } 或 { ok:false, reason }。
+ * baseline.outside = 派发前就脏的 scope 外文件 → 内容摘要；baseline.docs = 授权文档此刻的摘要。
+ */
+export async function captureDocBaseline(root, baselineFiles, allowedFiles) {
+  const rootNorm = String(root || '').replace(/\\/g, '/').replace(/\/+$/, '');
+  if (!rootNorm) return { ok: false, reason: '缺少仓库根上下文，无法建立文档卡基线' };
+  const allowed = new Set((Array.isArray(allowedFiles) ? allowedFiles : []).map(keyOf));
+  const outsideList = (Array.isArray(baselineFiles) ? baselineFiles : [])
+    .filter((f) => typeof f === 'string' && f.trim() && !allowed.has(keyOf(f)));
+  if (outsideList.length > DOC_BASELINE_LIMITS.files) {
+    return {
+      ok: false,
+      reason: '派发前 scope 外已有 ' + outsideList.length + ' 个未提交改动文件（上限 ' + DOC_BASELINE_LIMITS.files +
+        '），无法逐个建立内容基线；文档卡不支持与大量并行改动同时进行，请先清理工作区后再派发',
+    };
+  }
+  const outside = {};
+  let total = 0;
+  for (const f of outsideList) {
+    const d = await digestEntry(rootNorm, f);
+    if (d.t === 'other' || d.t === 'toobig' || d.t === 'error') {
+      return {
+        ok: false,
+        reason: '派发前 scope 外已有的未提交改动无法建立内容基线（' + f + '：' + d.t +
+          (d.why ? ' ' + d.why : '') + '）；文档卡不接受无法核对内容的并行改动，请先处理该文件',
+      };
+    }
+    total += d.size || 0;
+    if (total > DOC_BASELINE_LIMITS.totalBytes) {
+      return { ok: false, reason: '派发前 scope 外未提交改动总量过大，无法建立内容基线，请先清理工作区后再派发' };
+    }
+    outside[normalizeRelPath(f)] = d;
+  }
+  const docs = {};
+  for (const f of Array.isArray(allowedFiles) ? allowedFiles : []) {
+    const d = await digestEntry(rootNorm, f);
+    if (d.t === 'error') return { ok: false, reason: '无法读取授权文档（' + f + '：' + d.why + '），无法建立基线' };
+    docs[normalizeRelPath(f)] = d;
+  }
+  return { ok: true, baseline: { v: 1, outside: outside, docs: docs, captured_at: Date.now() } };
+}
+
+/**
+ * PASS 时复核文档卡基线：派发前就脏的 scope 外文件，内容必须与派发时完全一致
+ * （被改动、被删除、被还原、读取失败都算变化）。基线缺失 / 版本不识别 = fail-closed。
+ */
+export async function verifyDocBaseline(root, baseline, allowedFiles) {
+  if (!baseline || typeof baseline !== 'object' || baseline.v !== 1 || !baseline.outside || typeof baseline.outside !== 'object') {
+    return { ok: false, reason: '缺少派发时的文档卡内容基线（请重新 flow_claim / flow_dispatch 后再试）', changed: [] };
+  }
+  const rootNorm = String(root || '').replace(/\\/g, '/').replace(/\/+$/, '');
+  if (!rootNorm) return { ok: false, reason: '缺少仓库根上下文，无法复核文档卡基线', changed: [] };
+  const allowed = new Set((Array.isArray(allowedFiles) ? allowedFiles : []).map(keyOf));
+  const changed = [];
+  for (const [rel, was] of Object.entries(baseline.outside)) {
+    if (allowed.has(keyOf(rel))) continue; // 后来被追加授权的文档：不再按「scope 外」比对
+    const now = await digestEntry(rootNorm, rel);
+    if (!sameDigest(was, now)) changed.push(rel + '（' + was.t + ' → ' + now.t + '）');
+  }
+  return changed.length
+    ? { ok: false, reason: '派发前已有未提交改动的 scope 外文件在派发后内容发生了变化：' + changed.join('、'), changed: changed }
+    : { ok: true, reason: 'ok', changed: [] };
+}
+
+/**
+ * 授权文档当前内容的摘要令牌：<仓库根相对路径>@<sha256 前 12 位>。
+ * 每个授权产物必须存在且是普通文件（非链接）——授权新建但没建出来、或被删除，都不能算验收通过。
+ * 返回 { ok, tokens:[{path, token}], problems:[...] }。
+ */
+export async function docContentTokens(root, allowedFiles) {
+  const rootNorm = String(root || '').replace(/\\/g, '/').replace(/\/+$/, '');
+  const tokens = [];
+  const problems = [];
+  for (const f of Array.isArray(allowedFiles) ? allowedFiles : []) {
+    const rel = normalizeRelPath(f);
+    const d = await digestEntry(rootNorm, rel);
+    if (d.t === 'absent') problems.push(rel + ' 不存在（授权的文档必须真实存在；本卡不支持把删除文档当作交付）');
+    else if (d.t !== 'file') problems.push(rel + ' 不是普通文件（' + d.t + '）');
+    else tokens.push({ path: rel, token: rel + '@' + d.sha.slice(0, 12), sha: d.sha });
+  }
+  return { ok: problems.length === 0, tokens: tokens, problems: problems };
+}
+
+// 卡片风险档位：kind 独立于档位。文档卡按授权路径数取 single_file / cross_module，
+// 绝不会因为 scope 为空（只授权新文档）而落到 read_only。
+export function cardTier(card) {
+  const scope = card && Array.isArray(card.scope) ? card.scope : [];
+  if (card && card.kind === 'doc') {
+    const n = scope.length + (Array.isArray(card.new_files) ? card.new_files.length : 0);
+    if (n === 0) return 'read_only';
+    return n === 1 ? 'single_file' : 'cross_module';
+  }
+  return riskTier(scope);
+}
+
+// ---- 提交时绝对路径 scope 的项目根一致性（T8）----------------------------------
+//
+// 事故：任务卡 env.project 登记成 MCP 进程所在的临时目录，而 scope 是另一个仓库里的
+// 绝对路径 —— 绝对路径永远匹配不上 git 输出的「仓库根相对路径」，后续判定全部越界。
+//
+// 口径（全部按 realpath 判定，任何一步证明不了就拒绝，绝不盲提升到父目录 / 盘符根）：
+//   · 没有绝对路径 → 原样返回，什么都不改；
+//   · 调用方显式给了 cwd（显式项目选择）→ 所有绝对路径的真实落点必须在该项目根内，
+//     否则拒绝（混仓 / 跨盘 / 经链接外逃都落在这里）；项目根不被改写；
+//   · 没给 cwd → 所有绝对路径必须能证明属于**同一个** Git 仓库根，才采用它作为项目根；
+//     不在任何 Git 仓库、属于多个仓库、或与相对路径条目混用且当前目录不是同一仓库 → 拒绝；
+//   · 通过后绝对路径被改写成仓库根相对路径（保留 #符号 后缀），
+//     与 git diff 的口径一致。
+//
+// ctx.cwdExplicit  ：调用方是否显式给了 cwd
+// ctx.cwdInput     ：显式 cwd，或默认的进程目录
+// ctx.gitTopLevel  ：(dir) => Git 仓库根；不在仓库内返回空串（由调用方注入，避免本文件依赖 spawn）
+export function resolveAbsoluteScope(scope, ctx) {
+  const list = Array.isArray(scope) ? scope : [];
+  const isAbs = (p) => typeof p === 'string' && isAbsoluteLikePath(p.trim());
+  if (!list.some(isAbs)) return { ok: true, scope: list, root: null };
+  const c = ctx || {};
+  const gitTop = typeof c.gitTopLevel === 'function' ? c.gitTopLevel : () => '';
+  const reject = (reason) => ({ ok: false, reason: reason });
+  const norm = (p) => String(p).replace(/\\/g, '/').replace(/\/+$/, '');
+  const underRoot = (target, rootReal) => {
+    const tk = pathKey(target);
+    const rk = pathKey(rootReal);
+    return tk === rk || tk.startsWith(rootPrefix(rk));
+  };
+  const nearestExistingDir = (p) => {
+    let cur = norm(p);
+    for (let i = 0; i < 64 && cur; i++) {
+      try {
+        if (fs.statSync(cur).isDirectory()) return cur;
+      } catch { /* 继续向上 */ }
+      const idx = cur.lastIndexOf('/');
+      if (idx <= 0) break;
+      cur = cur.slice(0, idx);
+    }
+    return '';
+  };
+
+  // 逐条求真实落点。
+  const items = [];
+  for (const entry of list) {
+    if (!isAbs(entry)) continue;
+    const trimmed = entry.trim();
+    const hash = trimmed.indexOf('#');
+    const base = hash > 0 ? trimmed.slice(0, hash) : trimmed;
+    const suffix = hash > 0 ? trimmed.slice(hash) : '';
+    // 含 ".." 的绝对路径按**操作系统语义**求真实路径（经链接再回退一层时，词法折叠会得出另一个文件）；
+    // 目标不存在就无法证明归属，按保守口径拒绝。其余路径先做词法规范化再求真实落点。
+    let realPath = '';
+    if (escapesRootPath(base)) {
+      try {
+        realPath = fs.realpathSync(base);
+      } catch {
+        return reject('绝对路径 scope 含 ".." 且无法按真实路径解析（按保守口径拒绝）：' + entry);
+      }
+    } else {
+      const real = realTargetPath(pathResolve(base).replace(/\\/g, '/'));
+      if (real.error) return reject('绝对路径 scope 无法解析真实路径（按保守口径拒绝）：' + entry);
+      realPath = real.path;
+    }
+    items.push({ entry: entry, real: norm(realPath), suffix: suffix });
+  }
+
+  let root;
+  let rootReal;
+  if (c.cwdExplicit === true) {
+    const explicit = String(c.cwdInput || '').trim();
+    if (!explicit) return reject('显式项目根为空，无法核对绝对路径 scope');
+    root = gitTop(explicit) || explicit;
+    try {
+      rootReal = norm(fs.realpathSync(root));
+    } catch (e) {
+      return reject('无法解析显式项目根的真实路径：' + ((e && e.message) ? e.message : String(e)));
+    }
+    for (const it of items) {
+      if (!underRoot(it.real, rootReal)) {
+        return reject(
+          '绝对路径 scope 不在显式项目根内（混仓 / 跨盘 / 经链接落到别处）：scope=' +
+            it.entry + '；真实落点=' + it.real + '；项目根=' + rootReal,
+        );
+      }
+    }
+  } else {
+    const tops = new Map();
+    for (const it of items) {
+      const dir = nearestExistingDir(it.real);
+      const top = dir ? gitTop(dir) : '';
+      if (!top) {
+        return reject(
+          '绝对路径 scope 无法证明属于某个 Git 仓库根（请显式传 cwd 指定项目根）：' + it.entry,
+        );
+      }
+      let topReal;
+      try {
+        topReal = norm(fs.realpathSync(top));
+      } catch (e) {
+        return reject('无法解析仓库根的真实路径：' + ((e && e.message) ? e.message : String(e)));
+      }
+      if (!underRoot(it.real, topReal)) {
+        return reject('绝对路径 scope 的真实落点不在其所属仓库内：' + it.entry);
+      }
+      tops.set(pathKey(topReal), topReal);
+    }
+    if (tops.size > 1) {
+      return reject(
+        '绝对路径 scope 横跨多个仓库（混仓），拒绝；请拆成单仓库的任务卡：' +
+          Array.from(tops.values()).join('、'),
+      );
+    }
+    rootReal = Array.from(tops.values())[0];
+    const hasRelative = list.some((p) => typeof p === 'string' && p.trim() && !isAbs(p));
+    if (hasRelative) {
+      // 相对路径要按哪个根解释有歧义：只有当前目录恰好就是同一个仓库时才放行。
+      const cur = String(c.cwdInput || '').trim();
+      const curTop = cur ? (gitTop(cur) || cur) : '';
+      let curReal = '';
+      try {
+        curReal = curTop ? norm(fs.realpathSync(curTop)) : '';
+      } catch { curReal = ''; }
+      if (!curReal || pathKey(curReal) !== pathKey(rootReal)) {
+        return reject(
+          '相对路径与绝对路径混用且当前目录不是同一个仓库，项目根有歧义，拒绝：请显式传 cwd',
+        );
+      }
+    }
+    root = rootReal;
+  }
+
+  const out = [];
+  for (const entry of list) {
+    if (!isAbs(entry)) {
+      out.push(entry);
+      continue;
+    }
+    const it = items.find((x) => x.entry === entry);
+    const rel = norm(it.real).slice(norm(rootReal).length).replace(/^\/+/, '');
+    if (!rel) return reject('绝对路径 scope 不能是项目根目录本身，必须精确到文件：' + entry);
+    out.push(rel + it.suffix);
+  }
+  return { ok: true, scope: out, root: root };
 }
 
 export function extractJsonObject(text) {
@@ -657,7 +1038,18 @@ export function validateCard(card, options) {
     };
   }
   const scope = Array.isArray(scopeRaw) ? scopeRaw : [];
-  const tier = riskTier(scope);
+  // kind 与风险档位互相独立：kind 只决定验收方式；非法值直接拒绝（不静默当成 code）。
+  const kindRaw = card ? card.kind : undefined;
+  if (kindRaw !== undefined && kindRaw !== null && !CARD_KINDS.includes(kindRaw)) {
+    return {
+      ok: false,
+      reason: 'kind 非法：只能是 "code" 或 "doc"',
+      findings: ['kind 非法：只能是 "code" 或 "doc"'],
+      tier: riskTier(scope),
+    };
+  }
+  const isDoc = kindRaw === 'doc';
+  const tier = isDoc ? cardTier(card) : riskTier(scope);
 
   for (const p of scope) {
     if (typeof p !== 'string' || p.trim() === '') {
@@ -719,11 +1111,36 @@ export function validateCard(card, options) {
         anchor: false,
         // 卡片层复核不查磁盘状态：文件可能已被执行者创建（那不是卡片的问题）。
         existence: false,
+        // 文档卡：允许 scope 为空，但每个新文件仍须逐条过文档白名单。
+        docOnly: isDoc,
       });
       if (!checked.ok) {
         for (const f of checked.findings) findings.push(f);
         return { ok: false, reason: checked.reason, findings: findings, tier: tier };
       }
+    }
+  }
+
+  // ---- 文档卡：不信任自报 kind，卡内每条路径重新过「后缀 + 路径保护 + 链接别名」----
+  if (isDoc) {
+    const docRoot = typeof opts.repoRoot === 'string' ? opts.repoRoot.trim() : '';
+    const docCheck = validateDocCardPaths(
+      { scope: scope, new_files: Array.isArray(newFilesRaw) ? newFilesRaw : [] },
+      docRoot,
+    );
+    if (!docCheck.ok) {
+      for (const f of docCheck.findings) findings.push(f);
+      return { ok: false, reason: '文档卡不合规：' + docCheck.reason, findings: findings, tier: tier };
+    }
+    // 文档卡不跑验证命令：带 verify.cmd 等于把任意命令塞进「免代码验证」的卡里。
+    if (card && card.verify && typeof card.verify.cmd === 'string' && card.verify.cmd.trim() !== '') {
+      findings.push('文档卡不得带 verify.cmd（内容验收走双轴审查证据）');
+      return {
+        ok: false,
+        reason: '文档卡不得带 verify.cmd：纯文档不跑代码验证；需要跑命令请改用代码卡（去掉 kind:"doc"）',
+        findings: findings,
+        tier: tier,
+      };
     }
   }
 
@@ -748,7 +1165,9 @@ export function validateCard(card, options) {
   // 都是「长度>0 但内容无效」的伪填充，必须判为「未填」。
   const TEXT_ARRAY_FIELDS = new Set(['acceptance', 'unknowns', 'assumptions', 'scope']);
 
-  const required = {
+  // 文档卡：路径授权已由上面的 validateDocCardPaths 保证非空（scope 与 new_files 至少其一），
+  // 这里只要求目标 / 原话 / 内容验收标准；scope 允许为空（只授权新文档）。
+  const required = isDoc ? ['goal', 'quote', 'acceptance'] : {
     read_only: ['goal', 'quote'],
     single_file: ['goal', 'quote', 'scope'],
     cross_module: ['goal', 'quote', 'scope', 'acceptance', 'files'],

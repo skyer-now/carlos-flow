@@ -2,6 +2,10 @@ import './_isolate-home.mjs' // 必须是第一个 import：测试永不写真�
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { TriggerEngine, classifySideEffect } from '../src/trigger.js';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { spawnSync } from 'node:child_process';
 import { translateGateError } from '../ui/narrator.js';
 
 describe('智能向导与触发引擎进阶特性验证', () => {
@@ -171,6 +175,174 @@ describe('智能向导与触发引擎进阶特性验证', () => {
         TriggerEngine.checkPlaceholderExpiry(sid, baseState({ dispatch_count: 1 })).expired,
         false,
       );
+    });
+
+    it('已结案卡片（completed_ok===true + PASS）遇到明确新需求时允许安全换卡，非新需求或未完成拒绝', () => {
+      const completedCard = {
+        card: { goal: '历史旧任务', scope: ['src/a.js'], acceptance: ['done'], confirmed: true },
+        card_ts: Date.now() - 360000,
+        completed_ok: true,
+        verdict: 'PASS',
+        dispatch_count: 2,
+        write_files: 3,
+        audit_pending: null,
+      };
+
+      // 明确新需求：允许换卡
+      const resNew = TriggerEngine.canRetireAutoPlaceholder(completedCard, { isNewTask: true });
+      assert.equal(resNew.retire, true);
+      assert.equal(resNew.kind, 'completed_transition');
+
+      // 非明确新需求（例如常规追问）：拒绝换卡
+      const resOld = TriggerEngine.canRetireAutoPlaceholder(completedCard, { isNewTask: false });
+      assert.equal(resOld.retire, false);
+      assert.equal(resOld.reason, 'not_new_task');
+
+      // 未完成任务（completed_ok !== true）：坚决拒绝换卡
+      const uncompletedCard = { ...completedCard, completed_ok: false, verdict: null };
+      assert.equal(TriggerEngine.canRetireAutoPlaceholder(uncompletedCard, { isNewTask: true }).retire, false);
+
+      // 有未决审计的已完成卡：拒绝换卡
+      const pendingAuditCard = { ...completedCard, audit_pending: { kind: 'events', entries: [{ id: '1' }] } };
+      assert.equal(TriggerEngine.canRetireAutoPlaceholder(pendingAuditCard, { isNewTask: true }).reason, 'audit_pending_unresolved');
+    });
+  });
+
+  describe('3.5 线性意图模型接线与配置回退（v3.6.1，子进程隔离家目录）', () => {
+    const triggerUrl = new URL('../src/trigger.js', import.meta.url).href;
+    // 在全新进程里按给定配置跑一条消息，返回 decision / score / breakdown.model 摘要
+    function runWithConfig(cfgObj, message, recentMessages = []) {
+      const home = fs.mkdtempSync(path.join(os.tmpdir(), 'carlos-trigger-cfg-'));
+      if (cfgObj !== undefined) fs.writeFileSync(path.join(home, 'trigger-config.json'), JSON.stringify(cfgObj), 'utf8');
+      const code = `
+        const { TriggerEngine } = await import(process.env.TRIGGER_URL);
+        const r = TriggerEngine.processUserMessage(process.env.MSG, { sessionId: 'cfg-' + Date.now(), recentMessages: JSON.parse(process.env.RECENT) });
+        const m = r.breakdown.model;
+        process.stdout.write(JSON.stringify({ decision: r.decision, score: r.score, model: m ? { mode: m.mode, legacy: m.legacyScore, score: m.score, prob: m.prob } : null }));
+      `;
+      const res = spawnSync(process.execPath, ['--input-type=module', '-e', code], {
+        env: { ...process.env, CARLOS_FLOW_HOME: home, CARLOS_FLOW_ROOT: '', TRIGGER_URL: triggerUrl, MSG: message, RECENT: JSON.stringify(recentMessages) },
+        encoding: 'utf8',
+        windowsHide: true,
+        timeout: 20000,
+      });
+      fs.rmSync(home, { recursive: true, force: true });
+      assert.equal(res.status, 0, 'child failed: ' + res.stderr);
+      return { out: JSON.parse(res.stdout), stderr: res.stderr };
+    }
+    const MSG = '帮我修复登录接口的空指针 bug';
+
+    it('默认 enforce：模型车道让工程请求触发', () => {
+      const { out } = runWithConfig(undefined, MSG);
+      assert.equal(out.decision, 'trigger');
+      assert.equal(out.model.mode, 'enforce');
+      assert.equal(out.score, out.model.score);
+    });
+
+    it("mode='off'：完全旧分数（breakdown.model 为空），同一句不再自动触发", () => {
+      const { out } = runWithConfig({ intentModel: { mode: 'off' } }, MSG);
+      assert.equal(out.model, null);
+      assert.notEqual(out.decision, 'trigger');
+    });
+
+    it("mode='shadow'：只记录 breakdown.model，不改分数与决策（与 off 一致）", () => {
+      const off = runWithConfig({ intentModel: { mode: 'off' } }, MSG).out;
+      const shadow = runWithConfig({ intentModel: { mode: 'shadow' } }, MSG).out;
+      assert.equal(shadow.model.mode, 'shadow');
+      assert.ok(shadow.model.prob > 0.9, '影子模式仍应算出模型概率');
+      assert.equal(shadow.decision, off.decision);
+      assert.equal(shadow.score, off.score);
+    });
+
+    it('非法 intentModel 配置回退默认（不崩、不静默失效）', () => {
+      const bad1 = runWithConfig({ intentModel: 'oops' }, MSG);
+      assert.equal(bad1.out.decision, 'trigger');
+      assert.match(bad1.stderr, /intentModel 必须是对象/);
+      const bad2 = runWithConfig({ intentModel: { mode: 'enforce', reviewProb: 0.9, triggerProb: 0.35 } }, MSG);
+      assert.equal(bad2.out.decision, 'trigger');
+      assert.match(bad2.stderr, /概率锚点/);
+    });
+  });
+
+  describe('3.5b 阈值语义：triggerThreshold 只影响旧车道，模型车道由 intentModel.triggerProb 调严', () => {
+    const triggerUrl = new URL('../src/trigger.js', import.meta.url).href;
+    function decisionWith(cfgObj, message) {
+      const home = fs.mkdtempSync(path.join(os.tmpdir(), 'carlos-trigger-thr-'));
+      fs.writeFileSync(path.join(home, 'trigger-config.json'), JSON.stringify(cfgObj), 'utf8');
+      const code = `
+        const { TriggerEngine } = await import(process.env.TRIGGER_URL);
+        const r = TriggerEngine.processUserMessage(process.env.MSG, { sessionId: 'thr-' + Date.now() });
+        process.stdout.write(JSON.stringify({ decision: r.decision, score: r.score, legacy: r.breakdown.model && r.breakdown.model.legacyScore }));
+      `;
+      const res = spawnSync(process.execPath, ['--input-type=module', '-e', code], {
+        env: { ...process.env, CARLOS_FLOW_HOME: home, CARLOS_FLOW_ROOT: '', TRIGGER_URL: triggerUrl, MSG: message },
+        encoding: 'utf8', windowsHide: true, timeout: 20000,
+      });
+      fs.rmSync(home, { recursive: true, force: true });
+      assert.equal(res.status, 0, 'child failed: ' + res.stderr);
+      return JSON.parse(res.stdout);
+    }
+    const MSG = '帮我修复登录接口的空指针 bug';
+
+    it('调高 triggerThreshold/autoTriggerThreshold 不会让模型车道变严（锚点随阈值移动）', () => {
+      const out = decisionWith({ triggerThreshold: 45, autoTriggerThreshold: 50 }, MSG);
+      assert.equal(out.decision, 'trigger', '该句模型概率≈0.94，仍应按 intentModel.triggerProb 触发；阈值只影响旧分数车道');
+    });
+
+    it('调严 intentModel.triggerProb/autoProb 才让模型车道不再触发（落到 review）', () => {
+      const out = decisionWith({ intentModel: { triggerProb: 0.97, autoProb: 0.99 } }, MSG);
+      assert.equal(out.decision, 'review');
+    });
+
+    it('旧分数车道仍受 triggerThreshold 约束（旧公式并未被替换）', () => {
+      // 纯工作流词：旧车道 37~38 分；阈值调到 45/50 后旧车道不再达线，模型车道对这句没有证据 → 不触发
+      const base = decisionWith({}, 'run dispatch workflow');
+      const strict = decisionWith({ triggerThreshold: 45, autoTriggerThreshold: 50 }, 'run dispatch workflow');
+      assert.equal(base.decision, 'trigger');
+      assert.notEqual(strict.decision, 'trigger');
+    });
+  });
+
+  describe('3.6 任务形态分流（05 方案 T5/T6）', () => {
+    it('文档体裁：撰写使用说明/写操作手册/起草说明书 → LEVEL_0；带代码实体的“更新文档”混合请求不被屏蔽', () => {
+      for (const m of ['撰写使用说明文档，面向新入职的客服同事', '帮我写一份门店设备的操作手册', '起草一份产品说明书和培训材料']) {
+        assert.equal(classifySideEffect(m), 'LEVEL_0', m);
+        const res = TriggerEngine.processUserMessage(m, { sessionId: 'doc-' + Date.now() + Math.random() });
+        assert.equal(res.decision, 'ignore', m);
+      }
+      for (const m of ['修改 src/a.js 并更新文档', '修复 login 函数的 bug，同时更新使用说明文档', '重构 src/export.ts 里的 render 函数，并把操作手册里的示例一起改掉']) {
+        assert.equal(classifySideEffect(m), 'LEVEL_2', m);
+        const res = TriggerEngine.processUserMessage(m, { sessionId: 'doc-code-' + Date.now() + Math.random() });
+        assert.equal(res.decision, 'trigger', m);
+      }
+      // “文档”二字本身不是非代码形态词：单独的“更新文档”不被静默（只是证据不足，停在 review）
+      assert.notEqual(classifySideEffect('更新文档'), 'LEVEL_0');
+    });
+
+    it('非代码形态且无强代码实体 → LEVEL_0；强代码实体/显式门禁词豁免', () => {
+      for (const m of ['做一张春节活动的宣传海报', '给客户回访写一段外呼话术', '帮我设计一个视频脚本和分镜', '整理图表数据做成一页 PPT']) {
+        assert.equal(classifySideEffect(m), 'LEVEL_0', m);
+      }
+      for (const m of ['修复视频导出模块里的 bug', '重构 src/poster.ts 里的 render 函数', '用门禁流程处理视频导出功能的改造，先建任务卡']) {
+        assert.equal(classifySideEffect(m), 'LEVEL_2', m);
+      }
+    });
+
+    it('进度询问 → LEVEL_0 且不触发', () => {
+      for (const m of ['现在什么进度了', '做到哪了', '好了没']) {
+        assert.equal(classifySideEffect(m), 'LEVEL_0', m);
+        const res = TriggerEngine.processUserMessage(m, { sessionId: 'progress-' + Date.now() + Math.random() });
+        assert.equal(res.decision, 'ignore', m);
+      }
+    });
+
+    it('宽泛词降权：流程/优化不再单独撑到触发线，automation 意图不收“流程/process/自动”', () => {
+      const cfg = TriggerEngine.getConfig();
+      assert.equal(cfg.keywordWeights['流程'], 1);
+      assert.equal(cfg.keywordWeights['优化'], 2);
+      const sid = 'weak-' + Date.now();
+      const intent = TriggerEngine.create(sid).scorer.calculateUserIntent('设计招聘流程并自动外呼 process');
+      assert.equal(intent.intentType, 'generic');
     });
   });
 

@@ -21,7 +21,7 @@ import { createServer, connect } from 'node:net'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { serveStdio } from '../mcp-stdio.mjs'
 import { PROTOCOL, loadProjectSensitiveConfig } from '../protocol.js'
-import { parseCard, validateCard, validateNewFiles, riskTier, isSensitive, pathKey, checkNewFilesBoundary, detectProjectTestCommand, validateAgentMesh } from '../card.js'
+import { parseCard, validateCard, validateNewFiles, riskTier, isSensitive, pathKey, checkNewFilesBoundary, detectProjectTestCommand, validateAgentMesh, validateDocCardPaths, verifyDocBaseline, docContentTokens } from '../card.js'
 import { checkCardScopeRules, checkCommandRules, checkGitDiffRules, checkCodePatternRules, checkPhantomDependencies } from '../rules.js'
 import { deriveWizardStatus, generateQASheet } from '../../ui/narrator.js'
 import { storageOverview } from '../storage.js'
@@ -47,6 +47,10 @@ import {
   RUNS_DIR,
   sanitizeId,
   sanitizeFields,
+  switchCardCas,
+  freshCardState,
+  cardStateDigest,
+  nextCardTs,
 } from '../state.js'
 import {
   buildContractPrompt,
@@ -106,6 +110,28 @@ function archiveCardAudit(state) {
   const known = new Set(history.map(e => e.id))
   state.audit_history_pending = [...history, ...movable.filter(e => !known.has(e.id))]
   storeAuditEntries(state, entries.filter(e => !moved.has(e.id)))
+}
+// 「权威完成」判定（换卡的唯一前提，纯函数）：
+//   completed_ok===true 且 verdict==='PASS' 且 PASS 由 auditor 落下（verdict_role），
+//   且确实派发过、没有未决审计/占位待补项、没有过期标记，card_ts 合法且不在未来。
+//   executor 自批、老状态缺 verdict_role、PASS 之后又被改回的状态，一律不算「已结案」。
+function completedCardEligibility(state, now = Date.now()) {
+  const s = state && typeof state === 'object' ? state : null
+  if (!s || !s.card || typeof s.card !== 'object') return { ok: false, reason: 'no_card' }
+  if (s.completed_ok !== true) return { ok: false, reason: 'not_completed' }
+  if (s.verdict !== 'PASS') return { ok: false, reason: 'completed_without_pass' }
+  if (s.verdict_role !== 'auditor') return { ok: false, reason: 'verdict_not_by_auditor' }
+  if (typeof s.dispatch_count !== 'number' || !(s.dispatch_count > 0)) return { ok: false, reason: 'never_dispatched' }
+  const pending = s.audit_pending
+  if (pending && !(pending.kind === 'events' && Array.isArray(pending.entries) && pending.entries.length === 0)) {
+    return { ok: false, reason: 'audit_pending_unresolved' }
+  }
+  if (Array.isArray(s.activation_pending) && s.activation_pending.length > 0) return { ok: false, reason: 'activation_pending' }
+  if (s.stale === true) return { ok: false, reason: 'stale' }
+  const cardTs = s.card_ts
+  if (typeof cardTs !== 'number' || !Number.isFinite(cardTs) || cardTs <= 0) return { ok: false, reason: 'bad_ts' }
+  if (cardTs > now) return { ok: false, reason: 'future_ts' }
+  return { ok: true, cardTs }
 }
 const matchesAuditRequest = (entry, request) => typeof entry.request === 'string' && entry.request === request?.identity
 const isRetryableVerdict = (entry, state, request) => entry.kind === 'verdict' &&
@@ -671,6 +697,142 @@ const introducedChanges = (currentChecked, baseline) => {
   )
 }
 
+// ---- 文档卡验收的「本次可信观察」（只读；IO 在锁外）----------------------------
+//
+// 目标：flow_status / 向导 / 质检单对 kind:'doc' 的卡表达「代码检查不适用 + 文档内容验收的当前状态」，
+// 且只信**本次调用现场采样**到的事实，不信 state.doc_acceptance（那是 PASS 时刻的一次自报快照）：
+//   · 授权产物此刻是否真实存在且是普通文件、内容摘要是什么（card.js docContentTokens）；
+//   · 派发前就脏的 scope 外文件内容是否仍与基线一致（card.js verifyDocBaseline）；
+//   · 派发后是否出现新的 scope 外改动（dispatch.js enforceScope + introducedChanges，与裁定同口径）；
+//   · 两轴结论是否属于当前卡，且 evidence 是否包含**当前内容**的摘要令牌；
+//   · 最终裁定是否由 auditor 落下、时间不早于两轴。
+// 采样完成后用 evidenceIdentity + 完整 doc 证据身份重读状态做 CAS：期间状态变了（换卡/补证据/重派发）
+// 就整体降为 unknown，不把「前一张卡的采样」贴到「后一张卡」上。
+// 本函数不写任何状态、不持有锁、不调用宿主；返回值不含原始路径或证据正文。
+const docEvidenceIdentity = (state) => JSON.stringify([
+  state.card_ts, state.card, state.doc_baseline, state.doc_acceptance, state.audit_axes,
+  state.verdict, state.verdict_role, state.verdict_ts, state.completed_ok,
+  state.dispatch_count, state.dispatch_baseline, state.audit_pending ?? null, state.stale, state.bypass,
+])
+
+const stampOf = (v) => (typeof v === 'number' ? v : typeof v === 'string' ? Date.parse(v) : NaN)
+
+async function observeDocAcceptance(sid, state) {
+  if (!state || typeof state !== 'object' || !state.card || state.card.kind !== 'doc') return null
+  const base = {
+    v: 1, kind: 'doc', card_ts: state.card_ts, code_checks: 'not_applicable', sampled_at: Date.now(),
+  }
+  const unknown = (reason, extra = {}) => ({
+    ...base, status: 'unknown', reason, paths_safe: null, artifact_count: 0, content: 'unknown',
+    baseline: { state: 'unknown', outside_files: 0 }, scope_clean: null,
+    axes: { standards: 'unknown', spec: 'unknown', warn_count: 0 }, final_verdict: false,
+    acceptance_record: 'unknown', content_digests: [], ...extra,
+  })
+  try {
+    const identityBefore = evidenceIdentity(state) + docEvidenceIdentity(state)
+    const card = state.card
+    const root = resolveRepoRoot((card.env && card.env.project) || process.cwd())
+    const scope = Array.isArray(card.scope) ? card.scope : []
+    const newFiles = Array.isArray(card.new_files) ? card.new_files : []
+    const allowed = [...scope, ...newFiles]
+    const hasVerify = !!(card.verify && typeof card.verify.cmd === 'string' && card.verify.cmd.trim() !== '')
+    const pathsCheck = validateDocCardPaths(card, root)
+    const pathsSafe = pathsCheck.ok === true && !hasVerify
+    const tokens = await docContentTokens(root, allowed)
+    const digests = tokens.tokens.map((t) => ({ sha12: t.sha.slice(0, 12) }))
+    const content = tokens.ok ? 'current' : (tokens.problems.length && tokens.tokens.length < allowed.length ? 'missing' : 'unknown')
+
+    // 派发前已脏的 scope 外文件：内容必须与基线一致；基线缺失 = 未知（fail-closed）。
+    const dispatched = Number.isInteger(state.dispatch_count) && state.dispatch_count > 0
+    let baselineState = 'unknown'
+    let outsideFiles = 0
+    if (state.doc_baseline && typeof state.doc_baseline === 'object') {
+      outsideFiles = Object.keys(state.doc_baseline.outside || {}).length
+      const vb = await verifyDocBaseline(root, state.doc_baseline, allowed)
+      baselineState = vb.ok ? 'ok' : (vb.changed && vb.changed.length ? 'changed' : 'unknown')
+    } else {
+      baselineState = dispatched ? 'unknown' : 'missing'
+    }
+
+    // 派发后新出现的 scope 外改动：与裁定同一口径（当前改动 - 派发基线 → 必须都在授权集内）。
+    let scopeClean = null
+    const cur = enforceScope(allowed, root)
+    if (cur.ok === false && !(Array.isArray(cur.violations) && cur.violations.length)) {
+      scopeClean = null // Git 检查本身失败：不能当作「干净」
+    } else {
+      const introduced = introducedChanges(cur.checked || [], state.dispatch_baseline)
+      const sc = enforceScope(allowed, root, introduced)
+      scopeClean = sc.ok === true
+    }
+
+    // 两轴：必须属于当前卡，evidence 必须包含当前内容的摘要令牌（与 flow_verdict 的文档卡口径一致）。
+    const axisState = (axis) => {
+      if (!axis || typeof axis !== 'object' || typeof axis.verdict !== 'string' || !axis.verdict) return 'missing'
+      if (axis.card_ts !== state.card_ts) return 'stale_card'
+      if (axis.verdict === 'FAIL') return 'fail'
+      if (!['PASS', 'WARN'].includes(axis.verdict)) return 'unknown'
+      const ev = typeof axis.evidence === 'string' ? axis.evidence : ''
+      const lower = ev.toLowerCase()
+      const bound = tokens.tokens.length > 0 && tokens.tokens.every((t) => lower.includes(t.token.toLowerCase()))
+      const rest = tokens.tokens.reduce((acc, t) => acc.split(t.token).join(''), ev).trim().length
+      return bound && rest >= 12 ? 'bound' : 'unbound'
+    }
+    const ax = state.audit_axes && typeof state.audit_axes === 'object' ? state.audit_axes : {}
+    const axes = {
+      standards: axisState(ax.standards),
+      spec: axisState(ax.spec),
+      warn_count: ['standards', 'spec'].filter((n) => ax[n] && ax[n].verdict === 'WARN').length,
+    }
+    const axisTs = ['standards', 'spec'].map((n) => stampOf(ax[n] && ax[n].ts))
+    const finalVerdict = state.completed_ok === true && state.verdict === 'PASS' && state.verdict_role === 'auditor' &&
+      dispatched && Number.isFinite(stampOf(state.verdict_ts)) && axisTs.every((t) => Number.isFinite(t)) &&
+      stampOf(state.verdict_ts) >= Math.max(...axisTs)
+
+    // PASS 时刻的自报快照：只作交叉核对（必须与当前内容一致），不能单独支撑任何「已验收」结论。
+    const rec = state.doc_acceptance
+    let acceptanceRecord = 'missing'
+    if (rec && typeof rec === 'object') {
+      const recDigests = Array.isArray(rec.content_digests) ? rec.content_digests : []
+      const nowSet = new Set(tokens.tokens.map((t) => t.path + '@' + t.sha))
+      const recSet = new Set(recDigests.map((d) => String(d && d.path) + '@' + String(d && d.sha256)))
+      const same = rec.kind === 'doc' && rec.code_checks === 'not_applicable' && rec.card_ts === state.card_ts &&
+        recSet.size > 0 && recSet.size === nowSet.size && [...nowSet].every((x) => recSet.has(x))
+      acceptanceRecord = same ? 'matches' : 'mismatch'
+    }
+
+    let status = 'accepted'
+    let reason = 'ok'
+    const decide = (s, r) => { if (status === 'accepted') { status = s; reason = r } }
+    if (!pathsSafe) decide('blocked', hasVerify ? 'doc_card_has_verify' : 'doc_paths_unsafe')
+    if (content === 'missing') decide('blocked', 'artifact_missing')
+    if (baselineState === 'changed') decide('blocked', 'outside_baseline_changed')
+    if (scopeClean === false) decide('blocked', 'outside_change')
+    if (axes.standards === 'fail' || axes.spec === 'fail') decide('blocked', 'axis_failed')
+    if (acceptanceRecord === 'mismatch' && finalVerdict) decide('blocked', 'content_changed_after_pass')
+    if (!dispatched) decide('pending', 'not_dispatched')
+    if (content !== 'current') decide('unknown', 'content_unknown')
+    if (baselineState !== 'ok') decide('unknown', 'baseline_unavailable')
+    if (scopeClean !== true) decide('unknown', 'scope_unavailable')
+    if (axes.standards !== 'bound' || axes.spec !== 'bound') decide('pending', 'axes_not_bound_to_current_content')
+    if (!finalVerdict) decide('pending', 'no_auditor_final_verdict')
+    if (acceptanceRecord === 'missing') decide('unknown', 'acceptance_record_missing')
+    if (acceptanceRecord === 'mismatch') decide('blocked', 'content_changed_after_pass')
+
+    // 采样结束后重读状态做 CAS：期间身份变了，整体降为 unknown。
+    const latest = loadState(sid)
+    if (evidenceIdentity(latest) + docEvidenceIdentity(latest) !== identityBefore) {
+      return unknown('state_changed_during_sampling', { state_changed: true })
+    }
+    return {
+      ...base, status, reason, paths_safe: pathsSafe, artifact_count: tokens.tokens.length, content,
+      baseline: { state: baselineState, outside_files: outsideFiles }, scope_clean: scopeClean,
+      axes, final_verdict: finalVerdict, acceptance_record: acceptanceRecord, content_digests: digests,
+    }
+  } catch (error) {
+    return unknown('observation_failed', { error_code: (error && error.code) || 'ERR' })
+  }
+}
+
 // ---- 负对照结论的「作废」：失败也必须失败关闭 ------------------------------
 //
 // 作废 = 把状态里的 last_falsify 清空。作废失败往往正是因为**状态存储坏了**
@@ -815,4 +977,4 @@ async function invalidateLastFalsify(sid, cardTs, reason, identity) {
 
 
 import { issueStaleOffer, claimStaleOffer, staleCaseIdentity, calculateTaskReceipt, cleanExpiredRuns } from '../state.js'
-export { bindAuditVersion, readAuditState, archiveCardAudit, historicalAuditEntries, auditCardIdentity, isCurrentAuditFailure, auditIdentity, pendingAuditEntries, storeAuditEntries, matchesAuditRequest, isRetryableVerdict, recoverRequestAudit, auditRequests, audit, log, findProjectRoot, ok, fail, activationCardGuide, guideError, asStringArray, REPO_ROOT_CACHE, resolveRepoRoot, dispatchDirInsideProject, asRawArray, asObject, cardVerifyCmd, verifyPassed, fingerprintKind, fingerprintFailed, fingerprintError, verifyState, WARN_FINDINGS_LIMIT, collectAxisWarnings, evidenceIdentity, introducedChanges, falsifyInvalidationMarker, falsifyInvalidationHardDeny, hardDenyFalsifyInvalidation, clearHardDenyFalsifyInvalidation, readHardDenyFalsifyInvalidation, readFalsifyInvalidationFailure, markFalsifyInvalidationFailure, clearFalsifyInvalidationFailure, invalidateLastFalsify, spawnSync, existsSync, readFileSync, readdirSync, statSync, realpathSync, mkdirSync, writeFileSync, unlinkSync, createServer, connect, AsyncLocalStorage, serveStdio, PROTOCOL, loadProjectSensitiveConfig, parseCard, validateCard, validateNewFiles, riskTier, isSensitive, pathKey, checkNewFilesBoundary, detectProjectTestCommand, validateAgentMesh, checkCardScopeRules, checkCommandRules, checkGitDiffRules, checkCodePatternRules, checkPhantomDependencies, deriveWizardStatus, generateQASheet, storageOverview, loadState, saveState, defaultState, appendAudit, readAuditDetailed, getUserMessages, writeUserMessage, pathExists, gitHead, isStale, isBypassed, verifyAuditChain, withStateLock, commitState, auditHashMode, workspaceFingerprintAsync, FLOW_HOME, AUDIT_DIR, RUNS_DIR, sanitizeId, buildContractPrompt, snapshotFiles, readManifest, readManifestAll, writeDispatchPrompt, saveAgentResult, runVerifyCommand, runNegativeControl, snapshotIdentity, computeOutputHash, enforceScope, formatError, MAX_DISPATCH, path, issueStaleOffer, claimStaleOffer, staleCaseIdentity, applyProjection, calculateTaskReceipt, cleanExpiredRuns }
+export { observeDocAcceptance, docEvidenceIdentity, completedCardEligibility, bindAuditVersion, readAuditState, archiveCardAudit, historicalAuditEntries, auditCardIdentity, isCurrentAuditFailure, auditIdentity, pendingAuditEntries, storeAuditEntries, matchesAuditRequest, isRetryableVerdict, recoverRequestAudit, auditRequests, audit, log, findProjectRoot, ok, fail, activationCardGuide, guideError, asStringArray, REPO_ROOT_CACHE, resolveRepoRoot, dispatchDirInsideProject, asRawArray, asObject, cardVerifyCmd, verifyPassed, fingerprintKind, fingerprintFailed, fingerprintError, verifyState, WARN_FINDINGS_LIMIT, collectAxisWarnings, evidenceIdentity, introducedChanges, falsifyInvalidationMarker, falsifyInvalidationHardDeny, hardDenyFalsifyInvalidation, clearHardDenyFalsifyInvalidation, readHardDenyFalsifyInvalidation, readFalsifyInvalidationFailure, markFalsifyInvalidationFailure, clearFalsifyInvalidationFailure, invalidateLastFalsify, spawnSync, existsSync, readFileSync, readdirSync, statSync, realpathSync, mkdirSync, writeFileSync, unlinkSync, createServer, connect, AsyncLocalStorage, serveStdio, PROTOCOL, loadProjectSensitiveConfig, parseCard, validateCard, validateNewFiles, riskTier, isSensitive, pathKey, checkNewFilesBoundary, detectProjectTestCommand, validateAgentMesh, checkCardScopeRules, checkCommandRules, checkGitDiffRules, checkCodePatternRules, checkPhantomDependencies, deriveWizardStatus, generateQASheet, storageOverview, loadState, saveState, defaultState, appendAudit, readAuditDetailed, getUserMessages, writeUserMessage, pathExists, gitHead, isStale, isBypassed, verifyAuditChain, withStateLock, commitState, switchCardCas, freshCardState, cardStateDigest, nextCardTs, auditHashMode, workspaceFingerprintAsync, FLOW_HOME, AUDIT_DIR, RUNS_DIR, sanitizeId, buildContractPrompt, snapshotFiles, readManifest, readManifestAll, writeDispatchPrompt, saveAgentResult, runVerifyCommand, runNegativeControl, snapshotIdentity, computeOutputHash, enforceScope, formatError, MAX_DISPATCH, path, issueStaleOffer, claimStaleOffer, staleCaseIdentity, applyProjection, calculateTaskReceipt, cleanExpiredRuns }

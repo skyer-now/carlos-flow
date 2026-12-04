@@ -520,14 +520,16 @@ await import(${JSON.stringify(new URL('../src/index.js', import.meta.url).href)}
       }
       const value = path.join(HOME, 'negative-home-value.txt')
       fs.writeFileSync(value, 'before')
-      dispatch.snapshotFiles(homeSid, [value], HOME)
+      const current = state.loadState(homeSid)
+      current.card.scope = [value]
+      state.saveState(homeSid, current)
+      dispatch.snapshotFiles(homeSid, [value], HOME, current.card_ts)
       fs.writeFileSync(value, 'after')
       const falsifyScript = path.join(HOME, 'negative-home.cjs')
       fs.writeFileSync(
         falsifyScript,
         `console.log(JSON.stringify({HOME:process.env.HOME,USERPROFILE:process.env.USERPROFILE,CARLOS_FLOW_HOME:process.env.CARLOS_FLOW_HOME,cache:process.env.npm_config_cache}));process.exit(require('fs').readFileSync(${JSON.stringify(value)},'utf8')==='after'?0:1);`,
       )
-      const current = state.loadState(homeSid)
       current.card.verify.cmd = `node "${falsifyScript.replace(/\\/g, '/')}"`
       state.saveState(homeSid, current)
       const falsified = JSON.parse(
@@ -663,7 +665,13 @@ await import(${JSON.stringify(new URL('../src/index.js', import.meta.url).href)}
     fs.mkdirSync(work)
     const file = path.join(work, 'value.txt')
     fs.writeFileSync(file, 'before')
-    dispatch.snapshotFiles('negative-budget', [file], work)
+    const budgetCardTs = Date.now()
+    state.saveState('negative-budget', {
+      ...state.defaultState(),
+      card_ts: budgetCardTs,
+      card: { goal: 'budget', quote: 'budget', scope: [file], verify: { cmd: '' }, env: { project: work } },
+    })
+    dispatch.snapshotFiles('negative-budget', [file], work, budgetCardTs)
     fs.writeFileSync(file, 'after')
     const cmd = `node -e "setTimeout(()=>process.exit(require('fs').readFileSync('value.txt','utf8')==='after'?0:1),1500)"`
     const options = { timeoutMs: 3000 }
@@ -822,6 +830,26 @@ await import(${JSON.stringify(new URL('../src/index.js', import.meta.url).href)}
       restored === 'content-4',
       restored,
     )
+  }
+
+  // ---- 5. 负对照未解决/旧卡证据保护：restore_failed 绝不静默删除，成功恢复才由恢复路径删除 ----
+  {
+    const sidPrune = 'prune-guard-' + Date.now()
+    const ncDir = path.join(state.RUNS_DIR, state.sanitizeId(sidPrune), 'negative_control')
+    fs.mkdirSync(ncDir, { recursive: true })
+    // 创建 5 个 restore_failed 目录（旧实现可能会按 MAX=3 删除 2 个）
+    for (let i = 1; i <= 5; i++) {
+      const d = path.join(ncDir, String(1000 + i))
+      fs.mkdirSync(d, { recursive: true })
+      fs.writeFileSync(
+        path.join(d, 'journal.json'),
+        JSON.stringify({ sid: sidPrune, status: 'restore_failed', finishedAt: new Date().toISOString() }),
+      )
+    }
+    const res = dispatch.pruneNegativeControlDirs(sidPrune)
+    check('5a. pruneNegativeControlDirs 保守零删除未解决的 restore_failed 证据', res.removed === 0, `removed=${res.removed}`)
+    const remaining = fs.readdirSync(ncDir)
+    check('5b. 所有 5 个失败证据目录全部完好保留', remaining.length === 5, `remaining=${remaining.length}`)
   }
 
   // ---- 4. flow_stats：只读 + 真能回答「占了多少、谁占的」----

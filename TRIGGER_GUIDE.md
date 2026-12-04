@@ -1,6 +1,6 @@
 # Carlos Flow 智能触发引擎使用指南
 
-> **版本**: v3.6.0
+> **版本**: v3.6.1
 > **适用**：`carlos-flow` 单包架构（2.6.0+）
 > **代码位置**：`src/trigger.js`（零外部依赖的纯 JavaScript 实现）
 
@@ -13,7 +13,7 @@ Carlos Flow 智能触发引擎是一个三层智能系统，能够自动感知�
 ### 核心特性
 
 1. **动态上限控制** - 基于会话时长、任务复杂度和触发历史动态调整触发上限
-2. **评分系统** - 对每个用户输入评分：关键词 50 + 上下文 30 + 意图 20，加权后满分 **38**
+2. **评分系统** - 对每个用户输入评分：关键词 50 + 上下文 30 + 意图 20，加权后满分 **38**；v3.6.1 起并行接入**线性意图模型车道**与**非代码/进度抑制车道**（见「线性意图模型接线」）
 3. **决策引擎** - 基于评分和动态上限决定是否触发工作流（四档：`trigger` / `review` / `ignore` / `throttled`）
 4. **激活机制** - 把判定转成**可执行的 MCP 动作序列**：留痕 → 占位卡 → 闸门 → 放行
 5. **会话隔离** - 触发历史与限流状态按 session 分文件存放，多会话互不干扰
@@ -102,7 +102,7 @@ flowchart LR
     "任务卡": 3,
     "派发": 3,
     "子代理": 3,
-    "流程": 2,
+    "流程": 1,
     "触发": 2,
     "执行": 2,
     "调度": 2,
@@ -114,6 +114,7 @@ flowchart LR
   
   "contextRelevanceWeight": 0.3,
   "userIntentWeight": 0.2,
+  "intentModel": { "mode": "enforce", "floorProb": 0.24, "reviewProb": 0.25, "triggerProb": 0.35, "autoProb": 0.60, "maxScore": 43 },
   
   "triggerThreshold": 15,
   "autoTriggerThreshold": 25,
@@ -223,6 +224,131 @@ decision:
   score <  lowConfidenceThreshold(10) → ignore
   否则                                → review
 ```
+
+---
+
+## 🧠 线性意图模型接线（v3.6.1 · 05 方案 T5/T6/T9/T10/T11）
+
+v3.6.0 的 `src/judge/text-features.js`（文本预处理 + 线性模型）只有钩子脚本和测试在用，**没有进入触发主链路**，
+评测指标测的是一个线上并不生效的模型。v3.6.1 起 `TriggerScorer.calculateImpulseScore` 真实调用
+`extractTextFeatures` + `scoreIntentLinear`，决策依据发生了变化：
+
+### 两条车道 + 一条抑制车道
+
+```
+legacyScore  = 旧公式（关键词 × 0.5 + 上下文 × 0.3 + 意图 × 0.2 + 情绪增益，见上文）
+modelScore   = probToScore( sigmoid(logit) )                 // 模型车道，概率平滑、无 *5 封顶
+
+score        = max(legacyScore, modelScore)                  // mode = enforce
+抑制         = 非代码形态 或 进度询问 → score = min(score, lowConfidenceThreshold − 1)
+               （情绪等级为 high_doubt 的质问不抑制：那是对已有交付的投诉，不是新话题）
+```
+
+- **这是双车道兼容，不是替换**：旧的关键词 / 上下文 / 意图 / 情绪公式完整保留并照常计分（`config.keywordWeights` 等配置语义不变，
+  `test:trigger` 里的旧用例如“`run dispatch workflow`（complexity 1.2）= 38 分”仍成立），模型车道是新增的第二条车道，最终取较大者。
+  所以旧车道本身的误触/漏报来源依然存在，只是被 `classifySideEffect` 的只读/非代码/问句规则和抑制车道挡掉了一部分。
+- 旧车道擅长「走门禁 / 派发 / 审计」这类显式工作流词；模型车道擅长「修 bug / 重构 / 发布」这类自然语言工程请求。
+- `breakdown.model` 返回 `{ mode, prob, logit, score, legacyScore, suppressed, suppressApplied, intentKind, hasProposal, proposalSource, strongVerbs, strongEntities, nonCodeHits … }`，
+  可解释；评测与排障都看这里。
+- 结果里新增 `intent: { kind, modelMode, suppressed, hasProposal, isExplicitNewTask }`（只增字段，不改既有字段语义）。
+  `isExplicitNewTask` 只在 `trigger` 且意图不是「短确认 / 进度询问 / 非代码 / 否定 / 咨询」时为 true——**「继续」「就这么干」不是明确新任务**。
+
+### 模型 logit（手工设定的初值，需用影子日志校准；自动学习只允许收紧）
+
+| 项 | 加减分 |
+|---|---|
+| 截距 | −1.2（偏保守） |
+| 强改动词（修复/重构/新增/实现/创建/迁移/替换/升级/fix/refactor…） | +1.8 / 个（前 2 个），之后 +0.8 / 个 |
+| 弱改动词（优化/处理/更新/设计/整理/调整/完善…，非工程语境里极常见） | +0.4 / 个（最多 2 个） |
+| 高风险词（发布/推送/删除/重置/上线/publish/push…） | +2.2 / 个 |
+| 强代码实体（bug/报错/函数/接口/仓库/分支/git/npm/api、代码后缀与路径、驼峰/下划线标识符…） | 首个 +1.2，之后 +0.5 / 个（最多再 2 个），路径/后缀另 +0.8 |
+| 弱代码实体（模块/功能/文件/配置/脚本/日志/单测/参数…） | +0.3 / 个（最多 2 个） |
+| 实体加分的前提 | **必须同时有改动词或高风险词**（“这段代码的执行流程是怎样的”里的“代码”只是话题） |
+| 情绪质问（？？/重做/全部报错） | +1.5 |
+| 短确认（就这么干/继续/选 A/ok go ahead） | 有方案语境 +3.5；无语境 −1.0 |
+| 否定（无转折重申） | −4.0 |
+| 假设（无动词）/ 讨论（动词 ≤ 1）/ 只读（无任何动词）/ 引述危险词 | −2.5 / −3.5 / −4.0 / −2.5 |
+| 非代码形态 / 进度询问 | −4.0 / −3.5 |
+| **证据不足封顶** | 没有第二条证据时 logit 封顶 −0.9（概率约 0.29，落在 review 区） |
+
+第二条证据可以是：第二个强动词、强弱动词并用、强代码实体/路径、高风险词、祈使口吻（帮我/请/把…改…/please）、方案语境下的确认、情绪投诉。
+所以单句「重构一下支付模块」「写一个单元测试」只会得到 `review`（建议手动启动门禁），不会自动开卡；
+「帮我修复登录接口的空指针 bug」「把 src/auth.js 的 token 过期时间改成 2 小时」会触发。
+
+### 概率 → 分数（锚点取自阈值）
+
+分段线性、单调，锚点分数取自当前配置的三个阈值：
+
+| 概率 | 分数 | 落点 |
+|---|---|---|
+| ≤ `floorProb`(0.24) | 0 | 无任何模型证据的中性消息不贡献分数 |
+| < `reviewProb`(0.25) | 0 … lowConfidenceThreshold−1 | ignore 区 |
+| < `triggerProb`(0.35) | lowConfidenceThreshold … triggerThreshold−1 | review 区 |
+| < `autoProb`(0.60) | triggerThreshold … autoTriggerThreshold−1 | 触发（手动档） |
+| ≥ `autoProb` | autoTriggerThreshold … `maxScore`(43) | 触发（可自动档） |
+
+默认 15/25/10 下，「概率 ≥ 0.35」与「分数 ≥ 15 触发」同口径。
+
+> ⚠️ **阈值语义（请勿误解）**：因为锚点分数随 `triggerThreshold` / `autoTriggerThreshold` 一起移动，
+> 「概率 ≥ `triggerProb` ⇔ 分数 ≥ `triggerThreshold`」在**任何**阈值设置下都恒成立。
+> 所以**调高 `triggerThreshold` 只会让旧分数车道变严，不会让模型车道变严**；
+> 想让模型车道更保守，要调 `intentModel.triggerProb` / `autoProb`（例如 0.97 / 0.99 后，概率约 0.94 的请求会落到 review）。
+> 这两条语义都有测试守护（`test/trigger-semantic.test.mjs` 3.5b）。
+
+### 配置：`intentModel`
+
+> ⚠️ **`intentModel.mode` 不是 `gate.mode`（pro / guide）、也不是 judge 各特征的 `off / shadow / enforce`。**
+> 它只决定“新增的模型评分车道是否参与触发评分”，不会切换用户现有的向导/专业模式、不会改任何判官特征的影子/执行状态，
+> 更不会放宽或收紧门禁强度（硬门禁、确认码、scope 判定都不受影响）。名字相近只是历史命名，请勿混淆。
+
+```json
+{ "intentModel": { "mode": "enforce", "floorProb": 0.24, "reviewProb": 0.25, "triggerProb": 0.35, "autoProb": 0.60, "maxScore": 43 } }
+```
+
+| mode | 行为 |
+|---|---|
+| `enforce`（默认） | 模型车道参与评分，抑制车道生效 |
+| `shadow` | 只计算并写入 `breakdown.model`，**不改分数与决策**（与 off 完全一致），用来离线对比 |
+| `off` | 完全旧分数 |
+
+配置合并语义同上：`intentModel` 是对象 → 合并；类型不对或概率锚点不满足 `floorProb < reviewProb < triggerProb < autoProb < 1` → 警告并回退默认，引擎不崩。
+模型内部任何异常都退化成旧分数（`breakdown.model = null`），不会让触发引擎整体不可用。
+
+### 非代码形态分流（T6）与宽泛词降权（T5）
+
+- 非代码形态词：视频/音频/图片/文案/话术/外呼/PPT/海报/图表/设计方案/邀约/招聘/邮件/公众号/配音/字幕/剪辑/分镜/口播…；
+  文档类只收**明确的文档体裁**：使用说明/说明文档/操作手册/用户手册/说明书/培训材料/白皮书/会议纪要/周报/日报…。
+  **单独的“文档”二字不是非代码形态词**：“撰写使用说明文档”“写一份操作手册”静默，而“修改 src/a.js 并更新文档”带代码实体，照常触发。
+- 命中非代码形态词，且**没有强代码实体**（代码后缀/路径/行内代码/标识符、bug/报错/函数/接口/代码/仓库/git/npm/api…），
+  且**没有显式 Carlos 工作流词**（门禁/任务卡/工作流/派发/子代理/留痕/裁定/carlos/dispatch…）→ `classifySideEffect` 返回 `LEVEL_0`，模型车道同时抑制，不开卡。
+- 高风险工程明确规则不被绕过：带强实体或显式门禁词的同主题请求（“视频导出模块有个 bug，修复后发布新版本”）照常触发。
+- 进度询问（“现在什么进度了”“做到哪了”）：短句、无失败/投诉口吻、无改动词 → `LEVEL_0`。
+- 关键词降权：`流程` 2 → 1，`优化` 3 → 2；`automation` 意图词只保留 `automate/automation/workflow/自动化/调度/ci/cd/cron/定时任务`（移除 auto / process / 自动 / 流程）。
+- `classifySideEffect` 另外补了：围栏代码块与 10 字以上引号串先剥离再分析；纯问句（？/吗/什么/怎么…且无祈使口吻、无连续问号、无失败词）→ 只读；
+  分析类开头（评估/调研/分析/对比/阅读…，无「并/然后 + 改动动词」）→ 只读；否定分句 + 只读/暂缓尾句（“不要提交，只是看看 diff”）→ 只读；
+  名词性复合短语（数据同步/的实现/提交记录/谁提交的）不算改动动词。
+
+### 多轮短确认：只认真实上下文
+
+- 宿主工具 `flow_trigger_check` 只提供 `message / recentMessages / complexity`，**没有 proposal 字段**。
+  所以“方案语境”只从 `recentMessages`（最近 2 条）里**保守推断**：必须同时出现方案/计划/继续类标记 **和** 改动动词或代码实体。
+- 无上下文、或上下文里没有方案时，「继续 / 就这么干 / 选 A」得分为负，不开卡；有方案语境时可触发，但 `intent.isExplicitNewTask=false`，
+  任务目标取自方案摘要，`quote` 仍是用户原话。
+- `recentMessages` 只用于触发判断，**不是修改授权**，推断出的方案不会进入任务卡 scope。
+- `context.proposal`（宿主将来若提供显式方案摘要）会被接受，但目前没有任何宿主提供，评测也不传。
+
+### 评测口径（`npm run test:activation-eval`）
+
+- 每个样本经 `TriggerEngine.processUserMessage`（与 `flow_trigger_check` 同入口）评测，**独立 sessionId**，预测值 = `decision === 'trigger'`（`review` 算未自动激活）。
+- 多轮场景只把 ctx 当 `recentMessages` 传入；样本里的 `proposal` 字段是历史声明，宿主没有这个入参，评测**不传**。
+- 样本：单轮 778（既有 76 条基线 + 程序化模板 + 2026-12-04 三负一正 + 非代码/代码混合对照 22 条，含文档体裁成对用例），多轮 160，无语境短确认 90 组合。
+  生成样本改为确定性（按序号轮转），结果可复现。
+- 最近一次运行（v3.6.1 开发工作区）：单轮 TP 288 / FP 0 / TN 473 / FN 17，精确率 100%，召回率 94.43%，FPR 0%，
+  真实负例与非代码对照误触 0；多轮 135/135 召回、误触 0；无语境短确认误开卡 0。
+- 门槛：召回 ≥ 90%、精确率 ≥ 80%、否定/只读/讨论误触 ≤ 5%、真实负例与非代码对照误触 = 0、多轮召回 ≥ 80%。
+- ⚠️ 这些是**项目自建样本**上的离线指标，其中大部分是同源程序化模板，存在乐观偏差；它们不代表线上零误触，也不代表已发布或已安装。
+  已知漏报 17 条全部停在 `review`（低信息量单句：如“实现 X 的导出与导入功能”“加个参数校验”），属于刻意保守。
+- 已知边界：非代码词 + 工程意图但没有强实体的请求（如“给视频剪辑工具加个导出功能”）会被抑制为不开卡，需要用户显式走门禁或补充文件/接口等实体。
 
 ---
 
@@ -381,7 +507,8 @@ stderr 输出：
 > - 默认词表**中英文都有**：英文 `work` / `flow` / `carlos` / `dispatch` / `trigger` / `start` / `run` / `execute`，
 >   中文 `工作流` / `门禁` / `任务卡` / `派发` / `子代理` / `流程` / `触发` / `执行` / `调度` / `审计` / `复核` / `留痕` / `裁定`
 >   （上下文表另有 `executor` / `auditor`；意图表另有 `auto` / `process` / `monitor` 等）。
->   词表只收**流程性**词汇，不收「实现 / 新增 / 接口」这类普通开发动词 ——
+>   **关键词车道**只收流程性词汇（流程已降权为 1），不收「实现 / 新增 / 接口」这类普通开发动词；
+>   普通开发动词由**模型车道**识别，且单句低信息量请求（如「给接口加个参数校验」「重构一下支付模块」）只会到 `review`，不会自动开卡。
 >   所以「走门禁流程」会触发，而「给接口加个参数校验」不会误触发。
 > - 需要自定义时用 `CARLOS_FLOW_HOME/trigger-config.json`：里面的 `keywordWeights` 是
 >   **追加/覆盖同名项**（默认词表保留），`readOnlyIntentWords` / `mutatingActionWords` 是**追加去重**；
@@ -765,7 +892,8 @@ node client/carlos.js flow_status '{"sessionId":"my-task"}'
 
 ## 📚 相关资源
 
-- [测试脚本](test/trigger-e2e.mjs) - E2E 测试套件（29 项，含 10 项回归用例）
+- [测试脚本](test/trigger-e2e.mjs) - E2E 测试套件（43 项，含回归与换卡矩阵用例）
+- [激活评测](test/activation-eval/eval.test.mjs) - 经生产真实入口的单轮/多轮/无语境短确认评测
 - [变异测试](scripts/mutation-check.mjs) - 注入退化验证测试套件真的能抓住（20 类变异）
 - [核心代码](src/trigger.js) - 触发引擎实现
 - [集成示例](client/carlos.js) - 客户端集成代码
@@ -779,5 +907,5 @@ MIT License
 
 ---
 
-**版本**: v3.6.0
+**版本**: v3.6.1
 **更新日期**: 2026-11-26

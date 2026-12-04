@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve, dirname } from 'node:path';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { createHash } from 'node:crypto';
 import { pickFreePort, assertBridgeIdentity } from './_free-port.mjs';
 
 // 测试状态目录：**强制隔离**，绝不写真实 ~/.carlos-flow。
@@ -1105,6 +1106,127 @@ async function main() {
       proClaim.ok === false && proErr.includes("激活占位卡尚未补齐") && !proErr.includes("这张卡还差"),
       proClaim.ok ? "意外放行" : "保持原始技术码",
     );
+  }
+
+  // ════════ 32. 文档卡（kind:doc）+ 角色拒绝下一步（T12）+ 登记根一致性（T8）════════
+  //
+  // 经真实 bridge 客户端走完整链路（与 scope-enforcement 的 stdio 直连互补）：
+  //   · 现有文档可落文档卡并走完 claim → dispatch → 双轴 → PASS，且 verify / falsify 都没有跑；
+  //   · 空授权 / 代码伪装 / 敏感 / 提示指令文件都被拒（不靠自报 kind）；
+  //   · executor 身份落 PASS 被拒，且带可操作的「下一步」；
+  //   · 绝对路径 scope 与登记项目根错配被拒 / 正确识别单仓根。
+  {
+    const fwd = (p) => p.split(String.fromCharCode(92)).join("/");
+    const DOCQ = "更新 docs/e2e-guide.md 的说明，只改文档，别动代码";
+    mkdirSync(join(WORK, "docs"), { recursive: true });
+    writeFileSync(join(WORK, "docs", "e2e-guide.md"), "# e2e guide\n");
+    writeFileSync(join(WORK, "AGENTS.md"), "# agents\n");
+    gitw("add", "docs");
+    gitw("commit", "-q", "-m", "docs fixture");
+    const docSub = async (sid, extra) => {
+      await call("flow_add_user_msg", { sessionId: sid, text: DOCQ });
+      return call("flow_submit_requirement", {
+        sessionId: sid, goal: "更新文档", quote: DOCQ, acceptance: ["说明与现状一致"],
+        kind: "doc", cwd: WORK, confirmed: true, ...extra,
+      });
+    };
+    const tok = (p) => p + "@" + createHash("sha256").update(readFileSync(join(WORK, p))).digest("hex").slice(0, 12);
+
+    const DOC = SID + "-doc";
+    r = await docSub(DOC, { scope: ["docs/e2e-guide.md"] });
+    check("32a. 现有文档可落文档卡（kind=doc，不自动塞 verify.cmd）",
+      r.ok && r.data?.ok === true && r.data?.card?.kind === "doc" && !(r.data?.card?.verify && r.data.card.verify.cmd),
+      r.ok ? JSON.stringify({ kind: r.data?.card?.kind, tier: r.data?.tier, reason: r.data?.reason }) : r.error);
+
+    for (const [label, args] of [
+      ["空授权（scope:[] 且无 newFiles）", { scope: [] }],
+      ["代码伪装（target.txt 之外的 .js）", { scope: ["scripts-not-doc.js"] }],
+      ["提示指令文件 AGENTS.md", { scope: ["AGENTS.md"] }],
+      ["配置 package.json", { scope: ["package.json"] }],
+      ["路径逃逸 ../x.md", { scope: ["../x.md"] }],
+    ]) {
+      writeFileSync(join(WORK, "scripts-not-doc.js"), "module.exports = 1\n");
+      writeFileSync(join(WORK, "package.json"), "{}\n");
+      const neg = await docSub(SID + "-docneg-" + Math.random().toString(36).slice(2), args);
+      check("32b. 文档卡拒绝：" + label, neg.ok === false || neg.data?.ok === false,
+        neg.ok ? (neg.data?.reason || "竟然放行").slice(0, 90) : "已拒绝");
+    }
+
+    r = await call("flow_claim", { sessionId: DOC, role: "executor" });
+    check("32c. 文档卡可领取", r.ok && r.data?.ok === true, r.ok ? "" : r.error);
+    r = await call("flow_dispatch", { sessionId: DOC, role: "executor", run: false, cwd: WORK });
+    check("32c. 文档卡可派发（快照照常）", r.ok && r.data?.ok === true && r.data?.snapshot?.length === 1, r.ok ? "" : r.error);
+    writeFileSync(join(WORK, "docs", "e2e-guide.md"), "# e2e guide\n新增了一段说明\n");
+
+    // T12：executor 身份直接落 PASS → 拒绝，且给出可操作的下一步（文档卡不指向负对照）
+    const roleDoc = await runClient("flow_verdict", { sessionId: DOC, verdict: "PASS", cwd: WORK });
+    const roleDocText = String(roleDoc.stderr || "") + String(roleDoc.stdout || "");
+    check("32d/T12. 文档卡 executor 落 PASS 被拒，并给出「下一步」（claim auditor + 两轴审查）",
+      roleDoc.ok === false && /下一步/.test(roleDocText) && roleDocText.includes('flow_claim(role="auditor")') &&
+        /两轴审查/.test(roleDocText) && !/flow_falsify/.test(roleDocText.split("下一步")[1] || ""),
+      roleDocText.slice(0, 140));
+
+    await call("flow_claim", { sessionId: DOC, role: "auditor" });
+    await call("flow_audit_axes", { sessionId: DOC });
+    // 证据不带当前内容令牌：拒绝
+    await call("flow_audit_submit", { sessionId: DOC, axis: "standards", verdict: "PASS", findings: ["ok"], evidence: "看过了没问题可以放行的" });
+    await call("flow_audit_submit", { sessionId: DOC, axis: "spec", verdict: "PASS", findings: ["ok"], evidence: "验收标准满足没有遗漏可放行" });
+    r = await call("flow_verdict", { sessionId: DOC, verdict: "PASS", notes: "无令牌", cwd: WORK });
+    check("32e. 两轴证据没有绑定当前文档内容 → 拒绝 PASS", r.ok === false && /没有绑定当前文档内容/.test(r.error || ""), (r.error || "").slice(0, 90));
+    const T = tok("docs/e2e-guide.md");
+    await call("flow_audit_submit", { sessionId: DOC, axis: "standards", verdict: "PASS", findings: ["ok"], evidence: "逐条对照验收标准检查了当前内容：" + T });
+    await call("flow_audit_submit", { sessionId: DOC, axis: "spec", verdict: "PASS", findings: ["ok"], evidence: "验收标准均已满足，核对对象：" + T });
+    r = await call("flow_verdict", { sessionId: DOC, verdict: "PASS", notes: "文档卡", cwd: WORK });
+    check("32f. 文档卡全链路 PASS（未跑 verify / falsify；结果标注 code_checks=not_applicable）",
+      r.ok && r.data?.completed_ok === true && r.data?.code_checks === "not_applicable" && !("verify_passed" in (r.data || {})),
+      r.ok ? JSON.stringify(r.data?.doc_acceptance || {}).slice(0, 100) : (r.error || "").slice(0, 120));
+    r = await call("flow_status", { sessionId: DOC });
+    check("32g. 状态里没有伪造验证记录（verify_state=not_run，未做负对照）",
+      r.ok && r.data?.verify_state === "not_run" && !r.data?.last_falsify, r.ok ? "verify_state=" + r.data?.verify_state : r.error);
+
+    // T12（代码卡）：executor 身份落 PASS → 下一步里要包含负对照
+    const T12 = SID + "-t12";
+    writeFileSync(join(WORK, "t12-target.txt"), "original\n");
+    await call("flow_add_user_msg", { sessionId: T12, text: QUOTE });
+    await call("flow_submit_requirement", {
+      sessionId: T12, goal: "T12 角色拒绝", quote: QUOTE, scope: ["t12-target.txt"], acceptance: ["x"],
+      verify: { cmd: verifyFor("t12-target.txt") }, confirmed: true, cwd: WORK,
+    });
+    await call("flow_claim", { sessionId: T12, role: "executor" });
+    await call("flow_dispatch", { sessionId: T12, role: "executor", run: false, cwd: WORK });
+    writeFileSync(join(WORK, "t12-target.txt"), "fixed\n");
+    await call("flow_falsify", { sessionId: T12, cwd: WORK });
+    const roleCode = await runClient("flow_verdict", { sessionId: T12, verdict: "PASS", cwd: WORK });
+    const roleCodeText = String(roleCode.stderr || "") + String(roleCode.stdout || "");
+    check("32h/T12. 代码卡 executor 落 PASS 被拒，下一步包含 claim auditor、负对照与两轴审查",
+      roleCode.ok === false && /下一步/.test(roleCodeText) && roleCodeText.includes('flow_claim(role="auditor")') &&
+        /flow_falsify/.test(roleCodeText) && /flow_audit_axes/.test(roleCodeText) && /claimed_role=executor/.test(roleCodeText),
+      roleCodeText.slice(0, 140));
+
+    // T8：登记根一致性
+    const OTHER = mkdtempSync(join(tmpdir(), "carlos-e2e-other-"));
+    const gitO = (...a) => spawnSync("git", a, { cwd: OTHER, encoding: "utf8" });
+    gitO("init", "-q"); gitO("config", "user.email", "t@t"); gitO("config", "user.name", "t");
+    writeFileSync(join(OTHER, "y.txt"), "y\n");
+    gitO("add", "-A"); gitO("commit", "-q", "-m", "init");
+    const absWork = fwd(join(WORK, "t12-target.txt"));
+    const absOther = fwd(join(OTHER, "y.txt"));
+    const t8 = async (tag, extra) => {
+      const sid = SID + "-t8" + tag;
+      await call("flow_add_user_msg", { sessionId: sid, text: QUOTE });
+      return call("flow_submit_requirement", { sessionId: sid, goal: "T8", quote: QUOTE, acceptance: ["a"], verify: { cmd: "echo ok" }, confirmed: true, ...extra });
+    };
+    r = await t8("a", { scope: [absWork] });
+    check("32i/T8. 单仓绝对路径（无 cwd）识别该仓库根并规范化为相对路径",
+      r.ok && r.data?.ok === true && fwd(fs.realpathSync(r.data?.card?.env?.project || "")) === fwd(fs.realpathSync(WORK)) && r.data?.card?.scope?.[0] === "t12-target.txt",
+      r.ok ? JSON.stringify({ env: r.data?.card?.env, scope: r.data?.card?.scope, reason: r.data?.reason }).slice(0, 160) : r.error);
+    r = await t8("b", { scope: [absOther], cwd: WORK });
+    check("32j/T8. 显式 cwd 与绝对路径所属仓库错配 → 拒绝（不改写显式项目根）",
+      r.ok === false || r.data?.ok === false, r.ok ? (r.data?.reason || "竟然放行").slice(0, 110) : "已拒绝");
+    r = await t8("c", { scope: [absWork, absOther] });
+    check("32k/T8. 绝对路径横跨两个仓库（混仓）→ 拒绝", (r.ok === false || r.data?.ok === false) && /混仓/.test(r.data?.reason || r.error || ""),
+      r.ok ? (r.data?.reason || "竟然放行").slice(0, 110) : (r.error || "").slice(0, 90));
+    try { fs.rmSync(OTHER, { recursive: true, force: true, maxRetries: 3, retryDelay: 200 }); } catch {}
   }
 
   console.log(results.join("\n"));

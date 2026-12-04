@@ -913,6 +913,314 @@ export async function commitState(sid, mutateOrPatch, opts = {}) {
   )
 }
 
+// ---------- 完整卡历史归档 + 「观察身份 + 内容 CAS」换卡（v3.6.1）----------
+//
+// 目标：已结案的旧卡遇到明确的新任务时安全换卡，且旧卡的完整证据先落历史、再换。
+//
+// 保证边界（如实）：
+//   · 历史归档文件（runs/<sid>/history/<card_ts>-<内容摘要>.json）与 state.json 是**两个文件**，
+//     没有跨文件原子事务，更不是断电事务；这里用的是「先写归档 → 短锁内 CAS 复核 → 单文件原子替换 state.json」：
+//       - 归档写入失败 → 不换卡，旧卡原样保留；
+//       - 归档已写、换卡失败/被竞争 → 该归档只是「候选归档」，旧卡仍是当前卡，绝不宣称旧卡已退场；
+//       - 换卡提交状态未知（rename 已发生但随后抛错）→ 回读 state.json 里的 transition_id 辨别，
+//         辨别不了就如实报告 unknown，不盲称旧卡没动，也不盲目重复换卡；
+//     「旧卡已退场」的唯一证据是：当前 state.json 的 previous_card.transition_id 与本次一致，
+//     且 previous_card.archive_file 指向校验通过的归档。
+//   · 大归档 IO 全部在状态锁**外**；锁内只做 CAS 复核 + 内存构造 + 一次 saveState。
+//   · CAS 比较「观察到的 card_ts + 完整脱敏状态摘要」：同 card_ts 不同内容也会拒绝。
+
+/** 新卡只继承真正的会话级配置与审计待补历史；任务字段（验证/负对照/审查/派发/免检/approval 等）一律不继承。 */
+export const CARD_SWITCH_KEEP = Object.freeze([
+  'mode',
+  'mode_ts',
+  'advisory_log',
+  'audit_pending',
+  'audit_history_pending',
+])
+
+function canonicalJson(value) {
+  if (Array.isArray(value)) return '[' + value.map((item) => canonicalJson(item)).join(',') + ']'
+  if (value && typeof value === 'object') {
+    return (
+      '{' +
+      Object.keys(value)
+        .sort()
+        .filter((key) => value[key] !== undefined)
+        .map((key) => JSON.stringify(key) + ':' + canonicalJson(value[key]))
+        .join(',') +
+      '}'
+    )
+  }
+  const encoded = JSON.stringify(value)
+  return encoded === undefined ? 'null' : encoded
+}
+
+/** 完整状态的内容摘要（按落盘的脱敏表示计算，键序无关）。 */
+export function cardStateDigest(state) {
+  return createHash('sha256').update(canonicalJson(sanitizeFields(state))).digest('hex')
+}
+
+/** 新卡的 card_ts：严格大于所有给定下限（旧卡/竞争卡），且不早于当前时钟。 */
+export function nextCardTs(...floors) {
+  let ts = Date.now()
+  for (const floor of floors) {
+    if (typeof floor === 'number' && Number.isFinite(floor) && floor >= ts) ts = Math.floor(floor) + 1
+  }
+  return ts
+}
+
+/** 用白名单构造新卡状态：默认值 + 会话级继承 + 本次新卡字段。 */
+export function freshCardState(prev, fields = {}) {
+  const carried = {}
+  for (const key of CARD_SWITCH_KEEP) {
+    if (prev && typeof prev === 'object' && prev[key] !== undefined) {
+      carried[key] = structuredClone(prev[key])
+    }
+  }
+  return { ...defaultState(), ...carried, ...fields }
+}
+
+export function cardHistoryDir(sid, cwd) {
+  return path.join(resolveSessionDir(sid, cwd), 'history')
+}
+
+function archiveStatusOf(file, digest) {
+  let raw
+  try {
+    raw = fs.readFileSync(file, 'utf8')
+  } catch (error) {
+    if (error && error.code === 'ENOENT') return 'missing'
+    throw error
+  }
+  let record
+  try {
+    record = JSON.parse(raw)
+  } catch {
+    return 'corrupt'
+  }
+  if (!record || typeof record !== 'object' || record.state_sha256 !== digest) return 'mismatch'
+  const actual = createHash('sha256').update(canonicalJson(record.state)).digest('hex')
+  return actual === digest ? 'ok' : 'mismatch'
+}
+
+const ARCHIVE_RENAME_RETRYABLE = new Set(['EBUSY', 'EPERM', 'EACCES'])
+
+/**
+ * 把完整（脱敏）旧卡状态归档到 runs/<sid>/history/<card_ts>-<内容摘要前32位>.json。
+ *   · 幂等：同内容再写返回已有文件（created:false）；
+ *   · 同毫秒不同内容摘要不同 → 文件名不同，互不覆盖；
+ *   · 目标已存在但内容校验不符 → 拒绝（抛错），绝不覆盖；
+ *   · rename 后再抛错：回读校验，内容正确即视为已提交（回读辨别，不盲重试也不盲报失败）。
+ * 失败一律抛错，由调用方决定「不换卡」。
+ */
+export function archiveCardState(sid, state, opts = {}) {
+  if (
+    !state ||
+    typeof state !== 'object' ||
+    !state.card ||
+    typeof state.card !== 'object' ||
+    typeof state.card_ts !== 'number' ||
+    !Number.isFinite(state.card_ts) ||
+    state.card_ts <= 0
+  ) {
+    throw new Error('完整卡归档拒绝：缺少可归档的卡或合法 card_ts')
+  }
+  const dir = cardHistoryDir(sid, opts.cwd || state.card?.env?.project)
+  const clean = sanitizeFields(state)
+  const digest = createHash('sha256').update(canonicalJson(clean)).digest('hex')
+  const name = `${state.card_ts}-${digest.slice(0, 32)}.json`
+  const target = path.join(dir, name)
+  fs.mkdirSync(dir, { recursive: true })
+  const existing = archiveStatusOf(target, digest)
+  const result = { name, file: target, card_ts: state.card_ts, state_sha256: digest }
+  if (existing === 'ok') return { ...result, created: false }
+  if (existing !== 'missing') {
+    throw new Error(`完整卡归档拒绝覆盖内容不符的已有历史文件：${name}（${existing}）`)
+  }
+  const bytes = Buffer.from(
+    JSON.stringify(
+      {
+        v: 1,
+        kind: 'card_state_archive',
+        sid: sanitizeId(sid),
+        card_ts: state.card_ts,
+        state_sha256: digest,
+        archived_at: opts.now ?? Date.now(),
+        redaction: 'sanitizeFields',
+        state: clean,
+      },
+      null,
+      2,
+    ),
+  )
+  const tmp = path.join(dir, `.${name}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`)
+  let fd
+  try {
+    fd = fs.openSync(tmp, 'wx')
+    fs.writeFileSync(fd, bytes)
+    fs.fsyncSync(fd)
+    fs.closeSync(fd)
+    fd = undefined
+    let renameError
+    for (let attempt = 0; attempt < 4; attempt++) {
+      try {
+        fs.renameSync(tmp, target)
+        renameError = undefined
+        break
+      } catch (error) {
+        renameError = error
+        if (!ARCHIVE_RENAME_RETRYABLE.has(error && error.code)) break
+        sleepMs(15 * (attempt + 1))
+      }
+    }
+    if (renameError) {
+      // 提交状态未知：回读目标，内容校验通过才算已提交；否则按失败上抛（调用方不换卡）。
+      if (archiveStatusOf(target, digest) !== 'ok') throw renameError
+    }
+    if (process.platform !== 'win32') {
+      const directory = fs.openSync(dir, 'r')
+      try {
+        fs.fsyncSync(directory)
+      } catch (error) {
+        if (!isUnsupportedDirSync(error)) throw error
+      } finally {
+        try { fs.closeSync(directory) } catch { /* 目录句柄已尽力关闭 */ }
+      }
+    }
+    if (archiveStatusOf(target, digest) !== 'ok') {
+      throw new Error(`完整卡归档写入后回读校验失败：${name}`)
+    }
+    return { ...result, created: true }
+  } finally {
+    if (fd !== undefined) {
+      try { fs.closeSync(fd) } catch { /* ignore */ }
+    }
+    try { fs.unlinkSync(tmp) } catch { /* 临时文件已不存在或残留，不影响提交结论 */ }
+  }
+}
+
+// 回读辨别换卡提交状态：committed（transition_id 命中）/ old（仍是观察到的旧状态）/ unknown。
+function readCardSwitchVerdict(sid, cwd, transitionId, observedDigest) {
+  try {
+    const current = loadState(sid, cwd)
+    if (current.previous_card && current.previous_card.transition_id === transitionId) return 'committed'
+    if (current.card && cardStateDigest(current) === observedDigest) return 'old'
+    return 'unknown'
+  } catch {
+    return 'unknown'
+  }
+}
+
+/**
+ * 已观察到的旧卡 → 新卡：先归档、再在短锁内 CAS 复核后换。
+ *
+ * @param {string} sid
+ * @param {object} opts
+ * @param {object}   opts.observed  锁外观察到的完整旧状态（loadState 结果）
+ * @param {(state:object)=>{ok:boolean,reason?:string}} opts.eligible 纯函数；锁外一次、锁内再一次
+ * @param {(latest:object,ctx:{cardTs:number,archive:object})=>object} opts.build 内存构造新状态（不得写盘）
+ * @returns {Promise<{status:string, ...}>}
+ *   status: switched | rejected | archive_failed | cas_conflict | not_committed | unknown
+ *   archive.status: committed（已被新状态引用）| candidate（仅候选，旧卡仍是当前卡）
+ */
+export async function switchCardCas(sid, opts = {}) {
+  const { observed, eligible, build, cwd } = opts
+  if (typeof eligible !== 'function' || typeof build !== 'function') {
+    throw new TypeError('switchCardCas 需要 eligible 与 build 函数')
+  }
+  const gate = eligible(observed)
+  if (!gate || gate.ok !== true) {
+    return { status: 'rejected', reason: (gate && gate.reason) || 'not_eligible', old_card_retained: true, archive: null }
+  }
+  let observedDigest
+  let archive
+  try {
+    observedDigest = cardStateDigest(observed)
+    archive = archiveCardState(sid, observed, { cwd, now: opts.now })
+  } catch (error) {
+    return {
+      status: 'archive_failed',
+      error: String((error && error.message) || error).slice(0, 300),
+      old_card_retained: true,
+      archive: null,
+    }
+  }
+  const candidate = { name: archive.name, state_sha256: archive.state_sha256, status: 'candidate' }
+  const transitionId = randomBytes(12).toString('hex')
+  let committedCardTs = null
+  let lockError = null
+  let inner = null
+  try {
+    inner = await withStateLock(
+      sid,
+      () => {
+        const latest = loadState(sid, cwd)
+        if (!latest.card) return { status: 'cas_conflict', reason: 'card_removed', state_modified_by_us: false }
+        if (latest.card_ts !== observed.card_ts) {
+          return { status: 'cas_conflict', reason: 'card_ts_changed', state_modified_by_us: false }
+        }
+        if (cardStateDigest(latest) !== observedDigest) {
+          return { status: 'cas_conflict', reason: 'content_changed', state_modified_by_us: false }
+        }
+        const regate = eligible(latest)
+        if (!regate || regate.ok !== true) {
+          return { status: 'rejected', reason: (regate && regate.reason) || 'not_eligible', old_card_retained: true }
+        }
+        const cardTs = nextCardTs(latest.card_ts, observed.card_ts)
+        const next = build(latest, { cardTs, archive: { ...candidate } })
+        if (!next || typeof next !== 'object') throw new Error('switchCardCas build 必须返回新状态对象')
+        next.card_ts = cardTs
+        next.previous_card = {
+          transition_id: transitionId,
+          card_ts: latest.card_ts,
+          state_sha256: observedDigest,
+          archive_file: archive.name,
+          switched_at: cardTs,
+        }
+        committedCardTs = cardTs
+        try {
+          saveState(sid, next, cwd)
+          return { status: 'switched', card_ts: cardTs, commit: 'direct', state: next }
+        } catch (error) {
+          const verdict = readCardSwitchVerdict(sid, cwd, transitionId, observedDigest)
+          const detail = String((error && error.message) || error).slice(0, 300)
+          if (verdict === 'committed') {
+            return { status: 'switched', card_ts: cardTs, commit: 'readback', save_error: detail, state: next }
+          }
+          if (verdict === 'old') {
+            return { status: 'not_committed', reason: 'save_failed', error: detail, commit_status: error.commitStatus || null, old_card_retained: true }
+          }
+          return { status: 'unknown', reason: 'save_failed_readback_inconclusive', error: detail, commit_status: error.commitStatus || null, old_card_retained: null }
+        }
+      },
+      opts.lockOpts || {},
+    )
+  } catch (error) {
+    lockError = error
+  }
+  if (lockError) {
+    // 释放/收尾阶段抛错也可能发生在提交之后：只信回读，不信异常。
+    const verdict = readCardSwitchVerdict(sid, cwd, transitionId, observedDigest)
+    const detail = String((lockError && lockError.message) || lockError).slice(0, 300)
+    if (verdict === 'committed') {
+      return {
+        status: 'switched',
+        card_ts: committedCardTs,
+        commit: 'readback',
+        lock_error: detail,
+        archive: { ...candidate, status: 'committed' },
+        state: null,
+      }
+    }
+    if (verdict === 'old') {
+      return { status: 'not_committed', reason: 'lock_or_release_failed', error: detail, old_card_retained: true, archive: candidate }
+    }
+    return { status: 'unknown', reason: 'lock_error_readback_inconclusive', error: detail, old_card_retained: null, archive: candidate }
+  }
+  if (inner.status === 'switched') return { ...inner, archive: { ...candidate, status: 'committed' } }
+  return { ...inner, archive: candidate }
+}
+
 // 向导只对同一旧验证代发一次 offer；当前工作区变化不参与 caseKey。
 function receiptHash(value) {
   const stable = item => item && typeof item === 'object'

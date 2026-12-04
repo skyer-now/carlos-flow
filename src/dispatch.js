@@ -796,18 +796,22 @@ export function readManifest(sid, filterCardTs = null) {
       if (!t) continue
       try {
         const parsed = JSON.parse(t)
-        if (filterCardTs && parsed.card_ts && parsed.card_ts !== filterCardTs) {
-          continue
+        // 当显式要求按卡号过滤时（例如负对照），必须精确匹配卡号；
+        // 缺少 card_ts 的旧历史条目一律严格排除，绝不降级/回退为全历史放行。
+        if (filterCardTs !== null && filterCardTs !== undefined) {
+          if (!parsed || parsed.card_ts !== filterCardTs) {
+            continue
+          }
         }
         all.push(parsed)
       } catch {}
     }
-    // 只返回每个 orig 的最新条目（按 ts 去重）
+    // 只返回每个 orig 的最新条目（按 ts 升序比较，同毫秒 tie 取在 manifest 中后出现的条目以保留最后实际派发基线）
     const latest = new Map()
     for (const e of all) {
       if (!e || !e.orig) continue
       const existing = latest.get(e.orig)
-      if (!existing || e.ts > existing.ts) {
+      if (!existing || e.ts >= existing.ts) {
         latest.set(e.orig, e)
       }
     }
@@ -1066,6 +1070,13 @@ function validateVerifyOptions(options) {
       options.timeoutMs > 600000)
   ) {
     throw new TypeError('timeoutMs 必须是 1000..600000 的整数')
+  }
+  if (
+    options.cardTs !== undefined &&
+    options.cardTs !== null &&
+    (!Number.isSafeInteger(options.cardTs) || options.cardTs <= 0)
+  ) {
+    throw new TypeError('cardTs 必须是正安全整数')
   }
 }
 
@@ -1648,7 +1659,8 @@ function afterStateFile(sid) {
 }
 
 // 读取本会话最近一次记录的「改动后」态（按追加顺序，后写的覆盖先写的）
-function readAfterState(sid) {
+// 若传入 filterCardTs，则严格匹配 card_ts，排除无卡号或不同卡号的历史条目
+function readAfterState(sid, filterCardTs = null) {
   const latest = new Map()
   try {
     const raw = fs.readFileSync(afterStateFile(sid), 'utf8')
@@ -1658,6 +1670,9 @@ function readAfterState(sid) {
       try {
         const e = JSON.parse(t)
         if (!e || !e.orig) continue
+        if (filterCardTs !== null && filterCardTs !== undefined) {
+          if (!e.card_ts || e.card_ts !== filterCardTs) continue
+        }
         latest.set(e.orig, e)
       } catch {}
     }
@@ -1665,12 +1680,16 @@ function readAfterState(sid) {
   return Array.from(latest.values())
 }
 
-// 追加记录「改动后」态
-function writeAfterState(sid, records) {
+// 追加记录「改动后」态（记录必须携带 card_ts）
+function writeAfterState(sid, records, cardTs = null) {
   try {
     const file = afterStateFile(sid)
     fs.mkdirSync(path.dirname(file), { recursive: true })
-    const lines = records.map((r) => JSON.stringify(r)).join('\n') + '\n'
+    const recordsWithTs = records.map((r) => ({
+      ...r,
+      ...(cardTs && Number.isSafeInteger(cardTs) ? { card_ts: cardTs } : {}),
+    }))
+    const lines = recordsWithTs.map((r) => JSON.stringify(r)).join('\n') + '\n'
     fs.appendFileSync(file, lines, 'utf8')
   } catch (e) {
     try {
@@ -1702,61 +1721,57 @@ function negativeControlRoot(sid) {
   return path.join(RUNS_DIR, sanitizeId(sid), 'negative_control')
 }
 
-// 负对照失败证据的保留上限。
+// 负对照失败证据的安全保留策略。
 //
-// 为什么需要：还原失败的目录会被特意保留（证据不删），但它们没有任何上限，
-// 实测单个活跃会话就堆到 9 个目录 / 28MB。这里只保留最近 N 份，旧的清掉。
-//
-// 铁律：pending 与无 journal 的目录一律不碰 —— 它们是崩溃恢复的唯一依据。
+// 铁律与红线：
+//   1. pending 与无 journal 的目录是崩溃恢复的唯一依据，绝不清理；
+//   2. status === 'restore_failed' 的目录表示工作区存在尚未核验/恢复的失败证据，
+//      finishedAt 仅表示单次负对照尝试结束，绝不代表还原失败已解决；
+//   3. 在生产没有独立可信 resolved 证明前，对所有 restore_failed 证据保守零删除；
+//   4. 正常成功恢复的目录由 recoverInterruptedNegativeControl 自行清理（!out.unresolved.length 时删除）。
 export const NEGATIVE_CONTROL_KEEP_MAX = 3
 export function pruneNegativeControlDirs(sid, keep = NEGATIVE_CONTROL_KEEP_MAX) {
-  const root = negativeControlRoot(sid)
-  let names = []
-  try {
-    names = fs.readdirSync(root)
-  } catch {
-    return { removed: 0, kept: 0 }
-  }
-  const failed = []
-  for (const name of names) {
-    const dir = path.join(root, name)
-    let journal = null
-    try {
-      journal = JSON.parse(fs.readFileSync(path.join(dir, 'journal.json'), 'utf8'))
-    } catch {
-      continue // 无日志或坏日志：不是本机制写的目录，不碰
-    }
-    if (!journal || typeof journal !== 'object') continue
-    if (journal.status !== 'restore_failed') continue // pending/restored 不在此处处理
-    const ts = Number(name)
-    const finished = Date.parse(journal.finishedAt)
-    failed.push({
-      dir,
-      order: Number.isFinite(ts) ? ts : 0,
-      finished: Number.isFinite(finished) ? finished : 0,
-    })
-  }
-  // 新的在前：先按目录时间戳，再按 journal 的完成时间
-  failed.sort((a, b) => b.order - a.order || b.finished - a.finished)
-  const safeKeep = Math.max(0, Number(keep) || 0)
-  const kept = failed.slice(0, safeKeep)
-  let removed = 0
-  for (const item of failed.slice(safeKeep)) {
-    try {
-      fs.rmSync(item.dir, { recursive: true, force: true })
-      removed++
-    } catch {
-      /* 并发删除或占用：下次再试 */
-    }
-  }
-  return { removed, kept: kept.length }
+  // 保守安全原则：不擅自删除任何未解决的 restore_failed 证据，返回 0 删除
+  return { removed: 0, kept: 0 }
 }
 
-// 扫描并恢复被中断的负对照。返回 { dirs, files, unresolved }。
-// 只处理「日志还标着 pending」的目录：正常结束的目录在 finishJournal 里已被删除。
-export function recoverInterruptedNegativeControl(sid) {
+// 扫描并恢复被中断的负对照。返回 { dirs, files, unresolved, skipped }。
+// 只处理「日志还标着 pending」且「card_ts 与当前要求一致」的目录：正常结束的目录在 finishJournal 里已被删除。
+// 必须入口 loadState 确认真实 card 且权威 state.card_ts 有效；缺状态/unknown 直接拒绝；省略参数按当前卡过滤，绝不全历史。
+export function recoverInterruptedNegativeControl(sid, ...args) {
+  if (!sid || sid === 'unknown') {
+    return { dirs: 0, files: 0, unresolved: [], skipped: [] }
+  }
+
+  let stateCardTs = null
+  let hasValidCard = false
+  try {
+    const st = loadState(sid)
+    if (st && st.card && typeof st.card_ts === 'number' && Number.isSafeInteger(st.card_ts) && st.card_ts > 0) {
+      stateCardTs = st.card_ts
+      hasValidCard = true
+    }
+  } catch {}
+
+  let targetCardTs = null
+  if (args.length > 0) {
+    const explicit = args[0]
+    if (explicit === null || explicit === undefined || !Number.isSafeInteger(explicit) || explicit <= 0) {
+      return { dirs: 0, files: 0, unresolved: [], skipped: [] }
+    }
+    if (!hasValidCard || explicit !== stateCardTs) {
+      return { dirs: 0, files: 0, unresolved: [], skipped: [] }
+    }
+    targetCardTs = explicit
+  } else {
+    if (!hasValidCard) {
+      return { dirs: 0, files: 0, unresolved: [], skipped: [] }
+    }
+    targetCardTs = stateCardTs
+  }
+
   const root = negativeControlRoot(sid)
-  const out = { dirs: 0, files: 0, unresolved: [] }
+  const out = { dirs: 0, files: 0, unresolved: [], skipped: [] }
   let names = []
   try {
     names = fs.readdirSync(root)
@@ -1772,12 +1787,20 @@ export function recoverInterruptedNegativeControl(sid) {
     } catch {
       continue
     } // 没有日志（或坏了）：不是本机制写的目录，不碰
-    if (!journal || journal.status === 'restored') {
+
+    // 严格按 card_ts 隔离：先做身份过滤，运行 B 任务不得自动恢复 A 任务或无卡号的旧日志，且不删除旧证据
+    if (!journal || !journal.card_ts || journal.card_ts !== targetCardTs) {
+      out.skipped.push({ dir, reason: 'card_ts_mismatch', journal_card_ts: journal?.card_ts })
+      continue
+    }
+
+    if (journal.status === 'restored') {
       try {
         fs.rmSync(dir, { recursive: true, force: true })
       } catch {}
       continue
     }
+
     out.dirs++
     // 还原边界：只允许恢复任务卡登记项目（仓库根）内的路径。
     const restoreBoundary = resolveRestoreRoot(sid, journal.cwd)
@@ -1896,15 +1919,112 @@ function verifyRestoredState(saved, expectedDigests) {
 // 文件、而执行者又改了它们，「改动前」状态只是近似。此时负对照结论仅供参考。
 export async function runNegativeControl(sid, cmd, cwd, options = {}) {
   validateVerifyOptions(options)
-  const entries = readManifest(sid)
+  if (!sid || sid === 'unknown') {
+    return {
+      ok: false,
+      error: formatError('拒绝在 unknown 会话执行负对照（防止跨会话备份与还原串扰），请提供明确的 sessionId。'),
+    }
+  }
+
+  // 负对照必须严格与当前任务卡绑定：
+  // 1. 若显式提供 options.cardTs（使用 Object.hasOwn 区分未提供 vs 显式提供无效），显式无效（null/undefined/非正安全整数）写前直接拒绝；
+  // 2. 必须要求服务端 loadState 存在有效真实 card，且 state.card_ts 必须为正安全整数；
+  // 3. 若显式 cardTs 与状态中 state.card_ts 冲突，立即拒绝（防止拿 A 快照去 B 状态还原）。
+  let activeCardTs = null
+  let stateCardTs = null
+  let hasValidCard = false
+  let validCardObj = null
+  try {
+    const st = loadState(sid)
+    if (st && st.card && typeof st.card_ts === 'number' && Number.isSafeInteger(st.card_ts) && st.card_ts > 0) {
+      stateCardTs = st.card_ts
+      hasValidCard = true
+      validCardObj = st.card
+    }
+  } catch {}
+
+  const hasExplicitCardTs = options && Object.hasOwn(options, 'cardTs')
+  if (hasExplicitCardTs) {
+    if (typeof options.cardTs === 'number' && Number.isSafeInteger(options.cardTs) && options.cardTs > 0) {
+      if (!hasValidCard || options.cardTs !== stateCardTs) {
+        return {
+          ok: false,
+          error: formatError(
+            hasValidCard
+              ? `传入的负对照卡号（cardTs=${options.cardTs}）与当前会话状态卡号（card_ts=${stateCardTs}）不一致，拒绝执行`
+              : `会话状态中无有效任务卡或 state.card_ts 不可用，无法使用指定的卡号（cardTs=${options.cardTs}）执行负对照`,
+          ),
+        }
+      }
+      activeCardTs = options.cardTs
+    } else {
+      return {
+        ok: false,
+        error: formatError('显式传入的负对照卡号无效（cardTs 必须是正安全整数），拒绝执行'),
+      }
+    }
+  } else {
+    if (!hasValidCard) {
+      return {
+        ok: false,
+        error: formatError('当前会话缺少有效任务卡或状态卡号（state.card_ts 为空），无法做负对照（请先 flow_dispatch）'),
+      }
+    }
+    activeCardTs = stateCardTs
+  }
+
+  // 必须严格根据当前任务卡筛选快照，缺/非法卡号或无匹配快照必须拒绝，缺 card_ts 旧历史绝不混入
+  const entries = readManifest(sid, activeCardTs)
   if (!entries.length) {
     return {
       ok: false,
-      error: formatError('没有派发快照，无法做负对照（请先 flow_dispatch）'),
+      error: formatError(`未找到当前任务卡（card_ts=${activeCardTs}）的派发快照，无法做负对照（请先 flow_dispatch）`),
     }
   }
-  // 先把上一次「被中断的负对照」恢复掉，否则脏状态会带进本次的 before/after 判定。
-  const recovered = recoverInterruptedNegativeControl(sid)
+
+  // 严格快照完整性检查：运行负对照前检查当前有效 card.scope + new_files 与同 card_ts 快照的规范路径集合完全一致。
+  // 处理 # 符号级 AST Scope，使用与卡片层相同的平台感知 pathKey；基准目录按权威 validCardObj.env.project / resolveRestoreRoot 解析（与 snapshotFiles / gate 派发基准一致），不以外部 cwd 更换授权集合；遗漏或多余都写前拒绝，绝不读取旧卡补齐。
+  if (hasValidCard && validCardObj) {
+    const rawTargets = [...(validCardObj.scope || []), ...(validCardObj.new_files || [])]
+    const cardBaseDir = (validCardObj.env && typeof validCardObj.env.project === 'string' && validCardObj.env.project.trim())
+      ? validCardObj.env.project.trim()
+      : resolveRestoreRoot(sid, cwd)
+    const requiredKeys = new Set(
+      rawTargets.map((p) => {
+        if (typeof p !== 'string') return ''
+        const base = p.split('#')[0].trim()
+        const abs = path.isAbsolute(base) ? base : path.resolve(cardBaseDir, base)
+        return pathKey(abs)
+      }).filter(Boolean),
+    )
+    const entryKeys = new Set(
+      entries.map((e) => {
+        if (!e || typeof e.orig !== 'string') return ''
+        return pathKey(path.resolve(e.orig))
+      }).filter(Boolean),
+    )
+
+    let missingCount = 0
+    for (const reqKey of requiredKeys) {
+      if (!entryKeys.has(reqKey)) missingCount++
+    }
+    let extraCount = 0
+    for (const entKey of entryKeys) {
+      if (!requiredKeys.has(entKey)) extraCount++
+    }
+
+    if (missingCount > 0 || extraCount > 0) {
+      return {
+        ok: false,
+        error: formatError(
+          `当前任务卡（card_ts=${activeCardTs}）的派发快照不完整或不匹配（缺失 ${missingCount} 项，多余 ${extraCount} 项）。` +
+            '在追加范围（appendScope）或修改卡片范围后，必须在继续修改之前重新领取名额并执行 flow_dispatch 取得完整基线，方可执行负对照。',
+        ),
+      }
+    }
+  }
+  // 先把上一次「被中断的负对照」恢复掉（严格按当前 card_ts 恢复），否则脏状态会带进本次的 before/after 判定。
+  const recovered = recoverInterruptedNegativeControl(sid, activeCardTs)
   const tmpDir = path.join(negativeControlRoot(sid), String(Date.now()))
   try {
     fs.mkdirSync(tmpDir, { recursive: true })
@@ -1954,8 +2074,8 @@ export async function runNegativeControl(sid, cmd, cwd, options = {}) {
     else currentDigests[s.orig] = 'UNKNOWN'
   }
 
-  // ---- 状态 C：改动后候选② —— 本会话显式记录过的改动后态 ----
-  const recorded = readAfterState(sid)
+  // ---- 状态 C：改动后候选② —— 本会话显式记录过的改动后态（按 activeCardTs 精确过滤） ----
+  const recorded = readAfterState(sid, activeCardTs)
   const recordedMap = new Map()
   const recordedDigests = {}
   for (const r of recorded) {
@@ -2017,12 +2137,14 @@ export async function runNegativeControl(sid, cmd, cwd, options = {}) {
     return failures
   }
 
-  // 还原「显式记录的改动后态」
+  // 还原「显式记录的改动后态」：只允许恢复本次 entries 授权范围内的路径
   const restoreRecorded = () => {
     // 与还原当前态走**同一份**实现（边界判定 / 只删普通文件 / 失败记账）。
+    const authorizedOrigs = new Set(entries.map((e) => e && e.orig).filter(Boolean))
     const items = []
     for (const r of recorded) {
       if (!r || !r.orig) continue
+      if (!authorizedOrigs.has(r.orig)) continue
       if (r.absent === true) {
         items.push({ orig: r.orig, mode: 'delete' })
         continue
@@ -2058,6 +2180,7 @@ export async function runNegativeControl(sid, cmd, cwd, options = {}) {
         JSON.stringify(
           {
             sid,
+            card_ts: activeCardTs,
             ts: new Date().toISOString(),
             cwd: cwd || null,
             status,
@@ -2124,7 +2247,7 @@ export async function runNegativeControl(sid, cmd, cwd, options = {}) {
       }
       records.push({ ts, orig: s.orig, backup, absent })
     }
-    writeAfterState(sid, records)
+    writeAfterState(sid, records, activeCardTs)
   } catch (e) {
     try {
       process.stderr.write(

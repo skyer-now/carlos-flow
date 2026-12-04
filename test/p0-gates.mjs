@@ -113,11 +113,13 @@ async function main() {
     r.ok ? `ok=${r.data?.ok} exitCode=${r.data?.exitCode}` : r.error);
 
   // --- 7. scope 越界拦截 ---
-  r = await call("flow_check_scope", { sessionId: sid, paths: [ROOT + "/README.md"] });
+  // T8：提交时绝对路径 scope 会按 realpath 识别仓库根并规范化成仓库根相对路径（与 git diff 同口径），
+  // 所以这里用仓库根相对路径自查。绝对路径入参的自查归一化属于 flow_check_scope（infra.js）的后续事项。
+  r = await call("flow_check_scope", { sessionId: sid, paths: ["README.md"] });
   check("5. scope 内文件不报违规",
     r.ok && r.data?.ok === true && (r.data?.violations||[]).length === 0,
     r.ok ? `violations=${JSON.stringify(r.data?.violations)}` : r.error);
-  r = await call("flow_check_scope", { sessionId: sid, paths: [ROOT + "/README.md", ROOT + "/src/index.js"] });
+  r = await call("flow_check_scope", { sessionId: sid, paths: ["README.md", "src/index.js"] });
   check("6. scope 外文件被标为违规",
     r.ok && r.data?.ok === false && (r.data?.violations||[]).length > 0,
     r.ok ? `violations=${JSON.stringify(r.data?.violations)}` : r.error);

@@ -116,3 +116,141 @@ describe('TASK-101 到 TASK-104 自动验证推断与质检单生成器实测', 
     });
   });
 });
+
+
+describe('TASK-103b 文档卡质检单：代码检查不适用 ≠ 内容验收免检', () => {
+  const sha = (c) => c.repeat(64);
+  const docState = (over = {}) => {
+    const digest = sha('c');
+    const token = `docs/guide.md@${digest.slice(0, 12)}`;
+    const evidence = `${token} 已逐条对照验收标准检查当前内容，安装与回滚说明齐全`;
+    return {
+      card: { kind: 'doc', goal: '补充指南文档', quote: '补充指南', scope: ['docs/guide.md'], acceptance: ['含安装说明'] },
+      card_ts: 1000,
+      completed_ok: true,
+      verdict: 'PASS',
+      verdict_role: 'auditor',
+      stale: false,
+      audit_axes: {
+        standards: { verdict: 'PASS', card_ts: 1000, ts: 2000, evidence },
+        spec: { verdict: 'PASS', card_ts: 1000, ts: 2000, evidence },
+      },
+      doc_acceptance: {
+        kind: 'doc', code_checks: 'not_applicable', card_ts: 1000,
+        content_digests: [{ path: 'docs/guide.md', sha256: digest }], sampled_at: 3000,
+      },
+      ...over,
+    };
+  };
+  const unverifiedBlock = (sheet) => sheet.split('### 5. 未验证项')[1].split('### 6.')[0];
+
+  const goodObs = () => ({ v: 1, kind: 'doc', card_ts: 1000, status: 'accepted' });
+
+  it('证据齐备 + 本次有效现场观察的文档卡：显示代码检查不适用，且不把未跑 verify / 负对照当作未验证；PASS 来自文档内容证据', () => {
+    const sheet = generateQASheet(docState(), '', { doc: goodObs() });
+    assert.ok(sheet.includes('代码检查**：不适用'), '必须明示代码检查不适用');
+    assert.ok(sheet.includes('负对照**：不适用'));
+    assert.ok(sheet.includes('文档内容验收'));
+    assert.ok(sheet.includes('✅ PASS'));
+    assert.ok(sheet.includes('无（证据齐备）'));
+    assert.ok(!/验证命令未执行|负对照未执行/.test(sheet), '文档卡不得因没跑 verify/负对照而被列为未验证');
+    assert.ok(sheet.includes('本次导出前重新采样，内容与记录一致'));
+    assert.ok(sheet.includes('审查角色'), '文案不得把角色裁定说成独立身份证明');
+    assert.ok(!/独立裁定|独立审查结论/.test(sheet));
+  });
+
+  it('过绿缺口：旧 doc_acceptance + 两轴旧摘要齐、但没有本次现场观察（用户之后改了文档）→ 未验证、无 PASS，且保留历史记录并如实写未复核', () => {
+    const sheet = generateQASheet(docState(), '');
+    assert.ok(!/✅ PASS/.test(sheet), '缺本次可信观察不得 PASS');
+    assert.ok(unverifiedBlock(sheet).includes('本次未取得可信的文档现场观察'));
+    assert.ok(sheet.includes('导出时未重新采样，当前内容未复核'));
+    assert.ok(sheet.includes('已记录 1 份文档的内容摘要（采样于 PASS 时刻）'), '历史 PASS 时刻记录不删除，只区分当前未复核');
+    for (const [name, opt] of [
+      ['传 undefined', { doc: undefined }],
+      ['传 null', { doc: null }],
+      ['传空对象', { doc: {} }],
+      ['传字符串', { doc: 'accepted' }],
+      ['别的卡', { doc: { ...goodObs(), card_ts: 999 } }],
+      ['缺版本', { doc: { kind: 'doc', card_ts: 1000, status: 'accepted' } }],
+      ['版本不对', { doc: { ...goodObs(), v: 2 } }],
+      ['kind 不是 doc', { doc: { ...goodObs(), kind: 'code' } }],
+      ['缺 card_ts', { doc: { v: 1, kind: 'doc', status: 'accepted' } }],
+      ['缺 status', { doc: { v: 1, kind: 'doc', card_ts: 1000 } }],
+      ['状态 pending', { doc: { ...goodObs(), status: 'pending' } }],
+    ]) {
+      const out = generateQASheet(docState(), '', opt);
+      assert.ok(!/✅ PASS/.test(out), `${name}：不得 PASS`);
+      assert.ok(/未取得可信的文档现场观察|当前文档内容未能确认/.test(unverifiedBlock(out)), `${name}：应列入未验证`);
+    }
+  });
+
+  it('只有 kind:doc 不能跳过全部检查：缺内容验收记录 / 记录属于旧卡 / 摘要格式不对 → 未验证、无 PASS', () => {
+    for (const [name, over, expect] of [
+      ['记录缺失', { doc_acceptance: undefined }, '文档内容验收记录缺失'],
+      ['记录属于旧卡', { doc_acceptance: { ...docState().doc_acceptance, card_ts: 999 } }, '文档内容验收记录缺失或不属于当前卡'],
+      ['摘要不是 sha256', { doc_acceptance: { ...docState().doc_acceptance, content_digests: [{ path: 'docs/guide.md', sha256: 'xyz' }] } }, '文档内容验收记录缺失'],
+      ['摘要为空', { doc_acceptance: { ...docState().doc_acceptance, content_digests: [] } }, '文档内容验收记录缺失'],
+      ['记录不是文档验收', { doc_acceptance: { ...docState().doc_acceptance, code_checks: 'passed' } }, '文档内容验收记录缺失'],
+    ]) {
+      const sheet = generateQASheet(docState(over), '');
+      assert.ok(!/✅ PASS/.test(sheet), `${name}：不得写出 PASS`);
+      assert.ok(unverifiedBlock(sheet).includes(expect), `${name}：应列入未验证（${expect}）`);
+    }
+    const bare = generateQASheet({ card: { kind: 'doc', goal: '只有 kind', scope: ['docs/a.md'] }, card_ts: 1, completed_ok: true, verdict: 'PASS', verdict_role: 'auditor' }, '');
+    assert.ok(!/✅ PASS/.test(bare), '仅凭 kind + 自报完成不得出 PASS');
+    assert.ok(bare.includes('文档内容验收记录缺失'));
+    assert.ok(bare.includes('结论不完整'), '两轴缺失仍列未验证');
+  });
+
+  it('两轴证据未包含文档内容摘要令牌 / 令牌对不上：未验证，不补造 PASS', () => {
+    const noToken = docState();
+    noToken.audit_axes.spec.evidence = '审查通过，没有引用任何内容摘要令牌';
+    const sheet = generateQASheet(noToken, '');
+    assert.ok(!/✅ PASS/.test(sheet));
+    assert.ok(unverifiedBlock(sheet).includes('Spec 验收轴证据未绑定文档内容摘要'));
+    const wrongToken = docState();
+    wrongToken.audit_axes.standards.evidence = `docs/guide.md@${sha('d').slice(0, 12)} 旧内容的审查结论，内容已经变化`;
+    const sheet2 = generateQASheet(wrongToken, '');
+    assert.ok(!/✅ PASS/.test(sheet2));
+    assert.ok(unverifiedBlock(sheet2).includes('Standards 规范轴证据未绑定文档内容摘要'));
+  });
+
+  it('执行者自批 / 未取得 PASS / 过期的文档卡仍不出 PASS', () => {
+    assert.ok(!/✅ PASS/.test(generateQASheet(docState({ verdict_role: 'executor' }), '')));
+    assert.ok(!/✅ PASS/.test(generateQASheet(docState({ completed_ok: false }), '')));
+    assert.ok(!/✅ PASS/.test(generateQASheet(docState(), '', { stale: true })));
+  });
+
+  it('可信现场观察：accepted 才写「重新采样一致」；其它状态（changed/blocked/unknown/属于别的卡）不得 PASS', () => {
+    const accepted = generateQASheet(docState(), '', { doc: goodObs() });
+    assert.ok(accepted.includes('✅ PASS'));
+    assert.ok(accepted.includes('本次导出前重新采样，内容与记录一致'));
+    for (const doc of [
+      { v: 1, kind: 'doc', card_ts: 1000, status: 'blocked' },
+      { v: 1, kind: 'doc', card_ts: 1000, status: 'unknown' },
+      { v: 1, kind: 'doc', card_ts: 999, status: 'accepted' },
+      { v: 2, kind: 'doc', card_ts: 1000, status: 'accepted' },
+      { v: 1, kind: 'code', card_ts: 1000, status: 'accepted' },
+    ]) {
+      const sheet = generateQASheet(docState(), '', { doc });
+      assert.ok(!/✅ PASS/.test(sheet), `观察 ${JSON.stringify(doc)} 不得 PASS`);
+      assert.ok(unverifiedBlock(sheet).includes('当前文档内容未能确认'));
+    }
+  });
+
+  it('调用方可显式传入 PASS 时刻的 docAcceptance（state 里没有时），仍要通过同一套核对', () => {
+    const state = docState({ doc_acceptance: undefined });
+    const rec = docState().doc_acceptance;
+    assert.ok(generateQASheet(state, '', { docAcceptance: rec, doc: goodObs() }).includes('✅ PASS'));
+    assert.ok(!/✅ PASS/.test(generateQASheet(state, '', { docAcceptance: rec })), '只有记录没有现场观察 → 无 PASS');
+    assert.ok(!/✅ PASS/.test(generateQASheet(state, '', { docAcceptance: { ...rec, card_ts: 7 }, doc: goodObs() })));
+  });
+
+  it('非文档卡不受影响：未跑验证仍列未验证，且不出现文档小节', () => {
+    const sheet = generateQASheet({ card: { goal: '代码任务', scope: ['src/a.js'], verify: { cmd: 'npm test' } }, card_ts: 1 }, '');
+    assert.ok(sheet.includes('验证命令未执行'));
+    assert.ok(sheet.includes('负对照未执行'));
+    assert.ok(!sheet.includes('文档内容验收'));
+    assert.ok(!sheet.includes('不适用'));
+  });
+});

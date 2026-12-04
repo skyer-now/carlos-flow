@@ -46,11 +46,17 @@ fs.mkdirSync(backupDir, { recursive: true });
 const WORK = fs.mkdtempSync(path.join(os.tmpdir(), "carlos-falsify-work-"));
 const TARGET = path.join(WORK, "target.txt");
 const BACKUP = path.join(backupDir, "target.txt.bak");
+const cardTs = Date.now();
+saveState(sid, {
+  ...defaultState(),
+  card_ts: cardTs,
+  card: { goal: 'falsify-test', quote: 'test', scope: [TARGET], verify: { cmd: '' }, env: { project: WORK } },
+});
 fs.writeFileSync(BACKUP, "broken\n", "utf8");       // 派发时（改动前）的内容
 fs.writeFileSync(TARGET, "fixed\n", "utf8");        // 当前（改动后）的内容
 fs.writeFileSync(
   path.join(backupDir, "manifest.jsonl"),
-  JSON.stringify({ ts: Date.now(), orig: TARGET, backup: BACKUP, created: false }) + "\n",
+  JSON.stringify({ ts: Date.now(), orig: TARGET, backup: BACKUP, created: false, card_ts: cardTs }) + "\n",
   "utf8",
 );
 
@@ -83,6 +89,7 @@ fs.writeFileSync(
   path.join(crashDir, "journal.json"),
   JSON.stringify({
     sid,
+    card_ts: cardTs,
     ts: new Date().toISOString(),
     cwd: WORK,
     status: "pending",
@@ -92,7 +99,7 @@ fs.writeFileSync(
 );
 
 // 2a. 独立验证恢复函数本身
-const rec = recoverInterruptedNegativeControl(sid);
+const rec = recoverInterruptedNegativeControl(sid, cardTs);
 check("2a. 崩溃恢复函数救回被中断的改动", rec.files >= 1, `files=${rec.files}`);
 check("2b. 恢复后工作区回到「改动后」内容", fs.readFileSync(TARGET, "utf8").trim() === "fixed");
 check("2c. 恢复后残留目录被清理", !fs.existsSync(crashDir));
@@ -106,7 +113,7 @@ fs.writeFileSync(savedCopy2, "fixed\n", "utf8");
 fs.writeFileSync(
   path.join(crashDir2, "journal.json"),
   JSON.stringify({
-    sid, ts: new Date().toISOString(), cwd: WORK, status: "pending",
+    sid, card_ts: cardTs, ts: new Date().toISOString(), cwd: WORK, status: "pending",
     saved: [{ orig: TARGET, savedPath: savedCopy2, existed: true }],
   }, null, 2),
   "utf8",
@@ -124,11 +131,13 @@ check("2f. 工作区最终仍是「改动后」内容", fs.readFileSync(TARGET, 
   fs.mkdirSync(backupDir3, { recursive: true });
   const target3 = path.join(WORK, "target3.txt");
   const backup3 = path.join(backupDir3, "target3.bak");
+  const ts3 = Date.now();
+  saveState(sid3, { ...defaultState(), card_ts: ts3, card: { env: { project: WORK }, scope: [target3] } });
   fs.writeFileSync(backup3, "broken\n", "utf8");
   fs.writeFileSync(target3, "fixed\n", "utf8");
   fs.writeFileSync(
     path.join(backupDir3, "manifest.jsonl"),
-    JSON.stringify({ ts: Date.now(), orig: target3, backup: backup3, created: false }) + "\n",
+    JSON.stringify({ ts: Date.now(), orig: target3, backup: backup3, created: false, card_ts: ts3 }) + "\n",
     "utf8",
   );
   const cmd3 = `node -e "const c=require('fs').readFileSync(process.argv[1],'utf8');process.exit(c.trim()==='fixed'?0:1)" "${target3}"`;
@@ -152,11 +161,13 @@ check("2f. 工作区最终仍是「改动后」内容", fs.readFileSync(TARGET, 
   // 派发时不存在、现在却是一个**非空目录** → 删除必然失败
   // （并且绝不允许递归删除目录）。
   const dirTarget = path.join(WORK, "created-dir");
+  const ts4 = Date.now();
+  saveState(sid4, { ...defaultState(), card_ts: ts4, card: { env: { project: WORK }, scope: [dirTarget] } });
   fs.mkdirSync(dirTarget, { recursive: true });
   fs.writeFileSync(path.join(dirTarget, "inner.txt"), "x\n", "utf8");
   fs.writeFileSync(
     path.join(backupDir4, "manifest.jsonl"),
-    JSON.stringify({ ts: Date.now(), orig: dirTarget, backup: null, created: true }) + "\n",
+    JSON.stringify({ ts: Date.now(), orig: dirTarget, backup: null, created: true, card_ts: ts4 }) + "\n",
     "utf8",
   );
   const r4 = await runNegativeControl(sid4, "node -e \"process.exit(0)\"", WORK);
@@ -201,10 +212,12 @@ check("2f. 工作区最终仍是「改动后」内容", fs.readFileSync(TARGET, 
   fs.mkdirSync(backupDir5, { recursive: true });
   const outsideDir = fs.mkdtempSync(path.join(os.tmpdir(), "carlos-falsify-outside-"));
   const outsideFile = path.join(outsideDir, "outside.txt");
+  const ts5 = Date.now();
+  saveState(sid5, { ...defaultState(), card_ts: ts5, card: { env: { project: WORK }, scope: [outsideFile] } });
   fs.writeFileSync(outsideFile, "keep me\n", "utf8");
   fs.writeFileSync(
     path.join(backupDir5, "manifest.jsonl"),
-    JSON.stringify({ ts: Date.now(), orig: outsideFile, backup: null, created: true }) + "\n",
+    JSON.stringify({ ts: Date.now(), orig: outsideFile, backup: null, created: true, card_ts: ts5 }) + "\n",
     "utf8",
   );
   const r5 = await runNegativeControl(sid5, "node -e \"process.exit(0)\"", WORK);
@@ -246,9 +259,11 @@ check("2f. 工作区最终仍是「改动后」内容", fs.readFileSync(TARGET, 
   if (!linkMade) {
     console.log("  · 跳过符号链接用例（本机不允许创建符号链接）");
   } else {
+    const ts6 = Date.now();
+    saveState(sid6, { ...defaultState(), card_ts: ts6, card: { env: { project: WORK }, scope: [linkPath] } });
     fs.writeFileSync(
       path.join(backupDir6, "manifest.jsonl"),
-      JSON.stringify({ ts: Date.now(), orig: linkPath, backup: null, created: true }) + "\n",
+      JSON.stringify({ ts: Date.now(), orig: linkPath, backup: null, created: true, card_ts: ts6 }) + "\n",
       "utf8",
     );
     const r6 = await runNegativeControl(sid6, "node -e \"process.exit(0)\"", WORK);
@@ -286,9 +301,11 @@ check("2f. 工作区最终仍是「改动后」内容", fs.readFileSync(TARGET, 
   } else {
     const backup7 = path.join(backupDir7, "writeback.bak");
     fs.writeFileSync(backup7, "OVERWRITTEN BY RESTORE\n", "utf8");
+    const ts7 = Date.now();
+    saveState(sid7, { ...defaultState(), card_ts: ts7, card: { env: { project: WORK }, scope: [linkPath7] } });
     fs.writeFileSync(
       path.join(backupDir7, "manifest.jsonl"),
-      JSON.stringify({ ts: Date.now(), orig: linkPath7, backup: backup7, created: false }) + "\n",
+      JSON.stringify({ ts: Date.now(), orig: linkPath7, backup: backup7, created: false, card_ts: ts7 }) + "\n",
       "utf8",
     );
     const r7 = await runNegativeControl(sid7, "node -e \"process.exit(0)\"", WORK);
@@ -328,9 +345,11 @@ check("2f. 工作区最终仍是「改动后」内容", fs.readFileSync(TARGET, 
   } else {
     const backup8 = path.join(backupDir8, "parent.bak");
     fs.writeFileSync(backup8, "OVERWRITTEN BY RESTORE\n", "utf8");
+    const ts8 = Date.now();
+    saveState(sid8, { ...defaultState(), card_ts: ts8, card: { env: { project: WORK }, scope: [path.join(linkDir8, "target.txt")] } });
     fs.writeFileSync(
       path.join(backupDir8, "manifest.jsonl"),
-      JSON.stringify({ ts: Date.now(), orig: path.join(linkDir8, "target.txt"), backup: backup8, created: false }) + "\n",
+      JSON.stringify({ ts: Date.now(), orig: path.join(linkDir8, "target.txt"), backup: backup8, created: false, card_ts: ts8 }) + "\n",
       "utf8",
     );
     const r8 = await runNegativeControl(sid8, "node -e \"process.exit(0)\"", WORK);
@@ -368,9 +387,11 @@ check("2f. 工作区最终仍是「改动后」内容", fs.readFileSync(TARGET, 
   if (!linkMade9) {
     console.log("  · 跳过删除分支链接用例（本机不允许创建目录链接）");
   } else {
+    const ts9 = Date.now();
+    saveState(sid9, { ...defaultState(), card_ts: ts9, card: { env: { project: WORK }, scope: [path.join(linkDir9, "target.txt")] } });
     fs.writeFileSync(
       path.join(backupDir9, "manifest.jsonl"),
-      JSON.stringify({ ts: Date.now(), orig: path.join(linkDir9, "target.txt"), backup: null, created: true }) + "\n",
+      JSON.stringify({ ts: Date.now(), orig: path.join(linkDir9, "target.txt"), backup: null, created: true, card_ts: ts9 }) + "\n",
       "utf8",
     );
     const r9 = await runNegativeControl(sid9, "node -e \"process.exit(0)\"", WORK);
@@ -397,9 +418,11 @@ check("2f. 工作区最终仍是「改动后」内容", fs.readFileSync(TARGET, 
   fs.writeFileSync(target10, "fixed\n", "utf8");
   const backup10 = path.join(backupDir10, "journal-target.bak");
   fs.writeFileSync(backup10, "broken\n", "utf8");
+  const ts10 = Date.now();
+  saveState(sid10, { ...defaultState(), card_ts: ts10, card: { env: { project: WORK }, scope: [target10] } });
   fs.writeFileSync(
     path.join(backupDir10, "manifest.jsonl"),
-    JSON.stringify({ ts: Date.now(), orig: target10, backup: backup10, created: false }) + "\n",
+    JSON.stringify({ ts: Date.now(), orig: target10, backup: backup10, created: false, card_ts: ts10 }) + "\n",
     "utf8",
   );
   // 验证命令把本次负对照的 journal.json 改成只读 → 最后的写盘必然失败
@@ -425,7 +448,7 @@ check("2f. 工作区最终仍是「改动后」内容", fs.readFileSync(TARGET, 
   const { startMcpClient } = await import('./_mcp-client.mjs')
   const { fileURLToPath } = await import('node:url')
   fs.mkdirSync(path.join(WORK, '.git'))
-  saveState(sid, { ...defaultState(), card_ts: Date.now(), card: { verify: { cmd: CMD }, env: { project: WORK } } })
+  saveState(sid, { ...defaultState(), card_ts: cardTs, card: { scope: [TARGET], verify: { cmd: CMD }, env: { project: WORK } } })
   const beforeBytes = fs.readFileSync(TARGET)
   const client = startMcpClient({ entry: fileURLToPath(new URL('../src/index.js', import.meta.url)), cwd: WORK, env: { CARLOS_FLOW_HOME: HOME } })
   try {
@@ -476,9 +499,11 @@ check("2f. 工作区最终仍是「改动后」内容", fs.readFileSync(TARGET, 
   fs.writeFileSync(targetC2, 'fixed\n', 'utf8')
   const backupC2 = path.join(backupDirC2, 'restore-incomplete.bak')
   fs.writeFileSync(backupC2, 'broken\n', 'utf8')
+  const tsC2 = Date.now();
+  saveState(sidC2, { ...defaultState(), card_ts: tsC2, card: { env: { project: WORK }, scope: [targetC2] } });
   fs.writeFileSync(
     path.join(backupDirC2, 'manifest.jsonl'),
-    JSON.stringify({ ts: Date.now(), orig: targetC2, backup: backupC2, created: false }) + '\n',
+    JSON.stringify({ ts: Date.now(), orig: targetC2, backup: backupC2, created: false, card_ts: tsC2 }) + '\n',
   )
   // 验证命令：读到 fixed（改动后态）就把目标换成目录 → 最后一次还原写不回去
   const cmdC2 = `node -e "const fs=require('fs');const p=process.argv[1];const c=fs.readFileSync(p,'utf8');if(c.trim()==='fixed'){fs.rmSync(p);fs.mkdirSync(p);}process.exit(c.trim()==='fixed'?0:1)" "${targetC2}"`;
@@ -519,6 +544,404 @@ check("2f. 工作区最终仍是「改动后」内容", fs.readFileSync(TARGET, 
   check('C3f. 找不到任何已存在祖先：报错（调用方按保守口径拒绝，不静默放行）',
     !!unresolvable.error,
     JSON.stringify(unresolvable))
+}
+
+// D1. 跨 A/B 卡同一文件与不同文件、同毫秒 tie、旧 after_state 诱导防御、旧无 card_ts 历史条目、无匹配快照、unknown 阻断测试
+{
+  const { startMcpClient } = await import('./_mcp-client.mjs');
+  const { fileURLToPath } = await import('node:url');
+  const dWork = fs.mkdtempSync(path.join(os.tmpdir(), 'carlos-p0-matrix-'));
+  const dHome = fs.mkdtempSync(path.join(os.tmpdir(), 'carlos-p0-home-'));
+
+  // 独立子进程以 dHome 启动 MCP 客户端
+  const dClient = startMcpClient({
+    entry: fileURLToPath(new URL('../src/index.js', import.meta.url)),
+    cwd: dWork,
+    env: { CARLOS_FLOW_HOME: dHome },
+  });
+
+  try {
+    await dClient.initialize();
+    const sidAB = 'session-ab-test-' + Date.now();
+    const fileCommon = path.join(dWork, 'common.txt');
+    const fileA = path.join(dWork, 'fileA.txt');
+    const fileB = path.join(dWork, 'fileB.txt');
+
+    fs.writeFileSync(fileCommon, 'v0\n', 'utf8');
+    fs.writeFileSync(fileA, 'vA0\n', 'utf8');
+    fs.writeFileSync(fileB, 'vB0\n', 'utf8');
+
+    // 1. Task A: scope [common.txt] (命令显式输出当前内容，供精确哈希/输出校验)
+    const cmdA = `node -e "const c=require('fs').readFileSync('common.txt','utf8').trim();console.log('CONTENT:'+c);process.exit(c==='vA1'?0:1)"`;
+    await dClient.request('tools/call', {
+      name: 'flow_add_user_msg',
+      arguments: { sessionId: sidAB, text: '执行 Task A 修复 common' },
+    });
+    const subA = await dClient.request('tools/call', {
+      name: 'flow_submit_requirement',
+      arguments: {
+        sessionId: sidAB,
+        goal: 'Task A 修复 common',
+        quote: '执行 Task A 修复 common',
+        scope: ['common.txt'],
+        acceptance: ['common is vA1'],
+        verify: { cmd: cmdA },
+        cwd: dWork,
+        confirmed: true,
+      },
+    });
+    const subAData = JSON.parse(subA.result.content[0].text);
+    check('D1a. Task A 开卡成功', subA.result && !subA.result.isError && subAData.ok === true);
+    await dClient.request('tools/call', { name: 'flow_claim', arguments: { sessionId: sidAB, role: 'executor' } });
+    const dispA = await dClient.request('tools/call', { name: 'flow_dispatch', arguments: { sessionId: sidAB, role: 'executor', cwd: dWork } });
+    const dispAData = JSON.parse(dispA.result.content[0].text);
+    check('D1b. Task A 派发成功并生成快照', dispA.result && !dispA.result.isError && dispAData.ok === true);
+
+    // 修改 Task A 文件
+    fs.writeFileSync(fileCommon, 'vA1\n', 'utf8');
+    fs.writeFileSync(fileA, 'vA1_diff\n', 'utf8');
+
+    // 跑通 Task A 负对照（证明 before 输出为 CONTENT:v0，after 为 CONTENT:vA1）
+    const falsifyA = await dClient.request('tools/call', { name: 'flow_falsify', arguments: { sessionId: sidAB, cwd: dWork } });
+    const falsifyAData = JSON.parse(falsifyA.result.content[0].text);
+    check('D1c. Task A 负对照 meaningful（真实输出对应 v0 / vA1）',
+      falsifyAData.ok === true && falsifyAData.verdict === 'meaningful' &&
+      falsifyAData.before?.stdout?.includes('CONTENT:v0') &&
+      falsifyAData.after?.stdout?.includes('CONTENT:vA1'),
+    );
+
+    // 2. 注入旧 Task A 的 after_state.jsonl 与缺少 card_ts 的旧历史脏条目到 manifest
+    const manifestPath = path.join(dHome, 'gate-state', 'runs', sanitizeId(sidAB), 'backup', 'manifest.jsonl');
+    const dirtyOldFile = path.join(dWork, 'dirty-old.txt');
+    fs.writeFileSync(dirtyOldFile, 'current-dirty\n', 'utf8');
+    fs.appendFileSync(
+      manifestPath,
+      JSON.stringify({ ts: Date.now() - 100000, orig: dirtyOldFile, backup: null, created: true }) + '\n',
+      'utf8',
+    );
+
+    // 3. Task B: 换卡升级，scope [common.txt, fileB.txt] (带 files 满足 cross_module 结构要求)
+    const cmdB = `node -e "const c=require('fs').readFileSync('common.txt','utf8').trim();console.log('CONTENT:'+c);process.exit(c==='vB1'?0:1)"`;
+    await dClient.request('tools/call', {
+      name: 'flow_add_user_msg',
+      arguments: { sessionId: sidAB, text: '执行 Task B 升级 common 和 fileB 到 vB1' },
+    });
+    const subB = await dClient.request('tools/call', {
+      name: 'flow_submit_requirement',
+      arguments: {
+        sessionId: sidAB,
+        goal: 'Task B 升级 common 和 fileB 到 vB1',
+        quote: '执行 Task B 升级 common 和 fileB 到 vB1',
+        scope: ['common.txt', 'fileB.txt'],
+        files: [{ path: 'common.txt', line: 1 }, { path: 'fileB.txt', line: 1 }],
+        acceptance: ['common is vB1'],
+        verify: { cmd: cmdB },
+        cwd: dWork,
+        confirmed: true,
+      },
+    });
+    const subBData = JSON.parse(subB.result.content[0].text);
+    const cardTsB = subBData.state?.card_ts || subBData.card_ts;
+    check('D1d. Task B 同文件换卡成功且获得新 card_ts', subB.result && !subB.result.isError && subBData.ok === true && typeof cardTsB === 'number');
+
+    // 未派发前直接负对照必须拒绝（无匹配快照，绝不回退到 Task A 或旧无 card_ts 历史）
+    const falsifyBBeforeDisp = await dClient.request('tools/call', { name: 'flow_falsify', arguments: { sessionId: sidAB, cwd: dWork } });
+    check('D1e. Task B 未派发负对照严格拒绝（不回退旧历史）', falsifyBBeforeDisp.result && falsifyBBeforeDisp.result.isError === true);
+
+    // 派发 Task B（第一次派发，基线为 vA1）
+    await dClient.request('tools/call', { name: 'flow_claim', arguments: { sessionId: sidAB, role: 'executor' } });
+    const dispB = await dClient.request('tools/call', { name: 'flow_dispatch', arguments: { sessionId: sidAB, role: 'executor', cwd: dWork } });
+    const dispBData = JSON.parse(dispB.result.content[0].text);
+    check('D1e-2. Task B 派发成功并生成快照', dispB.result && !dispB.result.isError && dispBData.ok === true);
+
+    // 模拟修改：修改 common 到 vB1_mid
+    fs.writeFileSync(fileCommon, 'vB1_mid\n', 'utf8');
+
+    // Task B 同卡重复派发（重新领名额再次派发，基线更新为 vB1_mid）
+    await dClient.request('tools/call', { name: 'flow_claim', arguments: { sessionId: sidAB, role: 'executor' } });
+    const dispB2 = await dClient.request('tools/call', { name: 'flow_dispatch', arguments: { sessionId: sidAB, role: 'executor', cwd: dWork } });
+    check('D1e-3. Task B 同卡重复派发成功并生成最新快照', dispB2.result && !dispB2.result.isError);
+
+    // 最终修改 common 到 vB1
+    fs.writeFileSync(fileCommon, 'vB1\n', 'utf8');
+
+    // 跑 Task B 负对照：断言 before 输出真实包含 CONTENT:vB1_mid，after 输出 CONTENT:vB1，绝不混入 Task A(v0/vA1)
+    const falsifyB = await dClient.request('tools/call', { name: 'flow_falsify', arguments: { sessionId: sidAB, cwd: dWork } });
+    const falsifyBData = JSON.parse(falsifyB.result.content[0].text);
+    check('D1f. Task B 负对照 meaningful 且 before 真实输出 vB1_mid，after 输出 vB1',
+      falsifyBData.ok === true && falsifyBData.verdict === 'meaningful' &&
+      falsifyBData.before?.stdout?.includes('CONTENT:vB1_mid') &&
+      falsifyBData.after?.stdout?.includes('CONTENT:vB1'),
+    );
+    check('D1g. Task B 负对照不碰 fileA 与 dirty-old', fs.readFileSync(fileA, 'utf8') === 'vA1_diff\n' && fs.readFileSync(dirtyOldFile, 'utf8') === 'current-dirty\n');
+    check('D1h. Task B 最终工作区正确保持改动后态 vB1', fs.readFileSync(fileCommon, 'utf8') === 'vB1\n');
+
+    // 4. 同一隔离 dHome 子进程直接调用测试（验证状态绑定、崩溃恢复与参数校验）
+    const nodeProbeScript = path.join(dWork, 'probe.cjs');
+    fs.writeFileSync(
+      nodeProbeScript,
+      `
+const { runNegativeControl, recoverInterruptedNegativeControl, readManifest } = require('${path.join(ROOT, 'src', 'dispatch.js').replace(/\\/g, '/')}');
+const { loadState, sanitizeId } = require('${path.join(ROOT, 'src', 'state.js').replace(/\\/g, '/')}');
+const fs = require('fs');
+const path = require('path');
+
+const sidAB = process.argv[2];
+const dHome = process.argv[3];
+const dWork = process.argv[4];
+const cardTsB = Number(process.argv[5]);
+
+// 4.1 校验 loadState(sidAB) 真实读到了 B 的 card_ts
+const stB = loadState(sidAB);
+if (!stB.card || stB.card_ts !== cardTsB) {
+  console.log(JSON.stringify({ ok: false, error: 'probe_state_mismatch', stCardTs: stB.card_ts, cardTsB }));
+  process.exit(1);
+}
+
+// 4.2 构造带有旧 A 卡号 (12345678) 和无卡号的残留 journal 目录
+const fakeNcDirA = path.join(dHome, 'gate-state', 'runs', sanitizeId(sidAB), 'negative_control', 'fake_old_journal_a');
+const fakeNcDirNoTs = path.join(dHome, 'gate-state', 'runs', sanitizeId(sidAB), 'negative_control', 'fake_old_journal_nots');
+fs.mkdirSync(fakeNcDirA, { recursive: true });
+fs.mkdirSync(fakeNcDirNoTs, { recursive: true });
+
+const fakeOtherFile = path.join(dWork, 'fake_other.txt');
+fs.writeFileSync(fakeOtherFile, 'initial_other\\n', 'utf8');
+const fakeSavedCopyA = path.join(fakeNcDirA, '0_fake_other.txt');
+const fakeSavedCopyNoTs = path.join(fakeNcDirNoTs, '0_fake_other.txt');
+fs.writeFileSync(fakeSavedCopyA, 'tampered_other_a\\n', 'utf8');
+fs.writeFileSync(fakeSavedCopyNoTs, 'tampered_other_nots\\n', 'utf8');
+
+fs.writeFileSync(
+  path.join(fakeNcDirA, 'journal.json'),
+  JSON.stringify({
+    sid: sidAB,
+    card_ts: 12345678,
+    ts: new Date().toISOString(),
+    cwd: dWork,
+    status: 'pending',
+    saved: [{ orig: fakeOtherFile, savedPath: fakeSavedCopyA, existed: true }],
+  }, null, 2),
+  'utf8',
+);
+fs.writeFileSync(
+  path.join(fakeNcDirNoTs, 'journal.json'),
+  JSON.stringify({
+    sid: sidAB,
+    ts: new Date().toISOString(),
+    cwd: dWork,
+    status: 'pending',
+    saved: [{ orig: fakeOtherFile, savedPath: fakeSavedCopyNoTs, existed: true }],
+  }, null, 2),
+  'utf8',
+);
+
+// 4.3 构造同毫秒 tie 的 manifest 条目：后出现的条目指向 tie_v2
+const manifestPath = path.join(dHome, 'gate-state', 'runs', sanitizeId(sidAB), 'backup', 'manifest.jsonl');
+const originalManifestBytes = fs.readFileSync(manifestPath, 'utf8');
+
+const tieTime = Date.now();
+const tieFile = path.join(dWork, 'tie.txt');
+const tieBak1 = path.join(dHome, 'gate-state', 'runs', sanitizeId(sidAB), 'backup', 'tie_v1.bak');
+const tieBak2 = path.join(dHome, 'gate-state', 'runs', sanitizeId(sidAB), 'backup', 'tie_v2.bak');
+fs.writeFileSync(tieBak1, 'tie_v1\\n', 'utf8');
+fs.writeFileSync(tieBak2, 'tie_v2\\n', 'utf8');
+fs.appendFileSync(
+  manifestPath,
+  JSON.stringify({ ts: tieTime, orig: tieFile, backup: tieBak1, created: false, card_ts: cardTsB }) + '\\n' +
+  JSON.stringify({ ts: tieTime, orig: tieFile, backup: tieBak2, created: false, card_ts: cardTsB }) + '\\n',
+  'utf8',
+);
+
+const tieEntries = readManifest(sidAB, cardTsB);
+const tieEntry = tieEntries.find(e => e.orig === tieFile);
+const tieWinner = tieEntry?.backup === tieBak2;
+
+// 读完 tie 测试后立即恢复原 B manifest 字节，保证后续负对照 manifest 精确匹配卡片 scope
+fs.writeFileSync(manifestPath, originalManifestBytes, 'utf8');
+
+const fileCommon = path.join(dWork, 'common.txt');
+const fileB = path.join(dWork, 'fileB.txt');
+
+// 4.3b 针对完整 B manifest 测试缺失/多余条目的写前完整性拦截（不运行命令、工作区字节完全未变）
+const originalManifestLines = originalManifestBytes.trim().split('\\n').filter(Boolean);
+const incompleteManifestLines = originalManifestLines.slice(0, 1); // 仅保留 1 个文件，缺失 1 个
+fs.writeFileSync(manifestPath, incompleteManifestLines.join('\\n') + '\\n', 'utf8');
+const fileCommonBytesBeforeIncomplete = fs.readFileSync(fileCommon, 'utf8');
+const fileBBytesBeforeIncomplete = fs.readFileSync(fileB, 'utf8');
+
+(async () => {
+  const incompleteFalsifyRes = await runNegativeControl(sidAB, 'node -e "process.exit(0)"', dWork, { cardTs: cardTsB });
+  const incompleteRejected = incompleteFalsifyRes.ok === false && /不完整|不匹配|缺失|未找到当前任务卡.*派发快照/.test(incompleteFalsifyRes.error || '');
+  const incompleteUntouched = fs.readFileSync(fileCommon, 'utf8') === fileCommonBytesBeforeIncomplete &&
+    fs.readFileSync(fileB, 'utf8') === fileBBytesBeforeIncomplete;
+
+  // 恢复完整 manifest
+  fs.writeFileSync(manifestPath, originalManifestBytes, 'utf8');
+
+  // 4.4 触发 recoverInterruptedNegativeControl 扫描
+  const recCheck = recoverInterruptedNegativeControl(sidAB, cardTsB);
+  const skippedAOk = Array.isArray(recCheck.skipped) && recCheck.skipped.some(s => s.journal_card_ts === 12345678);
+  const skippedNoTsOk = Array.isArray(recCheck.skipped) && recCheck.skipped.some(s => s.journal_card_ts === undefined || s.journal_card_ts === null);
+  const fakeOtherUntouched = fs.readFileSync(fakeOtherFile, 'utf8') === 'initial_other\\n';
+  const fakeJournalsRetained = fs.existsSync(fakeNcDirA) && fs.existsSync(fakeNcDirNoTs);
+
+  // 4.5 独立测试旧 A after_state 诱导 B 恢复：
+  // 清理 B 的 after_state.jsonl，写入完整覆盖 B scope (common.txt 与 fileB.txt) 但带有旧 A card_ts (12345678) 的 trap-after
+  const afterStateFilePath = path.join(dHome, 'gate-state', 'runs', sanitizeId(sidAB), 'backup', 'after_state.jsonl');
+  const trapAfterFileCommon = path.join(dHome, 'gate-state', 'runs', sanitizeId(sidAB), 'backup', 'trap_after_common.bak');
+  const trapAfterFileB = path.join(dHome, 'gate-state', 'runs', sanitizeId(sidAB), 'backup', 'trap_after_fileB.bak');
+  fs.writeFileSync(trapAfterFileCommon, 'trap_after_content\\n', 'utf8');
+  fs.writeFileSync(trapAfterFileB, 'trap_after_content_b\\n', 'utf8');
+
+  // 写入完整两项的旧卡号 12345678 after_state
+  fs.writeFileSync(
+    afterStateFilePath,
+    JSON.stringify({ ts: new Date().toISOString(), orig: fileCommon, backup: trapAfterFileCommon, absent: false, card_ts: 12345678 }) + '\\n' +
+    JSON.stringify({ ts: new Date().toISOString(), orig: fileB, backup: trapAfterFileB, absent: false, card_ts: 12345678 }) + '\\n',
+    'utf8',
+  );
+
+  // B 当前工作区内容恢复为 vB1_mid 与 vB0（与 B 改动前态完全一致，无当前工作区 diff），使 recordedCoversAll 为 true 时若无卡号过滤就会被诱导选为 recorded
+  fs.writeFileSync(fileCommon, 'vB1_mid\\n', 'utf8');
+  fs.writeFileSync(fileB, 'vB0\\n', 'utf8');
+  const probeCmd = \`node -e "const c=require('fs').readFileSync('common.txt','utf8').trim();console.log('OUTPUT:'+c);process.exit(c==='trap_after_content'?0:1)"\`;
+
+  // 确认 manifest 恰好 2 项
+  const bManifestEntries = readManifest(sidAB, cardTsB);
+  const manifestExactTwo = bManifestEntries.length === 2;
+
+  const fallbackRes = await runNegativeControl(sidAB, probeCmd, dWork, { cardTs: cardTsB });
+  // 断言 res.ok === true 且实际执行了命令，before/after 真实整行输出均为 OUTPUT:vB1_mid，after.exitCode === 1（未借用 trap_after）
+  const executedProbe = fallbackRes.ok === true && !!(fallbackRes.before && fallbackRes.after) && !!fallbackRes.restore?.ok;
+  const beforeOutputsVBMid = (fallbackRes.before?.stdout || '').trim() === 'OUTPUT:vB1_mid';
+  const afterOutputsVBMid = (fallbackRes.after?.stdout || '').trim() === 'OUTPUT:vB1_mid';
+  const notFooledByOldAfter = fallbackRes.verdict !== 'meaningful' && fallbackRes.after?.exitCode === 1;
+
+  // 4.5b 再次测试无 card_ts 的两项 trap-after 记录，确认缺号 after 也严格拒绝借用
+  fs.writeFileSync(
+    afterStateFilePath,
+    JSON.stringify({ ts: new Date().toISOString(), orig: fileCommon, backup: trapAfterFileCommon, absent: false }) + '\\n' +
+    JSON.stringify({ ts: new Date().toISOString(), orig: fileB, backup: trapAfterFileB, absent: false }) + '\\n',
+    'utf8',
+  );
+  fs.writeFileSync(fileCommon, 'vB1_mid\\n', 'utf8');
+  fs.writeFileSync(fileB, 'vB0\\n', 'utf8');
+  const noTsAfterRes = await runNegativeControl(sidAB, probeCmd, dWork, { cardTs: cardTsB });
+  const notFooledByNoTsAfter = noTsAfterRes.ok === true &&
+    (noTsAfterRes.before?.stdout || '').trim() === 'OUTPUT:vB1_mid' &&
+    (noTsAfterRes.after?.stdout || '').trim() === 'OUTPUT:vB1_mid' &&
+    noTsAfterRes.verdict !== 'meaningful' && noTsAfterRes.after?.exitCode === 1;
+
+  // 4.6 显式 null/undefined/mismatch 校验
+  const nullRes = await runNegativeControl(sidAB, probeCmd, dWork, { cardTs: null });
+  const undefRes = await runNegativeControl(sidAB, probeCmd, dWork, { cardTs: undefined });
+  const mismatchRes = await runNegativeControl(sidAB, probeCmd, dWork, { cardTs: 9999999999 });
+
+  console.log(JSON.stringify({
+    ok: true,
+    tieWinner,
+    incompleteRejected,
+    incompleteUntouched,
+    manifestExactTwo,
+    skippedAOk,
+    skippedNoTsOk,
+    fakeOtherUntouched,
+    fakeJournalsRetained,
+    executedProbe,
+    beforeOutputsVBMid,
+    afterOutputsVBMid,
+    notFooledByOldAfter,
+    notFooledByNoTsAfter,
+    nullRejected: nullRes.ok === false,
+    undefRejected: undefRes.ok === false,
+    mismatchRejected: mismatchRes.ok === false && /不一致|不可用/.test(mismatchRes.error),
+  }));
+})();
+      `,
+      'utf8',
+    );
+
+    const probeExec = spawnSync(process.execPath, [nodeProbeScript, sidAB, dHome, dWork, String(cardTsB)], {
+      env: { ...process.env, CARLOS_FLOW_HOME: dHome },
+      encoding: 'utf8',
+    });
+    const probeResult = JSON.parse(probeExec.stdout.trim() || '{}');
+    check('D1h-1. 隔离子进程精确读取到 Task B 的 card_ts', probeResult.ok === true);
+    check('D1h-2. 同毫秒 tie 精确保留后出现的最新派发基线 (tie_v2) 并恢复原 manifest', probeResult.tieWinner === true && probeResult.incompleteRejected === true && probeResult.incompleteUntouched === true && probeResult.manifestExactTwo === true);
+    check('D1h-3. 恢复扫描严格跳过不匹配卡号与无卡号的旧 journal', probeResult.skippedAOk === true && probeResult.skippedNoTsOk === true);
+    check('D1h-4. 旧 journal 未被错误恢复，工作区其他文件字节未变', probeResult.fakeOtherUntouched === true);
+    check('D1h-5. 各种旧/无号 journal 目录完好留存未被静默删除', probeResult.fakeJournalsRetained === true);
+    check('D1h-6. 旧 A after_state 无法诱导 B 误判 (before/after 真实输出 vB1_mid，绝未借用 trap_after)',
+      probeResult.executedProbe === true && probeResult.beforeOutputsVBMid === true && probeResult.afterOutputsVBMid === true && probeResult.notFooledByOldAfter === true && probeResult.notFooledByNoTsAfter === true,
+    );
+    check('D1h-7. 显式 cardTs:null 必须在写前明确拒绝', probeResult.nullRejected === true);
+    check('D1h-8. 显式 cardTs:undefined 必须在写前明确拒绝', probeResult.undefRejected === true);
+    check('D1h-9. 显式 cardTs 与会话状态冲突必须明确拒绝', probeResult.mismatchRejected === true);
+
+    // 5. appendScope 快照完整性测试（正反断言：不许中途重新 submit 换卡，严格保持原 cmdB 与追加返回的 card_ts）
+    // 5a. 准备待追加文件并在原卡 common.txt+fileB.txt 基础上追加 append_extra.txt
+    const extraFile = path.join(dWork, 'append_extra.txt');
+    fs.writeFileSync(extraFile, 'extra_v0\n', 'utf8');
+
+    const appendRes = await dClient.request('tools/call', {
+      name: 'flow_submit_requirement',
+      arguments: {
+        sessionId: sidAB,
+        appendScope: ['append_extra.txt'],
+        reason: '用户明确要求追加 append_extra.txt',
+        cwd: dWork,
+        confirmed: true,
+      },
+    });
+    const appendText = appendRes.result?.content?.[0]?.text;
+    const appendData = JSON.parse(appendText || '{}');
+    const appendCardTs = appendData.card_ts;
+    check('D1k-1. appendScope 追加范围成功且返回新 card_ts', appendRes.result && !appendRes.result.isError && appendData.ok === true && typeof appendCardTs === 'number');
+
+    // 追加后未重新 dispatch 负对照必须明确拒绝（新 card_ts 快照缺失）
+    const falsifyAppendIncomplete = await dClient.request('tools/call', { name: 'flow_falsify', arguments: { sessionId: sidAB, cwd: dWork } });
+    check('D1k-2. appendScope 追加后未重新 dispatch 负对照明确拒绝（快照缺失或不完整）',
+      falsifyAppendIncomplete.result && falsifyAppendIncomplete.result.isError === true && /未找到当前任务卡.*派发快照|不完整|不匹配|重新领取/.test(falsifyAppendIncomplete.result.content[0].text),
+      falsifyAppendIncomplete.result?.content?.[0]?.text,
+    );
+
+    // 5b. 直接 claim + dispatch 刷新完整三文件基线（此时 common 仍为 vB1_mid，cmdB 会失败；fileB 为 vB0，extra 为 extra_v0）
+    fs.writeFileSync(fileCommon, 'vB1_mid\n', 'utf8');
+    await dClient.request('tools/call', { name: 'flow_claim', arguments: { sessionId: sidAB, role: 'executor' } });
+    const dispAppend = await dClient.request('tools/call', { name: 'flow_dispatch', arguments: { sessionId: sidAB, role: 'executor', cwd: dWork } });
+    const dispAppendData = JSON.parse(dispAppend.result?.content?.[0]?.text || '{}');
+    check('D1k-3. 原追加卡直接 claim/dispatch 成功，且 card_ts 与追加卡号一致',
+      dispAppend.result && !dispAppend.result.isError && dispAppendData.ok === true &&
+      dispAppendData.snapshot?.length === 3 &&
+      dispAppendData.snapshot?.every(s => s.card_ts === appendCardTs),
+    );
+
+    // 派发后只修改 common 为 vB1，extra 为 extra_v1，保持 fileB 不被篡改
+    fs.writeFileSync(fileCommon, 'vB1\n', 'utf8');
+    fs.writeFileSync(extraFile, 'extra_v1\n', 'utf8');
+
+    const falsifyAppendComplete = await dClient.request('tools/call', { name: 'flow_falsify', arguments: { sessionId: sidAB, cwd: dWork } });
+    const falsifyAppendCompleteText = falsifyAppendComplete.result?.content?.[0]?.text;
+    const falsifyAppendCompleteData = JSON.parse(falsifyAppendCompleteText || '{}');
+    check('D1k-4. 完整重派发后负对照 meaningful 放行，且 before/after 输出精确匹配',
+      falsifyAppendCompleteData.ok === true && falsifyAppendCompleteData.verdict === 'meaningful' &&
+      (falsifyAppendCompleteData.before?.stdout || '').trim() === 'CONTENT:vB1_mid' &&
+      (falsifyAppendCompleteData.after?.stdout || '').trim() === 'CONTENT:vB1' &&
+      falsifyAppendCompleteData.restore?.ok === true &&
+      fs.readFileSync(fileB, 'utf8') === 'vB0\n',
+    );
+
+    // 6. unknown 会话负对照阻断检查（写入前明确拒绝，前后文件不变）
+    const unkFile = path.join(dWork, 'unk.txt');
+    fs.writeFileSync(unkFile, 'unk-content\n', 'utf8');
+    const falsifyUnk = await dClient.request('tools/call', { name: 'flow_falsify', arguments: { sessionId: 'unknown', cwd: dWork } });
+    check('D1i. unknown 会话负对照在写入前明确拒绝', falsifyUnk.result && falsifyUnk.result.isError === true && /unknown/.test(falsifyUnk.result.content[0].text));
+    check('D1j. unknown 会话阻断后工作区文件未被修改', fs.readFileSync(unkFile, 'utf8') === 'unk-content\n');
+  } finally {
+    await dClient.close();
+    try { fs.rmSync(dWork, { recursive: true, force: true }); } catch {}
+    try { fs.rmSync(dHome, { recursive: true, force: true }); } catch {}
+  }
 }
 
 try { fs.rmSync(WORK, { recursive: true, force: true }); } catch {}

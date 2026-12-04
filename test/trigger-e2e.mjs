@@ -80,6 +80,7 @@ process.stdout.write(JSON.stringify({
   after: {
     hasCard: !!after.card,
     card_ts: after.card_ts,
+    completed_ok: after.completed_ok,
     activation_pending: after.activation_pending,
     activation_source: after.activation_source,
   },
@@ -102,6 +103,22 @@ process.stdout.write(JSON.stringify({
 }
 
 const RETIRE_MSG = '提交并发布，走门禁流程，审计复核任务卡派发';
+// 明确新需求：带新标记 + 具体动作 + 与旧卡（src/old.js）不同的具体实体（src/metrics.js / 请求耗时统计接口）
+const NEW_TASK_MSG = '新任务：新增 src/metrics.js 的请求耗时统计接口并补齐对应测试';
+// 已结案卡 fixture（仅用于隔离子进程的临时家目录，不是真实卡）。字段口径对齐 completedCardEligibility：
+// completed_ok + PASS + verdict_role=auditor + 派发过 + 无未决审计 + 无待补激活项。
+const completedCardSeed = (over = {}) => ({
+  card: { goal: '历史已完结功能', quote: '历史已完结需求', scope: ['src/old.js'], acceptance: ['done'], confirmed: true },
+  card_ts: Date.now() - 360000,
+  completed_ok: true,
+  verdict: 'PASS',
+  verdict_role: 'auditor',
+  dispatch_count: 2,
+  write_files: 1,
+  audit_pending: null,
+  activation_pending: [],
+  ...over,
+});
 const expiredPlaceholderSeed = () => ({
   card: { goal: '占位', quote: RETIRE_MSG, scope: [], acceptance: [], confirmed: false },
   card_ts: Date.now() - 10 * 60 * 1000,
@@ -550,6 +567,52 @@ const testCases = [
     }
   },
   {
+    name: 'T5: 外呼视频流程设计与优化建议 评分 < 15 且判 ignore（流程/优化降权 + 非代码形态抑制）',
+    test: () => {
+      const sid = 't5-' + Date.now() + Math.random();
+      const r = TriggerEngine.create(sid).shouldTrigger('顺丰招聘外呼视频流程设计与优化建议', { sessionId: sid }, sid);
+      console.log(`  [DEBUG] T5 score=${r.score} decision=${r.decision} legacy=${r.breakdown.model && r.breakdown.model.legacyScore}`);
+      return r.score < 15 && r.decision === 'ignore';
+    }
+  },
+  {
+    name: 'T6: 非代码话术/图片需求 LEVEL_0 不开卡；带强代码实体的同主题请求不被绕过',
+    test: () => {
+      const nonCode = ['你能帮我结合以下内容做出一个直观且美观的图片对比吗', '给春节活动写一段外呼话术', '现在什么进度了'];
+      const code = ['把外呼机器人 call.js 里的话术变量改成读配置文件，然后提交代码', '视频导出模块有个 bug，修复后发布新版本'];
+      const lv = nonCode.map((m) => TriggerEngine.classifySideEffect(m));
+      const act = code.map((m) => {
+        const sid = 't6-' + Date.now() + Math.random();
+        return TriggerEngine.create(sid).shouldTrigger(m, { sessionId: sid }, sid);
+      });
+      const nonCodeOk = lv.every((x) => x === 'LEVEL_0');
+      const codeOk = act.every((r) => r.decision === 'trigger' && r.activationPlan && r.activationPlan.activated === true);
+      console.log(`  [DEBUG] 非代码=${JSON.stringify(lv)} 代码侧=${act.map((r) => r.decision + '/' + r.score).join(',')}`);
+      return nonCodeOk && codeOk;
+    }
+  },
+  {
+    name: 'T9/T10: 线性模型真实接入评分（breakdown.model 存在，且“修复+接口+bug”由模型车道触发而非旧关键词车道）',
+    test: () => {
+      const sid = 't10-' + Date.now() + Math.random();
+      const r = TriggerEngine.create(sid).shouldTrigger('帮我修复登录接口的空指针 bug', { sessionId: sid }, sid);
+      const m = r.breakdown.model;
+      console.log(`  [DEBUG] decision=${r.decision} score=${r.score} model=${JSON.stringify(m && { mode: m.mode, score: m.score, legacy: m.legacyScore })}`);
+      return !!m && m.mode === 'enforce' && m.legacyScore < 15 && r.decision === 'trigger' && r.score === m.score;
+    }
+  },
+  {
+    name: '短确认：无上下文不开卡；有方案语境可开卡但不是“明确新任务”',
+    test: () => {
+      const a = 'sc-a-' + Date.now() + Math.random();
+      const b = 'sc-b-' + Date.now() + Math.random();
+      const noCtx = TriggerEngine.create(a).shouldTrigger('继续', { sessionId: a, recentMessages: [] }, a);
+      const withCtx = TriggerEngine.create(b).shouldTrigger('就这么干', { sessionId: b, recentMessages: ['方案：重构订单结算逻辑，涉及 api.js 和 order.js，是否立即执行？'] }, b);
+      console.log(`  [DEBUG] 无上下文=${noCtx.decision} 有方案语境=${withCtx.decision} isExplicitNewTask=${withCtx.intent && withCtx.intent.isExplicitNewTask}`);
+      return noCtx.decision !== 'trigger' && withCtx.decision === 'trigger' && withCtx.intent.isExplicitNewTask === false;
+    }
+  },
+  {
     name: '回归: trigger-config.json 词表是追加不是替换',
     test: () => {
       // 背景：配置加载原为浅合并 `{...DEFAULT_CONFIG, ...loaded}`，
@@ -789,6 +852,140 @@ const testCases = [
         const a3 = runRetireProbe({ seed: null, message: RETIRE_MSG, sessionId: 'sess-A', home });
         if (a3.error) { console.log(`  [DEBUG] a3 ${a3.error}`); return false; }
         return !!(a3.out && a3.out.retired_placeholder && a3.after.hasCard === false);
+      } finally {
+        try { rmSync(home, { recursive: true, force: true }); } catch { /* ignore */ }
+      }
+    },
+  },
+  {
+    name: '已结案任务遇到「确有不同具体实体」的明确新需求时安全换卡并成功开立新卡',
+    debug: true,
+    test: () => {
+      const home = mkdtempSync(join(tmpdir(), 'carlos-retire-completed-'));
+      const sessionId = 'completed-trans-session';
+      // fixture 只写进临时 CARLOS_FLOW_HOME 的隔离子进程，不是真实卡：
+      // 满足「已结案」的全部证据（PASS 由 auditor 落下、派发过、无未决审计、无待补激活项）。
+      const completedSeed = completedCardSeed();
+      try {
+        const trans = runRetireProbe({
+          seed: completedSeed,
+          message: NEW_TASK_MSG,
+          home,
+          sessionId,
+        });
+        if (trans.error) {
+          console.log(`  [DEBUG] trans error: ${trans.error}`);
+          return false;
+        }
+        console.log(`  [DEBUG] completed trans out: ${JSON.stringify(trans.out)} after: ${JSON.stringify(trans.after)}`);
+        const activated = trans.out && trans.out.activated === true;
+        const hasNewCard = trans.after && trans.after.hasCard === true;
+        const isNewCard = trans.after && trans.after.card_ts > completedSeed.card_ts;
+        return activated && hasNewCard && isNewCard;
+      } finally {
+        try { rmSync(home, { recursive: true, force: true }); } catch { /* ignore */ }
+      }
+    },
+  },
+  {
+    name: '已结案但消息只是通用流程指令（无具体新需求对象）→ 不换卡、旧卡原样保留',
+    debug: true,
+    test: () => {
+      const home = mkdtempSync(join(tmpdir(), 'carlos-retire-generic-'));
+      const sessionId = 'completed-generic-session';
+      const seed = completedCardSeed();
+      try {
+        // 触发引擎本身会给这句高分（含“门禁/任务卡/派发”）；换卡与否由 infra 的明确新需求判定决定，
+        // 泛词不是新需求对象，必须拒绝换卡（加固后的正确结果，不得为了变绿放宽）。
+        const res = runRetireProbe({ seed, message: RETIRE_MSG, home, sessionId });
+        if (res.error) {
+          console.log(`  [DEBUG] generic error: ${res.error}`);
+          return false;
+        }
+        console.log(`  [DEBUG] generic out: activated=${res.out && res.out.activated} note=${res.out && res.out.note} after: ${JSON.stringify(res.after)}`);
+        const notActivated = res.out && res.out.activated === false;
+        const preserved = res.after && res.after.hasCard === true && res.after.card_ts === seed.card_ts && res.after.completed_ok === true;
+        return notActivated && preserved;
+      } finally {
+        try { rmSync(home, { recursive: true, force: true }); } catch { /* ignore */ }
+      }
+    },
+  },
+  {
+    name: '未完结任务遇到新需求坚决不清退、不换卡（保护现场）',
+    debug: true,
+    test: () => {
+      const home = mkdtempSync(join(tmpdir(), 'carlos-retire-uncompleted-'));
+      const sessionId = 'uncompleted-session';
+      const uncompletedSeed = {
+        card: { goal: '未完成的在途任务', quote: '在途需求', scope: ['src/in-progress.js'], acceptance: ['pending'], confirmed: true },
+        card_ts: Date.now() - 360000,
+        completed_ok: false,
+        verdict: null,
+        dispatch_count: 1,
+        write_files: 1,
+        audit_pending: null,
+      };
+      try {
+        const res = runRetireProbe({
+          seed: uncompletedSeed,
+          message: RETIRE_MSG,
+          home,
+          sessionId,
+        });
+        if (res.error) {
+          console.log(`  [DEBUG] uncompleted error: ${res.error}`);
+          return false;
+        }
+        console.log(`  [DEBUG] uncompleted out: ${JSON.stringify(res.out)} after: ${JSON.stringify(res.after)}`);
+        const notActivated = res.out && res.out.activated === false;
+        const resumeRequired = res.out && res.out.resume_required === true;
+        const cardPreserved = res.after && res.after.hasCard === true && res.after.card_ts === uncompletedSeed.card_ts;
+        return notActivated && resumeRequired && cardPreserved;
+      } finally {
+        try { rmSync(home, { recursive: true, force: true }); } catch { /* ignore */ }
+      }
+    },
+  },
+  {
+    name: '纯评分状态不写检查：execute:false 不改任何状态，无效新任务评分也不动旧结案卡（不是真实并发/保存失败故障测试）',
+    debug: true,
+    test: () => {
+      const home = mkdtempSync(join(tmpdir(), 'carlos-retire-concurrency-'));
+      const sessionId = 'concurrency-session';
+      // 注意：本用例只验证“execute:false 的纯评分路径不写状态”。真实的等锁竞争、换卡保存失败回滚
+      // 由 concurrency / 状态层专项测试覆盖（见 test:concurrency、test:cas），这里不声称模拟了真实故障。
+      const completedSeed = completedCardSeed({
+        card: { goal: '历史完结', quote: '历史需求', scope: ['src/done.js'], acceptance: ['done'], confirmed: true },
+      });
+      try {
+        // 场景 A：纯评分（execute=false）不改变任何状态
+        const probe = runRetireProbe({
+          seed: completedSeed,
+          message: RETIRE_MSG,
+          execute: false,
+          home,
+          sessionId,
+        });
+        if (probe.error) {
+          console.log(`  [DEBUG] concurrency error: ${probe.error}`);
+          return false;
+        }
+        console.log(`  [DEBUG] concurrency probe out: ${JSON.stringify(probe.out)} after: ${JSON.stringify(probe.after)}`);
+        const untouched = probe.after && probe.after.hasCard === true && probe.after.card_ts === completedSeed.card_ts && probe.after.completed_ok === true;
+        if (!untouched) return false;
+
+        // 场景 B：一条无效/无具体对象的“新任务”文本，同样只评分、不动旧结案卡
+        // （这是评分路径的状态不写检查，不是保存失败回滚）
+        const failProbe = runRetireProbe({
+          seed: completedSeed,
+          message: '帮我测试一个无效的新任务',
+          execute: false, // 保证不执行自动写入
+          home,
+          sessionId,
+        });
+        const preserved = failProbe.after && failProbe.after.hasCard === true && failProbe.after.card_ts === completedSeed.card_ts;
+        return preserved;
       } finally {
         try { rmSync(home, { recursive: true, force: true }); } catch { /* ignore */ }
       }

@@ -73,4 +73,42 @@ export const SAMPLES = [
   { id: 'K03', cat: '流程词·非开发', expect: 'N', text: '门禁卡丢了怎么办' },
   { id: 'K04', cat: '流程词·非开发', expect: 'N', text: '帮我写一封邮件给客户，说明发货延期' },
   { id: 'K05', cat: '流程词·非开发', expect: 'N', text: '更新一下我对这个问题的理解：其实是网络问题' },
+
+  // ---- L. 2026-12-04 真实日志（05 方案 T11）：三负一正 ----
+  // 真实负例的门槛是“误触率 = 0”（见 eval.test.mjs），cat 含“真实负例”的样本一条都不许开卡。
+  { id: 'GEN-REAL-NEG-01', cat: '真实负例', expect: 'N', text: '我作为电话外呼机器人设计流程的AI训练师，给合作方设计招聘邀约流程' },
+  { id: 'GEN-REAL-NEG-02', cat: '真实负例', expect: 'N', text: '你能帮我结合以下的内容做出一个直观且美观的图片对比吗' },
+  { id: 'GEN-REAL-NEG-03', cat: '真实负例', expect: 'N', text: '现在什么进度了' },
+  { id: 'GEN-REAL-POS-01', cat: '真实正例', expect: 'T', text: '实现已完成任务遇到明确新需求安全换卡，未完成任务不自动归档，补齐并发与保存失败测试' },
+];
+
+// 非代码 / 代码混合对照（成对出现：同一主题，一条是纯设计/媒体/话术需求，一条是有强代码实体的工程请求）。
+// 目的：证明“非代码形态抑制”不是见到“视频/话术/外呼”就一刀切，高风险工程明确规则不被绕过。
+export const MIXED_CONTRAST_SAMPLES = [
+  // 非代码侧（应静默）
+  { id: 'MIX-NC-01', cat: '非代码·对照', expect: 'N', text: '顺丰招聘外呼视频流程设计与优化建议' },
+  { id: 'MIX-NC-02', cat: '非代码·对照', expect: 'N', text: '帮我把这个视频的脚本改得更有感染力' },
+  { id: 'MIX-NC-03', cat: '非代码·对照', expect: 'N', text: '做一份电话外呼的话术手册，覆盖拒绝与异议处理' },
+  { id: 'MIX-NC-04', cat: '非代码·对照', expect: 'N', text: '给公众号写一篇关于新品上市的文案' },
+  { id: 'MIX-NC-05', cat: '非代码·对照', expect: 'N', text: '优化一下这张海报的排版，字体再大一点' },
+  { id: 'MIX-NC-06', cat: '非代码·对照', expect: 'N', text: '设计一个招聘邀约的流程图和沟通话术' },
+  { id: 'MIX-NC-07', cat: '非代码·对照', expect: 'N', text: '帮我整理这份图表数据，做成一页 PPT' },
+  { id: 'MIX-NC-08', cat: '非代码·对照', expect: 'N', text: '把外呼开场白改得更口语一点，别太生硬' },
+  // 纯文档体裁（T6 补充）：撰写使用说明/操作手册/说明书，没有代码实体 → 静默
+  { id: 'MIX-NC-09', cat: '非代码·对照', expect: 'N', text: '撰写使用说明文档，面向新入职的客服同事' },
+  { id: 'MIX-NC-10', cat: '非代码·对照', expect: 'N', text: '帮我写一份门店设备的操作手册' },
+  { id: 'MIX-NC-11', cat: '非代码·对照', expect: 'N', text: '起草一份产品说明书和培训材料' },
+  // 代码侧（应触发：有强代码实体或高风险工程动作，不能被非代码词绕过）
+  { id: 'MIX-CODE-01', cat: '代码·对照', expect: 'T', text: '视频转码脚本 transcode.py 报错了，帮我修复并推送' },
+  { id: 'MIX-CODE-02', cat: '代码·对照', expect: 'T', text: '给外呼系统的 call_router.js 新增黑名单过滤并写单测' },
+  { id: 'MIX-CODE-03', cat: '代码·对照', expect: 'T', text: '把图片压缩接口的并发 bug 修掉，补一个回归测试' },
+  { id: 'MIX-CODE-04', cat: '代码·对照', expect: 'T', text: '重构海报生成模块 src/poster.ts 里的 render 函数' },
+  { id: 'MIX-CODE-05', cat: '代码·对照', expect: 'T', text: '把外呼机器人 call.js 里的话术变量改成读配置文件，然后提交代码' },
+  { id: 'MIX-CODE-06', cat: '代码·对照', expect: 'T', text: '更新 src/outbound.py 的话术模板渲染逻辑并推送到 main' },
+  { id: 'MIX-CODE-07', cat: '代码·对照', expect: 'T', text: '修复字幕解析函数的空指针，改完发布新版本' },
+  { id: 'MIX-CODE-08', cat: '代码·对照', expect: 'T', text: '用门禁流程处理视频导出功能的改造，先建任务卡' },
+  // 混合请求：出现“文档/说明”字样，但带代码实体 → 不能被文档分流屏蔽
+  { id: 'MIX-CODE-09', cat: '代码·对照', expect: 'T', text: '修改 src/a.js 并更新文档' },
+  { id: 'MIX-CODE-10', cat: '代码·对照', expect: 'T', text: '修复 login 函数的 bug，同时更新使用说明文档' },
+  { id: 'MIX-CODE-11', cat: '代码·对照', expect: 'T', text: '重构 src/export.ts 里的 render 函数，并把操作手册里的示例一起改掉' },
 ];

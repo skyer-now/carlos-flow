@@ -1,5 +1,52 @@
 # Carlos Flow 工具契约文档
 
+## v3.6.1 增量契约（覆盖下方同主题的历史描述）
+
+> 本节对应 3.6.1 源码；发布、市场审核及本地安装状态以各渠道实际回执为准。旧章节为历史追溯，遇到负对照、换卡、触发评分、文档卡及范围路径的冲突描述时，以本节为准。专项测试不构成所有故障场景、所有宿主或其它操作系统均已验证的保证。
+
+### A. 负对照 / 快照 P0（按任务卡 `state.card_ts` 严格隔离）
+
+| 项 | 契约（候选） | 主要实现位置 |
+|---|---|---|
+| 快照落盘 | 每次派发（含追加范围时的新文件快照）写入 `manifest.jsonl` 的记录都带当前任务卡的 `card_ts` | `src/handlers/gate.js`（`flow_dispatch` / 追加范围）→ `src/dispatch.js: snapshotFiles(sid, paths, cwd, cardTs)` |
+| 读取快照 | `readManifest(sid, filterCardTs)`：传入卡号时必须 `card_ts` 严格相等；**缺 `card_ts` 的旧历史条目一律跳过**，不降级为全历史 | `src/dispatch.js: readManifest` |
+| 负对照入口 | `unknown` 会话拒绝；必须能 `loadState` 到真实任务卡且 `state.card_ts` 为正安全整数；显式传入的 `cardTs` 与状态不一致或非法一律拒绝；**当前卡没有匹配快照也拒绝**（提示先 `flow_dispatch`） | `src/dispatch.js: runNegativeControl`、`src/handlers/verify.js`（`flow_falsify`） |
+| 改动后态记录 | `after_state` 记录携带 `card_ts`，读取时按当前卡精确过滤 | `src/dispatch.js: readAfterState / writeAfterState` |
+| 事务日志 | `journal.json` 绑定 `card_ts`；恢复前须有真实当前卡及正安全整数卡号；异卡或缺号日志跳过并保留诊断。匹配当前卡的未完成恢复可继续；成功恢复负责清理自身已解决目录 | `src/dispatch.js: recoverInterruptedNegativeControl` |
+| 恢复失败证据清理 | `pruneNegativeControlDirs` 当前为无条件保守零删除；`finishedAt` 只代表尝试结束，不代表问题解决，不据此淘汰未解决证据 | `src/dispatch.js: pruneNegativeControlDirs` |
+| 快照完整性 | 当前卡规范化的 `scope + new_files` 路径集合必须与同卡号有效 manifest 完全相等；缺失或多余均写前拒绝。追加范围后须在继续修改前重新 claim/dispatch 取得完整基线，不自动消耗名额 | `src/dispatch.js: runNegativeControl`、`src/handlers/gate.js` |
+
+仍然成立的边界（如实）：快照只覆盖 `card.scope + card.new_files` 的授权文件，verify 命令依赖 scope 外文件时“改动前”只是近似；这是**按任务卡隔离的还原与对照**，**不是全层沙箱**，也不隔离网络、进程或 scope 外目录。恢复失败时保留备份与日志供下次恢复/人工核对，不会当作已还原。
+
+### B. 已完成任务卡的“明确新需求换卡”
+
+触发入口是 `flow_trigger_check`（`src/handlers/infra.js`），底层是 `src/state.js: switchCardCas` 与 `src/handlers/shared.js: completedCardEligibility`：
+
+1. **只认权威完成**：`completed_ok === true`、`verdict === 'PASS'`、`verdict_role === 'auditor'`（PASS 必须由审查角色落下，executor 自批、老状态缺 `verdict_role` 都不算）、`dispatch_count > 0`、无未决审计、无待补激活项、非 stale、`card_ts` 合法。未完成或非权威完成的卡**绝不**走这条路，也绝不归档。
+2. **必须是带具体新对象的明确新需求**（`classifyExplicitNewTask`，触发分数只是前置条件，不是充分条件）：需要“新任务”之类的新需求标记，或“动作 + 与旧卡不同的具体实体（路径 / 标识符 / 足够具体的名词）”；以下情形一律不换卡——继续 / 就这么干 / 选 A 等续接、咨询与提问、进度询问、报错重试、对上一件事的指代、被否定的动作、与旧卡目标重合度过高、只有“门禁 / 任务卡 / 派发”这类通用流程词而没有具体对象。
+3. **归档与提交的顺序**：锁外读取旧卡完整状态并写入**完整、脱敏**的候选归档（`history/`）→ 短锁内重新读取，用 `card_ts` + 内容摘要（`cardStateDigest`）做 CAS 复核，并再次检查权威完成条件 → 仅白名单继承 `mode` / `mode_ts` / `advisory_log` / 审计待补历史（`CARD_SWITCH_KEEP`）构造 **fresh 任务状态**（`last_verify` / `last_falsify` / `approval` / `bypass` / `task` 等任务字段全部回到默认）→ 单文件原子写入。两个文件之间**没有跨文件原子事务**。
+4. **结果状态**：`switched` / `rejected` / `archive_failed` / `cas_conflict` / `not_committed` / `unknown`。**候选归档（`archive.status: candidate`）只是备份，不代表旧卡已退场**；只有回读命中 `previous_card.transition_id` 才算已换卡。写入失败时先回读：仍是旧卡 → `not_committed`，旧卡保留；既不是旧卡也不是新卡 → `unknown`，**必须先用 `carlos_manage status` 核对当前卡，不要重复触发换卡**。
+5. 用户原话（`quote` 锚点来源）在换卡真正提交后才写入，换卡失败不留半截痕迹；占位卡过期清退与本条是两条独立旧语义，互不放宽。
+
+### C. 触发评分：双车道与阈值语义（详见 `TRIGGER_GUIDE.md`「线性意图模型接线」）
+
+- 生产入口 `TriggerEngine.processUserMessage` 真实调用线性意图模型；最终分数 = max(旧关键词/上下文/意图/情绪分, 模型分)，**是双车道兼容，不是替换旧评分**；非代码形态 / 进度询问由抑制车道压到复核线以下。
+- `intentModel.mode`（`enforce` / `shadow` / `off`）只决定这条车道是否参与评分，**与 `gate.mode`（pro / guide）、判官 `judge.json` 的 `off|shadow|enforce` 是三套互不相干的开关**。
+- `triggerThreshold` / `autoTriggerThreshold` 只影响旧分数车道；模型车道的触发线由 `intentModel.triggerProb` / `autoProb` 决定。
+- 宿主工具 `flow_trigger_check` 只有 `message / recentMessages / complexity`，没有 `proposal`；短确认的“方案语境”只能从 `recentMessages` 保守推断，且**不是修改授权**。
+
+### D. 文档卡、范围自查与验收展示
+
+- `kind:'doc'` 独立于风险档位，只允许明确普通文档后缀和受保护的真实路径；敏感配置、代码、提示指令、隐藏目录、链接或别名逃逸均拒绝。空 `scope` 不授予任何一般写权限；可另行明确授权 `new_files`。
+- 文档卡只免代码 verify、代码指纹及 falsify，不免范围、内容验收、适用审查轴或 auditor 裁定。派发记录授权文档摘要及范围外既脏文件内容基线；Git 失败或超限拒绝，授权产物必须存在且为普通文件。
+- 两轴证据必须包含当前文档摘要令牌和实际检查说明；令牌不证明审查者独立。PASS 记录的 `doc_acceptance.sampled_at` 是采样时间，不是持续有效保证。
+- `flow_status` 分开返回 `code_checks:'not_applicable'` 与当前 `document_acceptance`；代码验证仍保持 `not_run/false`。向导及 QA 须消费当前卡、当前内容的 `doc_observation`；缺观察或采样期间状态变化为 unknown，不把历史 PASS 冒充当前验收。
+- 完整提交使用 `freshCardState + nextCardTs`，旧卡损坏卡号拒绝替换，不继承旧 verify/falsify、approval、bypass、派发基线和审查轴证据。
+- `flow_check_scope` 显式绝对/相对路径统一按任务卡真实项目根核对，再转为仓库相对路径；他仓、`..` 逃逸和链接外逃拒绝。文件级和 AST 符号级授权仍按原规则检查。
+- 本版保留原敏感确认规则，不包含“普通项目文件减少重复确认”改动。触发评测仅为离线证据；没有线上零误报、完整宿主多轮支持或整体提速保证。
+
+---
+
 ### Cindy 自动激活接续提示（本地修补）
 
 `flow_trigger_check` 在本轮达到原有触发条件、但因已有卡而拒绝重新开卡时，额外返回 `resume_required: true`。包括锁内发现卡片已出现的竞争路径；不改变卡片、验证、领取或裁定状态。`main.js` 仅在 `will-user-message` 返回 `should_trigger: true` 且该标志为真时追加一次简短提示：先查询当前状态，区分续接与新需求，不凭提示覆盖旧卡、不自动重验。不改变只读保护、限流、占位卡清退规则、工具参数及请求预算；没有该标志的旧后端继续原样放行。

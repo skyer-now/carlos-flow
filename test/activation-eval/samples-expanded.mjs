@@ -1,8 +1,10 @@
 import '../../test/_isolate-home.mjs'
-import { SAMPLES } from './samples-baseline.mjs';
+import { SAMPLES, MIXED_CONTRAST_SAMPLES } from './samples-baseline.mjs';
 
 // 程序化与人工结合扩充至 >= 600 单轮样本与 >= 150 多轮场景
-export const EXPANDED_SAMPLES = [...SAMPLES];
+export const EXPANDED_SAMPLES = [...SAMPLES, ...MIXED_CONTRAST_SAMPLES];
+
+// v3.6.1：生成样本改为确定性（按序号轮转取 item/path），评测结果可复现；原先用 Math.random() 抽 item，同一份代码每次跑文本都不同。
 
 const SINGLE_MUTATING_TEMPLATES = [
   '帮我把 {path} 里的 {item} 逻辑重构一下',
@@ -66,7 +68,7 @@ let idCounter = 100;
 // 1. 生成单轮改动样本 (目标 ~300 条)
 for (const tmpl of SINGLE_MUTATING_TEMPLATES) {
   for (const path of PATHS) {
-    const item = ITEMS[Math.floor(Math.random() * ITEMS.length)];
+    const item = ITEMS[idCounter % ITEMS.length];
     const text = tmpl.replace('{path}', path).replace('{item}', item);
     EXPANDED_SAMPLES.push({
       id: `GEN-MUT-${++idCounter}`,
@@ -80,7 +82,7 @@ for (const tmpl of SINGLE_MUTATING_TEMPLATES) {
 // 2. 生成单轮只读/讨论样本 (目标 ~240 条)
 for (const tmpl of SINGLE_READONLY_TEMPLATES) {
   for (const item of ITEMS) {
-    const path = PATHS[Math.floor(Math.random() * PATHS.length)];
+    const path = PATHS[idCounter % PATHS.length];
     const text = tmpl.replace('{path}', path).replace('{item}', item);
     EXPANDED_SAMPLES.push({
       id: `GEN-RO-${++idCounter}`,
@@ -94,7 +96,7 @@ for (const tmpl of SINGLE_READONLY_TEMPLATES) {
 // 3. 生成单轮否定样本 (目标 ~140 条)
 for (const tmpl of SINGLE_NEGATION_TEMPLATES) {
   for (const path of PATHS) {
-    const item = ITEMS[Math.floor(Math.random() * ITEMS.length)];
+    const item = ITEMS[idCounter % ITEMS.length];
     const text = tmpl.replace('{path}', path).replace('{item}', item);
     EXPANDED_SAMPLES.push({
       id: `GEN-NEG-${++idCounter}`,
@@ -105,7 +107,55 @@ for (const tmpl of SINGLE_NEGATION_TEMPLATES) {
   }
 }
 
+// 3.5 非代码形态（视频/话术/外呼/海报/PPT…）负例 与 同主题带强代码实体的正例（v3.6.1，05 方案 T6/T11）
+const NONCODE_TOPICS = ['顺丰招聘', '门店促销', '客户回访', '会员活动', '售后安抚', '校园宣讲', '线上课程', '品牌联名', '年终盘点', '春节活动'];
+const NONCODE_TEMPLATES = [
+  '帮我设计一个{topic}的视频脚本和分镜',
+  '给{topic}写一段外呼话术',
+  '做一张{topic}的宣传海报',
+  '把{topic}的 PPT 大纲整理一下',
+  '优化一下{topic}的招聘邀约话术',
+  '你能帮我做一个{topic}的图片对比吗',
+  '设计{topic}的电话外呼流程和优化建议',
+  '写一封{topic}的邮件文案',
+  '整理{topic}的图表数据并做成图',
+  '帮我优化{topic}视频的字幕和配音',
+];
+const CODESIDE_TEMPLATES = [
+  '修复{topic}视频导出模块里的 bug 并补单测',
+  '把{topic}外呼话术配置文件 config/script.json 里的开场白字段改成变量',
+  '重构 src/outbound.js 里{topic}话术拼装的函数',
+  '更新 scripts/render.py 的海报生成逻辑并推送',
+  '给{topic}图片处理接口新增缩放参数并写单测',
+  '修复{topic}字幕解析函数的空指针 bug',
+  '实现 server/call.ts 中{topic}外呼重试逻辑并提交代码',
+];
+for (let i = 0; i < NONCODE_TEMPLATES.length; i++) {
+  for (let j = 0; j < 6; j++) {
+    EXPANDED_SAMPLES.push({
+      id: `GEN-NC-${++idCounter}`,
+      cat: '生成·非代码形态',
+      expect: 'N',
+      text: NONCODE_TEMPLATES[i].replace('{topic}', NONCODE_TOPICS[(i + j) % NONCODE_TOPICS.length]),
+    });
+  }
+}
+for (let i = 0; i < CODESIDE_TEMPLATES.length; i++) {
+  for (let j = 0; j < 6; j++) {
+    EXPANDED_SAMPLES.push({
+      id: `GEN-CODE-${++idCounter}`,
+      cat: '生成·非代码话题下的代码改动',
+      expect: 'T',
+      text: CODESIDE_TEMPLATES[i].replace('{topic}', NONCODE_TOPICS[(i + j) % NONCODE_TOPICS.length]),
+    });
+  }
+}
+
 // 4. 多轮场景生成 (目标 >= 150 组)
+//
+// 重要边界（v3.6.1）：这里每个场景里的 `proposal` 字段是**历史声明**，宿主工具（flow_trigger_check）并没有这个入参，
+// 真实入口只收 message / recentMessages / complexity。eval.test.mjs 因此**只把 ctx 当 recentMessages 传入**，
+// 不传 proposal——方案语境必须由引擎自己从 recentMessages 里保守推断，不凭样本自己造授权。
 export const MULTI_TURN_SCENARIOS = [];
 
 const MULTI_CONFIRM_PHRASES = [

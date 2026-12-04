@@ -1,6 +1,7 @@
 // infra 领域：真实工具实现与原始契约。
 import { requestDigest, userAuthorized } from '../user-grants.js'
 import { attachConfirmRequest } from './user-auth.js'
+import { realTargetPath, pathKey } from '../card.js'
 import {
   audit,
   bindAuditVersion,
@@ -33,6 +34,11 @@ import {
   calculateTaskReceipt,
   withStateLock,
   commitState,
+  completedCardEligibility,
+  observeDocAcceptance,
+  switchCardCas,
+  freshCardState,
+  nextCardTs,
   FLOW_HOME,
   readManifest,
   saveAgentResult,
@@ -41,6 +47,137 @@ import {
   MAX_DISPATCH,
   path,
 } from './shared.js'
+
+// ---- 「明确新任务」正向识别（纯函数，换卡的第二个必要条件）----
+//
+// 为什么不能只看触发评分：score>=15 只说明「像工程请求」，并不说明「这是一项与刚结案那张卡不同的新需求」。
+// 低分、泛词、进度询问、报错重试、引用上一轮、否定句都会被评分抬高，若据此换卡，旧卡的结案证据就被无意义地清走了。
+// 这里要求同时满足（缺一不可，任何分支拿不准一律不换）：
+//   1) 排除：继续/按你说的/选A 之类的续接，进度询问，报错/重试/没生效，引用上一轮成果，咨询式提问，被否定的动作；
+//   2) 正向：存在未被否定的「动作动词」，且动作对象是具体实体（文件路径 / 英文标识符 / 非泛词的中文名词短语）；
+//   3) 与旧卡目标不同：新实体的特征词与旧卡 goal/quote/scope 的重合度不超过一半。
+// 只产出布尔结论与证据，不产生任何授权；换卡仍要过「权威完成」与 CAS。
+const NT_ACTION_RE = new RegExp(
+  '(新增|添加|增加|实现|开发|编写|撰写|创建|新建|构建|搭建|重构|修复|修一下|改造|迁移|升级|接入|集成|支持|删除|移除|替换|发布|生成|导出|导入|部署|拆分|合并|改成|改为|写个|写一个|写一段|做个|做一个|加个|加一个|' +
+    '\\b(?:implement|add|create|build|refactor|fix|migrate|upgrade|integrate|support|remove|delete|replace|deploy|generate|export|import|develop|write)\\b)',
+  'gi',
+)
+const NT_MARKER_RE = /(新任务|新需求|新的需求|新的任务|另一个(?:任务|需求)|另外一个(?:任务|需求)|换个任务|下一个(?:任务|需求)|接下来(?:要|我要|我们要|开始)(?:做|开发|实现|写|加)|\bnew task\b|\bnext task\b|\banother task\b)/i
+const NT_CONTINUE_HEAD_RE = /^[\s"'「『【(（]*(?:继续|接着|然后|再继续|按(?:你|刚才|上面|之前|前面)(?:说|讲|提|的)|就(?:这么|这样)(?:干|办|改|做|来)|好的?(?![一-龥a-z])|好吧|行(?![一-龥])|可以(?![一-龥])|同意|没问题|ok\b|okay\b|go on\b|continue\b|proceed\b|yes\b|是的|选\s*[A-Za-z1-9]|方案\s*[A-Za-z1-9一二三四五六七八九]|第[一二三四五六七八九十\d]+(?:个|种|步|项|条)?|下一步)/i
+const NT_PROGRESS_RE = /(进度|做到哪|做到什么|做完(?:了)?(?:吗|没)|完成(?:了)?(?:吗|没)|好了吗|好了没|怎么样了|到哪一步|\bstatus\b|\bprogress\b|how is it going)/i
+// 「错误状态陈述 / 重试指令」：只匹配对已有成果的状态汇报或续跑要求（还是报错、仍失败、没生效、报错重试、句首的重试指令…）。
+// 不再用「失败/错误/异常」这类泛词一刀切：「补齐保存失败测试」「新增错误重试中间件」里的它们是任务对象命名，不是状态陈述。
+// 按分句逐句检查，且动作对象（实体）自身的文字不参与检查。
+const NT_ERROR_STATUS_RES = [
+  /(?:还是|仍然|依旧|依然|仍|又|还)\s*(?:会|在)?\s*(?:报错|出错|失败|错误|异常|崩溃|崩了|不行|不对|没(?:好|通过|生效|成功|解决)|有问题)/,
+  /(?:报错|出错|失败|错误|异常|崩溃|崩了)\s*(?:了|啦|依旧|还在|没(?:好|解决))/,
+  /没(?:有)?(?:生效|通过|成功|解决|好|效果|反应|起作用)|不生效|还没好|不通过/,
+  /(?:报错|出错|失败|错误|异常)\s*[,，、:：]?\s*(?:重试|再试|重跑|重新)/,
+  /^\s*(?:请|帮我|麻烦|再|重新|先)?\s*(?:重试|再试|重跑|重新(?:跑|运行|执行|试|测|来))/,
+  /(?:重试|再试|重新(?:跑|运行|执行|试|测)|重跑)\s*(?:一下|一次|一遍)?\s*(?:刚才|上面|之前|上述|它|这个|那个|的)/,
+  /\bretry\b|\bagain\b|\bstill (?:broken|failing|not)\b/i,
+]
+function ntHasErrorStatus(framing) {
+  return String(framing || '')
+    .split(/[，,。；;！!？?\n\r]/)
+    .some((clause) => clause.trim() !== '' && NT_ERROR_STATUS_RES.some((re) => re.test(clause.trim())))
+}
+const NT_REFERENCE_RE = /(刚才|刚刚|上面|上述|之前(?:的|那|做|改|写)|前面(?:的|那)|上一(?:个|步|次|轮)|你(?:刚|之前|上次)(?:改|写|做|说|提)|这个(?:任务|需求|卡|改动|实现)|该(?:任务|需求|卡|改动)|此(?:任务|需求|卡|改动)|\bthe previous\b|\babove\b|\bearlier\b|\blast (?:one|change|task)\b)/i
+const NT_CONSULT_HEAD_RE = /^[\s"'「『【(（]*(?:为什么|为啥|怎么(?:样|回事|办|会)|如何|是否|有没有|请问|什么(?:是|叫)|why\b|what is\b|how (?:does|do|is)\b)/i
+const NT_NEGATION_BEFORE_RE = /(不要|别|勿|不用|无需|不必|先别|暂时不|不能|不可以|禁止|不许|不准|没让|不是要)\s*(?:再|去|帮我|给我|来)?\s*$/
+const NT_FILLER_HEAD_RE = /^(?:一下|一个|一些|个|下|出|成|为|了|的|这个|那个|它|其|该|对|把|将|给|帮我|请|\s)+/
+const NT_GENERIC_WORDS = ['功能', '问题', '东西', '事情', '内容', '代码', '文件', '任务', '需求', '项目', '流程', '工作', '方案', '这些', '那些', '所有', '全部', '一下']
+
+function ntFeatureTokens(text) {
+  const tokens = new Set()
+  const src = String(text || '').toLowerCase()
+  for (const run of src.match(/[一-龥]+/g) || []) {
+    let cleaned = run
+    for (const g of NT_GENERIC_WORDS) cleaned = cleaned.split(g).join(' ')
+    for (const part of cleaned.split(' ')) {
+      for (let i = 0; i + 1 < part.length; i++) tokens.add(part.slice(i, i + 2))
+    }
+  }
+  for (const word of src.match(/[a-z0-9_]{3,}/g) || []) tokens.add(word)
+  for (const p of src.match(/[\w./\-]+\.[a-z0-9]{1,6}/g) || []) {
+    const base = p.split(/[\/]/).pop()
+    if (base) tokens.add(base)
+  }
+  return tokens
+}
+
+// 取动作对象在**原文**中的精确区间 [start,end)：不靠「去填充后再按长度反推偏移」，否则会截错框架文字。
+// 对象只取到本分句内第一个连接词之前（「导出CSV功能并提交发布」的对象是「导出CSV功能」）。
+function ntEntitySpan(text, verbEnd) {
+  const tail = text.slice(verbEnd)
+  const clauseAt = tail.search(/[，,。；;！!？?\n\r]/)
+  const clauseLen = clauseAt < 0 ? tail.length : clauseAt
+  const cutAt = tail.slice(0, clauseLen).search(/(?<=.)(?:并且|并(?!发)|然后|接着|之后|同时|完成后|再)/)
+  let end = cutAt >= 0 ? cutAt : clauseLen
+  const head = NT_FILLER_HEAD_RE.exec(tail.slice(0, end))
+  const start = head ? head[0].length : 0
+  end = Math.min(end, start + 36)
+  while (end > start && /\s/.test(tail[end - 1])) end--
+  const entity = tail.slice(start, end)
+  let stripped = entity
+  for (const g of NT_GENERIC_WORDS) stripped = stripped.split(g).join('')
+  const hasPath = /[\w./\-]+\.[A-Za-z0-9]{1,6}\b/.test(entity)
+  const hasIdent = /[A-Za-z][A-Za-z0-9_]{2,}/.test(entity)
+  const cjk = (stripped.match(/[一-龥]/g) || []).length
+  return { entity, concrete: hasPath || hasIdent || cjk >= 2, start: verbEnd + start, end: verbEnd + end }
+}
+
+/**
+ * @param {string} message 用户本条原话
+ * @param {object} oldCard 刚结案的旧卡（goal/quote/scope）
+ * @param {{decision?:string, score?:number}} result 触发引擎结果（只作必要前置，不作充分条件）
+ * @returns {{ok:boolean, reason:string, verb?:string, entity?:string, overlap?:number, marker?:boolean}}
+ */
+function classifyExplicitNewTask(message, oldCard, result) {
+  const text = typeof message === 'string' ? message.trim() : ''
+  if (!text) return { ok: false, reason: 'empty_message' }
+  const decided = result && (result.decision === 'trigger' || result.decision === 'auto') && Number(result.score) >= 15
+  if (!decided) return { ok: false, reason: 'trigger_not_decided' }
+  // 触发引擎给出的意图类别只作**否决**辅助（短确认/进度询问/非代码/否定/咨询一律不是新需求），绝不作授权。
+  const engineKind = result && result.intent && typeof result.intent === 'object' ? result.intent.kind : null
+  if (['progress_query', 'non_code', 'confirm_continue', 'negated', 'question'].includes(engineKind)) {
+    return { ok: false, reason: 'trigger_intent_veto', engine_kind: engineKind }
+  }
+  if (NT_CONTINUE_HEAD_RE.test(text)) return { ok: false, reason: 'continuation' }
+  if (NT_CONSULT_HEAD_RE.test(text)) return { ok: false, reason: 'consultation' }
+  const marker = NT_MARKER_RE.test(text)
+  if (!marker && /[吗嘛呢?？]\s*$/.test(text)) return { ok: false, reason: 'question' }
+  // 找第一个「未被否定、且后面跟着具体实体」的动作。
+  NT_ACTION_RE.lastIndex = 0
+  let hit = null
+  let sawNegated = false
+  let m
+  while ((m = NT_ACTION_RE.exec(text)) !== null) {
+    const before = text.slice(Math.max(0, m.index - 8), m.index)
+    if (NT_NEGATION_BEFORE_RE.test(before)) { sawNegated = true; continue }
+    const span = ntEntitySpan(text, m.index + m[0].length)
+    if (!span.concrete) continue
+    hit = { verb: m[0], entity: span.entity, start: span.start, end: span.end }
+    break
+  }
+  if (!hit) return { ok: false, reason: sawNegated ? 'negated_action' : 'no_action_with_entity', marker }
+  // 排除词只看「实体以外的框架文字」：「修复登录失败问题」的「失败」属于实体本身，不算报错续接。
+  const framing = text.slice(0, hit.start) + ' ' + text.slice(hit.end)
+  if (NT_PROGRESS_RE.test(framing)) return { ok: false, reason: 'progress_query', ...hit }
+  if (ntHasErrorStatus(framing)) return { ok: false, reason: 'error_or_retry', ...hit }
+  if (NT_REFERENCE_RE.test(framing) && !marker) return { ok: false, reason: 'references_previous_work', ...hit }
+  const fresh = ntFeatureTokens(hit.entity)
+  if (fresh.size === 0) return { ok: false, reason: 'entity_without_features', ...hit }
+  const old = ntFeatureTokens(
+    [oldCard && oldCard.goal, oldCard && oldCard.quote, ...(Array.isArray(oldCard && oldCard.scope) ? oldCard.scope : [])].join(' '),
+  )
+  let shared = 0
+  for (const t of fresh) if (old.has(t)) shared++
+  const overlap = shared / fresh.size
+  if (overlap > 0.5) return { ok: false, reason: 'same_as_previous_goal', overlap, ...hit }
+  return { ok: true, reason: 'explicit_new_task', overlap, marker, verb: hit.verb, entity: hit.entity }
+}
+
 const TOOLS = [
 {
     name: 'flow_protocol',
@@ -186,6 +323,9 @@ const TOOLS = [
           verification = { state: 'fail', fingerprint: 'unavailable' }
         }
         state = latest
+        // 文档卡：锁外只读采样「当前」文档内容/基线/越界，并在内部用完整 doc 证据身份 CAS 重读；
+        // 非文档卡为 null，行为不变。旧 doc_acceptance 只是 PASS 时刻的自报快照，不参与「已验收」判定。
+        const docObservation = await observeDocAcceptance(sessionId, state)
         const warns = collectAxisWarnings(state)
         const verificationPassed = verification.fingerprint === 'unavailable' && verification.state === 'fail' ? false : verifyPassed(state)
         const taskStale = isStale(state)
@@ -215,6 +355,7 @@ const TOOLS = [
             fingerprint_available: typeof verification.fingerprint === 'string' && /^[a-f0-9]{64}$/i.test(verification.fingerprint),
             task_stale: taskStale,
             sampled_at: Date.now(),
+            ...(docObservation ? { doc: docObservation } : {}),
           }),
           completed_ok: state.completed_ok === true,
           audit_pending: state.audit_pending || null,
@@ -246,6 +387,13 @@ const TOOLS = [
           // WARN 汇总（与 flow_verdict 同一份派生口径）：只读镜像，供事后复查。
           warn_count: warns.length,
         }
+        if (docObservation) {
+          // 文档卡：verify_state 仍是原四态、verify_passed 仍只表示真实验证（文档卡没跑 verify / falsify，恒为 false/not_run）；
+          // 「代码检查不适用」与「文档内容验收的当前状态」单独表达，二者不混用。
+          result.code_checks = 'not_applicable'
+          result.document_acceptance = docObservation.status
+          result.doc_observation = docObservation
+        }
         if (a.includeSnapshots === true) {
           result.snapshot_identity = snapshotIdentity(
             sessionId,
@@ -265,6 +413,7 @@ const TOOLS = [
               goal: result.card.goal,
               scope_count: Array.isArray(result.card.scope) ? result.card.scope.length : 0,
               acceptance_count: Array.isArray(result.card.acceptance) ? result.card.acceptance.length : 0,
+              ...(result.card.kind ? { kind: result.card.kind } : {}),
               has_verify: Boolean(result.card.verify && result.card.verify.cmd),
               confirmed: Boolean(result.card.confirmed),
               ...(result.card.new_files ? { new_files: result.card.new_files } : {}),
@@ -693,7 +842,24 @@ const TOOLS = [
         // 传了 paths → 用调用方给的清单逐项自查（调用方自己指定要查什么）。
         let result
         if (paths.length) {
-          result = enforceScope(allowed, scopeRoot, paths)
+          // 与落卡使用相同真实项目根；绝对路径不能直接与仓库相对 scope 比较。
+          // 同时检查相对路径的真实落点，不能借链接把仓库外目标伪装成授权文件。
+          const root = realTargetPath(scopeRoot)
+          if (root.error) return fail('无法解析范围自查项目根：' + root.error)
+          const rootKey = pathKey(root.path)
+          const normalized = []
+          for (const raw of paths) {
+            const absolute = path.resolve(scopeRoot, raw)
+            const relative = path.relative(scopeRoot, absolute)
+            const target = realTargetPath(absolute)
+            const targetKey = target.path ? pathKey(target.path) : ''
+            if (target.error || relative === '..' || relative.startsWith('..' + path.sep) ||
+                path.isAbsolute(relative) || !(targetKey === rootKey || targetKey.startsWith(rootKey + '/'))) {
+              return fail('范围自查路径不在任务卡登记的项目范围内：' + raw)
+            }
+            normalized.push(relative.replace(/\\/g, '/'))
+          }
+          result = enforceScope(allowed, scopeRoot, normalized)
         } else {
           const current = enforceScope(allowed, scopeRoot)
           if (!current.ok && current.checked && current.checked.length === 0 && current.violations && current.violations.length === 0) {
@@ -857,78 +1023,104 @@ const TOOLS = [
         // ---- 执行激活计划中 auto=true 的步骤 ----
         // 安全约束（与 CLI 客户端一致）：
         //   · 会话已有任务卡 → 不自动开卡（不覆盖用户已有任务）
-        //   · 只执行 auto 步骤；needsFill 步骤交回 Agent 补齐
+        //   · 特例 1（独立严格旧语义）：可证明是纯自动触发、从未确认/认领/派发/写入的过期占位卡，安全清退（只清退，不开新卡）
+        //   · 特例 2（v3.6.1 换卡）：旧卡处于「权威完成」（completed_ok + PASS 且由 auditor 落下 + 无未决审计）
+        //     且本条是「明确新需求」（正向证据，见 classifyExplicitNewTask）时，先把完整旧卡归档到 history/，
+        //     再在短锁内用 观察身份+内容 CAS 复核后换卡。未完成/非权威完成的卡绝不走这条路，也绝不归档。
         const existing = readAuditState(sessionId)
+        let completedSwitch = null
         if (existing.card) {
-          // 安全退出：只清退「可证明是自动触发产生、且从未确认/认领/派发/写入」的过期占位卡。
-          // 缺证据、未过期、或用户本轮显式提交的卡一律不清退。
-          const observed = TriggerEngine.canRetireAutoPlaceholder(existing)
-          if (observed.retire !== true) {
+          if (completedCardEligibility(existing).ok) {
+            const intent = classifyExplicitNewTask(message, existing.card, result)
+            if (!intent.ok) {
+              return ok({
+                ...base,
+                activated: false,
+                resume_required: true,
+                card_switch: { status: 'not_new_task', reason: intent.reason },
+                note: '会话已有已结案的任务卡，但本条不是明确的新需求（' + intent.reason + '），保持原卡不动。',
+              })
+            }
+            completedSwitch = { observed: existing, intent }
+          } else {
+            // 未完成或非权威完成：只保留「自动占位过期」的独立严格清退语义。
+            // 绝不传 isNewTask：未完成卡不会因任何新需求措辞被归档或清退。
+            const observed = TriggerEngine.canRetireAutoPlaceholder(existing)
+            if (observed.retire !== true) {
+              return ok({
+                ...base,
+                activated: false,
+                resume_required: true,
+                note: '会话已有任务卡，跳过自动开卡（不覆盖用户已有任务）',
+              })
+            }
+            const observedCardTs = observed.cardTs
+            // 锁内重读复查：等锁期间可能出现新提交的显式卡，绝不能用锁外的旧判断删掉它。
+            const retiredCardTs = await withStateLock(sessionId, () => {
+              const latest = loadState(sessionId)
+              const recheck = TriggerEngine.canRetireAutoPlaceholder(latest, {
+                expectedCardTs: observedCardTs,
+              })
+              if (recheck.retire !== true) return null
+              if (latest.card_ts !== observedCardTs) return null
+              bindAuditVersion(sessionId, latest)
+              archiveCardAudit(latest)
+              latest.card = null
+              latest.card_ts = 0
+              delete latest.audit_scope_ancestors
+              latest.activation_pending = []
+              latest.activation_activated = false
+              delete latest.activation_source
+              latest.claimed = false
+              latest.claimed_role = null
+              latest.dispatch_count = 0
+              latest.write_files = 0
+              latest.verdict = null
+              latest.completed_ok = false
+              latest.stale = false
+              saveState(sessionId, latest)
+              return observedCardTs
+            })
+            if (retiredCardTs === null || retiredCardTs === undefined) {
+              return ok({
+                ...base,
+                activated: false,
+                resume_required: true,
+                note: '会话已有任务卡，跳过自动开卡（不覆盖用户已有任务）',
+              })
+            }
+            audit('run', sessionId, {
+              kind: 'activation_placeholder_retired',
+              card_ts: retiredCardTs,
+              source: 'auto_trigger',
+              reason: 'pure-auto placeholder expired',
+            })
             return ok({
               ...base,
               activated: false,
-              resume_required: true,
-              note: '会话已有任务卡，跳过自动开卡（不覆盖用户已有任务）',
+              retired_placeholder: { card_ts: retiredCardTs },
+              note:
+                '已清退过期的自动占位卡（未确认、未认领、未派发、无写入）。' +
+                '本次不自动开卡；若仍需门禁，请重新提出该需求，下一次检查会重新判定。',
             })
           }
-          const observedCardTs = observed.cardTs
-          // 锁内重读复查：等锁期间可能出现新提交的显式卡，绝不能用锁外的旧判断删掉它。
-          const retiredCardTs = await withStateLock(sessionId, () => {
-            const latest = loadState(sessionId)
-            const recheck = TriggerEngine.canRetireAutoPlaceholder(latest, {
-              expectedCardTs: observedCardTs,
-            })
-            if (recheck.retire !== true) return null
-            if (latest.card_ts !== observedCardTs) return null
-            bindAuditVersion(sessionId, latest)
-            archiveCardAudit(latest)
-            latest.card = null
-            latest.card_ts = 0
-            delete latest.audit_scope_ancestors
-            latest.activation_pending = []
-            latest.activation_activated = false
-            delete latest.activation_source
-            latest.claimed = false
-            latest.claimed_role = null
-            latest.dispatch_count = 0
-            latest.write_files = 0
-            latest.verdict = null
-            latest.completed_ok = false
-            latest.stale = false
-            saveState(sessionId, latest)
-            return observedCardTs
-          })
-          if (retiredCardTs === null || retiredCardTs === undefined) {
-            return ok({
-              ...base,
-              activated: false,
-              resume_required: true,
-              note: '会话已有任务卡，跳过自动开卡（不覆盖用户已有任务）',
-            })
-          }
-          audit('run', sessionId, {
-            kind: 'activation_placeholder_retired',
-            card_ts: retiredCardTs,
-            source: 'auto_trigger',
-            reason: 'pure-auto placeholder expired',
-          })
-          return ok({
-            ...base,
-            activated: false,
-            retired_placeholder: { card_ts: retiredCardTs },
-            note:
-              '已清退过期的自动占位卡（未确认、未认领、未派发、无写入）。' +
-              '本次不自动开卡；若仍需门禁，请重新提出该需求，下一次检查会重新判定。',
-          })
         }
 
         const executed = []
+        let deferredUserMsg = null
+        let switchDone = false
         for (const step of plan.steps || []) {
           if (!step || step.auto !== true) continue
           const stepArgs = { ...(step.args || {}), sessionId }
           if (step.tool === 'flow_add_user_msg') {
-            writeUserMessage(sessionId, String(stepArgs.text || message))
-            executed.push({ tool: step.tool, ok: true })
+            if (completedSwitch) {
+              // 换卡路径：用户原话等换卡真正提交后再记，换卡失败时不留半截痕迹。
+              deferredUserMsg = String(stepArgs.text || message)
+              executed.push({ tool: step.tool, ok: true, deferred: true })
+            } else {
+              writeUserMessage(sessionId, String(stepArgs.text || message))
+              executed.push({ tool: step.tool, ok: true })
+            }
           } else if (step.tool === 'flow_submit_requirement') {
             // 触发器落卡路径与提交路径**口径一致**：
             //   · 同样给卡片层校验补上仓库根（缺了就按保守口径拒绝）；
@@ -992,40 +1184,96 @@ const TOOLS = [
               }
             }
             const tier = riskTier(card.scope)
-            const withLock = await withStateLock(sessionId, () => {
-              const prev = loadState(sessionId)
-              if (prev.card) return null // 锁外观察为空不是覆盖许可；等待期间新卡必须保留。
-              archiveCardAudit(prev)
-              const state = {
-                ...defaultState(),
-                ...prev,
-                card,
-                card_ts: Date.now(),
-                tier,
-                dispatch_count: 0,
-                claimed: false,
-                claimed_role: null,
-                write_files: 0,
-                last_user_ts: Date.now(),
-                bypass: false,
-                verdict: null,
-                completed_ok: false,
-                stale: false,
-                // 幂等派生：待补项由当前卡片内容算出，落盘状态自洽
-                activation_pending: ['scope', 'acceptance', 'verify.cmd'],
-                activation_activated: true,
-                // 可信来源标记：只有自动触发写下的占位卡才能被安全清退。
-                activation_source: 'auto_trigger',
+            const cardFields = (cardTs) => ({
+              card,
+              card_ts: cardTs,
+              tier,
+              last_user_ts: cardTs,
+              // 幂等派生：待补项由当前卡片内容算出，落盘状态自洽
+              activation_pending: ['scope', 'acceptance', 'verify.cmd'],
+              activation_activated: true,
+              // 可信来源标记：只有自动触发写下的占位卡才能被安全清退。
+              activation_source: 'auto_trigger',
+            })
+            let withLock = null
+            if (completedSwitch) {
+              // 已结案旧卡 → 新卡：先归档完整旧卡（锁外 IO），再短锁内 CAS 复核后单文件原子替换。
+              // 两个文件之间没有跨文件原子事务；失败时旧卡原样保留，归档只是「候选」。
+              let builtState = null
+              const sw = await switchCardCas(sessionId, {
+                observed: completedSwitch.observed,
+                eligible: completedCardEligibility,
+                build: (latest, { cardTs }) => {
+                  builtState = freshCardState(latest, cardFields(cardTs))
+                  return builtState
+                },
+              })
+              if (sw.status !== 'switched') {
+                audit('run', sessionId, {
+                  kind: 'completed_card_switch_not_done',
+                  status: sw.status,
+                  reason: sw.reason || null,
+                  old_card_ts: completedSwitch.observed.card_ts,
+                  archive_file: sw.archive ? sw.archive.name : null,
+                  archive_status: sw.archive ? sw.archive.status : null,
+                })
+                const notes = {
+                  rejected: '旧卡已不满足「权威完成」条件，未换卡、未归档判定；保持原卡不动。',
+                  archive_failed: '旧卡完整归档写入失败，按设计不换卡；旧卡原样保留。',
+                  cas_conflict: '等锁期间旧卡已被其它调用变更（观察身份或内容不一致），本次放弃，未覆盖对方写入。',
+                  not_committed: '换卡写入失败，回读确认 state.json 仍是旧卡；候选归档只是备份，不代表旧卡已退场。可稍后重试。',
+                  unknown: '换卡提交状态无法确认（回读既不是旧卡也不是新卡）：请先用 carlos_manage status 核对当前卡，不要重复触发换卡。',
+                }
+                return ok({
+                  ...base,
+                  activated: false,
+                  executed,
+                  resume_required: true,
+                  card_switch: {
+                    status: sw.status,
+                    reason: sw.reason || null,
+                    old_card_retained: sw.old_card_retained === undefined ? null : sw.old_card_retained,
+                    archive: sw.archive ? { file: sw.archive.name, status: sw.archive.status } : null,
+                    error: sw.error || null,
+                  },
+                  note: notes[sw.status] || '换卡未完成，旧卡保持原状。',
+                })
               }
-              delete state.audit_scope_ancestors
-              saveState(sessionId, state)
-              bindAuditVersion(sessionId, state)
-              return state
-            })
-            if (!withLock) return ok({
-              ...base, activated: false, executed, resume_required: true,
-              note: '等锁期间会话已有任务卡，跳过自动开卡（未覆盖当前任务）',
-            })
+              switchDone = true
+              bindAuditVersion(sessionId, builtState)
+              withLock = builtState
+              if (deferredUserMsg !== null) writeUserMessage(sessionId, deferredUserMsg)
+              audit('run', sessionId, {
+                kind: 'completed_card_transition',
+                old_card_ts: completedSwitch.observed.card_ts,
+                new_card_ts: sw.card_ts,
+                archive_file: sw.archive.name,
+                archive_status: sw.archive.status,
+                commit: sw.commit,
+                intent: {
+                  verb: completedSwitch.intent.verb,
+                  entity: completedSwitch.intent.entity,
+                  overlap: completedSwitch.intent.overlap,
+                },
+                source: 'auto_trigger',
+                reason: 'authoritatively completed card archived then switched to explicit new task',
+              })
+            } else {
+              withLock = await withStateLock(sessionId, () => {
+                const prev = loadState(sessionId)
+                if (prev.card) return null // 锁外观察为空不是覆盖许可；等待期间新卡必须保留。
+                archiveCardAudit(prev)
+                // 白名单继承：只带会话级配置与审计待补历史，不浅继承 last_verify/last_falsify/approval/bypass/task 等任务字段。
+                const state = freshCardState(prev, cardFields(nextCardTs(prev.card_ts)))
+                saveState(sessionId, state)
+                bindAuditVersion(sessionId, state)
+                return state
+              })
+              if (!withLock) return ok({
+                ...base, activated: false, executed, resume_required: true,
+                note: '等锁期间会话已有任务卡，跳过自动开卡（未覆盖当前任务）',
+              })
+            }
             audit('run', sessionId, {
               kind: 'activation',
               tier,
@@ -1034,6 +1282,18 @@ const TOOLS = [
             })
             executed.push({ tool: step.tool, ok: true, tier })
           }
+        }
+
+        if (completedSwitch && !switchDone) {
+          // 计划里没有可执行的落卡步骤：绝不能对着旧卡宣称「已自动激活」。
+          return ok({
+            ...base,
+            activated: false,
+            executed,
+            resume_required: true,
+            card_switch: { status: 'no_submit_step', reason: 'plan_without_submit' },
+            note: '本次激活计划没有可自动落卡的步骤，旧卡保持原状。',
+          })
         }
 
         const after = loadState(sessionId)
@@ -1054,4 +1314,4 @@ const TOOLS = [
     },
   },
 ]
-export { TOOLS }
+export { TOOLS, classifyExplicitNewTask }
