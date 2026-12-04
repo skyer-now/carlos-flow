@@ -3,7 +3,7 @@
 //
 // 为什么需要它：v2.15.0 在本地全绿、在 ubuntu CI 上挂了两处，都是**只有另一个
 // 平台才会暴露**的写法：
-//   1. `new URL(import.meta.url).pathname` —— POSIX 上 pathname 是 `/home/runner/...`，
+//   1. `new URL(import.meta.url).pathname` —— POSIX 上 pathname 是 `/home/<用户>/...` 这样的绝对路径，
 //      去掉前导斜杠就成了相对路径，spawn 能"成功"但永远连不上（表现为超时，不报错）。
 //   2. 超时只 `child.kill()` —— Windows 只杀 cmd.exe 外壳、POSIX 只杀 sh，
 //      命令派生的进程变孤儿。要么 taskkill /T /F，要么 detached + kill(-pid)。
