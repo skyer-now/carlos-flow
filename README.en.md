@@ -34,7 +34,7 @@ When using AI coding assistants (like OpenCode, Claude Code, Cursor, VS Code, or
 
 ---
 
-## 🌟 Highlights & New Features in v3.5.3
+## 🌟 Highlights & New Features in v3.6.0
 
 ### 0. Smart judgment: audit when it matters, stay out of the way when it doesn't (v3.5.0)
 * **The problem**: before, audits either depended on you typing "gate" by hand, or blocked every change — the first misses audits, the second slows everyday work. v3.5.0 adds a judgment core (`src/judge/`, pure functions plus a local ledger, no LLM) that decides based on the **actual risk of this interaction**:

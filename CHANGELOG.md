@@ -1,3 +1,25 @@
+## [3.6.0] - 2026-12-04 — 识别自动激活智能化改造（P0-P3 闭环）
+
+### 🔒 安全与可信身份 | Security & Identity Trust
+
+- **自报身份彻底封堵（R1 漏洞修复）**：判定核心 `src/handlers/judge.js` 与 `src/judge/core.js` 严控身份，Agent 自报参数仅记录不影响判定分支；新增 `src/judge/host-entry.js` 宿主私有方法供 Cindy 出口钩子与旁听事件调用；通过 `test/judge-trust.test.mjs` 负向用例全量守护。
+- **测试家目录零写入隔离（R8 漏洞修复）**：引入 `test/_isolate-home.mjs`，修复 `client/carlos.js` 的 `bridge-token` 路径跟随 `CARLOS_FLOW_HOME`；新增 `scripts/check-test-home-isolation.mjs` 门禁并接入 `test:all`。
+- **学习闭环冻结与迁移（R7 修复）**：`LearnedRulesManager` 抑制池不再参与放行，负向反馈仅统计不再抬高阈值（只收紧不放宽）；首次加载自动将 v1 规则备份至 `backups/` 并清空旧抑制池。
+
+### 🚀 识别与状态机 | Activation & State Machine
+
+- **文本预处理与语气标注**：新增 `src/judge/text-features.js`，实现实体提取后剥离代码块/长日志，词边界匹配避免 overflow/address 词片段误触；支持否定反转、假设、讨论、只读等多维语气提取。
+- **纯 JS 线性特征模型**：消除 *5 封顶 *0.5 天花板，实现单动词改动请求即刻敏感响应。
+- **五变量多轮状态机（DialogStateMachine）**：支持 proposal/grant/constraints/card/intentDecay，多轮短授权（“就这么干”、“选 A”、“按你说的改”）完美继承前序方案风险。
+- **宿主可信 5 轮语境累积**：`main.js` 维护会话内 5 轮宿主消息环形缓冲并透传。
+- **行为层 I0-I4 分级与决策（src/judge/impact-decision.js）**：涵盖只读(I0)、单文件(I1)、配置(I2)、凭据/破坏性(I3)、对外发布/不可逆(I4)，未知操作保守按 I3 保护；支持 SessionApprovalCache 批准缓存与单文件 10 分钟冷却。
+- **Claude Code 官方钩子对接**：新增 `src/judge/claude-code-hook.mjs`，标准适配 UserPromptSubmit / PreToolUse / Stop。
+- **Platt 校准与打扰频率统计**：新增 `src/judge/platt-calibration.js`。
+
+### ✅ 评测与测试 | Eval & Tests
+
+- **评测集全量达标**：单轮样本扩充至 650 条、多轮场景至 160 组，单轮精确率 94.58%、召回率 90.44%、否定误触率 3.66%、多轮召回率 96.30%，工具钩子 P95 达 0.013ms。
+
 ## [3.5.3] - 2026-12-04 — 放宽类操作只认宿主可验证的用户输入（审核驳回项）
 
 ### 🔒 安全 | Security

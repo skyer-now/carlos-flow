@@ -5,7 +5,7 @@
   "name": "Carlos 工作流",
   "description": "AI 编程卫士 MCP：留痕/派发/验证/负对照/双轴审查/裁定/审计/还原。v3.5 新增智能判定：写前减速带、回合末检查点、情绪姿态，只在确有风险时打扰。默认暴露四个门面（carlos_task/verify/review/manage），Cindy 内用 list_tools 翻目录、call_tool 执行。",
   "whenToUse": "需要 AI 编程卫士护航与机械门禁校验时使用：提交任务卡留痕、派发 executor/auditor 子 Agent、用 AST 函数级作用域阻断越界改动、跑真实验证命令、证明测试有判别力（负对照）、记录裁定与双轴审计、查询审计流水、生成 Merkle 交付回执、走免检通道、生成一键还原计划。",
-  "version": "3.5.3",
+  "version": "3.6.0",
   "kind": "chip",
   "entry": "main.js",
   "card": {},
