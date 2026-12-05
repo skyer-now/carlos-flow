@@ -1352,7 +1352,7 @@ function isInsideRoot(root, target) {
 // realpath（解析符号链接 / junction）；失败返回 null。
 function realpathOrNull(p) {
   try {
-    return fs.realpathSync(p)
+    return fs.realpathSync.native(p)
   } catch {
     return null
   }
@@ -2012,13 +2012,17 @@ export async function runNegativeControl(sid, cmd, cwd, options = {}) {
         if (typeof p !== 'string') return ''
         const base = p.split('#')[0].trim()
         const abs = path.isAbsolute(base) ? base : path.resolve(cardBaseDir, base)
-        return pathKey(abs)
+        const real = realTargetPath(abs)
+        if (real.error) throw new Error('无法规范化当前卡快照目标：' + real.error)
+        return pathKey(real.path)
       }).filter(Boolean),
     )
     const entryKeys = new Set(
       entries.map((e) => {
         if (!e || typeof e.orig !== 'string') return ''
-        return pathKey(path.resolve(e.orig))
+        const real = realTargetPath(path.resolve(e.orig))
+        if (real.error) throw new Error('无法规范化已记录快照目标：' + real.error)
+        return pathKey(real.path)
       }).filter(Boolean),
     )
 
