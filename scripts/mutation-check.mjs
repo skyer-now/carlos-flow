@@ -92,6 +92,14 @@ function copyRepo(src, dst) {
     cpSync(join(src, name), join(dst, name), { recursive: true })
   }
   if (existsSync(join(src, 'node_modules'))) cpSync(join(src, 'node_modules'), join(dst, 'node_modules'), { recursive: true })
+  // 绝对 scope 归属与指纹测试需要真实 Git 根；仅初始化本轮新建的独占副本，不复制源仓历史或凭据。
+  const git = (...args) => {
+    const r = spawnSync('git', args, { cwd: dst, encoding: 'utf8', windowsHide: true })
+    if (r.error || r.status !== 0) throw new Error(`独占副本 Git 准备失败：${r.stderr || r.error}`)
+  }
+  git('init', '-q')
+  git('add', '--', ...COPY_NAMES)
+  git('-c', 'user.name=变异测试', '-c', 'user.email=mutation@example.invalid', '-c', 'core.hooksPath=', 'commit', '-q', '-m', '测试：冻结独占副本基线')
 }
 
 // 异步等待关闭事件：同步超时会阻塞事件循环，且只结束直接进程。

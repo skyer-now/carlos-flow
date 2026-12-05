@@ -345,4 +345,3 @@ const plain = await statusFixture('wizard-plain', { ...defaultState(), card: goo
 assert.ok(!('document_acceptance' in plain) && !('code_checks' in plain) && !('doc_observation' in plain), '非文档卡不输出文档字段')
 try { fs.rmSync(repo, { recursive: true, force: true }) } catch { /* 临时 Git 仓库清理失败不影响结论 */ }
 console.log(`✅ 文档卡向导 ${docCases} 条矩阵及 真实 stdio 文档卡 flow_status 正反/只读、采样中途换卡 CAS 通过`)
-

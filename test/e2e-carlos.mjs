@@ -10,6 +10,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
 import { pickFreePort, assertBridgeIdentity } from './_free-port.mjs';
+import { startMcpClient } from './_mcp-client.mjs';
 
 // 测试状态目录：**强制隔离**，绝不写真实 ~/.carlos-flow。
 //
@@ -24,7 +25,9 @@ const FLOW_HOME = process.env.CARLOS_FLOW_HOME || mkdtempSync(join(tmpdir(), 'ca
 // 仓库根目录：优先环境变量，缺失时回退到本脚本所在目录的上一级（= 仓库根）
 // 这样本地 `npm run test:e2e` 无需额外配置环境变量也能跑
 const REPO_ROOT = dirname(fileURLToPath(import.meta.url)) + "/..";
-const ROOT = process.env.CARLOS_FLOW_MCP_ROOT || REPO_ROOT;
+const ROOT = resolve(process.env.CARLOS_FLOW_MCP_ROOT || REPO_ROOT);
+// 仅本测试的直连子进程显式信任用例确认；真实宿主确认规则不变。
+const TEST_ENV = { ...process.env, CARLOS_FLOW_HOME: FLOW_HOME, CARLOS_FLOW_TRUST_AGENT_CONFIRM: '1' };
 // 客户端路径：优先 client/carlos.js（发布版布局），回退到根目录 carlos.js（扁平布局）
 const CLIENT = [
   ROOT + "/client/carlos.js",
@@ -47,7 +50,7 @@ function call(tool, args) {
   return new Promise((resolve) => {
     const p = spawn("node", [CLIENT, tool, JSON.stringify(args)], {
       stdio: ["ignore", "pipe", "pipe"],
-      env: { ...process.env, CARLOS_FLOW_HOME: FLOW_HOME, BRIDGE_PORT },
+      env: { ...TEST_ENV, BRIDGE_PORT },
     });
     let out = "", err = "";
     p.stdout.on("data", (d) => (out += d.toString()));
@@ -93,7 +96,7 @@ function runClient(tool, argsObj) {
   return new Promise((resolve) => {
     const p = spawn("node", [CLIENT, tool, JSON.stringify(argsObj)], {
       stdio: ["ignore", "pipe", "pipe"],
-      env: { ...process.env, CARLOS_FLOW_HOME: FLOW_HOME, BRIDGE_PORT },
+      env: { ...TEST_ENV, BRIDGE_PORT },
     });
     let out = "", err = "";
     p.stdout.on("data", (d) => (out += d.toString()));
@@ -189,7 +192,7 @@ async function main() {
   // 3c. 敏感路径未确认必须被拒
   r = await call("flow_submit_requirement", {
     sessionId: SID, goal: "x", quote: QUOTE,
-    scope: [process.env.REA_MCP_ROOT + "/package.json"], acceptance: ["a"], confirmed: false,
+    scope: [ROOT + "/package.json"], acceptance: ["a"], confirmed: false,
   });
   check("3c. 敏感路径拦截", r.ok && r.data?.ok === false, r.ok ? "已拒绝" : r.error);
 
@@ -259,11 +262,17 @@ async function main() {
   r = await call("flow_diff_hunks", { cwd: ROOT, paths: ["README.md"] });
   check("10. flow_diff_hunks", r.ok && r.data?.ok === true, r.ok ? `files=${r.data.files?.length}` : r.error);
 
-  // 11. flow_bypass（v3.5.3：开启只认宿主可验证的用户授权；直连且未显式信任时，Agent 自述 confirmed=true 也被拒）
-  r = await call("flow_bypass", { sessionId: SID, on: true, confirmed: false, reason: "未确认应被拒" });
-  const denied = r.ok === false;
-  r = await call("flow_bypass", { sessionId: SID, on: true, confirmed: true, reason: "Agent 自述确认" });
-  const selfReportedDenied = r.ok === false && /用户本人|CARLOS_FLOW_TRUST_AGENT_CONFIRM/.test(String(r.error || ''));
+  // 11. 独立严格直连进程不信任自述确认；不能继承其它路径校验用例的兼容开关。
+  const strict = startMcpClient({ entry: join(ROOT, 'src/index.js'), cwd: ROOT, env: { CARLOS_FLOW_HOME: FLOW_HOME }, strictConfirm: true });
+  let denied = false, selfReportedDenied = false;
+  try {
+    await strict.initialize();
+    const attempt = async confirmed => (await strict.request('tools/call', { name: 'flow_bypass', arguments: { sessionId: SID, on: true, confirmed, reason: '自述确认必须被拒' } })).result;
+    const first = await attempt(false);
+    denied = first?.isError === true;
+    const second = await attempt(true);
+    selfReportedDenied = second?.isError === true && /用户本人|CARLOS_FLOW_TRUST_AGENT_CONFIRM/.test(second.content?.[0]?.text || '');
+  } finally { await strict.close(); }
   r = await call("flow_bypass", { sessionId: SID, on: false, reason: "端测结束" });
   check("11. flow_bypass 开关", denied && selfReportedDenied && r.ok && r.data?.bypass === false,
     r.ok ? (selfReportedDenied ? "未确认与自述确认均被拒，关闭正常" : "自述确认未被拒") : r.error);
