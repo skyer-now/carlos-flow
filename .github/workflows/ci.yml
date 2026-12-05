@@ -10,6 +10,9 @@ on:
 jobs:
   test:
     runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
     strategy:
       matrix:
         os: [windows-latest]
@@ -23,7 +26,9 @@ jobs:
       - run: npm ci
       - run: npm test
       - name: E2E (Carlos workflow)
-        run: npm run test:e2e
+        run: |
+          mkdir -p "$RUNNER_TEMP/logs"
+          npm run test:e2e 2>&1 | tee "$RUNNER_TEMP/logs/e2e.log"
         env:
           CARLOS_FLOW_MCP_ROOT: ${{ github.workspace }}
           CARLOS_FLOW_HOME: ${{ runner.temp }}/carlos-flow-home
@@ -81,6 +86,9 @@ jobs:
         env:
           CARLOS_FLOW_MCP_ROOT: ${{ github.workspace }}
           CARLOS_FLOW_HOME: ${{ runner.temp }}/carlos-flow-home
+      - name: 失败诊断（原始失败行公开注解）
+        if: failure()
+        run: node scripts/ci-annotate-logs.mjs
       - name: Security audit
         run: npm audit --audit-level=high || true
       - name: Build check (no build step for ESM)
@@ -118,9 +126,11 @@ jobs:
           npm run check:no-dead-handler
       - name: 专项真实验证（scope / 审计链 / bridge 隔离）
         run: |
-          npm run test:scope
-          npm run test:audit
-          npm run test:bridge
+          mkdir -p "$RUNNER_TEMP/logs"
+          ( npm run test:scope && npm run test:audit && npm run test:bridge ) 2>&1 | tee "$RUNNER_TEMP/logs/identity-tests.log"
+      - name: 失败诊断（原始失败行公开注解）
+        if: failure()
+        run: node scripts/ci-annotate-logs.mjs
       - name: 产物语言体检（提交信息 / 注释必须中文）
         run: npm run check:lang
       - name: 语言体检自检（故意放英文必须被抓出）
