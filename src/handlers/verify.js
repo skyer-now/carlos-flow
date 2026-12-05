@@ -36,6 +36,7 @@ const TOOLS = [
       type: 'object',
       properties: {
         expected: { type: 'object', description: '可选向导领取身份；无效绝不回退手动执行', properties: { caseKey: { type: 'string' } }, required: ['caseKey'], additionalProperties: false },
+        force: { type: 'boolean', description: '是否强制重新执行验证命令，不复用缓存' },
         isolateHome: { type: 'boolean', default: false },
         timeoutMs: { type: 'integer', minimum: 1000, maximum: 600000 },
         sessionId: { type: 'string', description: '会话 ID，默认 unknown' },
@@ -105,11 +106,14 @@ const TOOLS = [
 
         // 短路复用检查（防重复过度执行）：
         // 若当前卡片未变、命令一致、工作目录一致且代码 Diff 指纹未变，且未显式 force: true，
+        // 且执行上下文（如 isolateHome）完全匹配时，
         // 则直接复用已有成功的 last_verify 结果，避免重复运行测试导致死循环或上下文浪费。
         const isForce = a.force === true
+        const reqIsolateHome = a.isolateHome === true
         if (!isForce && !hasExpected && state.last_verify && state.last_verify.ok === true &&
             Number(state.last_verify.card_ts) === Number(verifiedCardTs) &&
             state.last_verify.cmd === verifiedCmd &&
+            (state.last_verify.isolateHome === true) === reqIsolateHome &&
             path.resolve(state.last_verify.cwd || process.cwd()) === path.resolve(workdir || process.cwd())) {
           const currentFp = await workspaceFingerprintAsync(workdir || process.cwd(), runtime)
           if (!fingerprintFailed(currentFp) && currentFp.diff_sha256 &&
@@ -196,6 +200,7 @@ const TOOLS = [
             cwd: workdir || process.cwd(),
             exitCode: result.exitCode,
             ok: result.ok && !fingerprintFailed(fingerprint),
+            isolateHome: reqIsolateHome,
             // card_ts：把证据绑定到**当前这张卡**，防止「旧卡的验证结果」被新卡复用
             // （新卡即使写了同一条命令，也不该继承上一张卡的绿灯）。
             card_ts: receipt ? receipt.cardTs : verifiedCardTs,
@@ -502,6 +507,19 @@ const TOOLS = [
           type: 'string',
           description: '工件句柄路径或 URI（如 output_metadata.artifact.path 或 carlos:// 句柄）',
         },
+        stream: {
+          type: 'string',
+          enum: ['stdout', 'stderr', 'both', 'raw'],
+          description: '可选输出流（默认按 stdout/stderr/raw 顺序自动匹配第一非空流；传 stderr 可读取错误输出）',
+        },
+        maxBytes: {
+          type: 'integer',
+          description: '单次读取响应的最大字节预算（默认 64KB，最高 512KB）',
+        },
+        byteOffset: {
+          type: 'integer',
+          description: '在单行超长时从该字节偏移量续读（0-indexed）',
+        },
         offset: {
           type: 'integer',
           description: '从第几行开始读取（0-indexed，默认 0）',
@@ -551,22 +569,84 @@ const TOOLS = [
           parsed = { raw: content }
         }
 
-        const textToSlice = parsed.stdout || parsed.stderr || parsed.raw || content
+        const chosenStream = String(a.stream || '').trim().toLowerCase()
+        let textToSlice = ''
+        if (chosenStream === 'stderr') {
+          textToSlice = parsed.stderr || ''
+        } else if (chosenStream === 'stdout') {
+          textToSlice = parsed.stdout || ''
+        } else if (chosenStream === 'both') {
+          textToSlice = [parsed.stdout, parsed.stderr].filter(Boolean).join('\n')
+        } else if (chosenStream === 'raw') {
+          textToSlice = parsed.raw || content
+        } else {
+          // 默认兼容旧行为：按 stdout -> stderr -> raw -> content 降级
+          textToSlice = parsed.stdout || parsed.stderr || parsed.raw || content
+        }
+
         const lines = String(textToSlice).split(/\r?\n/)
         const offset = Number.isInteger(a.offset) && a.offset >= 0 ? a.offset : 0
         const limit = Number.isInteger(a.limit) && a.limit > 0 ? a.limit : 100
-        const slice = lines.slice(offset, offset + limit)
-        const hasMore = lines.length > offset + limit
+        const maxBytesBudget = Number.isInteger(a.maxBytes) && a.maxBytes > 0
+          ? Math.min(a.maxBytes, 512 * 1024)
+          : 64 * 1024 // 默认单次响应预算 64KB
+        const byteOffset = Number.isInteger(a.byteOffset) && a.byteOffset >= 0 ? a.byteOffset : 0
+
+        const slice = []
+        let currentBytes = 0
+        let nextByteOffset = null
+        let reachedBudget = false
+        let returnedLinesCount = 0
+
+        for (let i = offset; i < lines.length && returnedLinesCount < limit; i++) {
+          let line = lines[i]
+          let lineBuf = Buffer.from(line, 'utf8')
+
+          // 若指定了行内起始字节偏移量（通常针对超长单行）
+          if (slice.length === 0 && byteOffset > 0 && byteOffset < lineBuf.length) {
+            lineBuf = lineBuf.subarray(byteOffset)
+            line = lineBuf.toString('utf8')
+          }
+
+          if (currentBytes + lineBuf.length > maxBytesBudget) {
+            reachedBudget = true
+            // 如果这一行塞不完，按安全字节截断并提供续读 byteOffset
+            const remainingBudget = maxBytesBudget - currentBytes
+            if (remainingBudget > 64) {
+              const safeBuf = lineBuf.subarray(0, remainingBudget)
+              const safeText = safeBuf.toString('utf8')
+              slice.push(safeText)
+              nextByteOffset = (slice.length === 1 && byteOffset > 0 ? byteOffset : 0) + safeBuf.length
+              returnedLinesCount++
+            } else if (slice.length === 0) {
+              // 单行第一段至少返回少量字符并标明续读点
+              const safeBuf = lineBuf.subarray(0, Math.min(lineBuf.length, 512))
+              slice.push(safeBuf.toString('utf8'))
+              nextByteOffset = (byteOffset || 0) + safeBuf.length
+              returnedLinesCount++
+            }
+            break
+          }
+
+          slice.push(line)
+          currentBytes += lineBuf.length + 1 // +1 计入换行
+          returnedLinesCount++
+        }
+
+        const hasMore = (offset + returnedLinesCount < lines.length) || reachedBudget
 
         return ok({
           ok: true,
           artifact_uri: a.artifact_uri,
+          stream: chosenStream || 'default',
           total_lines: lines.length,
           offset,
           limit,
           returned_lines: slice.length,
           has_more: hasMore,
           lines: slice,
+          bytes: currentBytes,
+          ...(nextByteOffset !== null ? { next_byte_offset: nextByteOffset, next_offset: offset + returnedLinesCount - 1 } : {}),
           exitCode: parsed.exitCode ?? null,
           output_hash: parsed.output_hash ?? null,
         })

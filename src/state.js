@@ -268,7 +268,7 @@ export function sanitizeId(s) {
 
 // 当前状态文件结构版本号。
 // 改动 defaultState() 的**字段结构**时，必须 +1 并在 migrate() 里加一条迁移。
-export const CURRENT_SCHEMA_VERSION = 5
+export const CURRENT_SCHEMA_VERSION = 6
 
 /**
  * 迁移旧版本的状态文件。
@@ -292,6 +292,9 @@ export const CURRENT_SCHEMA_VERSION = 5
  *
  * v4 → v5：新增 advisory / advisory_log（调研与方案的轻量互审）。
  *   · 两者都是可选能力，旧状态补 null / [] 即可；不影响 T2 的卡、双轴与裁定。
+ *
+ * v5 → v6：新增 audit_batch（T16 双轴审查批次服务端签发与一致性校验）。
+ *   · 补 null（表示尚未签发批次或沿用旧卡，裁定消费时按兼容逻辑核验）。
  */
 export function migrate(parsed) {
   if (!parsed || typeof parsed !== 'object') return parsed
@@ -339,6 +342,12 @@ export function migrate(parsed) {
     if (out.advisory === undefined) out.advisory = null
     if (!Array.isArray(out.advisory_log)) out.advisory_log = []
     v = 5
+  }
+
+  if (v < 6) {
+    // v5 → v6
+    if (out.audit_batch === undefined) out.audit_batch = null
+    v = 6
   }
 
   out.schemaVersion = CURRENT_SCHEMA_VERSION
@@ -390,7 +399,7 @@ export function defaultState() {
     // null = 还没做负对照（此时 flow_verdict 拒绝 PASS）。
     last_falsify: null,
     // 双轴审查证据（flow_audit_submit 写入）。
-    // 结构：{ standards: {verdict,findings,evidence,card_ts,ts} | null, spec: {...} | null }
+    // 结构：{ standards: {verdict,findings,evidence,card_ts,ts,batch_id} | null, spec: {...} | null }
     //
     // 为什么按轴绑定 card_ts，而不是只用一个全局时间戳：
     // 两轴是**分两次**提交的。卡A提交 standards → 换新卡B → 只补 spec，
@@ -399,6 +408,9 @@ export function defaultState() {
     audit_axes: { standards: null, spec: null },
     // 两轴最后提交时间（审计链留痕用；不参与冒充校验，校验看 card_ts）。
     audit_axes_ts: 0,
+    // 双轴审查批次身份凭证（flow_audit_axes 签发，T16）。
+    // 结构：{ batch_id, card_ts, files: [], acceptance: [], artifact_sha256, issued_at } | null
+    audit_batch: null,
     // 本条裁定是谁落的（"auditor" | "executor" | null）。
     // 与 claimed_role 的区别：claimed_role 是「会话最近 claim 的角色」（可能已过期），
     // verdict_role 是「实际写下这条裁定时传进来的 role」，直接回答「这条 PASS 是谁落的」。

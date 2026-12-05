@@ -3,6 +3,13 @@ import os from 'node:os'
 import path from 'node:path'
 import assert from 'node:assert/strict'
 import { fileURLToPath } from 'node:url'
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
+const home = fs.mkdtempSync(path.join(os.tmpdir(), 'comm-pipeline-'))
+process.env.CARLOS_FLOW_HOME = home
+const work = path.join(home, 'work')
+fs.mkdirSync(work)
+
 import { createFacadeTools } from '../src/handlers/facade.js'
 import { startMcpClient } from './_mcp-client.mjs'
 
@@ -20,11 +27,6 @@ for (const [index, step] of ['submit', 'claim', 'dispatch'].entries()) {
   assert.equal(data.failed_step, step)
   assert.equal(calls.length, index + 1, '失败后不得调用后续工具')
 }
-
-const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
-const home = fs.mkdtempSync(path.join(os.tmpdir(), 'comm-pipeline-'))
-const work = path.join(home, 'work')
-fs.mkdirSync(work)
 
 const client = startMcpClient({
   entry: path.join(root, 'src/index.js'),
@@ -237,7 +239,7 @@ try {
   assert.equal(receiptA.leaf_card, receiptB.leaf_card, '纯代码指纹变动不得影响 leaf_card')
   assert.equal(receiptA.leaf_audit, receiptB.leaf_audit, '纯代码指纹变动不得影响 leaf_audit')
 
-  // 7. Auditor 单向信道 4KB 截断回归测试
+  // 7. Auditor 单向信道 4KB 截断回归测试（T14/T14-B/T15）
   const axesRes = await client.request('tools/call', {
     name: 'carlos_review',
     arguments: { action: 'axes', sessionId: sid5, cwd: work },
@@ -246,6 +248,47 @@ try {
   assert.equal(axesData.ok, true)
   assert.ok(axesData.standards.prompt.includes('objective:'))
   assert.ok(axesData.spec.prompt.includes('objective:'))
+  assert.ok(axesData.standards.file !== axesData.spec.file, '两轴 Prompt 文件名必须相互独立防重叠')
+  assert.ok(fs.existsSync(axesData.standards.file), 'standards prompt 文件必须成功持久化')
+  assert.ok(fs.existsSync(axesData.spec.file), 'spec prompt 文件必须成功持久化')
+
+  // 8. T14/T15 声明不存在的任务工作区派发审计时必须拒绝
+  const sidWorktreeFail = 'sid-worktree-audit-fail'
+  await client.request('tools/call', {
+    name: 'carlos_task',
+    arguments: { action: 'add_user_msg', sessionId: sidWorktreeFail, text: 'worktree审计拦截测试' },
+  }, 10000)
+  const submitRes = await client.request('tools/call', {
+    name: 'carlos_task',
+    arguments: {
+      action: 'start',
+      sessionId: sidWorktreeFail,
+      goal: 'worktree审计拦截测试',
+      quote: 'worktree审计拦截测试',
+      scope: [path.basename(script1)],
+      acceptance: ['ok'],
+      verify: { cmd: `node "${script1}"` },
+      confirmed: true,
+      cwd: work,
+    },
+  }, 10000)
+  const submitData = JSON.parse(submitRes.result?.content?.[0]?.text || '{}')
+  assert.equal(submitData.ok, true, '前置开卡必须成功')
+
+  // 对已提交的合法任务卡进行显式追加声明不可用的 worktree
+  const sessionDir = path.join(home, 'gate-state', 'runs', sidWorktreeFail)
+  const statePath = path.join(sessionDir, 'state.json')
+  assert.ok(fs.existsSync(statePath), '状态文件必须已成功落盘: ' + statePath)
+  const stObj = JSON.parse(fs.readFileSync(statePath, 'utf8'))
+  stObj.card.env = { ...(stObj.card.env || {}), worktree: { task_id: 'non-existent-task-id' } }
+  fs.writeFileSync(statePath, JSON.stringify(stObj), 'utf8')
+
+  const axesDenied = await client.request('tools/call', {
+    name: 'carlos_review',
+    arguments: { action: 'axes', sessionId: sidWorktreeFail, cwd: work },
+  }, 10000)
+  const rawText = axesDenied.result?.content?.[0]?.text || ''
+  assert.match(rawText, /工作区未登记或不可用/)
 
   console.log('COMM_PIPELINE_OK')
 } finally {

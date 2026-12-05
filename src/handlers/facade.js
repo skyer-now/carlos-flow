@@ -29,7 +29,7 @@ const TOOLS = [
         acceptance: { type: 'array', items: { type: 'string' }, description: '验收标准' },
         role: { type: 'string', enum: ['executor', 'auditor'], description: '认领/派发角色' },
         verify: { type: 'object', description: '验证命令配置，如 { cmd: "npm test" }' },
-        confirmed: { type: 'boolean', description: '敏感路径或新文件确认' },
+        confirmed: { type: 'boolean', description: '凭据、项目追加敏感路径或新文件确认；普通项目文件不重复要求点击' },
         message: { type: 'string', description: '派发附加说明' },
         cwd: { type: 'string', description: '工作目录' },
         text: { type: 'string', description: '用户原话（add_user_msg）' },
@@ -347,10 +347,14 @@ const TOOLS = [
         complexity: { type: 'number', description: '复杂度数值（trigger_check）' },
         paths: { type: 'array', items: { type: 'string' }, description: '待查路径列表' },
         timeoutMs: { type: 'integer', minimum: 1000, maximum: 600000, description: '超时毫秒数' },
+        force: { type: 'boolean', description: '强制重跑验证（run）' },
         isolateHome: { type: 'boolean', description: '隔离 HOME 后执行（run/falsify）' },
         expected: { type: 'object', description: '向导领取身份（run，不得回退手动执行）' },
         cwd: { type: 'string', description: '工作目录' },
         artifact_uri: { type: 'string', description: '工件句柄路径或 URI（read_artifact）' },
+        stream: { type: 'string', enum: ['stdout', 'stderr', 'both', 'raw'], description: '可选输出流（read_artifact）' },
+        maxBytes: { type: 'integer', description: '最大响应字节预算（read_artifact）' },
+        byteOffset: { type: 'integer', description: '单行超长起始字节偏移（read_artifact）' },
         offset: { type: 'integer', description: '行偏移量（read_artifact）' },
         limit: { type: 'integer', description: '读取行数上限（read_artifact）' },
         op: { type: 'string', enum: ['user_message', 'tool_event', 'checkpoint', 'status'], description: '判定操作（judge）' },
@@ -370,12 +374,16 @@ const TOOLS = [
       void timeoutMs
       void cwd
       void a.message
+      void a.force
       void a.isolateHome
       void a.expected
       void a.execute
       void a.complexity
       void a.recentMessages
       void a.artifact_uri
+      void a.stream
+      void a.maxBytes
+      void a.byteOffset
       void a.offset
       void a.limit
       void a.target_action
@@ -431,6 +439,8 @@ const TOOLS = [
         target_action: { type: 'string', description: '待查询详尽 Schema 的动作名（schema_detail）' },
         sessionId: { type: 'string', description: '会话 ID' },
         axis: { type: 'string', enum: ['standards', 'spec', 'evidence', 'feasibility'], description: '审查轴' },
+        batch_id: { type: 'string', description: '审查批次 ID（submit）' },
+        coverage_disposition: { type: 'object', description: '自动覆盖处置回执字典（submit）' },
         verdict: { type: 'string', enum: ['PASS', 'FAIL', 'WARN', 'DIRECTION', 'LOCAL'], description: '裁定/审查结论' },
         notes: { type: 'string', description: '审查说明' },
         findings: { type: 'array', items: { type: 'string' }, description: '问题清单（submit）' },
@@ -464,6 +474,8 @@ const TOOLS = [
       const { sessionId, axis, verdict, notes, role, cwd } = a
       void sessionId
       void axis
+      void a.batch_id
+      void a.coverage_disposition
       void verdict
       void notes
       void role

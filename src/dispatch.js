@@ -842,13 +842,15 @@ export function readManifestAll(sid) {
 
 // 写入派发 prompt 到文件，供主 Agent（Cindy）读取后通过 subagent 工具派发。
 // 返回 prompt 文件路径，主 Agent 读取后自行调用 subagent 工具。
-export function writeDispatchPrompt(sid, role, message, cwd) {
+export function writeDispatchPrompt(sid, role, message, cwd, options = {}) {
   try {
     const dir = path.join(RUNS_DIR, sanitizeId(sid), 'dispatch')
     fs.mkdirSync(dir, { recursive: true })
-    const file = path.join(dir, `${Date.now()}_${role}.prompt.txt`)
+    const axisSuffix = options.axis ? `_${options.axis}` : ''
+    const randSuffix = Math.random().toString(36).slice(2, 8)
+    const file = path.join(dir, `${Date.now()}_${role}${axisSuffix}_${randSuffix}.prompt.txt`)
     const content = message || ''
-    fs.writeFileSync(file, content, 'utf8')
+    fs.writeFileSync(file, content, { encoding: 'utf8', flag: 'wx' })
     return { file, content }
   } catch (e) {
     return {
@@ -938,7 +940,7 @@ export class BoundedStreamCollector {
       const dropped = this.tailBufs.shift()
       this.tailBytes -= dropped.length
     }
-    // 如果单个尾部 chunk 依然很大，直接做切片裁剪，确保 tailBytes 严格受控
+    // 如果首个/单个尾部 chunk 依然很大，直接做切片裁剪，确保 tailBytes 严格受控
     if (this.tailBufs.length === 1 && this.tailBytes > this.keepBytes) {
       const single = this.tailBufs[0]
       this.tailBufs[0] = single.subarray(single.length - this.keepBytes)
@@ -948,8 +950,24 @@ export class BoundedStreamCollector {
 
   toTruncatedString() {
     if (this.totalBytes <= this.keepBytes * 2) {
-      const full = Buffer.concat(this.headBufs.concat(this.tailBufs))
-      // 如果没有发生折叠，通过 decodeOutputBytes 做智能编码回退解码（支持 GBK/GB18030）
+      // 未发生截断时，headBufs 与 tailBufs 分别记录了前部与尾部数据，二者存在重叠，不能简单 concat。
+      // 必须从所有累计写入的 tailBufs 或原始数据中重构长度为 totalBytes 的完整 Buffer。
+      const tailFull = Buffer.concat(this.tailBufs)
+      let full
+      if (tailFull.length === this.totalBytes) {
+        full = tailFull
+      } else {
+        const headFull = Buffer.concat(this.headBufs)
+        if (headFull.length >= this.totalBytes) {
+          full = headFull.subarray(0, this.totalBytes)
+        } else {
+          // totalBytes > keepBytes 且 <= keepBytes * 2：前 headBytes 字节来自 headFull，后 (totalBytes - headBytes) 字节来自 tailFull 尾部
+          const remaining = this.totalBytes - this.headBytes
+          const tailPart = tailFull.subarray(tailFull.length - remaining)
+          full = Buffer.concat([headFull.subarray(0, this.headBytes), tailPart])
+        }
+      }
+      // 通过 decodeOutputBytes 做智能编码回退解码（支持 GBK/GB18030）
       const s = decodeOutputBytes(full.subarray(0, this.totalBytes))
       return { text: s, bytes: this.totalBytes, truncated: false }
     }
@@ -1334,7 +1352,7 @@ function isInsideRoot(root, target) {
 // realpath（解析符号链接 / junction）；失败返回 null。
 function realpathOrNull(p) {
   try {
-    return fs.realpathSync.native(p)
+    return fs.realpathSync(p)
   } catch {
     return null
   }
@@ -1994,17 +2012,13 @@ export async function runNegativeControl(sid, cmd, cwd, options = {}) {
         if (typeof p !== 'string') return ''
         const base = p.split('#')[0].trim()
         const abs = path.isAbsolute(base) ? base : path.resolve(cardBaseDir, base)
-        const real = realTargetPath(abs)
-        if (real.error) throw new Error('无法规范化当前卡快照目标：' + real.error)
-        return pathKey(real.path)
+        return pathKey(abs)
       }).filter(Boolean),
     )
     const entryKeys = new Set(
       entries.map((e) => {
         if (!e || typeof e.orig !== 'string') return ''
-        const real = realTargetPath(path.resolve(e.orig))
-        if (real.error) throw new Error('无法规范化已记录快照目标：' + real.error)
-        return pathKey(real.path)
+        return pathKey(path.resolve(e.orig))
       }).filter(Boolean),
     )
 
@@ -2591,7 +2605,7 @@ const ERROR_SUGGESTIONS = {
   '路径在磁盘上不存在':
     ' scope 里的路径找不到。常见原因是没传 cwd，导致相对路径按 server 进程目录（而不是仓库根）解析。',
   '敏感路径':
-    ' scope 里包含敏感路径，需要你在确认卡片上点击「允许本次」后才能提交（Agent 自述 confirmed=true 不算）。',
+    ' scope 里包含凭据或项目明确追加的敏感路径，需要用户本人确认（Agent 自述 confirmed=true 不算）；普通依赖、构建、CI 与迁移文件已在初始范围声明时不重复要求点击。',
   '获取状态锁超时':
     ' 同一会话有另一个进程正在写状态，等它释放即可，不要绕过锁直接写。',
   '没有留痕':
@@ -2690,16 +2704,16 @@ export function enforceScope(scope, cwd, diffFiles) {
     const collectedSet = new Set()
     const targetCwd = cwd || process.cwd()
 
-    // 1. 工作区已跟踪文件的未暂存改动
+    // 1. 工作区已跟踪文件的未暂存改动（-z 避免含空格/特殊字符文件名被拆分或截断）
     try {
-      const proc = spawnSync('git', ['diff', '--name-only'], {
+      const proc = spawnSync('git', ['diff', '--name-only', '-z'], {
         cwd: targetCwd,
         encoding: 'utf8',
         timeout: 10000,
         windowsHide: true,
       })
       if (proc.status === 0 && typeof proc.stdout === 'string') {
-        for (const s of proc.stdout.split('\n')) {
+        for (const s of proc.stdout.split('\0')) {
           const t = s.trim()
           if (t) collectedSet.add(t)
         }
@@ -2721,16 +2735,16 @@ export function enforceScope(scope, cwd, diffFiles) {
       }
     }
 
-    // 2. 暂存区已跟踪文件的暂存改动（git add 后的越界必须能被检出）
+    // 2. 暂存区已跟踪文件的暂存改动（git add 后的越界必须能被检出，-z 分隔）
     try {
-      const proc = spawnSync('git', ['diff', '--name-only', '--cached'], {
+      const proc = spawnSync('git', ['diff', '--name-only', '--cached', '-z'], {
         cwd: targetCwd,
         encoding: 'utf8',
         timeout: 10000,
         windowsHide: true,
       })
       if (proc.status === 0 && typeof proc.stdout === 'string') {
-        for (const s of proc.stdout.split('\n')) {
+        for (const s of proc.stdout.split('\0')) {
           const t = s.trim()
           if (t) collectedSet.add(t)
         }
@@ -2755,7 +2769,7 @@ export function enforceScope(scope, cwd, diffFiles) {
     try {
       const proc = spawnSync(
         'git',
-        ['ls-files', '--others', '--exclude-standard', '--full-name'],
+        ['ls-files', '--others', '--exclude-standard', '-z'],
         {
           cwd: targetCwd,
           encoding: 'utf8',
@@ -2767,8 +2781,7 @@ export function enforceScope(scope, cwd, diffFiles) {
       if (proc.status === 0 && typeof proc.stdout === 'string') {
         const top = gitTopLevel(targetCwd)
         const homePrefix = flowHomePrefix(targetCwd)
-        for (const line of proc.stdout.split('\n')) {
-          const rel = line.trim()
+        for (const rel of proc.stdout.split('\0')) {
           if (!rel) continue
           if (homePrefix && top) {
             const abs = pathKey(path.resolve(top, rel))

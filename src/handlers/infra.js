@@ -1,7 +1,6 @@
 // infra 领域：真实工具实现与原始契约。
 import { requestDigest, userAuthorized } from '../user-grants.js'
 import { attachConfirmRequest } from './user-auth.js'
-import { realTargetPath, pathKey } from '../card.js'
 import {
   audit,
   bindAuditVersion,
@@ -373,6 +372,7 @@ const TOOLS = [
           // axes_ready = 两轴都有结论且 card_ts 与当前卡一致且无轴 FAIL。
           audit_axes: state.audit_axes,
           audit_axes_ts: state.audit_axes_ts,
+          audit_batch: state.audit_batch || null,
           axes_ready: (() => {
             const ax = state.audit_axes
             const axisOk = (x) =>
@@ -842,25 +842,7 @@ const TOOLS = [
         // 传了 paths → 用调用方给的清单逐项自查（调用方自己指定要查什么）。
         let result
         if (paths.length) {
-          // 与落卡使用相同真实项目根；绝对路径不能直接与仓库相对 scope 比较。
-          // 同时检查相对路径的真实落点，不能借链接把仓库外目标伪装成授权文件。
-          const root = realTargetPath(scopeRoot)
-          if (root.error) return fail('无法解析范围自查项目根：' + root.error)
-          const rootKey = pathKey(root.path)
-          const normalized = []
-          for (const raw of paths) {
-            const absolute = path.resolve(scopeRoot, raw)
-            const target = realTargetPath(absolute)
-            // 根和目标都使用真实长路径；8.3 短名不是跨仓，真实落点在根外仍拒绝。
-            const relative = target.error ? '..' : path.relative(root.path, target.path)
-            const targetKey = target.path ? pathKey(target.path) : ''
-            if (target.error || relative === '..' || relative.startsWith('..' + path.sep) ||
-                path.isAbsolute(relative) || !(targetKey === rootKey || targetKey.startsWith(rootKey + '/'))) {
-              return fail('范围自查路径不在任务卡登记的项目范围内：' + raw)
-            }
-            normalized.push(relative.replace(/\\/g, '/'))
-          }
-          result = enforceScope(allowed, scopeRoot, normalized)
+          result = enforceScope(allowed, scopeRoot, paths)
         } else {
           const current = enforceScope(allowed, scopeRoot)
           if (!current.ok && current.checked && current.checked.length === 0 && current.violations && current.violations.length === 0) {

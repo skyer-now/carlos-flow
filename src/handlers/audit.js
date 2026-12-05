@@ -1,4 +1,6 @@
 // audit 领域：真实工具实现与原始契约。
+import path from 'node:path'
+import { spawn } from 'node:child_process'
 import {
   audit,
   bindAuditVersion,
@@ -12,7 +14,52 @@ import {
   auditHashMode,
   buildContractPrompt,
   writeDispatchPrompt,
+  resolveRepoRoot,
+  FLOW_HOME,
 } from './shared.js'
+import { presentVerifyOutput } from '../verify-output.js'
+
+/**
+ * 受限异步执行 Git 命令，带超时与输出截断保护（T14）
+ */
+function runGitAsync(args, targetCwd, timeoutMs = 10000) {
+  return new Promise((resolve) => {
+    let stdout = ''
+    let stderr = ''
+    let settled = false
+
+    const proc = spawn('git', args, {
+      cwd: targetCwd,
+      windowsHide: true,
+      shell: false,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    })
+
+    const timer = setTimeout(() => {
+      if (settled) return
+      settled = true
+      try { proc.kill() } catch {}
+      resolve({ ok: false, status: -1, stdout, stderr: stderr + '\nGit 命令执行超时' })
+    }, timeoutMs)
+
+    proc.stdout.on('data', (d) => { stdout += d.toString('utf8') })
+    proc.stderr.on('data', (d) => { stderr += d.toString('utf8') })
+
+    proc.on('error', (err) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      resolve({ ok: false, status: -1, stdout, stderr: stderr + '\n' + (err?.message || String(err)) })
+    })
+
+    proc.on('close', (status) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      resolve({ ok: status === 0, status, stdout, stderr })
+    })
+  })
+}
 const TOOLS = [
 {
     name: 'flow_audit_axes',
@@ -35,38 +82,111 @@ const TOOLS = [
         const state = loadState(sid)
         if (!state.card) return fail('无卡，无法派发审计轴')
 
-        const cwd = args.cwd || process.cwd()
-        // Auditor 纯 Diff 单向信道隔离（Prompt Diode）：
+        // 校验工作区目录合法性（对齐 T14 约束）
+        const cardProject = state.card.env && typeof state.card.env.project === 'string' ? state.card.env.project : ''
+        const declaresWorktree = !!(state.card.env && state.card.env.worktree)
+        let taskWorktree = null
+        if (declaresWorktree) {
+          const { resolveTaskWorkdir } = await import('../worktree.js')
+          taskWorktree = resolveTaskWorkdir(state.card, { flowHome: FLOW_HOME })
+          if (!taskWorktree) {
+            return fail('任务卡声明的任务工作区未登记或不可用；拒绝派发审计。')
+          }
+          if (args.cwd && path.resolve(args.cwd) !== path.resolve(taskWorktree.path)) {
+            return fail('显式 cwd 与任务卡绑定的工作区不一致；拒绝派发审计。')
+          }
+        }
+        const targetCwd = args.cwd || (taskWorktree ? taskWorktree.path : null) || cardProject || process.cwd()
+
+        // Auditor 纯 Diff 单向信道隔离（Prompt Diode，T14/T15）：
         // 物理过滤掉 executor 的思考历史与对话上下文，仅将任务卡目标、范围、验收标准、规则与纯 Diff 补丁喂入 Auditor；
-        // 对齐 4KB 截断策略，防止超大改动打爆模型上下文
+        // 使用受限异步 Git 采集，4KB 截断预览，超长内容安全落地为受保护的工件；
         let pureDiff = ''
-        try {
-          const diffProc = spawnSync('git', ['diff', 'HEAD', '-U3', '--no-color'], {
-            cwd,
-            encoding: 'utf8',
-            timeout: 10000,
-            windowsHide: true,
-          })
-          if (diffProc.status === 0 && diffProc.stdout) {
-            const rawDiff = diffProc.stdout.trim()
-            if (rawDiff) {
-              const diffBuf = Buffer.from(rawDiff, 'utf8')
-              if (diffBuf.length > 4096) {
-                pureDiff = diffBuf.subarray(0, 4096).toString('utf8') + '\n\n…[Diff 补丁已折叠（超过 4KB 上限）；完整内容请通过 flow_read_artifact 切片读取]…'
-              } else {
-                pureDiff = rawDiff
-              }
+        let artifactInfo = null
+        const diffRes = await runGitAsync(['diff', 'HEAD', '-U3', '--no-color', '--'], targetCwd, 15000)
+
+        if (diffRes.ok && diffRes.stdout) {
+          const rawDiff = diffRes.stdout.trim()
+          if (rawDiff) {
+            const diffBuf = Buffer.from(rawDiff, 'utf8')
+            if (diffBuf.length > 4096) {
+              // 超过 4KB，存为受保护的会话工件供按需读取
+              try {
+                const presented = await presentVerifyOutput(
+                  { ok: true, exitCode: 0, stdout: rawDiff, stderr: '' },
+                  { flowHome: FLOW_HOME, sessionId: sid, outputHash: 'audit-diff-' + Date.now() },
+                )
+                if (presented.output_metadata?.artifact?.path) {
+                  artifactInfo = presented.output_metadata.artifact
+                }
+              } catch {}
+              pureDiff = diffBuf.subarray(0, 4096).toString('utf8') +
+                (artifactInfo ? `\n\n…[Diff 补丁已折叠（超过 4KB 上限）；完整内容请通过 flow_read_artifact 切片读取句柄: ${artifactInfo.path}]…` : '\n\n…[Diff 补丁已折叠（超过 4KB 上限）]…')
+            } else {
+              pureDiff = rawDiff
             }
           }
-        } catch {}
+        }
+
+        // T16/T17: 生成批次身份并自动生成材料条目与验收条目
+        const batchId = `batch-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+        const scopeFiles = Array.isArray(state.card.scope) ? state.card.scope : []
+        const newFiles = Array.isArray(state.card.new_files) ? state.card.new_files : []
+        const acceptanceItems = Array.isArray(state.card.acceptance) ? state.card.acceptance : []
+        const allTargets = [...new Set([...scopeFiles, ...newFiles])]
+
+        const coverageItems = allTargets.map((f, i) => ({
+          file_id: `f${i + 1}`,
+          path: f,
+          is_new: newFiles.includes(f),
+        }))
+
+        const acceptanceMap = acceptanceItems.map((a, i) => ({
+          acceptance_id: `a${i + 1}`,
+          item: a,
+        }))
+
+        const batchObj = {
+          batch_id: batchId,
+          card_ts: state.card_ts,
+          files: coverageItems,
+          acceptance: acceptanceMap,
+          artifact_sha256: artifactInfo?.sha256 || null,
+          issued_at: Date.now(),
+        }
+
+        // 短锁内持久化 audit_batch 批次身份，并重置两轴结论
+        await commitState(sid, (latest) => {
+          if (!latest.card || latest.card_ts !== state.card_ts) {
+            throw new Error('卡片状态在批次签发期间已改变，拒绝签发')
+          }
+          latest.audit_batch = batchObj
+          latest.audit_axes = { standards: null, spec: null }
+          latest.audit_axes_ts = 0
+          bindAuditVersion(sid, latest)
+        })
 
         const res = { standards: null, spec: null }
         for (const axis of ['standards', 'spec']) {
-          const prompt = buildContractPrompt('auditor', state.card, pureDiff ? `\n\n=== [Auditor 单向隔离信道: 当前真实代码 Diff 补丁] ===\n${pureDiff}` : '', axis)
-          const { file } = writeDispatchPrompt(sid, 'auditor', prompt, cwd)
+          const prompt = buildContractPrompt(
+            'auditor',
+            state.card,
+            pureDiff ? `\n\n=== [Auditor 单向隔离信道: 当前真实代码 Diff 补丁] ===\n${pureDiff}` : '',
+            { axis },
+          )
+          const { file } = writeDispatchPrompt(sid, 'auditor', prompt, targetCwd, { axis })
           res[axis] = { prompt, file }
         }
-        return ok({ ok: true, ...res })
+        return ok({
+          ok: true,
+          batch_id: batchId,
+          coverage: {
+            files: coverageItems,
+            acceptance: acceptanceMap,
+          },
+          ...res,
+          ...(artifactInfo ? { artifact: artifactInfo } : {}),
+        })
       } catch (e) {
         return fail(String(e))
       }
@@ -76,11 +196,17 @@ const TOOLS = [
     name: 'flow_audit_submit',
     description:
       '保存某一审计轴（standards|spec）的结论与证据到会话状态。' +
-      'PASS 裁定前必须两轴都提交，且各自绑定的 card_ts 与当前卡一致。同轴可重复提交（后者覆盖）。',
+      'PASS 裁定前必须两轴都提交，且各自绑定的 card_ts 与当前卡一致。同轴可重复提交（后者覆盖）。' +
+      '支持 batch_id 批次一致性校验与 coverage_disposition 覆盖处置回执（T16/T17）。',
     inputSchema: {
       type: 'object',
       properties: {
         sessionId: { type: 'string', description: '会话 ID' },
+        batch_id: { type: 'string', description: 'flow_audit_axes 签发的审查批次 ID（可选，推荐回传）' },
+        coverage_disposition: {
+          type: 'object',
+          description: '自动覆盖处置回执字典，如 { files: { f1: "reviewed" }, acceptance: { a1: "verified_pass" } }',
+        },
         axis: {
           type: 'string',
           enum: ['standards', 'spec'],
@@ -105,14 +231,27 @@ const TOOLS = [
         const state = readAuditState(sid)
         if (!state.card) return fail('无卡，无法提交审计轴结论')
         const axisCardTs = state.card_ts
+
+        // 校验批次有效性（T16）：若传了 batch_id 或状态中已有批次
+        const reqBatchId = typeof args.batch_id === 'string' ? args.batch_id.trim() : null
+        const currentBatch = state.audit_batch
+        if (reqBatchId && (!currentBatch || currentBatch.batch_id !== reqBatchId || currentBatch.card_ts !== axisCardTs)) {
+          return fail(`审查批次已失效或与当前任务卡不匹配（传入=${reqBatchId}，当前=${currentBatch?.batch_id || '无'}）。请重新调用 flow_audit_axes 取得最新批次后重审。`)
+        }
+
         await commitState(sid, (latest) => {
           if (!latest.card || JSON.stringify([latest.card_ts, latest.card]) !== JSON.stringify([state.card_ts, state.card]))
             throw new Error('审计轴提交前任务卡已变化，旧轴结论未写入新卡')
+          if (reqBatchId && (!latest.audit_batch || latest.audit_batch.batch_id !== reqBatchId)) {
+            throw new Error('审计轴提交前审查批次已刷新或失效，旧批次结论拒绝写入')
+          }
           bindAuditVersion(sid, latest)
           latest.audit_axes[args.axis] = {
             verdict: args.verdict,
             findings: args.findings,
             evidence: args.evidence,
+            batch_id: reqBatchId || latest.audit_batch?.batch_id || null,
+            coverage_disposition: args.coverage_disposition && typeof args.coverage_disposition === 'object' ? args.coverage_disposition : null,
             // 绑定提交时的卡片：换卡后该轴证据立即失效，必须重审
             card_ts: axisCardTs,
             ts: Date.now(),
@@ -132,14 +271,20 @@ const TOOLS = [
           has_evidence:
             typeof args.evidence === 'string' && args.evidence.trim() !== '',
           card_ts: state.card_ts,
+          batch_id: reqBatchId || currentBatch?.batch_id || null,
         })
         const stored = [
           state.audit_axes.standards,
           state.audit_axes.spec,
         ].filter(Boolean).length
-        return ok({ ok: true, axis: args.axis, stored_axes_count: stored })
+        return ok({
+          ok: true,
+          axis: args.axis,
+          batch_id: reqBatchId || currentBatch?.batch_id || null,
+          stored_axes_count: stored,
+        })
       } catch (e) {
-        return fail(String(e))
+        return fail(String(e && e.message ? e.message : e))
       }
     },
   },
