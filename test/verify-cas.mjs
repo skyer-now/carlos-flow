@@ -140,9 +140,12 @@ try {
     await tool("flow_dispatch", { sessionId: sid, role: "executor", run: false, cwd: ROOT });
     await tool("flow_claim", { sessionId: sid, role: "auditor" });
     const v = await tool("flow_verdict", { sessionId: sid, verdict: "PASS", notes: "复用旧证据", cwd: ROOT });
-    const text = typeof v === 'object' ? JSON.stringify(v) : String(v || '');
-    check("2a. 用上一张卡的验证结果记 PASS 被拒", v.ok === false || /尚未执行验证|上一张任务卡|card_ts/.test(text),
-      String(v.error || v.message || v.raw || "").slice(0, 80));
+    const text = String(v.error || v.message || v.raw || "");
+    const current = JSON.parse(fs.readFileSync(path.join(HOME, "gate-state", "runs", sid, "state.json"), "utf8"));
+    check("2a. 换卡清空旧验证证据，未重验不得记 PASS",
+      current.card?.goal === "第二张卡" && current.last_verify == null &&
+      (v.ok === false || /^ERROR:/.test(text)) && /尚未执行验证/.test(text) && current.completed_ok !== true,
+      text.slice(0, 80));
   }
 } finally {
   // 必须关掉客户端：MCP 子进程活着会把事件循环吊住，测试「跑完了却不退出」。
