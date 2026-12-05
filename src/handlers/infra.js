@@ -850,8 +850,9 @@ const TOOLS = [
           const normalized = []
           for (const raw of paths) {
             const absolute = path.resolve(scopeRoot, raw)
-            const relative = path.relative(scopeRoot, absolute)
             const target = realTargetPath(absolute)
+            // 根和目标都使用真实长路径；8.3 短名不是跨仓，真实落点在根外仍拒绝。
+            const relative = target.error ? '..' : path.relative(root.path, target.path)
             const targetKey = target.path ? pathKey(target.path) : ''
             if (target.error || relative === '..' || relative.startsWith('..' + path.sep) ||
                 path.isAbsolute(relative) || !(targetKey === rootKey || targetKey.startsWith(rootKey + '/'))) {

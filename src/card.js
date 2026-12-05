@@ -165,7 +165,8 @@ export function realTargetPath(target) {
     // 盘符根要用 "C:/" 探测（"C:" 是「当前盘目录」，不是盘根）。
     const probe = /^[A-Za-z]:$/.test(cur) ? cur + '/' : cur;
     try {
-      const real = fs.realpathSync(probe);
+      // Windows 原生解析同时展开 8.3 短名，避免同一位置在根与目标两侧得到不同字符串。
+      const real = fs.realpathSync.native(probe);
       let out = real.replace(/\\/g, '/');
       for (const seg of tail) out = out.replace(/\/+$/, '') + '/' + seg;
       return { path: out };
@@ -193,7 +194,7 @@ export function realTargetPath(target) {
 function realBoundaryCheck(rootAbs, targetAbs) {
   let rootReal = null;
   try {
-    rootReal = fs.realpathSync(rootAbs);
+    rootReal = fs.realpathSync.native(rootAbs);
   } catch (e) {
     return {
       ok: false,
@@ -552,7 +553,7 @@ function checkDocPathFs(rootNorm, rel, opts) {
   if (!boundary.ok) return boundary.reason;
   let rootReal;
   try {
-    rootReal = fs.realpathSync(rootNorm);
+    rootReal = fs.realpathSync.native(rootNorm);
   } catch (e) {
     return '无法解析仓库根的真实路径（按保守口径拒绝）：' + ((e && e.message) ? e.message : String(e));
   }
@@ -809,7 +810,7 @@ export function resolveAbsoluteScope(scope, ctx) {
     let realPath = '';
     if (escapesRootPath(base)) {
       try {
-        realPath = fs.realpathSync(base);
+        realPath = fs.realpathSync.native(base);
       } catch {
         return reject('绝对路径 scope 含 ".." 且无法按真实路径解析（按保守口径拒绝）：' + entry);
       }
@@ -828,7 +829,7 @@ export function resolveAbsoluteScope(scope, ctx) {
     if (!explicit) return reject('显式项目根为空，无法核对绝对路径 scope');
     root = gitTop(explicit) || explicit;
     try {
-      rootReal = norm(fs.realpathSync(root));
+      rootReal = norm(fs.realpathSync.native(root));
     } catch (e) {
       return reject('无法解析显式项目根的真实路径：' + ((e && e.message) ? e.message : String(e)));
     }
@@ -852,7 +853,7 @@ export function resolveAbsoluteScope(scope, ctx) {
       }
       let topReal;
       try {
-        topReal = norm(fs.realpathSync(top));
+        topReal = norm(fs.realpathSync.native(top));
       } catch (e) {
         return reject('无法解析仓库根的真实路径：' + ((e && e.message) ? e.message : String(e)));
       }
@@ -875,7 +876,7 @@ export function resolveAbsoluteScope(scope, ctx) {
       const curTop = cur ? (gitTop(cur) || cur) : '';
       let curReal = '';
       try {
-        curReal = curTop ? norm(fs.realpathSync(curTop)) : '';
+        curReal = curTop ? norm(fs.realpathSync.native(curTop)) : '';
       } catch { curReal = ''; }
       if (!curReal || pathKey(curReal) !== pathKey(rootReal)) {
         return reject(

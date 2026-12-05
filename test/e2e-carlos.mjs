@@ -1227,7 +1227,7 @@ async function main() {
     };
     r = await t8("a", { scope: [absWork] });
     check("32i/T8. 单仓绝对路径（无 cwd）识别该仓库根并规范化为相对路径",
-      r.ok && r.data?.ok === true && fwd(fs.realpathSync(r.data?.card?.env?.project || "")) === fwd(fs.realpathSync(WORK)) && r.data?.card?.scope?.[0] === "t12-target.txt",
+      r.ok && r.data?.ok === true && fwd(fs.realpathSync.native(r.data?.card?.env?.project || "")) === fwd(fs.realpathSync.native(WORK)) && r.data?.card?.scope?.[0] === "t12-target.txt",
       r.ok ? JSON.stringify({ env: r.data?.card?.env, scope: r.data?.card?.scope, reason: r.data?.reason }).slice(0, 160) : r.error);
     r = await t8("b", { scope: [absOther], cwd: WORK });
     check("32j/T8. 显式 cwd 与绝对路径所属仓库错配 → 拒绝（不改写显式项目根）",

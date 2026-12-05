@@ -873,7 +873,7 @@ console.log("\n── 文档卡（kind:doc）全链路 ──");
   const t8sid = "t8-a-" + Date.now();
   const t8a = await submitCode(t8sid, { scope: [absGuide], acceptance: ["a"], verify: { cmd: VERIFY }, confirmed: true, });
   check("用例17k/T8：单仓绝对路径正确识别仓库根并规范化为相对路径",
-    t8a.ok === true && fwd(realpathSync(t8a.card?.env?.project || "")) === fwd(realpathSync(repo)) && t8a.card?.scope?.[0] === "docs/guide.md",
+    t8a.ok === true && fwd(realpathSync.native(t8a.card?.env?.project || "")) === fwd(realpathSync.native(repo)) && t8a.card?.scope?.[0] === "docs/guide.md",
     JSON.stringify({ ok: t8a.ok, env: t8a.card?.env, scope: t8a.card?.scope, reason: t8a.reason }));
   const absoluteSelfCheck = await tool("flow_check_scope", { sessionId: t8sid, paths: [absGuide], cwd: repo });
   const relativeSelfCheck = await tool("flow_check_scope", { sessionId: t8sid, paths: ["docs/guide.md"], cwd: repo });
@@ -883,7 +883,7 @@ console.log("\n── 文档卡（kind:doc）全链路 ──");
   // 绝对路径在另一个仓库（无 cwd）：采用它所在的仓库根，而不是把 scope 当成本仓库路径
   const t8b = await submitCode("t8-b-" + Date.now(), { scope: [absOther], acceptance: ["a"], verify: { cmd: "node -e \"process.exit(0)\"" }, confirmed: true, });
   check("用例17k/T8：绝对路径属于另一个仓库（无显式 cwd）→ 登记那个仓库根",
-    t8b.ok === true && fwd(realpathSync(t8b.card?.env?.project || "")) === fwd(realpathSync(other)) && t8b.card?.scope?.[0] === "x.md",
+    t8b.ok === true && fwd(realpathSync.native(t8b.card?.env?.project || "")) === fwd(realpathSync.native(other)) && t8b.card?.scope?.[0] === "x.md",
     JSON.stringify({ ok: t8b.ok, env: t8b.card?.env, scope: t8b.card?.scope, reason: t8b.reason }));
   // 显式 cwd 与绝对路径不一致 → 拒绝（尊重显式项目选择，不改写）
   const t8c = await submitCode("t8-c-" + Date.now(), { scope: [absOther], acceptance: ["a"], verify: { cmd: VERIFY }, confirmed: true, cwd: repo, });
