@@ -34,7 +34,7 @@ When using AI coding assistants (like OpenCode, Claude Code, Cursor, VS Code, or
 
 ---
 
-## 🌟 Highlights & New Features in v3.6.5
+## 🌟 Highlights & New Features in v3.6.6
 
 ### v3.6.1 更新说明
 

@@ -780,17 +780,29 @@ function runInit() {
     if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('JSON根必须为对象');
     if (Object.hasOwn(value, container) && (!value[container] || typeof value[container] !== 'object' || Array.isArray(value[container]))) throw new Error('容器必须为对象');
     const services = value[container] || {};
-    if (!Object.hasOwn(services, 'carlos-flow')) {
+    const existed = Object.hasOwn(services, 'carlos-flow');
+    if (!existed) {
       value[container] = { ...services, 'carlos-flow': { command: process.execPath, args: [join(ROOT_ABS, 'src', 'index.js')] } };
       publish(file, JSON.stringify(value, null, 2) + '\n', old, bytes, parents);
     }
-    // 限制仅回显本次新增的 carlos-flow 条目与目标容器，不回显用户文件中其他可能存在的敏感服务配置
-    const scopedExport = {
+    // 安全输出：已存在 carlos-flow 时只输出状态摘要（不回显原条目/env/请求头）；新建时仅输出本次生成的安全字段
+    if (existed) {
+      return {
+        status: 'already_configured',
+        target: file,
+        container,
+        service: 'carlos-flow',
+        note: '已存在配置，未作修改且未回显原有配置'
+      };
+    }
+    return {
       [container]: {
-        'carlos-flow': value[container]['carlos-flow']
+        'carlos-flow': {
+          command: process.execPath,
+          args: [join(ROOT_ABS, 'src', 'index.js')]
+        }
       }
     };
-    return scopedExport;
   };
   const target = opts['--target'] || process.env.CARLOS_INIT_TARGET || (opts.all ? 'generic' : '');
   if (opts.all && (opts['--target'] || opts['--file'] || opts['--path'] || opts['--container'])) throw new Error('--all不可混合自定义参数');
