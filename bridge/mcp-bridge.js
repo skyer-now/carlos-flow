@@ -5,6 +5,7 @@
 
 import { spawn, spawnSync } from 'node:child_process'
 import { createServer } from 'node:net'
+import { createHash } from 'node:crypto'
 import { readFileSync, readdirSync, unlinkSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { StringDecoder } from 'node:string_decoder'
@@ -188,7 +189,7 @@ const server = createServer((socket) => {
       const t = line.trim()
       if (!t) continue
 
-      // 健康检查
+      // 健康检查与双向挑战握手
       if (t === 'GET /health') {
         const health = {
           status: 'ok',
@@ -202,6 +203,18 @@ const server = createServer((socket) => {
           pending_count: pendingClients.size,
         }
         socket.write(JSON.stringify(health) + '\n')
+        continue
+      }
+
+      if (t.startsWith('AUTH_CHALLENGE ')) {
+        const nonce = t.slice('AUTH_CHALLENGE '.length).trim()
+        if (!nonce) {
+          socket.write(JSON.stringify({ status: 'error', message: 'Empty nonce' }) + '\n')
+          continue
+        }
+        const tokenHash = createHash('sha256').update(TOKEN).digest('hex')
+        const replyHash = createHash('sha256').update(nonce + ':' + tokenHash).digest('hex')
+        socket.write(JSON.stringify({ status: 'ok', proof: replyHash }) + '\n')
         continue
       }
 

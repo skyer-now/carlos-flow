@@ -255,6 +255,22 @@ check('M15/M16: 多字节中文与 Emoji 经 Bridge 正常往返且不产生乱�
   out3.status === 0 && (out3.stdout || '').includes('ok'),
   `status=${out3.status} stdout=${(out3.stdout || '').slice(0, 120)}`);
 
+// ---- 用例 5：双向挑战握手防伪 — 伪造/错误 Token 拒绝连接 ----
+const outFakeToken = spawnSync(process.execPath, [join(ROOT, 'client', 'carlos.js'), 'flow_add_user_msg', JSON.stringify({ sessionId: 'probe-fake', text: '应当被拒' })], {
+  env: {
+    ...process.env,
+    BRIDGE_PORT: String(PORT),
+    CARLOS_FLOW_MCP_ROOT: rootA,
+    CARLOS_FLOW_HOME: homeA,
+    CARLOS_BRIDGE_TOKEN: 'wrong-token-value-12345678',
+  },
+  encoding: 'utf8', windowsHide: true, maxBuffer: 65536,
+  timeout: 10000,
+});
+check('双向挑战握手：错误 Token 在发送业务参数前被阻断拒绝',
+  outFakeToken.status !== 0 && (outFakeToken.stderr || '').includes('Bridge 服务端握手身份核验失败'),
+  `status=${outFakeToken.status} stderr=${(outFakeToken.stderr || '').slice(0, 120)}`);
+
 
 } catch (e) {
   primaryError = { code: boundedText(redact(e && (e.code || e.name) || 'UNKNOWN')).slice(0, 80) };

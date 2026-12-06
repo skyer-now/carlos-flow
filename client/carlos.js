@@ -7,7 +7,7 @@
 import { createConnection, createServer } from "node:net";
 import { spawn } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync, unlinkSync, mkdirSync, readdirSync, statSync, rmSync, lstatSync, openSync, closeSync, fstatSync, fsyncSync, renameSync, constants } from "node:fs";
-import { randomBytes } from "node:crypto";
+import { randomBytes, createHash } from "node:crypto";
 import { resolve, join, dirname, isAbsolute, parse } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import os from "node:os";
@@ -561,10 +561,49 @@ function callMCP(method, params) {
     }, timeoutMs)
 
     socket.on('connect', () => {
-      socket.write(JSON.stringify({ jsonrpc: '2.0', id: reqId, method, params: { ...params, _token: BRIDGE_TOKEN } }) + '\n')
+      // 在发送真实参数与令牌前，先发起零知识挑战握手验证服务端真实身份
+      const nonce = randomBytes(16).toString('hex')
+      const tokenHash = createHash('sha256').update(BRIDGE_TOKEN).digest('hex')
+      const expectedProof = createHash('sha256').update(nonce + ':' + tokenHash).digest('hex')
+
+      let handshakeDone = false
+      let handshakeBuf = ''
+
+      const onHandshakeData = (chunk) => {
+        handshakeBuf += decoder.write(chunk)
+        const idx = handshakeBuf.indexOf('\n')
+        if (idx < 0) return
+        const line = handshakeBuf.slice(0, idx).trim()
+        socket.off('data', onHandshakeData)
+
+        try {
+          const authRes = JSON.parse(line)
+          if (authRes.status === 'ok' && authRes.proof === expectedProof) {
+            handshakeDone = true
+            // 挑战核验成功，挂载业务数据监听并发送正式业务请求
+            socket.on('data', onBusinessData)
+            const remaining = handshakeBuf.slice(idx + 1)
+            if (remaining) onBusinessData(Buffer.from(remaining, 'utf8'))
+            socket.write(JSON.stringify({ jsonrpc: '2.0', id: reqId, method, params: { ...params, _token: BRIDGE_TOKEN } }) + '\n')
+          } else {
+            resolved = true
+            clearTimeout(timer)
+            socket.destroy()
+            reject(new Error('Bridge 服务端握手身份核验失败：拒绝连接不可信服务端'))
+          }
+        } catch (err) {
+          resolved = true
+          clearTimeout(timer)
+          socket.destroy()
+          reject(new Error('Bridge 服务端握手响应异常：' + err.message))
+        }
+      }
+
+      socket.on('data', onHandshakeData)
+      socket.write(`AUTH_CHALLENGE ${nonce}\n`)
     })
 
-    socket.on('data', (data) => {
+    const onBusinessData = (data) => {
       buf += decoder.write(data)
       const lines = buf.split('\n')
       buf = lines.pop() || ''
@@ -584,7 +623,7 @@ function callMCP(method, params) {
           }
         } catch {}
       }
-    })
+    }
 
     socket.on('error', (e) => {
       if (!resolved) {
@@ -745,7 +784,13 @@ function runInit() {
       value[container] = { ...services, 'carlos-flow': { command: process.execPath, args: [join(ROOT_ABS, 'src', 'index.js')] } };
       publish(file, JSON.stringify(value, null, 2) + '\n', old, bytes, parents);
     }
-    return value;
+    // 限制仅回显本次新增的 carlos-flow 条目与目标容器，不回显用户文件中其他可能存在的敏感服务配置
+    const scopedExport = {
+      [container]: {
+        'carlos-flow': value[container]['carlos-flow']
+      }
+    };
+    return scopedExport;
   };
   const target = opts['--target'] || process.env.CARLOS_INIT_TARGET || (opts.all ? 'generic' : '');
   if (opts.all && (opts['--target'] || opts['--file'] || opts['--path'] || opts['--container'])) throw new Error('--all不可混合自定义参数');

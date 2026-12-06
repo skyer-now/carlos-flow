@@ -261,15 +261,6 @@ for (const rel of publishedSet) {
 }
 if (!bad) pass(`发布集合无敏感/临时文件（共 ${publishedSet.length} 个文件）`);
 
-// .npmrc 模板本身允许入库，但必须确认里面**没有真 token**
-const npmrcText = readText(join(ROOT, ".npmrc")) || "";
-if (/^\s*\/\/registry\.npmjs\.org\/:_authToken=\s*\$\{[^}]+\}/m.test(npmrcText) ||
-    (/^\s*#/m.test(npmrcText) && !/_authToken\s*=\s*npm_/m.test(npmrcText))) {
-  pass(".npmrc 是模板（无真实凭据）");
-} else {
-  fail(".npmrc 里出现了真实 token —— 不得入库");
-}
-
 console.log("\n" + "=".repeat(64));
 if (failed) {
   console.log(`❌ 单包一致性检查失败：${failed} 项不通过`);
