@@ -3,6 +3,8 @@ import path from 'node:path'
 import { spawn } from 'node:child_process'
 import {
   audit,
+  preflightAuditEvent,
+  preflightAuditInput,
   bindAuditVersion,
   readAuditState,
   ok,
@@ -241,6 +243,15 @@ const TOOLS = [
           }
         }
 
+        // evidence 不写入事件全文，仍按实际保存的脱敏表示限制容量；不得静默截断。
+        preflightAuditInput({ findings: args.findings, evidence: args.evidence, coverage_disposition: args.coverage_disposition })
+        const event = {
+          kind: 'audit_axis_submitted', axis: args.axis, verdict: args.verdict,
+          findings: Array.isArray(args.findings) ? args.findings : [],
+          has_evidence: typeof args.evidence === 'string' && args.evidence.trim() !== '',
+          card_ts: axisCardTs, batch_id: reqBatchId || currentBatch?.batch_id || null,
+        }
+        preflightAuditEvent('decision', sid, event)
         await commitState(sid, (latest) => {
           if (!latest.card || JSON.stringify([latest.card_ts, latest.card]) !== JSON.stringify([state.card_ts, state.card]))
             throw new Error('审计轴提交前任务卡已变化，旧轴结论未写入新卡')
@@ -265,16 +276,7 @@ const TOOLS = [
         // 审计留痕：只落在 state 里的轴结论可被覆盖、不可追溯。
         // 因此补一条审计事件，回答「这条结论是谁在什么时候提交的」。
         // 只记结论与证据摘要，不整段拷贝 evidence（验证输出可能很长）。
-        audit('decision', sid, {
-          kind: 'audit_axis_submitted',
-          axis: args.axis,
-          verdict: args.verdict,
-          findings: Array.isArray(args.findings) ? args.findings : [],
-          has_evidence:
-            typeof args.evidence === 'string' && args.evidence.trim() !== '',
-          card_ts: state.card_ts,
-          batch_id: reqBatchId || currentBatch?.batch_id || null,
-        })
+        audit('decision', sid, event)
         const stored = [
           state.audit_axes.standards,
           state.audit_axes.spec,

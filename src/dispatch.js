@@ -1104,6 +1104,7 @@ export async function runVerifyCommand(cmd, cwd, options = {}) {
     return executeVerifyCommand(cmd, cwd, options)
   // 只覆盖子进程环境；整个 shell 宏及其 && 后继继承同一隔离目录。
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'carlos-verify-home-'))
+  let executionResult
   try {
     const cache = path.join(home, 'npm-cache')
     const env = { ...process.env }
@@ -1125,7 +1126,8 @@ export async function runVerifyCommand(cmd, cwd, options = {}) {
       CARLOS_FLOW_HOME: home,
       npm_config_cache: cache,
     })
-    return await executeVerifyCommand(cmd, cwd, options, env)
+    executionResult = await executeVerifyCommand(cmd, cwd, options, env)
+    return executionResult
   } finally {
     try {
       fs.rmSync(home, {
@@ -1135,7 +1137,11 @@ export async function runVerifyCommand(cmd, cwd, options = {}) {
         retryDelay: 100,
       })
     } catch (e) {
-      throw new Error(`验证隔离目录清理失败: ${e.message || e}`)
+      const error = new Error(`验证隔离目录清理失败: ${e.message || e}`)
+      // 清理失败不能吞掉已经取得的退出事实；由调用方按原证据身份条件作废。
+      error.verifyResult = executionResult
+      error.code = 'VERIFY_HOME_CLEANUP_FAILED'
+      throw error
     }
   }
 }

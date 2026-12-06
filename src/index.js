@@ -3,14 +3,14 @@
 import { createCatalog, createExternalCatalog } from './handlers/catalog.js'
 import { cleanExpiredRuns } from './state.js'
 
-// 服务端启动时执行非阻塞轻量 GC，自动淘汰超期幽灵会话（纯个人无感运维）
+// 启动只观察冷会话，不再根据锁外旧观察硬删幽灵目录。
 try {
   cleanExpiredRuns(14)
 } catch {
   // GC 失败不影响 MCP 服务端主线程启动
 }
 // 启动时也补一次归档调度：
-// 硬删只处理幽灵会话，有结论的会话必须走「归档（移动、可搬回）」这条路；
+// 幽灵会话保守保留；有结论的会话走「归档（移动、可搬回）」这条路；
 // 而归档原先只在触发引擎里被调用，不碰触发器就永远不会发生。
 // scheduleAutoPrune 自带 24h 节流 + setTimeout + timer.unref，不阻塞退出、不引入常驻进程。
 try {
@@ -23,6 +23,8 @@ try {
 import {
   auditRequests,
   auditIdentity,
+  preflightAuditInput,
+  preflightAuditEvent,
   bindAuditVersion,
   pendingAuditEntries,
   historicalAuditEntries,
@@ -324,6 +326,35 @@ async function callTool(toolName, args = {}, context, runtime) {
         throw new Error('Host固定哈希能力不可用，未执行操作。')
       const recovered = await recoverRequestAudit(sid)
       if (!recovered) bindAuditVersion(sid, loadState(sid)) // recovery 的 await 后，handler 才实际接纳卡。
+      // 恢复优先：既有巨欠账不能被新请求输入限额截掉或意外重放。
+      // 覆盖所有实际工具（门面最终也路由这里），不只 audit_submit。
+      // 整体脱敏 JSON 输入预算给各事件生成的常量/派生包装保留充足余量；
+      // 精确事件再由生产者及 audit 最终封口，首写前显式预检长输入入口。
+      const observationOnly =
+        ['flow_protocol', 'flow_stats', 'flow_status', 'flow_diff_hunks',
+          'flow_audit_guard', 'flow_audit', 'flow_revert_plan', 'flow_check_scope', 'flow_read_artifact'].includes(toolName) ||
+        (['carlos_task', 'carlos_verify', 'carlos_review', 'carlos_manage'].includes(toolName) && args.action === 'schema_detail') ||
+        (toolName === 'carlos_task' && args.action === 'protocol') ||
+        (toolName === 'carlos_verify' && ['diff_hunks', 'check_scope', 'read_artifact'].includes(args.action)) ||
+        (toolName === 'carlos_manage' && ['status', 'stats', 'revert'].includes(args.action)) ||
+        (toolName === 'carlos_review' && ['audit', 'guard'].includes(args.action)) ||
+        (toolName === 'flow_judge' && args.op === 'status') ||
+        (toolName === 'carlos_verify' && args.action === 'judge' && args.op === 'status')
+      if (!recovered && !observationOnly) {
+        preflightAuditInput(args)
+        // 持久字段也会成为 goal/差异/轴摘要等事件来源；用更宽的组合包装保守预留。
+        // 不含 pending 队列：它只能由上方原身份恢复，不能被新请求预算截删。
+        const observed = loadState(sid)
+        preflightAuditEvent('run', sid, {
+          kind: 'request_capacity_envelope',
+          args,
+          card: observed.card,
+          verdict: observed.verdict,
+          tier: observed.tier,
+          audit_axes: observed.audit_axes,
+          audit_batch: observed.audit_batch,
+        })
+      }
       result = recovered ? ok(recovered) : await t.handler(args, context, runtime)
     } catch (e) {
       error = e && e.message ? e.message : String(e)

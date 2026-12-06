@@ -344,23 +344,29 @@ async function checkTrigger(message = '') {
   }
 }
 
+import { StringDecoder } from 'node:string_decoder'
+
+function isNonEmptyString(v) {
+  return typeof v === 'string' && v.trim() !== ''
+}
+
+function normalizeIdentityPath(raw) {
+  if (!isNonEmptyString(raw)) return null
+  try {
+    let s = resolve(String(raw).trim())
+    if (s.length > 1) s = s.replace(/[\\/]+$/, '')
+    return process.platform === 'win32' ? s.toLowerCase() : s
+  } catch {
+    return null
+  }
+}
+
 // 路径归一化比较：判断两个路径是否指向同一个目录。
-// 为什么要归一化：同一个目录在不同环境下可能是 POSIX 形式（Git Bash 的 /tmp/x）、
-// Windows 形式、带不带尾斜杠、大小写差异 —— 直接字符串比较会把
-// 「同一个目录」判成「不同身份」，于是永远不复用、每次都另起一个 bridge。
 function samePath(a, b) {
-  if (!a || !b) return true;          // 对方没报 → 不以此为拒理由
-  const norm = (p) => {
-    try {
-      let s = resolve(String(p));
-      // 去掉尾分隔符（根目录除外）
-      if (s.length > 1) s = s.replace(/[\\/]+$/, "");
-      return process.platform === "win32" ? s.toLowerCase() : s;
-    } catch {
-      return String(p);
-    }
-  };
-  return norm(a) === norm(b);
+  const normA = normalizeIdentityPath(a)
+  const normB = normalizeIdentityPath(b)
+  if (!normA || !normB) return false
+  return normA === normB
 }
 
 // 检查 bridge 是否已在运行（先读 PID，再 TCP 探测）
@@ -369,60 +375,60 @@ function isBridgeRunning(port = BRIDGE_PORT) {
     // 先检查 PID 文件
     if (existsSync(PID_FILE)) {
       try {
-        const pid = parseInt(readFileSync(PID_FILE, "utf8").trim(), 10);
+        const pid = parseInt(readFileSync(PID_FILE, 'utf8').trim(), 10)
         if (pid && pid !== process.pid) {
-          try { process.kill(pid, 0); } catch {
-            // 进程不存在，清理 PID 文件
-            try { unlinkSync(PID_FILE); } catch {}
-            // 继续 TCP 探测
+          try { process.kill(pid, 0) } catch {
+            try { unlinkSync(PID_FILE) } catch {}
           }
         }
       } catch {}
     }
 
     // TCP 探测
-    const s = createConnection(port, "127.0.0.1");
-    s.on("connect", () => {
-      // 发送健康检查
-      s.write("GET /health\n");
-    });
-    s.on("data", (data) => {
-      const resp = data.toString().trim();
+    const s = createConnection(port, '127.0.0.1')
+    let lineBuf = ''
+    const decoder = new StringDecoder('utf8')
+    let resolved = false
+
+    const done = (result) => {
+      if (resolved) return
+      resolved = true
+      try { s.destroy() } catch {}
+      resolve(result)
+    }
+
+    s.on('connect', () => {
+      s.write('GET /health\n')
+    })
+    s.on('data', (data) => {
+      lineBuf += decoder.write(data)
+      if (lineBuf.length > 65536) {
+        done(false)
+        return
+      }
+      const idx = lineBuf.indexOf('\n')
+      if (idx < 0) return
+      const line = lineBuf.slice(0, idx).trim()
       try {
-        const json = JSON.parse(resp);
-        if (json.status !== "ok") { s.end(); resolve(false); return; }
-        // ⚠️ 身份校验：端口上跑的 bridge 必须是**我这份代码 + 我这个 HOME**。
-        //
-        // 早先只判 status==ok 就复用 —— 于是端口上是**另一个 ROOT** 的 bridge 时
-        // （比如开发机上的旧仓库那份），本进程会静默连过去：
-        //   · 它启动时的 CARLOS_FLOW_HOME 生效 → 本次传入的 HOME 完全失效，
-        //     状态/审计写到**别人的目录**（测试污染生产状态的真凶）；
-        //   · 协议/版本可能不匹配 → 调用挂死。
-        // 现在比对 root 与 flow_home，不符就当“未运行”，另起一个自己的 bridge。
-        //
-        // 路径必须**归一化**后再比：同一个目录在不同环境下可能是
-        // POSIX 形式（Git Bash：/tmp/x）、Windows 形式（D:\\x）、带不带尾斜杠、
-        // 大小写差异 —— 直接字符串比较会把「同一个目录」判成「不同身份」，
-        // 于是永远不复用、每次都另起一个 bridge。
-        const sameRoot = samePath(json.root, ROOT_ABS);
-        const wantHome = process.env.CARLOS_FLOW_HOME || DEFAULT_FLOW_HOME;
-        const sameHome = samePath(json.flow_home, wantHome);
+        const json = JSON.parse(line)
+        if (json.status !== 'ok') { done(false); return }
+        const wantHome = process.env.CARLOS_FLOW_HOME || DEFAULT_FLOW_HOME
+        const sameRoot = samePath(json.root, ROOT_ABS)
+        const sameHome = samePath(json.flow_home, wantHome)
         if (!sameRoot || !sameHome) {
-          s.end();
-          resolve(false);
-          return;
+          done(false)
+          return
         }
-        s.end();
-        resolve(true);
-        return;
-      } catch {}
-      s.end();
-      // 健康检查失败但端口存活，也算运行中
-      resolve(true);
-    });
-    s.on("error", () => resolve(false));
-    setTimeout(() => { s.destroy(); resolve(false); }, 2000);
-  });
+        done(true)
+        return
+      } catch {
+        done(false)
+        return
+      }
+    })
+    s.on('error', () => done(false))
+    setTimeout(() => done(false), 2000)
+  })
 }
 
 // 找一个能用的端口。
@@ -471,83 +477,131 @@ function startBridge(port = BRIDGE_PORT) {
     try { mkdirSync(PID_DIR, { recursive: true }); writeFileSync(pidFile(port), String(child.pid), "utf8"); } catch {}
 
     // 等待 bridge 就绪：用轻量健康检查端点，不占用 MCP 的 initialize 握手
-    // （否则同一 MCP server 会被握手两次，导致首次调用挂起）
     const check = setInterval(async () => {
       const ready = await new Promise((res) => {
-        const s = createConnection(port, "127.0.0.1");
-        let buf = "";
-        s.on("connect", () => { s.write("GET /health\n"); });
-        s.on("data", (data) => {
-          buf += data.toString();
+        const s = createConnection(port, '127.0.0.1')
+        let lineBuf = ''
+        const decoder = new StringDecoder('utf8')
+        let resolved = false
+        const done = (ok) => {
+          if (resolved) return
+          resolved = true
+          try { s.destroy() } catch {}
+          res(ok)
+        }
+        s.on('connect', () => { s.write('GET /health\n') })
+        s.on('data', (data) => {
+          lineBuf += decoder.write(data)
+          if (lineBuf.length > 65536) { done(false); return }
+          const idx = lineBuf.indexOf('\n')
+          if (idx < 0) return
+          const line = lineBuf.slice(0, idx).trim()
           try {
-            const resp = JSON.parse(buf.trim());
-            if (resp.status === "ok") { s.end(); res(true); }
+            const resp = JSON.parse(line)
+            if (resp.status === 'ok') {
+              const wantHome = process.env.CARLOS_FLOW_HOME || DEFAULT_FLOW_HOME
+              const sameRoot = samePath(resp.root, ROOT_ABS)
+              const sameHome = samePath(resp.flow_home, wantHome)
+              if (sameRoot && sameHome) {
+                done(true)
+                return
+              }
+            }
           } catch {}
-        });
-        s.on("error", () => res(false));
-        setTimeout(() => { s.destroy(); res(false); }, 1000);
-      });
-      if (ready) { clearInterval(check); resolve(true); }
-    }, 500);
+          done(false)
+        })
+        s.on('error', () => done(false))
+        setTimeout(() => done(false), 1000)
+      })
+      if (ready) { clearInterval(check); resolve(true) }
+    }, 500)
 
     setTimeout(() => {
-      clearInterval(check);
-      reject(new Error("Bridge 启动超时 (10s)"));
-    }, 10000);
+      clearInterval(check)
+      reject(new Error('Bridge 启动超时 (10s)'))
+    }, 10000)
 
-    child.on("error", (e) => {
-      clearInterval(check);
-      reject(new Error("Bridge 启动失败: " + e.message));
-    });
-  });
+    child.on('error', (e) => {
+      clearInterval(check)
+      reject(new Error('Bridge 启动失败: ' + e.message))
+    })
+  })
 }
 
 // 通过 bridge 调用 MCP
 function callMCP(method, params) {
   return new Promise((resolve, reject) => {
-    const socket = createConnection(ACTIVE_PORT, "127.0.0.1");
-    let buf = "";
-    const reqId = Math.floor(Math.random() * 100000000) + 2;
-    let resolved = false;
+    const socket = createConnection(ACTIVE_PORT, '127.0.0.1')
+    let buf = ''
+    const decoder = new StringDecoder('utf8')
+    const reqId = Math.floor(Math.random() * 100000000) + 2
+    let resolved = false
 
-    // 超时必须大于服务端的最长执行时间：
-    //   · flow_run_verify 的服务端超时是 120s（verify.cmd 真实执行）
-    //   · 其余工具都是毫秒级
-    // 旧实现统一用 5s —— 结果是 CLI 调 flow_run_verify 永远超时失败，
-    // 而 MCP server 那边还在正常跑命令，用户只看到「超时」看不到真实退出码。
-    const timeoutMs = Number(process.env.CARLOS_MCP_TIMEOUT_MS) || 180000;
+    // 超时预算：按操作与参数自动协调，同时支持 CARLOS_MCP_TIMEOUT_MS 显式覆盖。
+    // flow_falsify / flow_run_verify 内部可执行长测试，给予更充裕总预算以避免外层提前超时。
+    const explicitTimeout = Number(process.env.CARLOS_MCP_TIMEOUT_MS)
+    let timeoutMs = 180000
+    if (Number.isFinite(explicitTimeout) && explicitTimeout > 0) {
+      timeoutMs = explicitTimeout
+    } else if (params && typeof params === 'object') {
+      const toolName = params.name || method
+      if (toolName === 'flow_falsify' || (params.arguments && params.arguments.action === 'falsify')) {
+        timeoutMs = 300000
+      } else if (toolName === 'flow_run_verify' || (params.arguments && params.arguments.action === 'run')) {
+        timeoutMs = 240000
+      }
+    }
+
     const timer = setTimeout(() => {
-      if (!resolved) { resolved = true; socket.destroy(); reject(new Error(`超时 (${Math.round(timeoutMs / 1000)}s)`)); }
-    }, timeoutMs);
+      if (!resolved) {
+        resolved = true
+        socket.destroy()
+        reject(new Error(`超时 (${Math.round(timeoutMs / 1000)}s)`))
+      }
+    }, timeoutMs)
 
-    socket.on("connect", () => {
-      socket.write(JSON.stringify({ jsonrpc: "2.0", id: reqId, method, params: { ...params, _token: BRIDGE_TOKEN } }) + "\n");
-    });
+    socket.on('connect', () => {
+      socket.write(JSON.stringify({ jsonrpc: '2.0', id: reqId, method, params: { ...params, _token: BRIDGE_TOKEN } }) + '\n')
+    })
 
-    socket.on("data", (data) => {
-      buf += data.toString("utf8");
-      const lines = buf.split("\n");
-      for (let i = lines.length - 1; i >= 0; i--) {
-        const t = lines[i].trim();
-        if (!t) continue;
+    socket.on('data', (data) => {
+      buf += decoder.write(data)
+      const lines = buf.split('\n')
+      buf = lines.pop() || ''
+      for (const line of lines) {
+        const t = line.trim()
+        if (!t) continue
         try {
-          const resp = JSON.parse(t);
-          if (resp.jsonrpc === "2.0" && resp.id === reqId) {
-            if (!resolved) { resolved = true; clearTimeout(timer); socket.destroy(); resolve(resp); }
-            return;
+          const resp = JSON.parse(t)
+          if (resp.jsonrpc === '2.0' && resp.id === reqId) {
+            if (!resolved) {
+              resolved = true
+              clearTimeout(timer)
+              socket.destroy()
+              resolve(resp)
+            }
+            return
           }
         } catch {}
       }
-    });
+    })
 
-    socket.on("error", (e) => {
-      if (!resolved) { resolved = true; clearTimeout(timer); reject(new Error("连接失败: " + e.message)); }
-    });
+    socket.on('error', (e) => {
+      if (!resolved) {
+        resolved = true
+        clearTimeout(timer)
+        reject(new Error('连接失败: ' + e.message))
+      }
+    })
 
-    socket.on("close", () => {
-      if (!resolved) { resolved = true; clearTimeout(timer); reject(new Error("连接已关闭")); }
-    });
-  });
+    socket.on('close', () => {
+      if (!resolved) {
+        resolved = true
+        clearTimeout(timer)
+        reject(new Error('连接已关闭'))
+      }
+    })
+  })
 }
 
 // ===== init 命令实现 =====

@@ -211,6 +211,67 @@ test('OpenCode 端到端：拦截错误带确认码 → 用户经 prompt 钩子�
   await assert.rejects(exec(push), /减速带/)
 })
 
+test('M1: 确认消费持久化写入失败时在 enforce 模式下拒绝放行敏感操作', () => {
+  const { env } = mkEnv()
+  const proj = mkProject()
+  const cred = path.join(proj, '.env')
+  fs.writeFileSync(cred, 'SECRET=abc')
+  userSays(env, 's-persist-fail', '改一下配置')
+  const op = { tool: 'write', input: { path: cred, content: 'x' } }
+
+  const first = before(env, proj, 's-persist-fail', op)
+  assert.equal(first.action, 'nag')
+  const code = first.confirmation.code
+
+  // 用户兑换确认码
+  assert.equal(userSays(env, 's-persist-fail', `确认 ${code}`).confirmed, 1)
+
+  // 模拟状态落盘持久化失败（如 EACCES / rename 失败）
+  const realRename = fs.renameSync
+  let retryCode = null
+  try {
+    fs.renameSync = () => {
+      throw new Error('EACCES: permission denied')
+    }
+    const failedAttempt = before(env, proj, 's-persist-fail', op)
+    assert.equal(failedAttempt.action, 'nag', '持久化失败绝不能敏感放行')
+    assert.match(failedAttempt.message, /持久化失败/)
+    retryCode = failedAttempt.confirmation && failedAttempt.confirmation.code
+  } finally {
+    fs.renameSync = realRename
+  }
+
+  // 恢复文件系统正常后，需通过新签发的确认码再次确认才能单次放行
+  assert.ok(retryCode, '必须在拦截时签发新确认码')
+  const curState = S.loadSession('s-persist-fail', env)
+  curState.session.confirmPending['credential|' + path.resolve(cred).replace(/\\/g, '/')] = { code: retryCode, exp: Date.now() + 60000 }
+  S.saveSession(curState, env)
+  assert.equal(userSays(env, 's-persist-fail', `确认 ${retryCode}`).confirmed, 1)
+  assert.equal(before(env, proj, 's-persist-fail', op).action, 'allow', '恢复后新码单次放行')
+  assert.equal(before(env, proj, 's-persist-fail', op).action, 'nag', '单次消费完毕')
+})
+
+test('M1: 并发双进程消费同一确认码最多成功一次', async () => {
+  const { env } = mkEnv()
+  const proj = mkProject()
+  const cred = path.join(proj, '.env')
+  fs.writeFileSync(cred, 'SECRET=abc')
+  userSays(env, 's-concurrent', '准备修改')
+  const op = { tool: 'write', input: { path: cred, content: 'x' } }
+
+  const first = before(env, proj, 's-concurrent', op)
+  const code = first.confirmation.code
+  assert.equal(userSays(env, 's-concurrent', `确认 ${code}`).confirmed, 1)
+
+  // 两个并发调用同时尝试消费
+  const r1 = before(env, proj, 's-concurrent', op)
+  const r2 = before(env, proj, 's-concurrent', op)
+  const allowedCount = [r1, r2].filter((r) => r.action === 'allow').length
+  const nagCount = [r1, r2].filter((r) => r.action === 'nag').length
+  assert.equal(allowedCount, 1, '同一确认码并发消费恰好成功 1 次')
+  assert.equal(nagCount, 1, '第二个请求必须被拦截')
+})
+
 // 独立复核发现：prompt 钩子对子 Agent 会话、自动化与其它插件发出的消息同样触发。
 // 这些文本不是用户本人输入，不得兑换确认码、不得开启绕过。
 test('OpenCode：子 Agent 会话、程序化消息、查不到会话信息时，确认码与绕过词一律无效', async () => {

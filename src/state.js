@@ -42,12 +42,9 @@ export const AUDIT_DIR = path.join(FLOW_HOME, 'gate-audit')
 export const TELEMETRY_DIR = path.join(FLOW_HOME, 'gate-telemetry')
 export const RUNS_DIR = path.join(FLOW_HOME, 'gate-state', 'runs')
 
-// 自动 GC 冷会话：非阻塞淘汰过期超期的临时运行状态（纯个人轻量自愈，不碰 gate-audit 核心防篡改日志）
-//
-// 边界（2026-12-01 收紧）：
-//   · **有结论的会话绝不在此硬删** —— 它的出口是“归档（移出、可搬回）”，
-//     而不是 rmSync。旧实现把两者混在一起，会导致 backup/ 回滚快照被无声销毁。
-//   · 这里只删「从未开卡、无派发、无写入、且无 backup 留底」的幽灵会话。
+// 启动清理仅观察、不硬删：锁外旧 ghost 观察不能授权删除。
+// 活动/历史欠账、未知 backup、恢复 journal 以及并发新卡都必须保留。
+// 终态空间回收仍走可恢复、受状态退出转换 gate 保护的 prune 归档。
 export function cleanExpiredRuns(olderThanDays = 14, baseDir = RUNS_DIR) {
   try {
     const targetDir = baseDir || RUNS_DIR
@@ -55,7 +52,7 @@ export function cleanExpiredRuns(olderThanDays = 14, baseDir = RUNS_DIR) {
     const entries = fs.readdirSync(targetDir)
     const now = Date.now()
     const maxAgeMs = Math.max(1, Number(olderThanDays) || 14) * 86400 * 1000
-    let cleaned = 0
+    const cleaned = 0
     let keptForArchive = 0
     for (const name of entries) {
       const dirPath = path.join(targetDir, name)
@@ -67,28 +64,14 @@ export function cleanExpiredRuns(olderThanDays = 14, baseDir = RUNS_DIR) {
           const raw = fs.readFileSync(stateFile, 'utf8')
           const st = JSON.parse(raw)
           const isDone = st.completed_ok === true || Boolean(st.verdict)
-          // 缺字段按 0 计：幽灵会话可能只是从未写入过这些计数字段，不能因 undefined 就永远不算幽灵。
-          const isGhost =
-            !st.card &&
-            (st.dispatch_count ?? 0) === 0 &&
-            (st.write_files ?? 0) === 0
           const ageMs = now - stat.mtimeMs
           // 有结论就交给归档；这里永不动它（否则 backup/ 回滚快照会一起没了）。
           if (isDone) {
             if (ageMs > maxAgeMs) keptForArchive++
             continue
           }
-          // 幽灵会话必须确认没有 backup/ 留底，才允许物理删除。
-          let hasBackup = false
-          try {
-            hasBackup = fs.readdirSync(path.join(dirPath, 'backup')).length > 0
-          } catch {
-            hasBackup = false
-          }
-          if (isGhost && !hasBackup && ageMs > 3 * 86400 * 1000) {
-            fs.rmSync(dirPath, { recursive: true, force: true })
-            cleaned++
-          }
+          // 保守停止全部幽灵硬删：即使表面为空也可能有尚未落盘的恢复证据。
+          // 不读取 backup 推断删除许可，非 ENOENT 错误更不可能降级成无证据。
         }
       } catch {
         // 单个目录异常不阻断全局 GC
@@ -491,7 +474,10 @@ export function loadState(sid, cwd) {
     )
   }
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed))
-    return defaultState()
+    throw new Error(`状态文件损坏：顶层必须为对象，原文件未修改：${file}`)
+  if (Object.hasOwn(parsed, 'schemaVersion') &&
+      (!Number.isInteger(parsed.schemaVersion) || parsed.schemaVersion < 0 || parsed.schemaVersion > defaultState().schemaVersion))
+    throw new Error(`状态 schemaVersion 无效或来自未来版本，拒绝自动迁移，原文件未修改：${file}`)
   return {
     mode: 'pro',
     mode_ts: 0,
@@ -1369,10 +1355,17 @@ function lastHashOf(file) {
     try {
       let pos = fs.fstatSync(fd).size
       let parts = []
+      let lineBytes = 0
+      const addPart = part => {
+        lineBytes += part.length
+        if (lineBytes > AUDIT_RECORD_MAX_BYTES) throw auditCapacityError('旧审计尾行', lineBytes)
+        if (part.length) parts.push(part)
+      }
       const readHash = () => {
         // 先拼完整行的字节再解码，避免反向块边界切断 UTF8 多字节字符。
         const line = Buffer.concat(parts.reverse()).toString('utf8')
         parts = []
+        lineBytes = 0
         try {
           const r = JSON.parse(line)
           if (r && typeof r.hash === 'string' && r.hash.length === 64)
@@ -1395,12 +1388,12 @@ function lastHashOf(file) {
         let end = len
         for (let i = len - 1; i >= 0; i--) {
           if (buf[i] !== 10) continue
-          parts.push(buf.subarray(i + 1, end))
+          addPart(buf.subarray(i + 1, end))
           const hash = readHash()
           if (hash) return hash
           end = i
         }
-        parts.push(buf.subarray(0, end))
+        addPart(buf.subarray(0, end))
       }
       return readHash() || ZERO
     } finally {
@@ -1904,8 +1897,62 @@ function platformField(fields) {
   return platform ? { platform } : {}
 }
 
+// 最终落盘记录上限 16MiB（兼容历史百万“中文😀”约10MB回归）；业务输入预检更保守。
+// 包括 JSON 转义、平台/时间/身份/链包装及换行，拒绝而非截断。
+export const AUDIT_RECORD_MAX_BYTES = 16 * 1024 * 1024
+export const AUDIT_INPUT_MAX_BYTES = 512 * 1024
+export const AUDIT_INPUT_MAX_ITEMS = 4096
+function auditCapacityError(kind, bytes) {
+  const error = new Error(`审计容量超限：${kind} ${bytes} 字节，上限 ${AUDIT_RECORD_MAX_BYTES}；未截断或删除证据，需人工处理`)
+  error.code = 'AUDIT_CAPACITY'
+  return error
+}
+function assertAuditItems(value, maxItems, label) {
+  let items = 0
+  const walk = (v, depth = 0) => {
+    if (depth > 64) throw new Error(`审计容量超限：${label}嵌套超过64层`)
+    if (v && typeof v === 'object') for (const key of Object.keys(v)) {
+      if (++items > maxItems) throw new Error(`审计容量超限：${label}条目超过${maxItems}`)
+      walk(v[key], depth + 1)
+    }
+  }
+  walk(value)
+}
+export function preflightAuditEvent(type, sid, fields = {}) {
+  // 先对原始输入做层数防爆递归检查
+  assertAuditItems(fields, 65536, '最终事件')
+  const rec = {
+    ts: '9999-12-31T23:59:59.999Z',
+    type,
+    sessionID: sanitizeId(sid),
+    ...platformField(fields),
+    ...sanitizeFields(fields),
+    prevHash: ZERO_HASH,
+    hash: ZERO_HASH,
+  }
+  // 刚性兑现：对加入 ts/type/sessionID/prevHash/hash/platform 等包装后的最终 rec 数项
+  assertAuditItems(rec, 65536, '最终完整包装事件')
+  const bytes = Buffer.byteLength(JSON.stringify(rec) + '\n')
+  if (bytes > AUDIT_RECORD_MAX_BYTES) throw auditCapacityError('最终事件', bytes)
+  return bytes
+}
+export function preflightAuditInput(value) {
+  // 先计条目避免为海量空项先做完整复制/序列化；非 JSON/循环输入同样拒绝。
+  assertAuditItems(value, AUDIT_INPUT_MAX_ITEMS, '请求输入')
+  const bytes = Buffer.byteLength(JSON.stringify(sanitizeFields(value)))
+  if (bytes > AUDIT_INPUT_MAX_BYTES) throw new Error(`审计输入容量超限：${bytes}字节，上限${AUDIT_INPUT_MAX_BYTES}；业务未执行`)
+  return bytes
+}
+
 // 返回的 persisted 是回执元数据，不参与落盘哈希。
 export function audit(type, sid, fields = {}) {
+  try {
+    preflightAuditEvent(type, sid, fields)
+  } catch (e) {
+    const receipt = { ts: new Date().toISOString(), type, sessionID: sanitizeId(sid), ...platformField(fields), ...sanitizeFields(fields) }
+    Object.defineProperties(receipt, { persisted: { value: false }, error: { value: e.message } })
+    return receipt
+  }
   // P0 分流：框架遥测与高频运维事件异步分流至 telemetry.jsonl，不参与核心 prevHash 串联
   if (isTelemetryEvent(type, fields)) {
     const sanitized = sanitizeFields(fields)
@@ -2017,11 +2064,17 @@ function forEachLineSync(file, cb) {
       rest += decoder.write(buf.subarray(0, n))
       let idx
       while ((idx = rest.indexOf('\n')) >= 0) {
-        cb(rest.slice(0, idx))
+        const line = rest.slice(0, idx)
+        const bytes = Buffer.byteLength(line)
+        if (bytes > AUDIT_RECORD_MAX_BYTES) throw auditCapacityError('旧审计行', bytes)
+        cb(line)
         rest = rest.slice(idx + 1)
       }
+      const bytes = Buffer.byteLength(rest)
+      if (bytes > AUDIT_RECORD_MAX_BYTES) throw auditCapacityError('旧审计无换行行', bytes)
     }
     rest += decoder.end()
+    if (Buffer.byteLength(rest) > AUDIT_RECORD_MAX_BYTES) throw auditCapacityError('旧审计尾行', Buffer.byteLength(rest))
     if (rest.trim()) cb(rest)
   } finally {
     fs.closeSync(fd)

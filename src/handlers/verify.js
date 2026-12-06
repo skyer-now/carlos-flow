@@ -119,6 +119,12 @@ const TOOLS = [
           if (!fingerprintFailed(currentFp) && currentFp.diff_sha256 &&
               currentFp.diff_sha256 === state.last_verify.fingerprint?.diff_sha256 &&
               currentFp.head === state.last_verify.fingerprint?.head) {
+            // 异步采样完成后，只在短锁内核对原完整证据；不能把缓存 A 给新卡/新验证 B。
+            let cacheCurrent = false
+            await withStateLock(sessionId, () => {
+              cacheCurrent = evidenceIdentity(readAuditState(sessionId)) === verifiedIdentity
+            })
+            if (!cacheCurrent) return fail('采样期间卡或原验证已变化；未复用旧缓存，也未执行旧命令。')
             return ok({
               ok: true,
               exitCode: state.last_verify.exitCode ?? 0,
@@ -141,6 +147,40 @@ const TOOLS = [
         // 此类跨运行期改动必须被判为证据失效（STALE），绝不能把绿灯绑定给跑完后的新代码。
         const preFingerprint = await workspaceFingerprintAsync(workdir || process.cwd(), runtime)
         if (fingerprintFailed(preFingerprint)) return fail(fingerprintError(preFingerprint))
+        // 缓存未命中与普通验证也须核命令前身份；换卡不能沿旧命令继续执行。
+        let executionCurrent = false
+        await withStateLock(sessionId, () => {
+          const latest = readAuditState(sessionId)
+          executionCurrent = evidenceIdentity(latest) === verifiedIdentity &&
+            (!receipt || staleCaseIdentity(sessionId, latest) === receipt.caseKey)
+        })
+        if (!executionCurrent) return fail('采样期间卡或原验证已变化；未执行旧命令，不会自动重放。')
+
+        // 执行后的异常出口也须保真：只作废对应旧记录，不覆盖新卡或后来验证。
+        const persistUnavailable = async (execution, reason, observedFingerprint) => {
+          let merged = false
+          await commitState(sessionId, latest => {
+            if (evidenceIdentity(latest) !== verifiedIdentity) return
+            if (receipt && staleCaseIdentity(sessionId, latest) !== receipt.caseKey) return
+            merged = true
+            const knownExit = Number.isInteger(execution?.exitCode) && execution.exitCode >= 0
+            latest.last_verify = {
+              ts: new Date().toISOString(), cmd: verifiedCmd, cwd: workdir || process.cwd(),
+              card_ts: verifiedCardTs, isolateHome: reqIsolateHome,
+              ok: false, exitCode: execution?.exitCode ?? null,
+              execution_state: knownExit ? 'exited' : 'unknown',
+              execution_ok: knownExit ? execution.ok === true : null,
+              evidence_state: 'unavailable', evidence_reason: reason,
+              output_hash: execution ? computeOutputHash(execution.exitCode, execution.stdout, execution.stderr) : null,
+              fingerprint: observedFingerprint || { ok: false, reason: 'verify_evidence_unavailable' },
+            }
+            latest.completed_ok = false
+            latest.verdict = null
+            latest.verdict_role = null
+            latest.verdict_ts = 0
+          })
+          return merged
+        }
 
         let markedRunning = false
         if (taskWorktree) {
@@ -156,20 +196,39 @@ const TOOLS = [
             sendProgress: context?.sendProgress,
             progressToken: context?.progressToken,
           })
+        } catch (error) {
+          // 隔离清理可在命令结束后抛错；保留已知结果，不把清理故障冒充命令未执行。
+          const merged = await persistUnavailable(error?.verifyResult, 'execution_or_cleanup_error')
+          return fail(merged
+            ? '执行或清理异常，原验证证据已置不可用；结果未知时先核状态，不自动重放。'
+            : '执行或清理异常，但卡或原验证已变化；旧异常未覆盖新证据，不自动重放。')
         } finally {
           // 失败或异常不保留“运行中”，否则一次失败就会把工作区永久锁死。
           if (markedRunning && (!result || !result.ok)) {
             clearTaskRunning(taskWorktree.task_id, { flowHome: FLOW_HOME })
           }
         }
-        const fingerprint = await workspaceFingerprintAsync(workdir || process.cwd(), runtime)
-        if (fingerprintFailed(fingerprint)) return fail(fingerprintError(fingerprint))
+        let fingerprint
+        try {
+          fingerprint = await workspaceFingerprintAsync(workdir || process.cwd(), runtime)
+        } catch {
+          fingerprint = { ok: false, reason: 'verify_evidence_unavailable', errorCode: 'POST_SAMPLE_FAILED' }
+        }
+        if (fingerprintFailed(fingerprint)) {
+          const merged = await persistUnavailable(result, 'post_fingerprint_failed', fingerprint)
+          return fail(merged
+            ? '命令已执行，但结束指纹不可用；对应旧成功已作废，请先核对状态，不自动重放。'
+            : '命令已执行，但结束指纹不可用且卡或原验证已变化；未覆盖新证据，不自动重放。')
+        }
 
         // 双指纹竞态断言：启动前 vs 结束后指纹必须完全一致
         const raceDetected =
           fingerprint.diff_sha256 !== preFingerprint.diff_sha256 ||
           fingerprint.head !== preFingerprint.head
         if (raceDetected) {
+          // 先持久化证据不可用；审计追加异常不能把对应旧成功留绿。
+          const merged = await persistUnavailable(result, 'workspace_changed_during_run', fingerprint)
+          if (!merged) return fail('命令已执行，期间工作区及原证据身份已变化；未覆盖新证据，不自动重放。')
           audit('decision', sessionId, {
             kind: 'verify_race_detected',
             reason: '验证命令执行期间工作区代码发生变动，当前验证结果作废',

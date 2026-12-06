@@ -92,6 +92,127 @@ function makeSession(
 }
 
 try {
+  // M4：每例新 home 的真实子进程；IO注入只存在该进程，源码不改。
+  for (const variant of ['active', 'history', 'unknown', 'backup-error', 'journal', 'healthy', 'barrier']) {
+    const isolated = fs.mkdtempSync(path.join(HOME, 'gc-case-'))
+    const moduleUrl = new URL('../src/state.js', import.meta.url).href
+    const script = `
+      import fs from 'node:fs'
+      import path from 'node:path'
+      import { spawn, spawnSync } from 'node:child_process'
+      import assert from 'node:assert/strict'
+      const s = await import(${JSON.stringify(moduleUrl)})
+      const variant = ${JSON.stringify(variant)}
+      const sid = 'old-ghost'
+      s.saveState(sid, {
+        ...s.defaultState(),
+        ...(variant === 'active' ? { audit_pending: { kind: 'events', entries: [{ id: 'keep', event: { kind: 'x' } }] } } : {}),
+        ...(variant === 'history' ? { audit_history_pending: [{ id: 'old', event: { kind: 'x' } }] } : {}),
+        ...(variant === 'unknown' ? { audit_pending: 'legacy-unknown' } : {}),
+      })
+      const dir = path.join(s.RUNS_DIR, sid)
+      const file = path.join(dir, 'state.json')
+      if (variant === 'journal') fs.writeFileSync(path.join(dir, 'journal.json'), '恢复依据')
+      const old = new Date(Date.now() - 20 * 86400000)
+      fs.utimesSync(dir, old, old)
+      const read = fs.readFileSync
+      const readdir = fs.readdirSync
+      const before = read(file)
+      let observed = false
+      let peer
+      const done = path.join(process.env.CARLOS_FLOW_HOME, 'writer-done')
+      const ready = path.join(process.env.CARLOS_FLOW_HOME, 'writer-ready')
+      const go = path.join(process.env.CARLOS_FLOW_HOME, 'writer-go')
+      const wait = (file) => {
+        const until = Date.now() + 15000
+        while (!fs.existsSync(file)) {
+          if (Date.now() > until) throw Error('屏障超时')
+          Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10)
+        }
+      }
+      if (variant === 'barrier') {
+        const code = [
+          "import fs from 'node:fs'",
+          'const s = await import(' + JSON.stringify(${JSON.stringify(moduleUrl)}) + ')',
+          'fs.writeFileSync(' + JSON.stringify(ready) + ', "ready")',
+          'while (!fs.existsSync(' + JSON.stringify(go) + ')) {',
+          '  await new Promise((r) => setTimeout(r, 10))',
+          '}',
+          'await s.commitState("old-ghost", (x) => {',
+          '  x.card = { goal: "B新卡" }',
+          '  x.card_ts = 200',
+          '})',
+          'fs.writeFileSync(' + JSON.stringify(done) + ', "done")',
+        ].join('\\n')
+        peer = spawn(process.execPath, ['--input-type=module', '-e', code], {
+          env: process.env,
+          stdio: 'ignore',
+          windowsHide: true,
+        })
+        wait(ready)
+      }
+      try {
+        if (variant === 'backup-error') {
+          fs.readdirSync = (p, ...a) => {
+            if (String(p) === path.join(dir, 'backup')) throw Object.assign(Error('受控backup EACCES'), { code: 'EACCES' })
+            return readdir(p, ...a)
+          }
+        }
+        if (variant === 'barrier') {
+          fs.readFileSync = (p, ...a) => {
+            const raw = read(p, ...a)
+            if (String(p) === file && !observed) {
+              observed = true
+              fs.writeFileSync(go, 'go')
+              wait(done)
+            }
+            return raw
+          }
+        }
+        const result = s.cleanExpiredRuns(14)
+        console.log(JSON.stringify({ variant, observed, writerCommitted: fs.existsSync(done), fileStillPresent: fs.existsSync(file), result }))
+        assert.equal(result.cleaned, 0)
+        assert.ok(fs.existsSync(file), '欠账/恢复依据/B卡不可丢')
+        if (variant === 'barrier') {
+          assert.equal(observed, true)
+          assert.equal(s.loadState(sid).card.goal, 'B新卡')
+        } else {
+          assert.deepEqual(read(file), before)
+        }
+        if (variant === 'journal') assert.equal(read(path.join(dir, 'journal.json'), 'utf8'), '恢复依据')
+      } finally {
+        fs.readFileSync = read
+        fs.readdirSync = readdir
+        if (peer) {
+          await new Promise((resolve, reject) => {
+            const timer = setTimeout(() => {
+              spawnSync('taskkill', ['/PID', String(peer.pid), '/T', '/F'])
+              reject(Error('自有writer关闭超时'))
+            }, 15000)
+            peer.on('close', (code) => {
+              clearTimeout(timer)
+              code === 0 ? resolve() : reject(Error('writer退出' + code))
+            })
+          })
+        }
+      }
+      console.log('M4_CASE_OK ' + variant)
+    `
+    const result = spawnSync(process.execPath, ['--input-type=module', '-e', script], {
+      cwd: process.cwd(),
+      env: {
+        ...process.env,
+        CARLOS_FLOW_HOME: isolated,
+        HOME: isolated,
+        USERPROFILE: isolated,
+        CARLOS_FLOW_MCP_ROOT: fileURLToPath(new URL('..', import.meta.url)),
+      },
+      encoding: 'utf8',
+      timeout: 45000,
+    })
+    process.stdout.write(result.stdout || '')
+    check(`M4 ${variant}：保守GC保留且屏障B提交不丢`, result.status === 0, result.stderr)
+  }
   // P2：全部真实临时目录，所有外部进程均为本测试创建的 Node writer。
   {
     const archiveRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'carlos-prune-guards-'))

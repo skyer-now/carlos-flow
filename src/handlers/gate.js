@@ -6,6 +6,8 @@ import {
   storeAuditEntries,
   isRetryableVerdict,
   audit,
+  preflightAuditEvent,
+  preflightAuditInput,
   auditRequests,
   bindAuditVersion,
   readAuditState,
@@ -1344,6 +1346,12 @@ const TOOLS = [
     handler: async (args, context, runtime) => {
       try {
         const a = args || {}
+        // 必须早于失效旧完成/负对照等任何业务写；超长 notes 不能留下半次裁定。
+        preflightAuditInput(a)
+        preflightAuditEvent('resolution', a.sessionId || 'unknown', {
+          kind: 'verdict', verdict: a.verdict, notes: a.notes, role: a.role,
+          card_ts: Number.MAX_SAFE_INTEGER,
+        })
         const sessionId = a.sessionId || 'unknown'
         const state = readAuditState(sessionId)
         const judgedSnapshot = JSON.stringify(state)
@@ -1993,6 +2001,40 @@ const TOOLS = [
             cardReplaced = true
             return
           }
+
+          // F1: 在任何业务 save 之前，必须对锁内实际事件（包括覆盖事件与新裁定事件）预检
+          if (latest.verdict && latest.verdict !== verdict) {
+            preflightAuditEvent('finding', sessionId, {
+              kind: 'verdict_overwrite',
+              from: latest.verdict,
+              to: verdict,
+              tier: latest.tier,
+            })
+          }
+          preflightAuditEvent('resolution', sessionId, {
+            kind: 'verdict',
+            verdict,
+            notes: a.notes,
+            role: a.role,
+            card_ts: judgedCardTs,
+          })
+
+          // F2: 对锁内所有本次要移除的匹配 retryable entries，核完整原载荷及 recovery 包装预算
+          const request = auditRequests.getStore()
+          for (const entry of pendingAuditEntries(latest)) {
+            if (isRetryableVerdict(entry, latest, request) && entry.event) {
+              preflightAuditEvent('resolution', sessionId, {
+                kind: 'audit_recovery',
+                pending_id: entry.id,
+                card_ts: entry.card_ts,
+                card_identity: entry.card_identity,
+                original_event: entry.event,
+                business_replayed: false,
+                note: '仅补记原未确认事件，不证明原业务重新执行或完整完成；允许未知追加造成重复',
+              })
+            }
+          }
+
           // 先取消已有 PASS，再进行可能失败的审计。
           latest.completed_ok = false
           const carriedEntries = pendingAuditEntries(latest)

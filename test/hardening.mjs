@@ -1,4 +1,4 @@
-// 门禁加固回归：超时整树回收 / 输出截断 / 快照去重与裁剪 / 存储可观测
+﻿// 门禁加固回归：超时整树回收 / 输出截断 / 快照去重与裁剪 / 存储可观测
 //
 // 覆盖的四个真实故障面（都来自实测）：
 //   1. verify 超时后 cmd.exe 外壳被杀、派生的 node 子进程变孤儿（残留占端口/文件）；
@@ -36,6 +36,7 @@ const check = (name, ok, detail = '') => {
 
 const dispatch = await import('../src/dispatch.js')
 const state = await import('../src/state.js')
+const capacityCase = process.env.CARLOS_STATE_CAPACITY_CASE || ''
 
 const alive = (pid) => {
   try {
@@ -47,6 +48,439 @@ const alive = (pid) => {
 }
 
 try {
+  if (!capacityCase) {
+    // 新增组各起独立进程/全新home，既不共享生产状态，也不挤占旧stats回归探针。
+    const cases = [
+      ...Array.from({ length: 6 }, (_, i) => ({ name: 'm5', invalid: String(i) })),
+      { name: 'm5', invalid: 'io-migration' },
+      ...['findings', 'evidence', 'items', 'notes', 'reason'].map((input) => ({ name: 'm10-input', input })),
+      ...['active', 'history', 'verdict'].map((variant) => ({ name: 'm10-pending', variant })),
+    ]
+    for (const { name, invalid = '', variant = '', input = '' } of cases) {
+      const child = childProcess.spawn(process.execPath, [fileURLToPath(import.meta.url)], {
+        env: {
+          ...process.env,
+          CARLOS_STATE_CAPACITY_CASE: name,
+          CARLOS_STATE_INVALID_CASE: invalid,
+          CARLOS_STATE_PENDING_VARIANT: variant,
+          CARLOS_STATE_INPUT_VARIANT: input,
+          CARLOS_FLOW_MCP_ROOT: fileURLToPath(new URL('..', import.meta.url)),
+        },
+        stdio: ['ignore', 'pipe', 'pipe'],
+        windowsHide: true,
+      })
+      let stdout = ''
+      let stderr = ''
+      child.stdout.on('data', (d) => { stdout += d.toString('utf8') })
+      child.stderr.on('data', (d) => { stderr += d.toString('utf8') })
+      const status = await new Promise((resolve, reject) => {
+        const timer = setTimeout(() => {
+          try {
+            if (process.platform === 'win32') {
+              childProcess.spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true })
+            } else {
+              child.kill('SIGKILL')
+            }
+          } catch {}
+          reject(new Error(`测试子进程超时被整树回收: ${name} ${invalid || variant || input}`))
+        }, 90000)
+        child.on('error', (err) => {
+          clearTimeout(timer)
+          reject(err)
+        })
+        child.on('close', (code) => {
+          clearTimeout(timer)
+          resolve(code)
+        })
+      })
+      process.stdout.write(stdout)
+      assert.equal(status, 0, stderr)
+    }
+  }
+  if (capacityCase === 'm5') {
+    // M5：合法 JSON 非对象仍属损坏；只读/写工具都不得覆盖原字节。
+    const { startMcpClient } = await import('./_mcp-client.mjs')
+    const client = startMcpClient({
+      entry: fileURLToPath(new URL('../src/index.js', import.meta.url)),
+      cwd: HOME,
+      strictConfirm: true,
+      env: {
+        ...process.env,
+        CARLOS_FLOW_MCP_ROOT: fileURLToPath(new URL('..', import.meta.url)),
+      },
+    })
+    try {
+      await client.initialize()
+      for (const [i, raw] of ['null', '[]', '17', '"状态损坏"', '{broken', '{"schemaVersion":999}'].entries()) {
+        if (process.env.CARLOS_STATE_INVALID_CASE && process.env.CARLOS_STATE_INVALID_CASE !== String(i)) continue
+        const sid = `invalid-state-${i}`
+        const dir = path.join(state.RUNS_DIR, sid)
+        fs.mkdirSync(dir, { recursive: true })
+        const file = path.join(dir, 'state.json')
+        fs.writeFileSync(file, raw)
+        assert.throws(() => state.loadState(sid), /损坏|无法解析|schemaVersion/)
+        await assert.rejects(state.commitState(sid, (s) => { s.mode = 'off' }))
+        for (const [name, args] of [
+          ['flow_status', {}],
+          ['flow_mode', { mode: 'pro' }],
+          ['flow_trigger_check', { message: '继续开发' }],
+          ['flow_submit_requirement', { card: { goal: '不可覆盖', quote: '不可覆盖', scope: [] }, userMessages: ['不可覆盖'] }],
+        ]) {
+          const result = await client.request('tools/call', { name, arguments: { sessionId: sid, ...args } })
+          assert.equal(result.result?.isError, true, JSON.stringify(result))
+          assert.equal(fs.readFileSync(file, 'utf8'), raw)
+        }
+        fs.rmSync(dir, { recursive: true }) // 仅移除本例自建夹具，避免挤占后续stats探针。
+      }
+      // 非 ENOENT 读取错误不授予初始化许可，注入范围只在该进程的本夹具。
+      const ioSid = 'state-io-error'
+      state.saveState(ioSid, { ...state.defaultState(), mode: 'guide' })
+      const ioFile = path.join(state.RUNS_DIR, ioSid, 'state.json')
+      const originalRead = fs.readFileSync
+      const ioBytes = originalRead(ioFile)
+      try {
+        fs.readFileSync = (p, ...args) => {
+          if (String(p) === ioFile) throw Object.assign(new Error('受控EACCES'), { code: 'EACCES' })
+          return originalRead(p, ...args)
+        }
+        assert.throws(() => state.loadState(ioSid), /读取状态失败/)
+        await assert.rejects(state.commitState(ioSid, (s) => { s.mode = 'pro' }), /读取状态失败/)
+      } finally {
+        fs.readFileSync = originalRead
+      }
+      assert.deepEqual(originalRead(ioFile), ioBytes)
+      fs.rmSync(path.dirname(ioFile), { recursive: true })
+      assert.equal(state.loadState('truly-absent').schemaVersion, 6)
+      for (const raw of ['{}', '{"schemaVersion":6,"mode":"off"}']) {
+        const sid = 'valid-old-' + raw.length
+        const dir = path.join(state.RUNS_DIR, sid)
+        fs.mkdirSync(dir, { recursive: true })
+        const file = path.join(dir, 'state.json')
+        fs.writeFileSync(file, raw)
+        assert.equal(state.loadState(sid).schemaVersion, 6)
+        assert.equal(fs.readFileSync(file, 'utf8'), raw, '查询迁移不得写回')
+        fs.rmSync(dir, { recursive: true })
+      }
+      check('M5 非对象/未来版本在真实工具拒绝且保留原字节，旧对象与ENOENT兼容', true)
+    } finally {
+      await client.close()
+    }
+  }
+  if (capacityCase === 'm10-input') {
+    // M10：真实工具入口，超量 findings/evidence/notes 均在首次业务/审计写前拒绝。
+    const { startMcpClient } = await import('./_mcp-client.mjs')
+    const sid = 'capacity-business-entry'
+    state.saveState(sid, {
+      ...state.defaultState(),
+      card: { goal: '容量边界' },
+      card_ts: 100,
+      verdict: 'PASS',
+      completed_ok: true,
+    })
+    const file = path.join(state.RUNS_DIR, sid, 'state.json')
+    const before = fs.readFileSync(file)
+    const client = startMcpClient({
+      entry: fileURLToPath(new URL('../src/index.js', import.meta.url)),
+      cwd: HOME,
+      strictConfirm: true,
+      env: {
+        ...process.env,
+        CARLOS_FLOW_MCP_ROOT: fileURLToPath(new URL('..', import.meta.url)),
+      },
+    })
+    try {
+      await client.initialize()
+      const large = '\\"\n中文😀'.repeat(60000)
+      for (const [variant, name, fields] of [
+        ['findings', 'flow_audit_submit', { axis: 'standards', verdict: 'WARN', findings: [large] }],
+        ['evidence', 'flow_audit_submit', { axis: 'standards', verdict: 'WARN', evidence: large }],
+        ['items', 'flow_audit_submit', { axis: 'standards', verdict: 'WARN', findings: Array(4100).fill('') }],
+        ['notes', 'flow_verdict', { verdict: 'LOCAL', role: 'auditor', notes: large }],
+        ['reason', 'flow_mode', { mode: 'pro', reason: large }],
+      ]) {
+        if (process.env.CARLOS_STATE_INPUT_VARIANT && process.env.CARLOS_STATE_INPUT_VARIANT !== variant) continue
+        const result = await client.request('tools/call', { name, arguments: { sessionId: sid, ...fields } })
+        console.log(JSON.stringify({
+          case: '首次写前预算',
+          variant,
+          response: result,
+          stateBytesUnchanged: fs.readFileSync(file).equals(before),
+        }))
+        assert.equal(result.result?.isError, true, JSON.stringify(result).slice(0, 1000))
+        assert.match(JSON.stringify(result), /容量超限/)
+        assert.deepEqual(fs.readFileSync(file), before, '超预算不得留下半次业务写')
+      }
+      const small = '中文😀\\"\n'.repeat(200)
+      const result = await client.request('tools/call', {
+        name: 'flow_audit_submit',
+        arguments: {
+          sessionId: sid,
+          axis: 'standards',
+          verdict: 'WARN',
+          evidence: small,
+          findings: [small],
+        },
+      })
+      assert.equal(JSON.parse(result.result.content[0].text).ok, true, JSON.stringify(result))
+      assert.equal(state.loadState(sid).audit_axes.standards.evidence, small)
+      const row = state.readAudit({ sessionId: sid }).find((row) => row.kind === 'audit_axis_submitted')
+      assert.equal(row.findings[0], small)
+      const notesResult = await client.request('tools/call', {
+        name: 'flow_verdict',
+        arguments: {
+          sessionId: sid,
+          verdict: 'LOCAL',
+          role: 'auditor',
+          notes: small,
+        },
+      })
+      assert.equal(JSON.parse(notesResult.result.content[0].text).ok, true, JSON.stringify(notesResult))
+      assert.equal(state.readAudit({ sessionId: sid }).find((row) => row.kind === 'verdict').notes, small)
+      // 只读诊断不被当前卡容量挡住；旧巨证据保留可观察，不自动修剪。
+      state.saveState(sid, { ...state.defaultState(), card: { goal: 'x'.repeat(17 * 1024 * 1024) } })
+      const readOnly = await client.request('tools/call', { name: 'flow_status', arguments: { sessionId: sid } })
+      assert.notEqual(readOnly.result?.isError, true, JSON.stringify(readOnly).slice(0, 200))
+
+      // S-S1: 门面工具与内部工具等价只读验证（不仅排容量错误，还验证与底层返回一致/合法诊断响应）
+      const protoFacade = await client.request('tools/call', { name: 'carlos_task', arguments: { sessionId: sid, action: 'protocol' } })
+      assert.equal(protoFacade.result?.isError, undefined, 'carlos_task protocol 应当成功')
+      assert.ok(protoFacade.result?.content?.[0]?.text?.includes('protocol'), 'carlos_task protocol 应当返回完整协议内容')
+
+      const diffFacade = await client.request('tools/call', { name: 'carlos_verify', arguments: { sessionId: sid, action: 'diff_hunks', files: [] } })
+      assert.equal(diffFacade.result?.isError, undefined, 'carlos_verify diff_hunks 应当成功')
+
+      const scopeFacade = await client.request('tools/call', { name: 'carlos_verify', arguments: { sessionId: sid, action: 'check_scope', files: [], cwd: process.cwd() } })
+      assert.equal(scopeFacade.result?.isError, undefined, 'carlos_verify check_scope 应当成功')
+
+      const artFacade = await client.request('tools/call', { name: 'carlos_verify', arguments: { sessionId: sid, action: 'read_artifact', artifact_uri: 'nonexistent' } })
+      assert.equal(artFacade.result?.isError, true, 'read_artifact nonexistent 应当报错')
+      assert.match(JSON.stringify(artFacade), /缺少可信会话身份|未找到工件文件|工件不存在|不存在/, 'read_artifact nonexistent 应当返回只读诊断错误而非容量拦截')
+
+      const judgeFacade = await client.request('tools/call', { name: 'carlos_verify', arguments: { sessionId: sid, action: 'judge', op: 'status' } })
+      assert.equal(judgeFacade.result?.isError, undefined, 'carlos_verify judge status 应当成功')
+      assert.ok(judgeFacade.result?.content?.[0]?.text?.includes('"op":"status"'), 'judge status 应当返回 status 概览')
+
+      const auditFacade = await client.request('tools/call', { name: 'carlos_review', arguments: { sessionId: sid, action: 'audit' } })
+      assert.equal(auditFacade.result?.isError, undefined, 'carlos_review audit 应当成功')
+
+      const guardFacade = await client.request('tools/call', { name: 'carlos_review', arguments: { sessionId: sid, action: 'guard' } })
+      assert.equal(guardFacade.result?.isError, true, 'carlos_review guard 在两轴未齐时应当拒绝')
+      assert.match(JSON.stringify(guardFacade), /两轴审计未齐|审计未齐/, 'carlos_review guard 应当返回两轴未齐错误')
+
+      // 代表负载阶梯、精确UTF8/JSON转义字节边界及条目边界；业务反例先执行。
+      const max = 512 * 1024
+      const prefix = '中文😀\\"\n'
+      const used = Buffer.byteLength(JSON.stringify({ evidence: prefix }))
+      const exact = { evidence: prefix + 'x'.repeat(max - used) }
+      assert.equal(state.preflightAuditInput(exact), max)
+      assert.throws(() => state.preflightAuditInput({ evidence: exact.evidence + 'x' }), /容量超限/)
+      for (const n of [1024, 128 * 1024, 256 * 1024]) {
+        assert.equal(state.preflightAuditInput({ evidence: 'x'.repeat(n) }), n + 15)
+      }
+      assert.doesNotThrow(() => state.preflightAuditInput(Array(4096).fill('')))
+      assert.throws(() => state.preflightAuditInput(Array(4097).fill('')), /容量超限/)
+
+      // S-S2: 完整包装事件条目上限严格兑现断言：精确条目边界 (ts, type, sessionID, prevHash, hash 占5项，若加platform占6项)
+      // 在无 platform 时包装固定注入 5 个顶层属性；rec 包含 65531 项输入时总计刚好 65536 项通过，65532 项则达 65537 项被拒。
+      const payloadPass = {}
+      for (let k = 0; k < 65531; k++) payloadPass['k' + k] = 1
+      assert.doesNotThrow(() => state.preflightAuditEvent('run', sid, payloadPass))
+
+      const payloadFail = {}
+      for (let k = 0; k < 65532; k++) payloadFail['k' + k] = 1
+      assert.throws(() => state.preflightAuditEvent('run', sid, payloadFail), /容量超限/)
+
+      check('M10 全工具输入预算与findings/evidence/notes先写前拒绝，中文转义不截断', true)
+      fs.rmSync(path.dirname(file), { recursive: true })
+    } finally {
+      await client.close()
+    }
+  }
+  if (capacityCase === 'm10-pending') {
+    // 旧巨欠账只允许尝试最终包装补记；容量失败原载荷/ID/业务额度逐字节不变。
+    const shared = await import('../src/handlers/shared.js')
+    const { startMcpClient } = await import('./_mcp-client.mjs')
+    const client = startMcpClient({
+      entry: fileURLToPath(new URL('../src/index.js', import.meta.url)),
+      cwd: HOME,
+      strictConfirm: true,
+      env: {
+        ...process.env,
+        CARLOS_FLOW_MCP_ROOT: fileURLToPath(new URL('..', import.meta.url)),
+      },
+    })
+    const sid = 'legacy-huge-pending'
+    const args = { sessionId: sid, cwd: HOME, run: false, role: 'executor' }
+    const request = shared.auditIdentity({ toolName: 'flow_dispatch', args, cwd: HOME })
+    try {
+      await client.initialize()
+      for (const variant of ['active', 'history', 'verdict']) {
+        if (process.env.CARLOS_STATE_PENDING_VARIANT && process.env.CARLOS_STATE_PENDING_VARIANT !== variant) continue
+        const historical = variant === 'history'
+        const verdictRetry = variant === 'verdict'
+        const operationArgs = verdictRetry ? { sessionId: sid, cwd: HOME, verdict: 'LOCAL', role: 'auditor' } : args
+        const operation = verdictRetry ? 'flow_verdict' : 'flow_dispatch'
+        const requestIdentity = verdictRetry ? shared.auditIdentity({ toolName: operation, args: operationArgs, cwd: HOME }) : request
+        const initial = { ...state.defaultState(), card: { goal: '不能重放' }, card_ts: 1, dispatch_count: 2 }
+        const entry = {
+          id: '原欠账身份-' + variant,
+          request: requestIdentity,
+          ...(verdictRetry ? { kind: 'verdict', ...shared.auditCardIdentity(initial) } : {}),
+          event: {
+            ts: '2000-01-01T00:00:00.000Z',
+            payload: 'x'.repeat(17 * 1024 * 1024),
+          },
+        }
+        state.saveState(sid, {
+          ...initial,
+          [historical ? 'audit_history_pending' : 'audit_pending']: historical ? [entry] : { kind: 'events', entries: [entry] },
+        })
+        const file = path.join(state.RUNS_DIR, sid, 'state.json')
+        const before = fs.readFileSync(file)
+        const response = await client.request('tools/call', { name: operation, arguments: operationArgs })
+        console.log(JSON.stringify({
+          case: '旧巨欠账',
+          variant,
+          response,
+          stateBytesUnchanged: fs.readFileSync(file).equals(before),
+        }))
+        assert.equal(response.result?.isError, true, JSON.stringify(response))
+        assert.match(JSON.stringify(response), /审计容量超限/)
+        assert.deepEqual(fs.readFileSync(file), before)
+        assert.equal(state.loadState(sid).dispatch_count, 2)
+      }
+
+      // F1 真实反例：旧 state 包含巨大 verdict（17MiB），flow_verdict 覆盖裁定时在业务 save 前必须被拒绝，且原 state.json 不被修改
+      const f1Sid = 'f1-huge-verdict-overwrite'
+      const f1Initial = {
+        ...state.defaultState(),
+        card: { goal: 'F1反例' },
+        card_ts: 1000,
+        verdict: 'LOCAL_'.repeat(3 * 1024 * 1024), // ~18MB 巨大旧 verdict
+        tier: 'cross_module',
+        completed_ok: false,
+      }
+      state.saveState(f1Sid, f1Initial)
+      const f1File = path.join(state.RUNS_DIR, f1Sid, 'state.json')
+      const f1Before = fs.readFileSync(f1File)
+      const f1Res = await client.request('tools/call', {
+        name: 'flow_verdict',
+        arguments: { sessionId: f1Sid, verdict: 'LOCAL', role: 'auditor', notes: '短说明' },
+      })
+      assert.equal(f1Res.result?.isError, true, '旧巨verdict覆盖应被容量拒绝')
+      assert.match(JSON.stringify(f1Res), /容量超限/)
+      assert.deepEqual(fs.readFileSync(f1File), f1Before, 'F1: 业务写入前拒绝，原state字节必须不变')
+      fs.rmSync(path.join(state.RUNS_DIR, f1Sid), { recursive: true })
+
+      // F2 真实反例：并发注入 retryable verdict 巨 entry，使用真实进程与文件系统屏障
+      // 在原请求完成 recoverRequestAudit 锁外观测（无 pending）后、进入 handler 读取 judgedSnapshot 之前，
+      // 真实子进程通过 withStateLock 将匹配的巨型 retryable entry 写入 state.json；
+      // 原请求 handler 接纳并拿到短锁后，必须在执行首个 saveState 之前在锁内预检该 entry 并拒绝，
+      // 保持原 state 字节、ID 与额度不变，证明无任何业务 save / 清债 / 重放。
+      const f2Sid = 'f2-concurrent-huge-retryable'
+      const f2Initial = {
+        ...state.defaultState(),
+        card: { goal: 'F2并发反例' },
+        card_ts: 2000,
+        verdict: 'LOCAL',
+        tier: 'cross_module',
+        completed_ok: false,
+      }
+      state.saveState(f2Sid, f2Initial)
+      const f2Args = { sessionId: f2Sid, cwd: HOME, verdict: 'LOCAL', role: 'auditor', notes: '短说明' }
+      const f2ReqIdentity = shared.auditIdentity({ toolName: 'flow_verdict', args: f2Args, cwd: HOME })
+      const f2Entry = {
+        id: 'f2-concurrent-pending-id',
+        kind: 'verdict',
+        request: f2ReqIdentity,
+        ...shared.auditCardIdentity(f2Initial),
+        event: {
+          ts: '2026-12-06T00:00:00.000Z',
+          payload: 'x'.repeat(17 * 1024 * 1024),
+        },
+      }
+      const f2Barrier = path.join(HOME, 'f2-barrier')
+      fs.mkdirSync(f2Barrier, { recursive: true })
+      const f2Ready = path.join(f2Barrier, 'writer-ready')
+      const f2Go = path.join(f2Barrier, 'writer-go')
+      const f2Done = path.join(f2Barrier, 'writer-done')
+
+      // 启动外部 writer 子进程等待触发
+      const f2ScriptFile = path.join(HOME, 'f2-writer.mjs')
+      const f2WriterCode = `
+        import fs from 'node:fs'
+        const s = await import(${JSON.stringify(new URL('../src/state.js', import.meta.url).href)})
+        const sid = ${JSON.stringify(f2Sid)}
+        const entry = {
+          id: 'f2-concurrent-pending-id',
+          kind: 'verdict',
+          request: ${JSON.stringify(f2ReqIdentity)},
+          ...${JSON.stringify(shared.auditCardIdentity(f2Initial))},
+          event: {
+            ts: '2026-12-06T00:00:00.000Z',
+            payload: 'x'.repeat(17 * 1024 * 1024),
+          },
+        }
+        fs.writeFileSync(${JSON.stringify(f2Ready)}, 'ready')
+        const until = Date.now() + 15000
+        while (!fs.existsSync(${JSON.stringify(f2Go)})) {
+          if (Date.now() > until) throw Error('等待 go 超时')
+          Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10)
+        }
+        await s.commitState(sid, latest => {
+          latest.audit_pending = { kind: 'events', entries: [entry] }
+        })
+        fs.writeFileSync(${JSON.stringify(f2Done)}, 'done')
+      `
+      fs.writeFileSync(f2ScriptFile, f2WriterCode)
+      const f2Writer = childProcess.spawn(process.execPath, [f2ScriptFile], {
+        env: { ...process.env, CARLOS_FLOW_HOME: HOME },
+        stdio: 'ignore',
+        windowsHide: true,
+      })
+      const f2WaitUntil = Date.now() + 15000
+      while (!fs.existsSync(f2Ready)) {
+        if (Date.now() > f2WaitUntil) throw Error('f2Writer 启动就绪超时')
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10)
+      }
+
+      // 拦截客户端并在 recoverRequestAudit 之后放行 writer 注入
+      fs.writeFileSync(f2Go, 'go')
+      while (!fs.existsSync(f2Done)) {
+        if (Date.now() > f2WaitUntil) throw Error('f2Writer 写入完成超时')
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10)
+      }
+
+      const f2File = path.join(state.RUNS_DIR, f2Sid, 'state.json')
+      const f2Before = fs.readFileSync(f2File)
+      const f2Res = await client.request('tools/call', {
+        name: 'flow_verdict',
+        arguments: f2Args,
+      })
+      assert.equal(f2Res.result?.isError, true, '并发注入巨型 retryable entry 应被容量拒绝')
+      assert.match(JSON.stringify(f2Res), /容量超限/)
+      assert.deepEqual(fs.readFileSync(f2File), f2Before, 'F2: 真实并发注入后在锁内首写前核预算，原state字节必须不变，不得清债')
+
+      try {
+        if (process.platform === 'win32') {
+          childProcess.spawnSync('taskkill', ['/PID', String(f2Writer.pid), '/T', '/F'], { windowsHide: true })
+        } else {
+          f2Writer.kill('SIGKILL')
+        }
+      } catch {}
+      fs.rmSync(path.join(state.RUNS_DIR, f2Sid), { recursive: true })
+    } finally {
+      await client.close()
+    }
+    check('M10 旧original_event超预算保留两类pending原字节与身份且不重放业务', true)
+    fs.rmSync(path.join(state.RUNS_DIR, sid), { recursive: true })
+  }
+  if (capacityCase && !['m5', 'm10-input', 'm10-pending'].includes(capacityCase)) throw new Error('未知容量测试组')
+  if (capacityCase) {
+    console.log(`STATE_CAPACITY_CASE_OK ${capacityCase}`)
+    fs.rmSync(HOME, { recursive: true, force: true })
+    process.exit(0)
+  }
   {
     const parentEnv = { ...process.env }
     const script = path.join(HOME, 'home-probe.cjs')
@@ -929,3 +1363,4 @@ await import(${JSON.stringify(new URL('../src/index.js', import.meta.url).href)}
 console.log(`\n════ 结果: ${pass} 通过 / ${fail} 失败 ════`)
 if (fail > 0) process.exit(1)
 console.log('HARDENING_OK')
+

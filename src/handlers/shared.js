@@ -30,6 +30,8 @@ import {
   saveState,
   defaultState,
   audit as appendAudit,
+  preflightAuditEvent,
+  preflightAuditInput,
   readAuditDetailed,
   getUserMessages,
   writeUserMessage,
@@ -142,6 +144,17 @@ const isRetryableVerdict = (entry, state, request) => entry.kind === 'verdict' &
 async function recoverRequestAudit(sid) {
   const request = auditRequests.getStore()
   const observed = loadState(sid)
+  const recoveryFields = entry => ({
+    kind: 'audit_recovery', pending_id: entry.id, card_ts: entry.card_ts,
+    card_identity: entry.card_identity, original_event: entry.event,
+    business_replayed: false, note: '仅补记原未确认事件，不证明原业务重新执行或完整完成；允许未知追加造成重复',
+  })
+  // 同裁定的旧入口仍会在裁定成功时移除匹配项；容量拒绝必须先于该业务分支，
+  // 否则巨型 original_event 会被一条小的新裁定事件替代后静默消失。
+  for (const entry of pendingAuditEntries(observed)) {
+    if (isRetryableVerdict(entry, observed, request) && entry.event)
+      preflightAuditEvent('resolution', sid, recoveryFields(entry))
+  }
   const candidates = state => [
     ...pendingAuditEntries(state).filter(e => matchesAuditRequest(e, request) &&
       !(request.tool === 'flow_verdict' && isRetryableVerdict(e, state, request))),
@@ -160,11 +173,10 @@ async function recoverRequestAudit(sid) {
     const removed = new Set()
     for (const entry of matching) {
       if (!entry.event || !entry.id) throw new Error('旧审计待确认缺少可信补记载荷，需人工核验，不能自动清除')
-      const receipt = appendAudit('resolution', sid, {
-        kind: 'audit_recovery', pending_id: entry.id, card_ts: entry.card_ts,
-        card_identity: entry.card_identity, original_event: entry.event,
-        business_replayed: false, note: '仅补记原未确认事件，不证明原业务重新执行或完整完成；允许未知追加造成重复',
-      })
+      const fields = recoveryFields(entry)
+      // 对最终 original_event 包装预算；失败先抛，不清队列、不改载荷/ID、不重放。
+      preflightAuditEvent('resolution', sid, fields)
+      const receipt = appendAudit('resolution', sid, fields)
       if (!receipt.persisted) throw new Error(`审计补记未确认持久化: ${receipt.error}`)
       removed.add(entry.id)
     }
@@ -977,4 +989,4 @@ async function invalidateLastFalsify(sid, cardTs, reason, identity) {
 
 
 import { issueStaleOffer, claimStaleOffer, staleCaseIdentity, calculateTaskReceipt, cleanExpiredRuns } from '../state.js'
-export { observeDocAcceptance, docEvidenceIdentity, completedCardEligibility, bindAuditVersion, readAuditState, archiveCardAudit, historicalAuditEntries, auditCardIdentity, isCurrentAuditFailure, auditIdentity, pendingAuditEntries, storeAuditEntries, matchesAuditRequest, isRetryableVerdict, recoverRequestAudit, auditRequests, audit, log, findProjectRoot, ok, fail, activationCardGuide, guideError, asStringArray, REPO_ROOT_CACHE, resolveRepoRoot, dispatchDirInsideProject, asRawArray, asObject, cardVerifyCmd, verifyPassed, fingerprintKind, fingerprintFailed, fingerprintError, verifyState, WARN_FINDINGS_LIMIT, collectAxisWarnings, evidenceIdentity, introducedChanges, falsifyInvalidationMarker, falsifyInvalidationHardDeny, hardDenyFalsifyInvalidation, clearHardDenyFalsifyInvalidation, readHardDenyFalsifyInvalidation, readFalsifyInvalidationFailure, markFalsifyInvalidationFailure, clearFalsifyInvalidationFailure, invalidateLastFalsify, spawnSync, existsSync, readFileSync, readdirSync, statSync, realpathSync, mkdirSync, writeFileSync, unlinkSync, createServer, connect, AsyncLocalStorage, serveStdio, PROTOCOL, loadProjectSensitiveConfig, parseCard, validateCard, validateNewFiles, riskTier, isSensitive, pathKey, checkNewFilesBoundary, detectProjectTestCommand, validateAgentMesh, checkCardScopeRules, checkCommandRules, checkGitDiffRules, checkCodePatternRules, checkPhantomDependencies, deriveWizardStatus, generateQASheet, storageOverview, loadState, saveState, defaultState, appendAudit, readAuditDetailed, getUserMessages, writeUserMessage, pathExists, gitHead, isStale, isBypassed, verifyAuditChain, withStateLock, commitState, switchCardCas, freshCardState, cardStateDigest, nextCardTs, auditHashMode, workspaceFingerprintAsync, FLOW_HOME, AUDIT_DIR, RUNS_DIR, sanitizeId, buildContractPrompt, snapshotFiles, readManifest, readManifestAll, writeDispatchPrompt, saveAgentResult, runVerifyCommand, runNegativeControl, snapshotIdentity, computeOutputHash, enforceScope, formatError, MAX_DISPATCH, path, issueStaleOffer, claimStaleOffer, staleCaseIdentity, applyProjection, calculateTaskReceipt, cleanExpiredRuns }
+export { preflightAuditEvent, preflightAuditInput, observeDocAcceptance, docEvidenceIdentity, completedCardEligibility, bindAuditVersion, readAuditState, archiveCardAudit, historicalAuditEntries, auditCardIdentity, isCurrentAuditFailure, auditIdentity, pendingAuditEntries, storeAuditEntries, matchesAuditRequest, isRetryableVerdict, recoverRequestAudit, auditRequests, audit, log, findProjectRoot, ok, fail, activationCardGuide, guideError, asStringArray, REPO_ROOT_CACHE, resolveRepoRoot, dispatchDirInsideProject, asRawArray, asObject, cardVerifyCmd, verifyPassed, fingerprintKind, fingerprintFailed, fingerprintError, verifyState, WARN_FINDINGS_LIMIT, collectAxisWarnings, evidenceIdentity, introducedChanges, falsifyInvalidationMarker, falsifyInvalidationHardDeny, hardDenyFalsifyInvalidation, clearHardDenyFalsifyInvalidation, readHardDenyFalsifyInvalidation, readFalsifyInvalidationFailure, markFalsifyInvalidationFailure, clearFalsifyInvalidationFailure, invalidateLastFalsify, spawnSync, existsSync, readFileSync, readdirSync, statSync, realpathSync, mkdirSync, writeFileSync, unlinkSync, createServer, connect, AsyncLocalStorage, serveStdio, PROTOCOL, loadProjectSensitiveConfig, parseCard, validateCard, validateNewFiles, riskTier, isSensitive, pathKey, checkNewFilesBoundary, detectProjectTestCommand, validateAgentMesh, checkCardScopeRules, checkCommandRules, checkGitDiffRules, checkCodePatternRules, checkPhantomDependencies, deriveWizardStatus, generateQASheet, storageOverview, loadState, saveState, defaultState, appendAudit, readAuditDetailed, getUserMessages, writeUserMessage, pathExists, gitHead, isStale, isBypassed, verifyAuditChain, withStateLock, commitState, switchCardCas, freshCardState, cardStateDigest, nextCardTs, auditHashMode, workspaceFingerprintAsync, FLOW_HOME, AUDIT_DIR, RUNS_DIR, sanitizeId, buildContractPrompt, snapshotFiles, readManifest, readManifestAll, writeDispatchPrompt, saveAgentResult, runVerifyCommand, runNegativeControl, snapshotIdentity, computeOutputHash, enforceScope, formatError, MAX_DISPATCH, path, issueStaleOffer, claimStaleOffer, staleCaseIdentity, applyProjection, calculateTaskReceipt, cleanExpiredRuns }

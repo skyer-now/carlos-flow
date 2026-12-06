@@ -344,6 +344,52 @@ describe('智能向导与触发引擎进阶特性验证', () => {
       const intent = TriggerEngine.create(sid).scorer.calculateUserIntent('设计招聘流程并自动外呼 process');
       assert.equal(intent.intentType, 'generic');
     });
+
+    it('3.7 目标推导路径/域名/版本号防截断判别断言', () => {
+      const engine = TriggerEngine.create('sid-test-goal');
+      const planA = engine.buildActivationPlan(
+        { decision: 'trigger', score: 85, confidence: 0.9, breakdown: { keyword: { matchedKeywords: ['重构', '发布'] } } },
+        '新任务：重构 src/auth/login.js 的会话刷新逻辑并发布',
+        'sid-test-goal-a'
+      );
+      assert.equal(planA.activated, true);
+      assert.ok(planA.steps[1].args.goal.includes('login.js'), `目标应包含完整扩展名，实际为: ${planA.steps[1].args.goal}`);
+
+      const planB = engine.buildActivationPlan(
+        { decision: 'trigger', score: 85, confidence: 0.9, breakdown: { keyword: { matchedKeywords: ['修复'] } } },
+        '请修复 api.example.com 的请求超时问题，然后再处理后续',
+        'sid-test-goal-b'
+      );
+      assert.equal(planB.activated, true);
+      assert.ok(planB.steps[1].args.goal.includes('api.example.com'), `目标应包含完整域名，实际为: ${planB.steps[1].args.goal}`);
+
+      const planC = engine.buildActivationPlan(
+        { decision: 'trigger', score: 85, confidence: 0.9, breakdown: { keyword: { matchedKeywords: ['升级'] } } },
+        '请升级到 Node v22.23.4 并跑回归测试',
+        'sid-test-goal-c'
+      );
+      assert.equal(planC.activated, true);
+      assert.ok(planC.steps[1].args.goal.includes('v22.23.4'), `目标应包含完整版本小数，实际为: ${planC.steps[1].args.goal}`);
+
+      // 真正句末分句与中文标点依然切分首句
+      const planD = engine.buildActivationPlan(
+        { decision: 'trigger', score: 85, confidence: 0.9, breakdown: { keyword: { matchedKeywords: ['重构'] } } },
+        '重构核心鉴权模块。第二句内容不应进入首句目标',
+        'sid-test-goal-d'
+      );
+      assert.equal(planD.activated, true);
+      assert.ok(planD.steps[1].args.goal.includes('重构核心鉴权模块'));
+      assert.ok(!planD.steps[1].args.goal.includes('第二句内容'));
+
+      const planE = engine.buildActivationPlan(
+        { decision: 'trigger', score: 85, confidence: 0.9, breakdown: { keyword: { matchedKeywords: ['Refactor'] } } },
+        'Refactor auth module. Next sentence should be omitted.',
+        'sid-test-goal-e'
+      );
+      assert.equal(planE.activated, true);
+      assert.ok(planE.steps[1].args.goal.includes('Refactor auth module'));
+      assert.ok(!planE.steps[1].args.goal.includes('Next sentence'));
+    });
   });
 
   describe('4. 门禁拦截 100% 通俗大白话翻译', () => {

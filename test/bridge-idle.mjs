@@ -148,6 +148,42 @@ async function case4_pidSweepAndHealth() {
     parsed ? `idle_ms=${parsed.idle_ms}` : "无响应",
   );
 
+  // ---- 用例 5：M12/M15 验证在途请求结算、内部唯一 ID 路由与多并发 socket 错序回包 ----
+  const sock1 = createConnection(port, '127.0.0.1');
+  const sock2 = createConnection(port, '127.0.0.1');
+  const res1Promise = new Promise((resolve) => {
+    let raw = '';
+    sock1.on('data', (d) => {
+      raw += d.toString('utf8');
+      if (raw.includes('\n')) {
+        sock1.end();
+        resolve(JSON.parse(raw.trim()));
+      }
+    });
+  });
+  const res2Promise = new Promise((resolve) => {
+    let raw = '';
+    sock2.on('data', (d) => {
+      raw += d.toString('utf8');
+      if (raw.includes('\n')) {
+        sock2.end();
+        resolve(JSON.parse(raw.trim()));
+      }
+    });
+  });
+
+  await new Promise((r) => sock1.on('connect', r));
+  await new Promise((r) => sock2.on('connect', r));
+
+  // 两个不同 socket 发送完全相同的 jsonrpc id=999
+  sock1.write(JSON.stringify({ jsonrpc: '2.0', id: 999, method: 'tools/call', params: { name: 'flow_status', arguments: { sessionId: 'sid-m15-1' }, _token: 'sweep-test-token' } }) + '\n');
+  sock2.write(JSON.stringify({ jsonrpc: '2.0', id: 999, method: 'tools/call', params: { name: 'flow_status', arguments: { sessionId: 'sid-m15-2' }, _token: 'sweep-test-token' } }) + '\n');
+
+  const [res1, res2] = await Promise.all([res1Promise, res2Promise]);
+  check('M15: 双 socket 同 ID 请求经唯一内部路由分别回包到原 socket',
+    res1 && res1.id === 999 && res2 && res2.id === 999 &&
+    res1.result && res2.result && !res1.error && !res2.error);
+
   try { process.kill(proc.pid, "SIGTERM"); } catch {}
   await sleep(400);
   try { unlinkSync(deadFile); } catch {}

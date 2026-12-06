@@ -11,9 +11,9 @@ import { judgeHome, safeId } from './home.js'
 import { randomBytes } from 'node:crypto'
 import { pathKey, countsTowardScale } from './paths.js'
 
-const CAP_WRITES = 200
-const CAP_DISTINCT = 500
-const CAP_NAGS = 50
+export const CAP_WRITES = 200
+export const CAP_DISTINCT = 500
+export const CAP_NAGS = 50
 
 export function emptyState(sid, init = {}) {
   return {
@@ -23,11 +23,12 @@ export function emptyState(sid, init = {}) {
     agent: init.agent || null,
     cwd: init.cwd || null,
     updatedAt: 0,
+    writeGen: 0,
     posture: { level: 'normal', turnsLeft: 0, reason: '', since: 0 },
     bypassUntil: 0,
     turnN: 0,
     turn: { n: 0, active: false, startedAt: 0, writes: [], shellWrites: 0, gap: false, userAuditRequest: false, injected: 0 },
-    session: { distinct: [], injected: 0, unaudited: [], lastTurnWrote: false, nags: {}, confirmPending: {}, confirmations: {}, auditsOk: 0, auditsFail: 0 },
+    session: { distinct: [], injected: 0, unaudited: [], itemIdentities: {}, lastTurnWrote: false, nags: {}, confirmPending: {}, confirmations: {}, auditsOk: 0, auditsFail: 0 },
   }
 }
 
@@ -74,6 +75,7 @@ export function beginTurn(st, now = Date.now()) {
 
 /** 记一次写入（路径已归一化并分类）。 */
 export function recordWrite(st, w) {
+  st.writeGen = (Number(st.writeGen) || 0) + 1
   if (st.turn.writes.length < CAP_WRITES) st.turn.writes.push({ path: w.path, op: w.op, cls: w.cls, tool: w.tool, ts: w.ts || Date.now() })
   if (countsTowardScale(w.cls)) {
     const key = pathKey(w.path)
@@ -82,6 +84,9 @@ export function recordWrite(st, w) {
     }
     if (!st.session.unaudited.some((p) => pathKey(p) === key) && st.session.unaudited.length < CAP_DISTINCT) {
       st.session.unaudited.push(w.path)
+    }
+    if (st.session.itemIdentities) {
+      delete st.session.itemIdentities[key]
     }
   }
   return st

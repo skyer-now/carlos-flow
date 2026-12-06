@@ -15,6 +15,8 @@
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { spawnSync } from 'node:child_process'
+import { fileURLToPath } from 'node:url'
 
 const HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'carlos-audit-roll-'))
 process.env.CARLOS_FLOW_HOME = HOME
@@ -178,6 +180,86 @@ try {
     (v2.brokenAt[0] || {}).date === mid.slice(0, 10),
     JSON.stringify(v2.brokenAt[0] || {}),
   )
+  // M10：按固定块构造旧巨行；读取不得拼完整行，失败不改历史，也不能追加新链。
+  for (const mode of ['plain', 'hmac']) {
+    for (const newline of [false, true]) {
+      const isolated = fs.mkdtempSync(path.join(HOME, 'line-budget-'))
+      const script = `
+        import fs from 'node:fs'
+        import path from 'node:path'
+        import assert from 'node:assert/strict'
+        import { createHash } from 'node:crypto'
+        const s = await import(${JSON.stringify(new URL('../src/state.js', import.meta.url).href)})
+        fs.mkdirSync(s.AUDIT_DIR, { recursive: true })
+        const date = new Date()
+        const day = date.getFullYear() + '-' + String(date.getMonth() + 1).padStart(2, '0') + '-' + String(date.getDate()).padStart(2, '0')
+        const file = path.join(s.AUDIT_DIR, day + '.jsonl')
+        const chunk = Buffer.alloc(256 * 1024, 120)
+        const fd = fs.openSync(file, 'wx')
+        for (let n = 0; n < 17 * 4; n++) fs.writeSync(fd, chunk)
+        if (${newline}) fs.writeSync(fd, Buffer.from('\\n'))
+        fs.closeSync(fd)
+        const before = fs.statSync(file).size
+        const read = fs.readSync
+        let bytes = 0
+        try {
+          fs.readSync = (fd, b, o, l, p) => {
+            const n = read(fd, b, o, l, p)
+            bytes += n
+            return n
+          }
+          const result = s.verifyAuditChain()
+          console.log(JSON.stringify({ case: '旧巨行', bytesRead: bytes, sourceBytes: before, result }))
+          assert.equal(result.complete, false)
+          assert.equal(result.ok, false)
+          assert.ok(bytes <= 16 * 1024 * 1024 + 256 * 1024, '读取不应扫描完整巨行:' + bytes)
+          assert.match(JSON.stringify(result), /容量超限/)
+          bytes = 0
+          assert.equal(s.readAuditDetailed({}).complete, false)
+          assert.ok(bytes <= 16 * 1024 * 1024 + 256 * 1024, bytes)
+          bytes = 0
+          const receipt = s.audit('run', 'after-giant', { kind: '不应追加' })
+          assert.equal(receipt.persisted, false)
+          assert.match(receipt.error, /容量超限/)
+          assert.ok(bytes <= 16 * 1024 * 1024 + 8192, bytes)
+        } finally {
+          fs.readSync = read
+        }
+        assert.equal(fs.statSync(file).size, before)
+        // 流式摘要，不为断言重新整文件装入内存。
+        const hash = createHash('sha256')
+        const actual = createHash('sha256')
+        for (let n = 0; n < 17 * 4; n++) hash.update(chunk)
+        if (${newline}) hash.update('\\n')
+        const f = fs.openSync(file, 'r')
+        try {
+          for (;;) {
+            const n = fs.readSync(f, chunk, 0, chunk.length, null)
+            if (!n) break
+            actual.update(chunk.subarray(0, n))
+          }
+        } finally {
+          fs.closeSync(f)
+        }
+        assert.equal(actual.digest('hex'), hash.digest('hex'))
+        console.log('GIANT_LINE_BOUNDED_OK')
+      `
+      const result = spawnSync(process.execPath, ['--input-type=module', '-e', script], {
+        env: {
+          ...process.env,
+          CARLOS_FLOW_HOME: isolated,
+          HOME: isolated,
+          USERPROFILE: isolated,
+          CARLOS_FLOW_MCP_ROOT: fileURLToPath(new URL('..', import.meta.url)),
+          CARLOS_FLOW_AUDIT_KEY: mode === 'hmac' ? 'test-budget-key-0123456789' : '',
+        },
+        encoding: 'utf8',
+        timeout: 30000,
+      })
+      process.stdout.write(result.stdout || '')
+      check(`M10 ${mode} 旧巨行newline=${newline}：有界退出、完整性未知且历史字节不变`, result.status === 0, result.stderr)
+    }
+  }
 } finally {
   try {
     fs.rmSync(HOME, { recursive: true, force: true })

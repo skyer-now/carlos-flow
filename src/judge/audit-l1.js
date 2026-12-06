@@ -8,18 +8,46 @@
 //   4. 验证命令（verifyCmd）只来自用户自己的 judge.json 项目表，超时整树回收。
 import fs from 'node:fs'
 import path from 'node:path'
+import { createHash } from 'node:crypto'
 import { spawn, spawnSync } from 'node:child_process'
 import { parse } from '../../vendor/acorn.mjs'
 import { classifyPath, pathKey } from './paths.js'
 import { findPreImage, readPreImageText } from './snapshot.js'
 import { scopeCovers } from './card-scope.js'
 
-const MAX_FILE_BYTES = 2 * 1024 * 1024
-const MAX_FILES = 50
+export const MAX_FILE_BYTES = 2 * 1024 * 1024
+export const MAX_FILES = 50
 const MAX_TAIL = 1500
 const IS_WIN = process.platform === 'win32'
 // 疑似 JSX 的 .js：解析失败时不下结论（可能只是 acorn 不认 JSX）。
 const JSX_HINT = /(<\/[A-Za-z][\w.]*>|<[A-Z][\w.]*[\s/>]|React\.)/
+
+function readHeadBytes(file, limit = 512) {
+  try {
+    const fd = fs.openSync(file, 'r')
+    try {
+      const buf = Buffer.allocUnsafe(limit)
+      const n = fs.readSync(fd, buf, 0, limit, 0)
+      return buf.subarray(0, n)
+    } finally {
+      fs.closeSync(fd)
+    }
+  } catch {
+    return null
+  }
+}
+
+export function fileItemIdentity(file) {
+  try {
+    const st = fs.statSync(file)
+    if (!st.isFile()) return { ok: false, reason: 'not_regular_file' }
+    const head = readHeadBytes(file, 512)
+    const headHash = head ? createHash('sha256').update(head).digest('hex').slice(0, 16) : 'no_head'
+    return { ok: true, mtimeMs: st.mtimeMs, size: st.size, headHash }
+  } catch (e) {
+    return { ok: false, reason: e && e.code ? e.code : 'stat_failed' }
+  }
+}
 
 function tryParse(text, sourceType) {
   try {
@@ -140,14 +168,40 @@ export async function runL1(p) {
     files.push(f)
   }
   let checked = 0
-  for (const f of files.slice(0, MAX_FILES)) {
+  const clearedFiles = []
+  const skippedFiles = []
+
+  const requestedLimit = Number(p.maxFiles) || MAX_FILES
+  const fileSlice = files.slice(0, requestedLimit)
+  const overflow = files.slice(requestedLimit)
+  for (const extra of overflow) {
+    skippedFiles.push({ path: rel(extra.path, p.cwd), fullPath: extra.path, reason: 'max_files_exceeded' })
+  }
+
+  for (const f of fileSlice) {
     const name = rel(f.path, p.cwd)
     let st
     try { st = fs.statSync(f.path) } catch { st = null }
-    if (!st) { deleted.push(name); continue }
-    if (!st.isFile() || st.size > MAX_FILE_BYTES) continue
+    if (!st) {
+      deleted.push(name)
+      clearedFiles.push({ path: name, fullPath: f.path, op: f.op || 'delete', identity: { ok: false, reason: 'deleted' } })
+      continue
+    }
+    if (!st.isFile()) {
+      skippedFiles.push({ path: name, fullPath: f.path, reason: 'not_a_file' })
+      continue
+    }
+    if (st.size > MAX_FILE_BYTES) {
+      skippedFiles.push({ path: name, fullPath: f.path, reason: 'file_too_large' })
+      continue
+    }
     let text
-    try { text = fs.readFileSync(f.path, 'utf8') } catch { continue }
+    try {
+      text = fs.readFileSync(f.path, 'utf8')
+    } catch (e) {
+      skippedFiles.push({ path: name, fullPath: f.path, reason: 'unreadable' })
+      continue
+    }
     checked += 1
 
     if (classifyPath(f.path) === 'credential') {
@@ -155,6 +209,13 @@ export async function runL1(p) {
     }
 
     const now = checkSyntax(f.path, text)
+    if (now.skipped === 'unsupported_type') {
+      skippedFiles.push({ path: name, fullPath: f.path, reason: 'unsupported_type' })
+      continue
+    }
+    const itemIdent = fileItemIdentity(f.path)
+    clearedFiles.push({ path: name, fullPath: f.path, op: f.op || 'update', identity: itemIdent })
+
     if (now.ok || now.skipped) continue
     const pre = p.sid != null && p.turn != null ? findPreImage(p.sid, f.path, p.turn, p.env || process.env) : null
     let baselineOk = null // true：改动前正常；false：改动前就坏；null：不知道
@@ -203,6 +264,8 @@ export async function runL1(p) {
     ok: !findings.some((f) => f.level === 'fail'),
     findings,
     filesChecked: checked,
+    clearedFiles,
+    skippedFiles,
     deleted: deleted.length,
     durationMs: Date.now() - t0,
   }

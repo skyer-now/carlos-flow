@@ -20,6 +20,277 @@ import { startMcpClient, HOST_MANAGED_NODE_ARGS } from "./_mcp-client.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, "..");
+
+// 独立子模式只注入本实验进程的 IO/哈希启动边界；业务 handler、Git、命令和状态锁均真实运行。
+if (process.argv.includes('--verify-evidence-probe')) {
+  const assert = (await import('node:assert/strict')).default
+  const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'carlos-verify-evidence-'))
+  const home = path.join(scratch, 'home')
+  const work = path.join(scratch, 'work')
+  fs.mkdirSync(work)
+  process.env.CARLOS_FLOW_HOME = home
+  const state = await import('../src/state.js')
+  const { TOOLS } = await import('../src/handlers/verify.js')
+  const handler = TOOLS.find(tool => tool.name === 'flow_run_verify').handler
+  const hashEntry = path.join(ROOT, 'src', 'state.js')
+  const git = args => {
+    const r = spawnSync('git', args, { cwd: work, encoding: 'utf8', windowsHide: true, timeout: 5000 })
+    assert.equal(r.status, 0, r.stderr || String(r.error))
+  }
+  const savedHost = globalThis.__CINDY_NODE__
+  const savedMode = process.env.CARLOS_VERIFY_PROBE_MODE
+  const savedExit = process.env.CARLOS_VERIFY_PROBE_EXIT
+  const marker = path.join(scratch, 'executions')
+  const entry = path.join(work, 'verify.cjs')
+  let checks = 0
+  try {
+    git(['init', '-q'])
+    git(['config', 'user.name', '隔离验证'])
+    git(['config', 'user.email', 'verify@example.invalid'])
+    fs.writeFileSync(path.join(work, 'a.txt'), 'before\n')
+    fs.writeFileSync(entry, `
+const fs = require('fs')
+fs.appendFileSync(${JSON.stringify(marker)}, 'run\\n')
+if (process.env.CARLOS_VERIFY_PROBE_MODE === 'race') fs.writeFileSync('a.txt', 'changed\\n')
+process.stdout.write(process.env.CARLOS_VERIFY_PROBE_MODE === 'presentation' ? '中'.repeat(4096) : '已执行')
+if (process.env.CARLOS_VERIFY_PROBE_MODE === 'unknown') {
+  setInterval(() => {}, 1000)
+} else {
+  process.exit(Number(process.env.CARLOS_VERIFY_PROBE_EXIT || 0))
+}
+`)
+    git(['add', '.'])
+    git(['-c', 'commit.gpgsign=false', 'commit', '-qm', '隔离基线'])
+    const fp = state.workspaceFingerprint(work)
+    assert.equal(fp.ok, true)
+    const sid = 'verify-evidence-probe'
+    const fixture = () => ({
+      ...state.defaultState(),
+      card_ts: Date.now(),
+      card: {
+        goal: '原验证', scope: ['a.txt'], acceptance: ['结果保真'],
+        verify: { cmd: `node "${entry}"` }, env: { project: work },
+      },
+      last_verify: {
+        ts: '原记录', ok: true, exitCode: 0, cmd: `node "${entry}"`, cwd: work,
+        fingerprint: fp, output_hash: '原绿', card_ts: 0,
+      },
+      completed_ok: true, verdict: 'PASS', verdict_role: 'auditor', verdict_ts: 1,
+    })
+    const reset = () => {
+      fs.writeFileSync(path.join(work, 'a.txt'), 'before\n')
+      process.env.CARLOS_VERIFY_PROBE_EXIT = '0'
+      process.env.CARLOS_VERIFY_PROBE_MODE = ''
+      const s = fixture()
+      s.last_verify.card_ts = s.card_ts
+      state.saveState(sid, s)
+    }
+    const countRuns = () => fs.existsSync(marker) ? fs.readFileSync(marker, 'utf8').trim().split('\n').length : 0
+    const peerChange = change => {
+      const code = `
+import { commitState } from ${JSON.stringify(new URL('../src/state.js', import.meta.url).href)}
+await commitState(${JSON.stringify(sid)}, s => {
+  ${change}
+})
+`
+      const r = spawnSync(process.execPath, ['--input-type=module', '-e', code], {
+        env: { ...process.env, CARLOS_FLOW_HOME: home }, encoding: 'utf8', windowsHide: true, timeout: 10000,
+      })
+      assert.equal(r.status, 0, r.stderr || String(r.error))
+    }
+    // 仅结束本测试持有的 PID；Windows 整树，POSIX 独立进程组，不按名称杀进程。
+    const stopHashChild = child => {
+      if (child.exitCode !== null || child.signalCode !== null) return true
+      if (process.platform === 'win32') {
+        const killed = spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], {
+          windowsHide: true, encoding: 'utf8', timeout: 5000,
+        })
+        if (killed.error || killed.status !== 0) {
+          throw new Error(`自有哈希进程树回收未确认：${killed.error?.message || killed.stderr || killed.status}`)
+        }
+      } else {
+        try { process.kill(-child.pid, 'SIGKILL') } catch (error) {
+          if (error.code !== 'ESRCH') throw error
+        }
+      }
+      return true
+    }
+    const bindHash = onLaunch => {
+      let launches = 0
+      globalThis.__CINDY_NODE__ = {
+        bindLaunch: () => async () => {
+          await onLaunch?.(++launches)
+          const child = spawn(process.execPath, [hashEntry, '--hash-child'], {
+            cwd: work, env: { ...process.env, CARLOS_FLOW_HOME: home },
+            windowsHide: true, detached: process.platform !== 'win32',
+            stdio: ['pipe', 'pipe', 'pipe'],
+          })
+          const completion = new Promise((resolve, reject) => {
+            const timer = setTimeout(() => {
+              try { stopHashChild(child) } catch (error) { reject(error) }
+            }, 5000)
+            child.once('error', error => {
+              clearTimeout(timer)
+              reject(error)
+            })
+            child.once('close', (code, signal) => {
+              clearTimeout(timer)
+              resolve({ completionScope: 'direct', status: 'exited', code, signal })
+            })
+          })
+          return {
+            stdout: child.stdout, stderr: child.stderr, completion,
+            kill: () => stopHashChild(child),
+            stdin: {
+              write: chunk => {
+                child.stdin.write(chunk)
+                return true
+              },
+              end: () => child.stdin.end(),
+            },
+          }
+        },
+      }
+      return state.captureHashContext()
+    }
+    const run = (runtime, args = {}) => handler({ sessionId: sid, cwd: work, ...args }, {}, runtime)
+    const check = (label, condition) => {
+      assert.ok(condition, label)
+      checks++
+      console.log(`  ✓ ${label}`)
+    }
+    for (const [name, args, change] of [
+      ['缓存采样中换卡', {}, "s.card_ts++\n  s.card.goal = '新卡'\n  s.last_verify = null"],
+      ['缓存采样中新失败', {}, "s.last_verify = { ...s.last_verify, ok: false, output_hash: '新失败' }\n  s.completed_ok = false"],
+      ['缓存采样中新验证', {}, "s.last_verify = { ...s.last_verify, ts: '新验证', output_hash: '新绿' }"],
+      ['未命中采样中换卡', { force: true }, "s.card_ts++\n  s.card.goal = '新卡'\n  s.last_verify = null"],
+    ].filter(() => !process.argv.includes('--post-only'))) {
+      reset()
+      let reached, release
+      const barrier = new Promise(resolve => { reached = resolve })
+      const gate = new Promise(resolve => { release = resolve })
+      const runtime = bindHash(async n => {
+        if (n === 1) {
+          reached()
+          await gate
+        }
+      })
+      const before = countRuns()
+      const pending = run(runtime, args)
+      const timer = setTimeout(() => release(), 10000)
+      try {
+        await barrier
+        peerChange(change)
+      } finally {
+        clearTimeout(timer)
+        release()
+      }
+      const response = await pending
+      check(`${name}拒旧缓存且不执行旧命令`, response.isError === true && countRuns() === before)
+    }
+    reset()
+    const beforeCache = countRuns()
+    const cached = await run(bindHash())
+    check('相同完整身份仍复用缓存', !cached.isError && JSON.parse(cached.content[0].text).cached === true && countRuns() === beforeCache)
+
+    for (const scenario of [
+      'post-failure', 'post-success', 'post-new-card', 'post-new-evidence',
+      'cleanup-failure', 'cleanup-success', 'cleanup-new-evidence', 'cleanup-unknown',
+      'content-race', 'post-save-error',
+    ]) {
+      reset()
+      const realRm = fs.rmSync
+      const realRename = fs.renameSync
+      process.env.CARLOS_VERIFY_PROBE_EXIT = scenario.endsWith('success') ? '0' : '1'
+      if (scenario === 'content-race') process.env.CARLOS_VERIFY_PROBE_MODE = 'race'
+      if (scenario === 'cleanup-unknown') process.env.CARLOS_VERIFY_PROBE_MODE = 'unknown'
+      let injected = false
+      const cleanupRoots = new Set()
+      const runtime = bindHash(n => {
+        if (n !== 2 || !scenario.startsWith('post-')) return
+        if (scenario === 'post-new-card') peerChange("s.card_ts++\n  s.card.goal = '新卡'\n  s.last_verify = { ok: true, output_hash: '独立新绿' }\n  s.completed_ok = true")
+        if (scenario === 'post-new-evidence') peerChange("s.last_verify = { ...s.last_verify, ts: '后来验证', output_hash: '独立新绿' }\n  s.completed_ok = true")
+        if (scenario === 'post-save-error') fs.renameSync = (...a) => {
+          if (String(a[1]).endsWith('state.json')) throw Object.assign(new Error('仅状态提交注入'), { code: 'EIO' })
+          return realRename(...a)
+        }
+        injected = true
+        throw new Error('仅结束采样注入')
+      })
+      if (scenario.startsWith('cleanup-')) fs.rmSync = (...a) => {
+        if (String(a[0]).includes('carlos-verify-home-')) {
+          cleanupRoots.add(a[0])
+          if (scenario === 'cleanup-new-evidence') peerChange("s.last_verify = { ...s.last_verify, ts: '后来验证', output_hash: '独立新绿' }\n  s.completed_ok = true")
+          injected = true
+          throw Object.assign(new Error('仅隔离清理注入'), { code: 'EIO' })
+        }
+        return realRm(...a)
+      }
+      const before = countRuns()
+      let response
+      try {
+        response = await run(runtime, {
+          force: true, isolateHome: scenario.startsWith('cleanup-'),
+          ...(scenario === 'cleanup-unknown' ? { timeoutMs: 1500 } : {}),
+        })
+      }
+      finally {
+        fs.rmSync = realRm
+        fs.renameSync = realRename
+        for (const ownRoot of cleanupRoots) realRm(ownRoot, { recursive: true, force: true })
+      }
+      check(`${scenario}实际命令只执行一次且返回拒绝`, response.isError === true && countRuns() === before + 1)
+      const latest = state.loadState(sid)
+      if (scenario === 'post-new-card' || scenario === 'post-new-evidence' || scenario === 'cleanup-new-evidence') {
+        check(`${scenario}不覆盖新卡/新证据`, latest.last_verify.output_hash === '独立新绿' && latest.completed_ok === true)
+      } else if (scenario === 'post-save-error') {
+        check('保存失败如实报未知，不假称已作废', injected && /状态保存失败.*提交未确认/.test(response.content[0].text) && state.loadState(sid).last_verify.output_hash === '原绿')
+      } else if (scenario === 'cleanup-unknown') {
+        check('未知执行不伪造退出或成功且对应旧绿不可用', latest.last_verify.ok === false &&
+          latest.last_verify.execution_state === 'unknown' && latest.last_verify.execution_ok === null &&
+          latest.last_verify.exitCode === -1 && latest.completed_ok === false && latest.verdict === null)
+      } else {
+        check(`${scenario}对应旧绿作废且保留执行事实`, latest.last_verify.ok === false && latest.completed_ok === false && latest.verdict === null &&
+          latest.last_verify.execution_ok === scenario.endsWith('success') && latest.last_verify.execution_state === 'exited' && latest.last_verify.exitCode === Number(process.env.CARLOS_VERIFY_PROBE_EXIT))
+        // 恢复介质与原内容后也不能复用旧绿；新验证真实执行才可取得新结果。
+        fs.writeFileSync(path.join(work, 'a.txt'), 'before\n')
+        process.env.CARLOS_VERIFY_PROBE_MODE = ''
+        process.env.CARLOS_VERIFY_PROBE_EXIT = '0'
+        const beforeRecovery = countRuns()
+        const recovered = await run(bindHash())
+        check(`${scenario}恢复后不复用旧成功`, !recovered.isError && countRuns() === beforeRecovery + 1 && state.loadState(sid).last_verify.ok === true)
+      }
+      if (scenario !== 'content-race') check(`${scenario}故障边界实际命中`, injected)
+    }
+    // 展示工件失败发生在有效业务结果之后，不能反向把已确认成功变为失败。
+    reset()
+    process.env.CARLOS_VERIFY_PROBE_MODE = 'presentation'
+    const realOpen = fs.openSync
+    let presentationInjected = false
+    fs.openSync = (...a) => {
+      if (String(a[0]).endsWith('available-output.json')) {
+        presentationInjected = true
+        throw Object.assign(new Error('仅展示保存注入'), { code: 'EIO' })
+      }
+      return realOpen(...a)
+    }
+    let presented
+    try { presented = await run(bindHash(), { force: true }) } finally { fs.openSync = realOpen }
+    const presentation = JSON.parse(presented.content[0].text)
+    check('展示保存失败不改变已确认业务成功', presentationInjected && !presented.isError && presentation.ok === true &&
+      presentation.output_metadata.presentation_ok === false && state.loadState(sid).last_verify.ok === true)
+    console.log(`验证证据专项：${checks} 条真实断言通过`)
+  } finally {
+    if (savedHost === undefined) delete globalThis.__CINDY_NODE__
+    else globalThis.__CINDY_NODE__ = savedHost
+    if (savedMode === undefined) delete process.env.CARLOS_VERIFY_PROBE_MODE
+    else process.env.CARLOS_VERIFY_PROBE_MODE = savedMode
+    if (savedExit === undefined) delete process.env.CARLOS_VERIFY_PROBE_EXIT
+    else process.env.CARLOS_VERIFY_PROBE_EXIT = savedExit
+    fs.rmSync(scratch, { recursive: true, force: true })
+  }
+  process.exit(0)
+}
 const HOME = fs.mkdtempSync(path.join(os.tmpdir(), "carlos-cas-home-"));
 const SERVER = path.join(ROOT, "src", "index.js");
 
@@ -790,6 +1061,33 @@ if (process.platform !== 'win32') {
 
     const runForce = await tool('flow_run_verify', { sessionId: v1Sid, isolateHome: false, force: true, cwd: work })
     check('V1 显式 force:true 强制重跑不复用缓存', runForce.ok === true && runForce.cached !== true, `cached=${runForce.cached}`)
+
+    // 公开门面须真实启动指定命令，列表或转发替身不能代替执行证据。
+    const facadeMarker = path.join(faultHome, 'facade-executions')
+    const markerEntry = path.join(work, 'facade-verify.cjs')
+    fs.writeFileSync(markerEntry, `
+const fs = require('fs')
+fs.appendFileSync(${JSON.stringify(facadeMarker)}, 'run\\n')
+console.log('公开门面已执行')
+`)
+    const facadeSid = 'v1-facade-marker'
+    await setup('carlos_task', { action: 'add_user_msg', sessionId: facadeSid, text: '真实公开门面验证' })
+    await setup('carlos_task', {
+      action: 'submit', sessionId: facadeSid, goal: '真实公开门面验证',
+      quote: '真实公开门面验证', scope: ['a.txt'], acceptance: ['命令真实执行'], cwd: work,
+      verify: { cmd: `node "${markerEntry}"` },
+    })
+    const facadeInitial = await tool('carlos_verify', { action: 'run', sessionId: facadeSid, cwd: work })
+    const facadeCache = await tool('carlos_verify', { action: 'run', sessionId: facadeSid, cwd: work })
+    const facadeForce = await tool('carlos_verify', { action: 'run', sessionId: facadeSid, cwd: work, force: true })
+    const facadeIsolated = await tool('carlos_verify', {
+      action: 'run', sessionId: facadeSid, cwd: work, force: true, isolateHome: true,
+    })
+    check('V1 公开门面正常执行、缓存、force及隔离的真实marker',
+      facadeInitial.ok === true && facadeCache.cached === true &&
+      facadeForce.ok === true && facadeForce.cached !== true && facadeIsolated.ok === true &&
+      fs.readFileSync(facadeMarker, 'utf8') === 'run\nrun\nrun\n',
+      JSON.stringify({ facadeInitial, facadeCache, facadeForce, facadeIsolated, marker: fs.readFileSync(facadeMarker, 'utf8') }))
   } finally {
     if (objectPath && objectBytes && !fs.existsSync(objectPath)) fs.writeFileSync(objectPath, objectBytes)
     await c.close()
@@ -797,6 +1095,15 @@ if (process.platform !== 'win32') {
     fs.rmSync(work, { recursive: true, force: true })
   }
 }
+
+// 专项子模式接入原 test:cas 入口，不能只新增一份无人执行的断言。
+const evidenceProbe = spawnSync(process.execPath, [fileURLToPath(import.meta.url), '--verify-evidence-probe'], {
+  env: { ...process.env, CARLOS_FLOW_HOME: durableHome }, encoding: 'utf8', windowsHide: true, timeout: 120000,
+})
+process.stdout.write(evidenceProbe.stdout || '')
+if (evidenceProbe.stderr) process.stderr.write(evidenceProbe.stderr)
+check('V1/M3 专项子模式全部通过', evidenceProbe.status === 0 && !evidenceProbe.error,
+  evidenceProbe.error ? String(evidenceProbe.error) : `exit=${evidenceProbe.status}`)
 
 console.log(`\n════ 结果: ${pass} 通过 / ${fail} 失败 ════`);
 if (fail > 0) process.exit(1);

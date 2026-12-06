@@ -682,7 +682,9 @@ function deriveGoal(message, matchedKeywords = [], proposalSummary = null) {
   if (proposalSummary && text.length <= 12) {
     return `执行 Carlos 工作流任务：确认继续既定方案（${String(proposalSummary).slice(0, 40)}）`;
   }
-  const head = text.split(/[\n\r。.;；!?！？]/)[0].trim();
+  // v3.6.4：修复文件路径（如 src/auth/login.js）、域名（api.example.com）及版本号（v22.23.4）中 ASCII 点号被误当句末切断的问题。
+  // 仅在换行、中文句末标点（。！？；）、或 ASCII 标点（!?; 或后跟空白/行尾的 ASCII 点号）处切分首句。
+  const head = text.split(/[\n\r。；！？;!?]|\.(?:\s|$)/)[0].trim();
   const kw = matchedKeywords.length ? `（命中：${matchedKeywords.join(', ')}）` : '';
   const base = head ? head.slice(0, 60) : '待补充目标';
   return `执行 Carlos 工作流任务：${base}${kw}`;

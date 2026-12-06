@@ -1,87 +1,91 @@
-{
-  "schemaVersion": 3,
-  "minCindyVersion": "0.1.150",
-  "id": "carlos-flow",
-  "name": "Carlos 工作流",
-  "description": "为个人开发者提供 AI 编程过程护航：用任务卡明确改动范围，记录派发、真实验证、负对照、审查和还原证据。支持有界文档任务与完成后的明确新需求换卡，改进触发识别，减少非代码交流的不必要打扰；保留敏感操作确认，不替代人工判断。",
-  "whenToUse": "需要 AI 编程卫士护航与机械门禁校验时使用：提交任务卡留痕、派发 executor/auditor 子 Agent、用 AST 函数级作用域阻断越界改动、跑真实验证命令、证明测试有判别力（负对照）、记录裁定与双轴审计、查询审计流水、生成 Merkle 交付回执、走免检通道、生成一键还原计划。",
-  "version": "3.6.3",
-  "kind": "chip",
-  "entry": "main.js",
-  "card": {},
-  "agent": {},
-  "sessionContext": true,
-  "skill": {
-    "items": [
-      {
-        "dir": "skills/carlos-gate",
-        "name": "carlos-gate",
-        "description": "Carlos 工作流门禁护航技能。在多 Agent 协同（Orca）或普通会话中，凡涉及代码开发、重构、修 Bug、跑测试或执行验证的需求，首轮先自动检查或开具 Carlos 任务卡，确保留痕、作用域守卫与真实验证，无需用户手动输入 $门禁。"
-      }
-    ]
-  },
-  "command": "门禁",
-  "icon": "assets/icon.png",
-  "readme": {
-    "en": "README.en.md",
-    "zh-CN": "README.zh.md"
-  },
-  "releaseNotes": "【3.6.3 更新】\n1. 双轴审查输入加固与批次强校验：在派发 Standards/Spec 双轴审查时自动生成唯一的服务端审查批次（audit_batch），并在提交审查结论（flow_audit_submit）时将 batch_id 作为必填项在入口及 commitState 短锁内双重严格核验，杜绝旧卡或过期审查结果跨卡复用。\n2. 自动化材料与验收覆盖闭环：服务端自动关联当前任务卡的授权修改范围与验收指标清单，支持审查员回传简短结构化处置结论，确保所有改动文件与验收项覆盖齐全可追溯。\n3. 审查材料异步安全采集与大输出保护：审查派发改用受限非阻塞异步 Git 命令，严格校验工作区与 worktree 路径合法性；Diff 超过 4KB 时自动生成受保护的会话工件句柄，支持切片断点续读，消除上下文溢出与事件循环阻塞。\n4. 状态协议平滑升级：状态架构升级至 schemaVersion=6 并提供显式自动迁移，支持两轴 Prompt 独立命名与防覆盖持久化写入。\n5. 验证缓存上下文隔离与安全回读：验证缓存检查引入 isolateHome 等环境维度判定，支持显式 force 强制重跑；修复流式收集器在特定边界下的文本重叠丢尾与 NUL 分隔文件名解析。\n适用与限制：仅 Windows 实测，Node >=22.12.0，Cindy >=0.1.150。按任务隔离还原与审查不是全层沙箱，角色不证明独立身份凭证，敏感操作确认与免检授权规则严格保留。",
-  "node": {
-    "entry": "src/index.js",
-    "entries": [
-      "src/state.js"
-    ],
-    "childSpawn": true,
-    "protocol": "mcp-stdio",
-    "lifecycle": "on-demand",
-    "idleTimeoutSeconds": 300
-  },
-  "subscribe": {
-    "topics": [
-      "tool-execution"
-    ],
-    "hooks": [
-      "will-user-message",
-      "will-assistant-message"
-    ]
-  },
-  "launch": "resident",
-  "settingsHtml": "settings.html",
-  "tools": [
-    {
-      "name": "list_tools",
-      "exposure": "startup",
-      "description": "列出 Carlos 门禁可用的操作。不传 category 返回类目概览（类目名、数量、该类目 RULES）；传 category 返回该类目下全部操作的名称、说明、参数 schema，并在同一份结果里下发该类目 RULES（调用前必读，决定你先做哪一步）。默认面为四个门面，legacy 面为 26 个底层操作。",
-      "parameters": {
-        "type": "object",
-        "properties": {
-          "category": {
-            "type": "string",
-            "description": "类目名，来自概览（gate / verify / audit / infra / trigger）"
-          }
-        }
-      }
-    },
-    {
-      "name": "call_tool",
-      "description": "执行一个具体的 Carlos 门禁操作。name 来自 list_tools 的返回（默认面为四个 carlos_* 门面，legacy 面为 22 个 flow_* 底层操作）；args 按该操作的参数说明传 JSON 对象。收到不认识的 name 会附全部可用操作名；args 不合法或缺必填项时会附该操作的参数 schema 与类目 RULES，照着自纠即可。",
-      "parameters": {
-        "type": "object",
-        "properties": {
-          "name": {
-            "type": "string",
-            "description": "操作名，来自 list_tools(category) 返回的 tools[].name"
-          },
-          "args": {
-            "type": "object",
-            "description": "操作参数，不确定时可传 {} 触发错误反馈拿参数说明"
-          }
-        },
-        "required": [
-          "name"
-        ]
-      }
-    }
-  ]
+﻿{
+    "schemaVersion":  3,
+    "minCindyVersion":  "0.1.150",
+    "id":  "carlos-flow",
+    "name":  "Carlos 工作流",
+    "description":  "为个人开发者提供 AI 编程过程护航：用任务卡明确改动范围，记录派发、真实验证、负对照、审查和还原证据。支持有界文档任务与完成后的明确新需求换卡，改进触发识别，减少非代码交流的不必要打扰；保留敏感操作确认，不替代人工判断。",
+    "whenToUse":  "需要 AI 编程卫士护航与机械门禁校验时使用：提交任务卡留痕、派发 executor/auditor 子 Agent、用 AST 函数级作用域阻断越界改动、跑真实验证命令、证明测试有判别力（负对照）、记录裁定与双轴审计、查询审计流水、生成 Merkle 交付回执、走免检通道、生成一键还原计划。",
+    "version":  "3.6.4",
+    "kind":  "chip",
+    "entry":  "main.js",
+    "card":  {
+
+             },
+    "agent":  {
+
+              },
+    "sessionContext":  true,
+    "skill":  {
+                  "items":  [
+                                {
+                                    "dir":  "skills/carlos-gate",
+                                    "name":  "carlos-gate",
+                                    "description":  "Carlos 工作流门禁护航技能。在多 Agent 协同（Orca）或普通会话中，凡涉及代码开发、重构、修 Bug、跑测试或执行验证的需求，首轮先自动检查或开具 Carlos 任务卡，确保留痕、作用域守卫与真实验证，无需用户手动输入 $门禁。"
+                                }
+                            ]
+              },
+    "command":  "门禁",
+    "icon":  "assets/icon.png",
+    "readme":  {
+                   "en":  "README.en.md",
+                   "zh-CN":  "README.zh.md"
+               },
+    "releaseNotes":  "【3.6.3 更新】\n1. 双轴审查输入加固与批次强校验：在派发 Standards/Spec 双轴审查时自动生成唯一的服务端审查批次（audit_batch），并在提交审查结论（flow_audit_submit）时将 batch_id 作为必填项在入口及 commitState 短锁内双重严格核验，杜绝旧卡或过期审查结果跨卡复用。\n2. 自动化材料与验收覆盖闭环：服务端自动关联当前任务卡的授权修改范围与验收指标清单，支持审查员回传简短结构化处置结论，确保所有改动文件与验收项覆盖齐全可追溯。\n3. 审查材料异步安全采集与大输出保护：审查派发改用受限非阻塞异步 Git 命令，严格校验工作区与 worktree 路径合法性；Diff 超过 4KB 时自动生成受保护的会话工件句柄，支持切片断点续读，消除上下文溢出与事件循环阻塞。\n4. 状态协议平滑升级：状态架构升级至 schemaVersion=6 并提供显式自动迁移，支持两轴 Prompt 独立命名与防覆盖持久化写入。\n5. 验证缓存上下文隔离与安全回读：验证缓存检查引入 isolateHome 等环境维度判定，支持显式 force 强制重跑；修复流式收集器在特定边界下的文本重叠丢尾与 NUL 分隔文件名解析。\n适用与限制：仅 Windows 实测，Node \u003e=22.12.0，Cindy \u003e=0.1.150。按任务隔离还原与审查不是全层沙箱，角色不证明独立身份凭证，敏感操作确认与免检授权规则严格保留。",
+    "node":  {
+                 "entry":  "src/index.js",
+                 "entries":  [
+                                 "src/state.js"
+                             ],
+                 "childSpawn":  true,
+                 "protocol":  "mcp-stdio",
+                 "lifecycle":  "on-demand",
+                 "idleTimeoutSeconds":  300
+             },
+    "subscribe":  {
+                      "topics":  [
+                                     "tool-execution"
+                                 ],
+                      "hooks":  [
+                                    "will-user-message",
+                                    "will-assistant-message"
+                                ]
+                  },
+    "launch":  "resident",
+    "settingsHtml":  "settings.html",
+    "tools":  [
+                  {
+                      "name":  "list_tools",
+                      "exposure":  "startup",
+                      "description":  "列出 Carlos 门禁可用的操作。不传 category 返回类目概览（类目名、数量、该类目 RULES）；传 category 返回该类目下全部操作的名称、说明、参数 schema，并在同一份结果里下发该类目 RULES（调用前必读，决定你先做哪一步）。默认面为四个门面，legacy 面为 26 个底层操作。",
+                      "parameters":  {
+                                         "type":  "object",
+                                         "properties":  {
+                                                            "category":  {
+                                                                             "type":  "string",
+                                                                             "description":  "类目名，来自概览（gate / verify / audit / infra / trigger）"
+                                                                         }
+                                                        }
+                                     }
+                  },
+                  {
+                      "name":  "call_tool",
+                      "description":  "执行一个具体的 Carlos 门禁操作。name 来自 list_tools 的返回（默认面为四个 carlos_* 门面，legacy 面为 22 个 flow_* 底层操作）；args 按该操作的参数说明传 JSON 对象。收到不认识的 name 会附全部可用操作名；args 不合法或缺必填项时会附该操作的参数 schema 与类目 RULES，照着自纠即可。",
+                      "parameters":  {
+                                         "type":  "object",
+                                         "properties":  {
+                                                            "name":  {
+                                                                         "type":  "string",
+                                                                         "description":  "操作名，来自 list_tools(category) 返回的 tools[].name"
+                                                                     },
+                                                            "args":  {
+                                                                         "type":  "object",
+                                                                         "description":  "操作参数，不确定时可传 {} 触发错误反馈拿参数说明"
+                                                                     }
+                                                        },
+                                         "required":  [
+                                                          "name"
+                                                      ]
+                                     }
+                  }
+              ]
 }

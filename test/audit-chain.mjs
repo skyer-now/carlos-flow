@@ -1411,9 +1411,7 @@ console.log('seeded');
       pipeObj.ok === true && pipeObj.pipeline === 'pipeline_execute' && pipeObj.total_steps === 3 && pipeObj.completed_ok === true,
       JSON.stringify(pipeObj).slice(0, 150))
 
-    // 8f. 冷会话自愈 GC（cleanExpiredRuns）真实清理与豁免机制测试
-    // 口径（2026-12-01 收紧）：有结论的会话**不得**在此硬删（应交给归档，保 backup/ 回滚快照）；
-    // 这里只删「无卡 + 无派发 + 无写入 + 无 backup」的幽灵会话。
+    // 8f. M4 政策收紧：全部 ghost 保留，只观察；终态仍交给可恢复归档。
     const { cleanExpiredRuns } = await import('../src/state.js')
     const runsBase = pathMod.join(home, 'gate-state', 'runs')
     const gcTerminalDir = pathMod.join(runsBase, 'gc-terminal-session')
@@ -1431,8 +1429,8 @@ console.log('seeded');
     for (const d of [gcTerminalDir, gcGhostDir, gcBackupDir]) fsMod.utimesSync(d, pastTime, pastTime)
 
     const gcRes = cleanExpiredRuns(14, runsBase)
-    check('8f. cleanExpiredRuns 只回收无 backup 的幽灵会话，保留活跃会话',
-      gcRes.cleaned >= 1 && !fsMod.existsSync(gcGhostDir) && fsMod.existsSync(gcActiveDir),
+    check('8f. cleanExpiredRuns 保守停止幽灵硬删，保留活跃会话',
+      gcRes.cleaned === 0 && fsMod.existsSync(gcGhostDir) && fsMod.existsSync(gcActiveDir),
       JSON.stringify(gcRes))
     check('8f-2. 有结论的会话不被硬删（交给归档，保住 backup/）',
       fsMod.existsSync(gcTerminalDir) && gcRes.keptForArchive >= 1,

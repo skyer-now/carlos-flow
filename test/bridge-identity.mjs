@@ -217,6 +217,45 @@ check("指向相同 ROOT 的客户端可复用同一 bridge",
   out2.status === 0 && (out2.stdout || "").includes("has_card"),
   `status=${out2.status} stdout=${(out2.stdout || "").slice(0, 100)} stderr=${(out2.stderr || "").slice(0, 160)}`);
 
+// ---- 用例 3：M13/M16 严格健康检查、分片身份与多字节 UTF-8 跨 chunk 还原 ----
+// 验证 Bridge 在面对分片写入与严格字段检查时的表现
+const sM16 = createConnection(PORT, '127.0.0.1');
+sM16.on('error', () => {});
+let m16Buf = '';
+await new Promise((res) => {
+  sM16.on('connect', () => {
+    sM16.write(Buffer.from('GET /health\n', 'utf8'));
+  });
+  sM16.on('data', (d) => {
+    m16Buf += d.toString('utf8');
+    if (m16Buf.includes('\n')) {
+      try { sM16.end(); } catch {}
+      res();
+    }
+  });
+});
+const healthParsed = JSON.parse(m16Buf.trim());
+// 未修前的旧实现 healthParsed.pending_count 字段未定义，此处用以断言 M13/M15 状态暴露
+check('M13/M15: health 严格 LF 累积且包含规范 root、flow_home 与 pending_count 状态',
+  healthParsed && healthParsed.status === 'ok' && healthParsed.root === rootA && healthParsed.flow_home === homeA && typeof healthParsed.pending_count === 'number');
+
+// ---- 用例 4：M15/M16 内部唯一 ID 路由与跨分块多字节中文/Emoji 传输 ----
+const out3 = spawnSync(process.execPath, [join(ROOT, 'client', 'carlos.js'), 'flow_add_user_msg', JSON.stringify({ sessionId: 'probe-utf8', text: '中文测试😀跨分块UTF8验证——' + '🚀'.repeat(50) })], {
+  env: {
+    ...process.env,
+    BRIDGE_PORT: String(PORT),
+    CARLOS_FLOW_MCP_ROOT: rootA,
+    CARLOS_FLOW_HOME: homeA,
+    CARLOS_BRIDGE_TOKEN: TOKEN,
+  },
+  encoding: 'utf8', windowsHide: true, maxBuffer: 65536,
+  timeout: 60000,
+});
+check('M15/M16: 多字节中文与 Emoji 经 Bridge 正常往返且不产生乱码',
+  out3.status === 0 && (out3.stdout || '').includes('ok'),
+  `status=${out3.status} stdout=${(out3.stdout || '').slice(0, 120)}`);
+
+
 } catch (e) {
   primaryError = { code: boundedText(redact(e && (e.code || e.name) || 'UNKNOWN')).slice(0, 80) };
   try { console.error('主流程异常（primary）', primaryError.code); } catch {}

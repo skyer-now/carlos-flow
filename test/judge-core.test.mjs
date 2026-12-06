@@ -501,6 +501,65 @@ test('红线：skipAgents（auditor / explore）不被判定核心处理', () =>
   assert.equal(ledger.readLedger('c1', env).length, 0)
 })
 
+test('M2: 50 文件上限超限或格式不支持时明确保留在 incomplete，不被静默清空', async () => {
+  const { env } = mkEnv()
+  const proj = mkProject()
+  process.env.CARLOS_FLOW_HOME = env.CARLOS_FLOW_HOME
+  try {
+    core.onUserMessage({ env, sid: 'm2-cap', platform: 'test', text: '批量改动测试' })
+    // 写入 55 个文件
+    for (let i = 1; i <= 55; i++) {
+      const p = path.join(proj, `file_${i}.js`)
+      fs.writeFileSync(p, 'const a = 1\n')
+      before(env, proj, { sid: 'm2-cap', tool: 'write', input: { path: p, content: 'const a = 1\n' } })
+    }
+    const res = await core.onIdle({ env, sid: 'm2-cap', platform: 'test', agent: 'build', cwd: proj })
+    assert.equal(res.ran, true)
+    // 应当有 audit_incomplete 的警告，提醒有 5 个文件超限跳过
+    const incFinding = res.findings.find((f) => f.code === 'audit_incomplete')
+    assert.ok(incFinding, '必须产生 audit_incomplete 警告')
+    const st = S.loadSession('m2-cap', env)
+    assert.ok(st.session.unaudited.length > 0, '未深度审完的文件绝不得被全清')
+  } finally {
+    delete process.env.CARLOS_FLOW_HOME
+  }
+})
+
+test('M2: 异步 L1 检查期间同路径修改或新轮次产生，旧检查完成不得误清后续新改动或结束新轮', async () => {
+  const { env } = mkEnv()
+  const proj = mkProject()
+  const fileA = path.join(proj, 'a.js')
+  process.env.CARLOS_FLOW_HOME = env.CARLOS_FLOW_HOME
+  try {
+    core.onUserMessage({ env, sid: 'm2-race', platform: 'test', text: '第一轮' })
+    fs.writeFileSync(fileA, 'const a = 1\n')
+    before(env, proj, { sid: 'm2-race', tool: 'write', input: { path: fileA } })
+
+    // 启动 L1 检查（异步），在返回前模拟发生新的一轮或同路径再次被修改
+    const l1Promise = core.onIdle({ env, sid: 'm2-race', platform: 'test', agent: 'build', cwd: proj })
+
+    // 模拟在等检查期间，开启了新轮次并写入了新内容
+    const st = S.loadSession('m2-race', env)
+    st.turn.active = false // 模拟前轮已在外部收尾并开启新轮
+    S.beginTurn(st, Date.now() + 1000)
+    fs.writeFileSync(fileA, 'function broken(') // 修改为有错误的新内容
+    S.recordWrite(st, { path: fileA, op: 'update', cls: 'code', tool: 'write', ts: Date.now() + 1000 })
+    S.saveSession(st, env)
+
+    // 等待第一轮的检查完成返回
+    await l1Promise
+
+    // 复核最新状态：新一轮必须依然保持 active，且 a.js 必须依然保留在 unaudited 待审列表中
+    const stAfter = S.loadSession('m2-race', env)
+    assert.equal(stAfter.turnN, 2, '必须依然在第 2 轮')
+    assert.equal(stAfter.turn.active, true, '新轮次不能被旧检查误结束')
+    const keyA = paths.pathKey(fileA)
+    assert.ok(stAfter.session.unaudited.some((p) => paths.pathKey(p) === keyA), '发生了新修改的文件不得被旧检查误清')
+  } finally {
+    delete process.env.CARLOS_FLOW_HOME
+  }
+})
+
 test('回合末：新引入语法错误 → 给反馈；修复后静默通过并清空未审；无写入不运行', async () => {
   const { env } = mkEnv()
   const proj = mkProject()

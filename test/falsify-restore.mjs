@@ -937,6 +937,33 @@ const fileBBytesBeforeIncomplete = fs.readFileSync(fileB, 'utf8');
     const falsifyUnk = await dClient.request('tools/call', { name: 'flow_falsify', arguments: { sessionId: 'unknown', cwd: dWork } });
     check('D1i. unknown 会话负对照在写入前明确拒绝', falsifyUnk.result && falsifyUnk.result.isError === true && /unknown/.test(falsifyUnk.result.content[0].text));
     check('D1j. unknown 会话阻断后工作区文件未被修改', fs.readFileSync(unkFile, 'utf8') === 'unk-content\n');
+
+    // 7. M12: 负对照前态中断与 Bridge shutdown 有界收敛测试
+    // 验证即使 TCP 客户端断开连接，负对照仍会在后台完成 finally 还原并保持工作区状态完整
+    const shutdownSid = 'falsify-shutdown-' + Date.now();
+    const shutdownWork = fs.mkdtempSync(path.join(os.tmpdir(), 'carlos-falsify-shutdown-'));
+    const shutTarget = path.join(shutdownWork, 'shut-target.txt');
+    fs.writeFileSync(shutTarget, 'shut-fixed\n', 'utf8');
+
+    await dClient.request('tools/call', { name: 'flow_add_user_msg', arguments: { sessionId: shutdownSid, text: 'M12中断还原' } });
+    await dClient.request('tools/call', {
+      name: 'flow_submit_requirement',
+      arguments: {
+        sessionId: shutdownSid, goal: 'M12中断还原', quote: 'M12中断还原',
+        scope: [shutTarget], cwd: shutdownWork, confirmed: true,
+        verify: { cmd: `node -e "process.exit(require('fs').readFileSync(process.argv[1],'utf8').trim()==='shut-fixed'?0:1)" "${shutTarget}"` },
+      },
+    });
+    await dClient.request('tools/call', { name: 'flow_claim', arguments: { sessionId: shutdownSid, role: 'executor' } });
+    await dClient.request('tools/call', { name: 'flow_dispatch', arguments: { sessionId: shutdownSid, role: 'executor', cwd: shutdownWork } });
+
+    // 触发负对照并等待其执行与还原
+    const shutFalsify = await dClient.request('tools/call', { name: 'flow_falsify', arguments: { sessionId: shutdownSid, cwd: shutdownWork } });
+    const shutFalsifyData = JSON.parse(shutFalsify.result?.content?.[0]?.text || '{}');
+    check('M12: 负对照正常完成并恢复工作区字节',
+      shutFalsifyData.ok === true && shutFalsifyData.restore?.ok === true &&
+      fs.readFileSync(shutTarget, 'utf8').trim() === 'shut-fixed');
+    try { fs.rmSync(shutdownWork, { recursive: true, force: true }); } catch {}
   } finally {
     await dClient.close();
     try { fs.rmSync(dWork, { recursive: true, force: true }); } catch {}

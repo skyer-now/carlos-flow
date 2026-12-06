@@ -17,7 +17,7 @@ import { classifyEmotion } from './emotion.js'
 import { loadConfig, projectSettings } from './config.js'
 import { findCardScope } from './card-scope.js'
 import { preImage } from './snapshot.js'
-import { runL1 } from './audit-l1.js'
+import { runL1, fileItemIdentity } from './audit-l1.js'
 import { appendLedger, emitEvent, pruneOld } from './ledger.js'
 import * as S from './session-state.js'
 import { createHash } from 'node:crypto'
@@ -240,24 +240,55 @@ export function onToolBefore(ctx) {
     if (nag) {
       if (nag.hard) {
         // 硬门禁：只有"本会话 + 本操作 key"的确认记录能放行；确认单次有效。
-        const confirmed = S.consumeConfirm(st, nag.key, now)
-        emitEvent(confirmed ? 'nag_confirmed' : 'nag', { sid: st.sid, platform: identityOf(ctx).platform, agent, code: nag.code, mode: nag.mode, tool: ctx.tool }, env)
-        if (!confirmed && nag.mode === 'enforce') {
-          const issued = S.issueConfirm(st, nag.key, cfg.nagTtlMs, now)
-          Object.assign(result, {
-            action: 'nag', mode: 'enforce', code: nag.code,
-            message: nagMessage(nag.code, nag.detail, issued.code, cfg.nagTtlMs),
-            confirmation: {
-              code: issued.code,
-              expires_at: new Date(issued.expiresAt).toISOString(),
-              ttl_ms: cfg.nagTtlMs,
-              how_to_confirm: `请用户本人在对话中回复「确认 ${issued.code}」；收到后原样重试同一操作，仅放行一次`,
-            },
-          })
-          S.saveSession(st, env) // 被拦的写入没有发生：不记入账本与快照
-          return result
+        // M1：消费状态必须明确持久化写入成功才允许放行（enforce 模式）；
+        // 失败（如 write/rename 失败）绝不得降级为敏感放行。
+        const memoryConsumed = S.consumeConfirm(st, nag.key, now)
+        if (memoryConsumed) {
+          const persisted = S.saveSession(st, env)
+          if (persisted) {
+            emitEvent('nag_confirmed', { sid: st.sid, platform: identityOf(ctx).platform, agent, code: nag.code, mode: nag.mode, tool: ctx.tool }, env)
+          } else {
+            // 状态保存失败：回写确认信息以防丢失，且在 enforce 模式下拒绝放行
+            emitEvent('nag_consume_failed', { sid: st.sid, platform: identityOf(ctx).platform, agent, code: nag.code, mode: nag.mode, tool: ctx.tool }, env)
+            if (nag.mode === 'enforce') {
+              const issued = S.issueConfirm(st, nag.key, cfg.nagTtlMs, now)
+              Object.assign(result, {
+                action: 'nag',
+                mode: 'enforce',
+                code: nag.code,
+                message: nagMessage(nag.code, nag.detail + '（确认消费状态持久化失败，请重试）', issued.code, cfg.nagTtlMs),
+                confirmation: {
+                  code: issued.code,
+                  expires_at: new Date(issued.expiresAt).toISOString(),
+                  ttl_ms: cfg.nagTtlMs,
+                  how_to_confirm: `请用户本人在对话中回复「确认 ${issued.code}」；收到后原样重试同一操作，仅放行一次`,
+                },
+              })
+              S.saveSession(st, env)
+              return result
+            }
+          }
+        } else {
+          emitEvent('nag', { sid: st.sid, platform: identityOf(ctx).platform, agent, code: nag.code, mode: nag.mode, tool: ctx.tool }, env)
+          if (nag.mode === 'enforce') {
+            const issued = S.issueConfirm(st, nag.key, cfg.nagTtlMs, now)
+            Object.assign(result, {
+              action: 'nag',
+              mode: 'enforce',
+              code: nag.code,
+              message: nagMessage(nag.code, nag.detail, issued.code, cfg.nagTtlMs),
+              confirmation: {
+                code: issued.code,
+                expires_at: new Date(issued.expiresAt).toISOString(),
+                ttl_ms: cfg.nagTtlMs,
+                how_to_confirm: `请用户本人在对话中回复「确认 ${issued.code}」；收到后原样重试同一操作，仅放行一次`,
+              },
+            })
+            S.saveSession(st, env) // 被拦的写入没有发生：不记入账本与快照
+            return result
+          }
+          if (nag.mode === 'shadow') result.mode = 'shadow'
         }
-        if (!confirmed && nag.mode === 'shadow') result.mode = 'shadow'
       } else {
         // 纯提示（如规模升级）：只提示一次，不拦截、不需要确认。
         const already = S.seenNag(st, nag.key, cfg.nagTtlMs, now)
@@ -347,15 +378,27 @@ export async function onIdle(ctx) {
     }
 
     const card = files.length ? findCardScope(files[0].path, env) : null
+    const turnNumberAtStart = st.turn.n
+    const writeGenAtStart = st.writeGen || 0
     const l1 = await runL1({
       sid: st.sid, turn: st.turn.n, files, cwd: id.cwd || st.cwd, card,
       verifyCmd: proj.verifyCmd, verifyTimeoutMs: cfg.verifyTimeoutMs, env,
     })
-    // 验证命令运行期间用户可能又发了消息（姿态被收紧）：重读状态再写，避免用旧状态覆盖。
+    // 验证命令运行期间用户可能又发了消息（姿态被收紧）或产生了新一轮写入：重读状态再写。
     const hadGap = st.turn.gap
     st = S.loadSession(ctx.sid, env, id.persist)
     if (hadGap) {
       l1.findings.push({ level: 'warn', code: 'ledger_gap', path: '', message: '本轮有无法逐文件核对的写入（例如解析不到目标路径或沙箱内直接写文件），请人工确认改动范围。' })
+    }
+    // M2：超限、不可读、过大或不支持的文件明确保留在 incomplete，不掩盖为静默全清
+    if (l1.skippedFiles && l1.skippedFiles.length > 0) {
+      const skippedNames = l1.skippedFiles.map((s) => s.path)
+      l1.findings.push({
+        level: 'warn',
+        code: 'audit_incomplete',
+        path: skippedNames[0] || '',
+        message: `本轮有 ${skippedNames.length} 个文件因超限/过大/格式不支持/不可读跳过深度检查（${skippedNames.slice(0, 5).join('、')}），已保留在待审清单中。`,
+      })
     }
     out.ran = true
     out.ok = l1.ok
@@ -369,7 +412,26 @@ export async function onIdle(ctx) {
     }, env)
 
     if (!injectable) {
-      st.session.unaudited = []
+      // M2：只清除在 L1 运行期间“真实已检查通过且内容未发生变化”的文件。
+      // 若在 L1 异步运行期间开启了新轮次、或同路径文件被再次写入（writeGen 变化），绝不得跨轮误清。
+      if (st.session && Array.isArray(st.session.unaudited)) {
+        const clearedKeySet = new Set()
+        for (const item of (l1.clearedFiles || [])) {
+          const key = pathKey(item.fullPath || item.path)
+          // 重新比对最新文件身份与检查时身份：只有身份一致且本轮代数匹配时才确认清除
+          const currentIdent = fileItemIdentity(item.fullPath || item.path)
+          const identMatched = item.identity && currentIdent &&
+            item.identity.ok === true && currentIdent.ok === true &&
+            item.identity.mtimeMs === currentIdent.mtimeMs &&
+            item.identity.size === currentIdent.size &&
+            item.identity.headHash === currentIdent.headHash &&
+            (st.writeGen || 0) === writeGenAtStart
+          if (identMatched || (item.identity && item.identity.ok === false && currentIdent && currentIdent.ok === false && (st.writeGen || 0) === writeGenAtStart)) {
+            clearedKeySet.add(key)
+          }
+        }
+        st.session.unaudited = st.session.unaudited.filter((p) => !clearedKeySet.has(pathKey(p)))
+      }
       st.session.auditsOk += 1
     } else {
       st.session.auditsFail += 1
@@ -385,7 +447,10 @@ export async function onIdle(ctx) {
       }
     }
     // 回合要等模型处理完注入反馈才算结束；宿主没有第二次 idle（ctx.finalize，如 Cindy 出口钩子）时当场收尾。
-    if (!out.text || (ctx.finalize && ctx.untrusted !== true)) S.endTurn(st)
+    // M2：如果当前已经进入新轮次（st.turn.n !== turnNumberAtStart），禁止结束新轮次。
+    if ((!out.text || (ctx.finalize && ctx.untrusted !== true)) && st.turn.n === turnNumberAtStart) {
+      S.endTurn(st)
+    }
     S.saveSession(st, env)
   } catch (e) {
     degrade(env, 'onIdle', e, ctx)

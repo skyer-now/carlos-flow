@@ -528,6 +528,18 @@ console.log("@@SWITCH@@" + JSON.stringify({ tag: "${tag}", decision: o.decision,
     const jsonFiles = histFiles.filter((f) => f.endsWith(".json"));
     const w = winners[0];
     const expectGoal = w && (w.tag === "A" ? "login.js" : "Excel");
+    const finalGoal = !!final && !!final.card && typeof final.card.goal === "string" ? final.card.goal : null;
+    evidences.push({
+      label: "switch-race-final-card",
+      final_card_present: !!final && !!final.card,
+      final_goal: finalGoal,
+      expect_goal: expectGoal,
+      winner_tag: w ? w.tag : null,
+      winner_goal_matched: !!finalGoal && finalGoal.includes(expectGoal),
+      losers_count: losers.length,
+      archive_count: jsonFiles.length,
+      archive_file: jsonFiles[0] || null,
+    });
     switchOk = parsed.every((x) => x.decision === "trigger" || x.decision === "auto") &&
       winners.length === 1 && losers.length === 1 &&
       losers[0].resume === true && !!losers[0].sw && losers[0].sw.status === "cas_conflict" &&
@@ -535,7 +547,7 @@ console.log("@@SWITCH@@" + JSON.stringify({ tag: "${tag}", decision: o.decision,
       !!final.previous_card && jsonFiles.length === 1 && final.previous_card.archive_file === jsonFiles[0] &&
       histFiles.length === jsonFiles.length &&
       final.completed_ok === false && !final.last_verify;
-    switchDetail = `胜者=${winners.length} 败者=${losers.length} 败者状态=${losers[0] && losers[0].sw && losers[0].sw.status} 归档=${jsonFiles.length} 最终卡含胜者目标=${!!final && !!final.card && String(final.card.goal).includes(expectGoal)}`;
+    switchDetail = `胜者=${winners.length} 败者=${losers.length} 败者状态=${losers[0] && losers[0].sw && losers[0].sw.status} 归档=${jsonFiles.length} 最终卡含胜者目标=${!!final && !!final.card && String(final.card.goal).includes(expectGoal)} 目标=${JSON.stringify(finalGoal)}`;
   } catch (e) { switchError = e; switchDetail = "异常：" + String(e && e.message || e).slice(0, 80); }
   if (switchError) rawErrors.push({ label: "switch-race", error: errorRecord(switchError) });
 
