@@ -851,9 +851,10 @@ if (process.platform !== 'win32') {
     await setup('flow_run_verify', { sessionId, cwd: work })
     const negative = await tool('flow_falsify', { sessionId, cwd: work })
     if (negative.verdict !== 'meaningful') throw new Error('真实负对照前置失败')
-    await setup('flow_audit_axes', { sessionId })
+    const axesRes = await tool('flow_audit_axes', { sessionId })
+    const batchId = axesRes.batch_id
     for (const axis of ['standards', 'spec']) await setup('flow_audit_submit', {
-      sessionId, axis, verdict: 'PASS', findings: ['真实工具检查'], evidence: 'Git对象故障回归',
+      sessionId, axis, verdict: 'PASS', findings: ['真实工具检查'], evidence: 'Git对象故障回归', batch_id: batchId,
     })
     await setup('flow_claim', { sessionId, role: 'auditor' })
     check('F1 健康Git真实验证状态pass', (await tool('flow_status', { sessionId })).verify_state === 'pass')

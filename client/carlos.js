@@ -369,7 +369,7 @@ function samePath(a, b) {
   return normA === normB
 }
 
-// 检查 bridge 是否已在运行（先读 PID，再 TCP 探测）
+// 检查 bridge 是否已在运行（先读 PID，再 TCP 探测 + 身份挑战核验）
 function isBridgeRunning(port = BRIDGE_PORT) {
   return new Promise((resolve) => {
     // 先检查 PID 文件
@@ -384,11 +384,14 @@ function isBridgeRunning(port = BRIDGE_PORT) {
       } catch {}
     }
 
-    // TCP 探测
+    // TCP 探测与身份挑战握手
     const s = createConnection(port, '127.0.0.1')
     let lineBuf = ''
     const decoder = new StringDecoder('utf8')
     let resolved = false
+    const nonce = randomBytes(16).toString('hex')
+    const tokenHash = createHash('sha256').update(BRIDGE_TOKEN).digest('hex')
+    const expectedProof = createHash('sha256').update(nonce + ':' + tokenHash).digest('hex')
 
     const done = (result) => {
       if (resolved) return
@@ -398,7 +401,7 @@ function isBridgeRunning(port = BRIDGE_PORT) {
     }
 
     s.on('connect', () => {
-      s.write('GET /health\n')
+      s.write(`GET /health ${nonce}\n`)
     })
     s.on('data', (data) => {
       lineBuf += decoder.write(data)
@@ -412,6 +415,8 @@ function isBridgeRunning(port = BRIDGE_PORT) {
       try {
         const json = JSON.parse(line)
         if (json.status !== 'ok') { done(false); return }
+        // 校验零知识握手签名 proof，未通过核验严禁判定就绪或复用
+        if (json.proof !== expectedProof) { done(false); return }
         const wantHome = process.env.CARLOS_FLOW_HOME || DEFAULT_FLOW_HOME
         const sameRoot = samePath(json.root, ROOT_ABS)
         const sameHome = samePath(json.flow_home, wantHome)
@@ -437,6 +442,9 @@ function isBridgeRunning(port = BRIDGE_PORT) {
 // 则向上探测若干个端口另起一个 —— 不能硬挤同一端口：
 // 挤不进去时 spawn 会失败或挂死（实测客户端因此超时挂死 30s）。
 async function pickBridgePort() {
+  if (process.env.CARLOS_DISABLE_PORT_HOP === '1') {
+    return BRIDGE_PORT;
+  }
   for (let i = 0; i < 20; i++) {
     const port = BRIDGE_PORT + i;
     // 端口空闲 → 直接用
@@ -476,20 +484,24 @@ function startBridge(port = BRIDGE_PORT) {
     // 写入 PID 文件（按**实际使用的端口**命名，避免多实例互相覆盖）
     try { mkdirSync(PID_DIR, { recursive: true }); writeFileSync(pidFile(port), String(child.pid), "utf8"); } catch {}
 
-    // 等待 bridge 就绪：用轻量健康检查端点，不占用 MCP 的 initialize 握手
+    // 等待 bridge 就绪：用轻量健康检查端点与挑战握手，不占用 MCP 的 initialize 握手
     const check = setInterval(async () => {
       const ready = await new Promise((res) => {
         const s = createConnection(port, '127.0.0.1')
         let lineBuf = ''
         const decoder = new StringDecoder('utf8')
         let resolved = false
+        const nonce = randomBytes(16).toString('hex')
+        const tokenHash = createHash('sha256').update(BRIDGE_TOKEN).digest('hex')
+        const expectedProof = createHash('sha256').update(nonce + ':' + tokenHash).digest('hex')
+
         const done = (ok) => {
           if (resolved) return
           resolved = true
           try { s.destroy() } catch {}
           res(ok)
         }
-        s.on('connect', () => { s.write('GET /health\n') })
+        s.on('connect', () => { s.write(`GET /health ${nonce}\n`) })
         s.on('data', (data) => {
           lineBuf += decoder.write(data)
           if (lineBuf.length > 65536) { done(false); return }
@@ -498,7 +510,7 @@ function startBridge(port = BRIDGE_PORT) {
           const line = lineBuf.slice(0, idx).trim()
           try {
             const resp = JSON.parse(line)
-            if (resp.status === 'ok') {
+            if (resp.status === 'ok' && resp.proof === expectedProof) {
               const wantHome = process.env.CARLOS_FLOW_HOME || DEFAULT_FLOW_HOME
               const sameRoot = samePath(resp.root, ROOT_ABS)
               const sameHome = samePath(resp.flow_home, wantHome)
@@ -1091,25 +1103,55 @@ async function main() {
 
   // 确保 bridge 运行（带重试）
   let lastErr = null;
+  let portConfirmed = false;
   for (let attempt = 0; attempt < 3; attempt++) {
-    if (await isBridgeRunning()) break;
-    try {
-      // 选端口：首选 BRIDGE_PORT；若被**别的身份的 bridge** 占用则向上另选
-      const port = await pickBridgePort();
-      ACTIVE_PORT = port;
-      await startBridge(port);
+    if (await isBridgeRunning(ACTIVE_PORT)) {
+      portConfirmed = true;
       break;
-    } catch (e) {
-      lastErr = e;
-      if (attempt < 2) {
-        const delay = Math.pow(2, attempt) * 1000; // 1s, 2s
-        await new Promise(r => setTimeout(r, delay));
+    }
+    // 若已被别的身份 bridge 占用，且未禁用端口换跳，则选新端口
+    if (process.env.CARLOS_DISABLE_PORT_HOP !== '1') {
+      try {
+        const port = await pickBridgePort();
+        ACTIVE_PORT = port;
+        if (await isBridgeRunning(ACTIVE_PORT)) {
+          portConfirmed = true;
+          break;
+        }
+        await startBridge(port);
+        portConfirmed = true;
+        break;
+      } catch (e) {
+        lastErr = e;
       }
+    } else {
+      // 禁用换跳时：若端口已被占用但身份核验不通过，直接报错拒绝连接不可信服务端，不盲目 startBridge 重叠监听
+      const isOccupied = await new Promise((res) => {
+        const s = createConnection(ACTIVE_PORT, "127.0.0.1");
+        s.on("connect", () => { s.end(); res(true); });
+        s.on("error", () => res(false));
+        setTimeout(() => { s.destroy(); res(false); }, 500);
+      });
+      if (isOccupied) {
+        console.error("❌ Bridge 服务端握手身份核验失败：拒绝连接不可信服务端");
+        process.exit(1);
+      }
+      try {
+        await startBridge(ACTIVE_PORT);
+        portConfirmed = true;
+        break;
+      } catch (e) {
+        lastErr = e;
+      }
+    }
+    if (attempt < 2) {
+      const delay = Math.pow(2, attempt) * 1000; // 1s, 2s
+      await new Promise(r => setTimeout(r, delay));
     }
   }
 
-  if (lastErr && !(await isBridgeRunning())) {
-    console.error("❌ 无法启动 Bridge:", lastErr.message);
+  if (!portConfirmed && !(await isBridgeRunning(ACTIVE_PORT))) {
+    console.error("❌ 无法启动或连接 Bridge:", lastErr ? lastErr.message : "Bridge 服务端握手身份核验失败");
     process.exit(1);
   }
 

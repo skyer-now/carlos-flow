@@ -115,9 +115,10 @@ async function round(name, { mutate, expectPass, expectFalsify, verify }) {
   // 双轴门禁：落 PASS 前必须收齐 Standards / Spec 两轴证据。
   // 正反用例**都**提交：否则「阻断 PASS」可能是被缺两轴挡住的，
   // 而不是被被测的那道闸（越界 / 负对照）挡住 —— 断言会变成自证。
-  await tool("flow_audit_axes", { sessionId: sid });
-  await tool("flow_audit_submit", { sessionId: sid, axis: "standards", verdict: "PASS", findings: ["符合规范"], evidence: "scope 实测人工核验" });
-  await tool("flow_audit_submit", { sessionId: sid, axis: "spec", verdict: "PASS", findings: ["验收满足"], evidence: "scope 实测人工核验" });
+  const axesRes = await tool("flow_audit_axes", { sessionId: sid });
+  const batchId = axesRes.batch_id;
+  await tool("flow_audit_submit", { sessionId: sid, axis: "standards", verdict: "PASS", findings: ["符合规范"], evidence: "scope 实测人工核验", batch_id: batchId });
+  await tool("flow_audit_submit", { sessionId: sid, axis: "spec", verdict: "PASS", findings: ["验收满足"], evidence: "scope 实测人工核验", batch_id: batchId });
   const verdict = await tool("flow_verdict", { sessionId: sid, verdict: "PASS", notes: "测试", cwd: repo });
   const gotPass = verdict.ok === true && verdict.completed_ok === true;
   check(`${name}：${expectPass ? "允许 PASS" : "阻断 PASS"}`,
@@ -554,9 +555,10 @@ console.log("\n── 文档卡（kind:doc）全链路 ──");
   // 文档卡的两轴证据必须带「授权文档当前内容」的摘要令牌 <路径>@<sha256 前 12 位>
   const tok = (p) => p + "@" + createHash("sha256").update(readFileSync(join(repo, p))).digest("hex").slice(0, 12);
   const axesRaw = async (sid, ev1, ev2) => {
-    await tool("flow_audit_axes", { sessionId: sid });
-    await tool("flow_audit_submit", { sessionId: sid, axis: "standards", verdict: "PASS", findings: ["文档规范"], evidence: ev1 });
-    await tool("flow_audit_submit", { sessionId: sid, axis: "spec", verdict: "PASS", findings: ["验收满足"], evidence: ev2 });
+    const axesRes = await tool("flow_audit_axes", { sessionId: sid });
+    const batchId = axesRes.batch_id;
+    await tool("flow_audit_submit", { sessionId: sid, axis: "standards", verdict: "PASS", findings: ["文档规范"], evidence: ev1, batch_id: batchId });
+    await tool("flow_audit_submit", { sessionId: sid, axis: "spec", verdict: "PASS", findings: ["验收满足"], evidence: ev2, batch_id: batchId });
   };
   const axes = async (sid, paths) => {
     const t = paths.map(tok).join(" ");
@@ -912,9 +914,10 @@ console.log("\n── 文档卡（kind:doc）全链路 ──");
     writeFileSync(join(repo, "in-scope.txt"), "changed by agent\n");
     const fal = await tool("flow_falsify", { sessionId: sidN, cwd: repo });
     await tool("flow_claim", { sessionId: sidN, role: "auditor" });
-    await tool("flow_audit_axes", { sessionId: sidN });
-    await tool("flow_audit_submit", { sessionId: sidN, axis: "standards", verdict: "PASS", findings: ["ok"], evidence: "旧卡审查" });
-    await tool("flow_audit_submit", { sessionId: sidN, axis: "spec", verdict: "PASS", findings: ["ok"], evidence: "旧卡审查" });
+    const axesOld = await tool("flow_audit_axes", { sessionId: sidN });
+    const bId = axesOld.batch_id;
+    await tool("flow_audit_submit", { sessionId: sidN, axis: "standards", verdict: "PASS", findings: ["ok"], evidence: "旧卡审查", batch_id: bId });
+    await tool("flow_audit_submit", { sessionId: sidN, axis: "spec", verdict: "PASS", findings: ["ok"], evidence: "旧卡审查", batch_id: bId });
     const stOld = await tool("flow_status", { sessionId: sidN });
     check("用例17n：旧卡确实带着验证 / 负对照 / 双轴证据（前提成立）",
       fal.verdict === "meaningful" && stOld.verify_passed === true && stOld.axes_ready === true,

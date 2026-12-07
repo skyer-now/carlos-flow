@@ -1,91 +1,87 @@
 {
-    "schemaVersion":  3,
-    "minCindyVersion":  "0.1.150",
-    "id":  "carlos-flow",
-    "name":  "Carlos 工作流",
-    "description":  "为个人开发者提供 AI 编程过程护航：用任务卡明确改动范围，记录派发、真实验证、负对照、审查和还原证据。支持有界文档任务与完成后的明确新需求换卡，改进触发识别，减少非代码交流的不必要打扰；保留敏感操作确认，不替代人工判断。",
-    "whenToUse":  "需要 AI 编程卫士护航与机械门禁校验时使用：提交任务卡留痕、派发 executor/auditor 子 Agent、用 AST 函数级作用域阻断越界改动、跑真实验证命令、证明测试有判别力（负对照）、记录裁定与双轴审计、查询审计流水、生成 Merkle 交付回执、走免检通道、生成一键还原计划。",
-    "version":  "3.6.6",
-    "kind":  "chip",
-    "entry":  "main.js",
-    "card":  {
-
-             },
-    "agent":  {
-
-              },
-    "sessionContext":  true,
-    "skill":  {
-                  "items":  [
-                                {
-                                    "dir":  "skills/carlos-gate",
-                                    "name":  "carlos-gate",
-                                    "description":  "Carlos 工作流门禁护航技能。在多 Agent 协同（Orca）或普通会话中，凡涉及代码开发、重构、修 Bug、跑测试或执行验证的需求，首轮先自动检查或开具 Carlos 任务卡，确保留痕、作用域守卫与真实验证，无需用户手动输入 $门禁。"
-                                }
-                            ]
-              },
-    "command":  "门禁",
-    "icon":  "assets/icon.png",
-    "readme":  {
-                   "en":  "README.en.md",
-                   "zh-CN":  "README.zh.md"
-               },
-    "releaseNotes":  "【3.6.6 更新】\n1. 纯净运行白名单输出打包：严格自白名单输出目录打包 .cindy，彻底排除 scripts/ 等全部发布与 CI 脚本文件。\n2. 宿主配置生成脱敏：init 命令在已存在 carlos-flow 时只输出状态摘要（不回显原条目/env/请求头）；新建时仅输出本次生成的安全字段。\n3. TCP Bridge 认证前阻断复用：在握手挑战核验前不判定端口可复用，强制双向认证后才交换令牌与工具参数。\n4. 架构全量加固落地：完整集成 M1 敏感操作单次持久化消费、M2 审查多轮与内容身份屏障、M3/V1 CAS 缓存隔离与失败作废、M4 停止幽灵硬删、M5 严格 ENOENT 默认与非法 JSON 原字节保护、M10 全入口首写前容量预算与 F2 真实多进程并发屏障、M12–M16 内部唯一 RPC 路由防串与流式 UTF-8 解码，以及触发引擎带扩展名路径与版本号分句保护。\n适用与限制：仅 Windows 实测，Node \u003e=22.12.0，Cindy \u003e=0.1.150。按任务隔离还原与审查不是全层沙箱，敏感操作确认与免检授权规则严格保留。",
-    "node":  {
-                 "entry":  "src/index.js",
-                 "entries":  [
-                                 "src/state.js"
-                             ],
-                 "childSpawn":  true,
-                 "protocol":  "mcp-stdio",
-                 "lifecycle":  "on-demand",
-                 "idleTimeoutSeconds":  300
-             },
-    "subscribe":  {
-                      "topics":  [
-                                     "tool-execution"
-                                 ],
-                      "hooks":  [
-                                    "will-user-message",
-                                    "will-assistant-message"
-                                ]
-                  },
-    "launch":  "resident",
-    "settingsHtml":  "settings.html",
-    "tools":  [
-                  {
-                      "name":  "list_tools",
-                      "exposure":  "startup",
-                      "description":  "列出 Carlos 门禁可用的操作。不传 category 返回类目概览（类目名、数量、该类目 RULES）；传 category 返回该类目下全部操作的名称、说明、参数 schema，并在同一份结果里下发该类目 RULES（调用前必读，决定你先做哪一步）。默认面为四个门面，legacy 面为 26 个底层操作。",
-                      "parameters":  {
-                                         "type":  "object",
-                                         "properties":  {
-                                                            "category":  {
-                                                                             "type":  "string",
-                                                                             "description":  "类目名，来自概览（gate / verify / audit / infra / trigger）"
-                                                                         }
-                                                        }
-                                     }
-                  },
-                  {
-                      "name":  "call_tool",
-                      "description":  "执行一个具体的 Carlos 门禁操作。name 来自 list_tools 的返回（默认面为四个 carlos_* 门面，legacy 面为 22 个 flow_* 底层操作）；args 按该操作的参数说明传 JSON 对象。收到不认识的 name 会附全部可用操作名；args 不合法或缺必填项时会附该操作的参数 schema 与类目 RULES，照着自纠即可。",
-                      "parameters":  {
-                                         "type":  "object",
-                                         "properties":  {
-                                                            "name":  {
-                                                                         "type":  "string",
-                                                                         "description":  "操作名，来自 list_tools(category) 返回的 tools[].name"
-                                                                     },
-                                                            "args":  {
-                                                                         "type":  "object",
-                                                                         "description":  "操作参数，不确定时可传 {} 触发错误反馈拿参数说明"
-                                                                     }
-                                                        },
-                                         "required":  [
-                                                          "name"
-                                                      ]
-                                     }
-                  }
-              ]
+  "schemaVersion": 3,
+  "minCindyVersion": "0.1.150",
+  "id": "carlos-flow",
+  "name": "Carlos 工作流",
+  "description": "为个人开发者提供 AI 编程过程护航：用任务卡明确改动范围，记录派发、真实验证、负对照、审查和还原证据。支持有界文档任务与完成后的明确新需求换卡，改进触发识别，减少非代码交流的不必要打扰；保留敏感操作确认，不替代人工判断。",
+  "whenToUse": "需要 AI 编程卫士护航与机械门禁校验时使用：提交任务卡留痕、派发 executor/auditor 子 Agent、用 AST 函数级作用域阻断越界改动、跑真实验证命令、证明测试有判别力（负对照）、记录裁定与双轴审计、查询审计流水、生成 Merkle 交付回执、走免检通道、生成一键还原计划。",
+  "version": "3.6.7",
+  "kind": "chip",
+  "entry": "main.js",
+  "card": {},
+  "agent": {},
+  "sessionContext": true,
+  "skill": {
+    "items": [
+      {
+        "dir": "skills/carlos-gate",
+        "name": "carlos-gate",
+        "description": "Carlos 工作流门禁护航技能。在多 Agent 协同（Orca）或普通会话中，凡涉及代码开发、重构、修 Bug、跑测试或执行验证的需求，首轮先自动检查或开具 Carlos 任务卡，确保留痕、作用域守卫与真实验证，无需用户手动输入 $门禁。"
+      }
+    ]
+  },
+  "command": "门禁",
+  "icon": "assets/icon.png",
+  "readme": {
+    "en": "README.en.md",
+    "zh-CN": "README.zh.md"
+  },
+  "releaseNotes": "【3.6.7 更新】\n1. Bridge 端口复用与就绪判定全链路挑战握手认证：连接后强制执行 Nonce 挑战与 SHA-256 签名校验，未通过认证绝不判定就绪或复用，杜绝明文或未核验连接。\n2. 审计提交强制核对 batch_id：flow_audit_submit 设为硬性必填项并严格核验当前卡片批次，严禁替调用方自动补绑。\n3. Auditor Diff 提示词按范围过滤与全量脱敏：生成提示词时严格限定在任务卡声明的 scope/new_files 列表内，并全量执行凭据与路径脱敏。\n4. 市场包与生产分发彻底洁净：物理剔除 check-all.sh、smoke-test.js 与一切测试文件，冒烟测试使用动态临时 Token。\n适用与限制：仅 Windows 实测，Node >=22.12.0，Cindy >=0.1.150。按任务隔离还原与审查不是全层沙箱，敏感操作确认与免检授权规则严格保留。",
+  "node": {
+    "entry": "src/index.js",
+    "entries": [
+      "src/state.js"
+    ],
+    "childSpawn": true,
+    "protocol": "mcp-stdio",
+    "lifecycle": "on-demand",
+    "idleTimeoutSeconds": 300
+  },
+  "subscribe": {
+    "topics": [
+      "tool-execution"
+    ],
+    "hooks": [
+      "will-user-message",
+      "will-assistant-message"
+    ]
+  },
+  "launch": "resident",
+  "settingsHtml": "settings.html",
+  "tools": [
+    {
+      "name": "list_tools",
+      "exposure": "startup",
+      "description": "列出 Carlos 门禁可用的操作。不传 category 返回类目概览（类目名、数量、该类目 RULES）；传 category 返回该类目下全部操作的名称、说明、参数 schema，并在同一份结果里下发该类目 RULES（调用前必读，决定你先做哪一步）。默认面为四个门面，legacy 面为 26 个底层操作。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "category": {
+            "type": "string",
+            "description": "类目名，来自概览（gate / verify / audit / infra / trigger）"
+          }
+        }
+      }
+    },
+    {
+      "name": "call_tool",
+      "description": "执行一个具体的 Carlos 门禁操作。name 来自 list_tools 的返回（默认面为四个 carlos_* 门面，legacy 面为 22 个 flow_* 底层操作）；args 按该操作的参数说明传 JSON 对象。收到不认识的 name 会附全部可用操作名；args 不合法或缺必填项时会附该操作的参数 schema 与类目 RULES，照着自纠即可。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "操作名，来自 list_tools(category) 返回的 tools[].name"
+          },
+          "args": {
+            "type": "object",
+            "description": "操作参数，不确定时可传 {} 触发错误反馈拿参数说明"
+          }
+        },
+        "required": [
+          "name"
+        ]
+      }
+    }
+  ]
 }

@@ -178,7 +178,6 @@ try {
       completed_ok: true,
     })
     const file = path.join(state.RUNS_DIR, sid, 'state.json')
-    const before = fs.readFileSync(file)
     const client = startMcpClient({
       entry: fileURLToPath(new URL('../src/index.js', import.meta.url)),
       cwd: HOME,
@@ -191,13 +190,21 @@ try {
     try {
       await client.initialize()
       const large = '\\"\n中文😀'.repeat(60000)
-      for (const [variant, name, fields] of [
-        ['findings', 'flow_audit_submit', { axis: 'standards', verdict: 'WARN', findings: [large] }],
-        ['evidence', 'flow_audit_submit', { axis: 'standards', verdict: 'WARN', evidence: large }],
-        ['items', 'flow_audit_submit', { axis: 'standards', verdict: 'WARN', findings: Array(4100).fill('') }],
+      const small = '中文😀\\"\n'.repeat(200)
+      const axesResult = await client.request('tools/call', {
+        name: 'flow_audit_axes',
+        arguments: { sessionId: sid },
+      })
+      const batchId = JSON.parse(axesResult.result.content[0].text).batch_id
+      const before = fs.readFileSync(file)
+      for (const item of [
+        ['findings', 'flow_audit_submit', { axis: 'standards', verdict: 'WARN', findings: [large], batch_id: batchId }],
+        ['evidence', 'flow_audit_submit', { axis: 'standards', verdict: 'WARN', evidence: large, batch_id: batchId }],
+        ['items', 'flow_audit_submit', { axis: 'standards', verdict: 'WARN', findings: Array(4100).fill(''), batch_id: batchId }],
         ['notes', 'flow_verdict', { verdict: 'LOCAL', role: 'auditor', notes: large }],
         ['reason', 'flow_mode', { mode: 'pro', reason: large }],
       ]) {
+        const [variant, name, fields] = item
         if (process.env.CARLOS_STATE_INPUT_VARIANT && process.env.CARLOS_STATE_INPUT_VARIANT !== variant) continue
         const result = await client.request('tools/call', { name, arguments: { sessionId: sid, ...fields } })
         console.log(JSON.stringify({
@@ -210,7 +217,6 @@ try {
         assert.match(JSON.stringify(result), /容量超限/)
         assert.deepEqual(fs.readFileSync(file), before, '超预算不得留下半次业务写')
       }
-      const small = '中文😀\\"\n'.repeat(200)
       const result = await client.request('tools/call', {
         name: 'flow_audit_submit',
         arguments: {
@@ -219,6 +225,7 @@ try {
           verdict: 'WARN',
           evidence: small,
           findings: [small],
+          batch_id: batchId,
         },
       })
       assert.equal(JSON.parse(result.result.content[0].text).ok, true, JSON.stringify(result))

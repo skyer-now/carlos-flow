@@ -28,7 +28,7 @@ assert.equal(tools.length, 31)
 //     ③ 本次受限新增：kind 属性（首位，枚举 code/doc）与描述后缀，下面逐字断言。
 const first22 = schemas.slice(0, 22)
 const sha = value => createHash('sha256').update(JSON.stringify(value)).digest('hex')
-assert.equal(sha(first22.filter(t => t.name !== 'flow_submit_requirement')), 'f1d0b472520c565b1ebd685bf8e034bcc88af8c63455aa36b0f33a4bf87e9bfa', '其余 21 个底层操作与 HEAD 逐项一致')
+assert.equal(sha(first22.filter(t => t.name !== 'flow_submit_requirement')), 'c6b14afb14d09ff0c2ecdd221b4bef5555438613c9b23d19f982b7fd181535f8', '其余 21 个底层操作与 HEAD 逐项一致')
 const submitContract = structuredClone(first22.find(t => t.name === 'flow_submit_requirement'))
 assert.equal(Object.keys(submitContract.inputSchema.properties)[0], 'kind', 'kind 是 flow_submit_requirement 的首个属性')
 assert.deepEqual(submitContract.inputSchema.properties.kind, {
@@ -42,7 +42,7 @@ assert.ok(!submitContract.inputSchema.required, 'kind 是可选参数：缺省�
 submitContract.description = submitContract.description.slice(0, -kindSuffix.length)
 delete submitContract.inputSchema.properties.kind
 assert.equal(sha(submitContract), 'a66f70fbe2c5c860391501a7d58e5f4ce29c86b5a9fa7e071a53297cb5c4ceb2', 'flow_submit_requirement 去掉 kind 新增后的剩余契约')
-assert.equal(sha(first22), '9127d4c720e36f24977ba173eb7b8ad8bbf7a6c51eeca6aa9d85a67599a45e0e', '底层 22 个操作的顺序、描述、Schema 固定摘要（含 kind）')
+assert.equal(sha(first22), 'c6fa8f662098a391d9a663b894b8ae65ab6f32c4be667741ef2bc5ab18470918', '底层 22 个操作的顺序、描述、Schema 固定摘要（含 kind）')
 const facadeNames = tools.filter(t => t.name.startsWith('carlos_')).map(t => t.name)
 assert.deepEqual(facadeNames, ['carlos_task', 'carlos_verify', 'carlos_review', 'carlos_manage'], '四个门面顺序固定')
 assert.ok(tools.some(t => t.name === 'flow_read_artifact'), '工件读取工具 flow_read_artifact 必须存在')
@@ -468,7 +468,7 @@ try {
   for (const [tool, kind, extra] of [
     ['flow_claim', 'claimed', { role: 'executor' }],
     ['flow_dispatch', 'snapshot', { cwd: project }],
-    ['flow_audit_submit', 'audit_axis_submitted', { axis: 'standards', verdict: 'PASS', evidence: '接纳B证据' }],
+    ['flow_audit_submit', 'audit_axis_submitted', { axis: 'standards', verdict: 'PASS', evidence: '接纳B证据', batch_id: 'batch-admission-test' }],
     ['flow_mode', 'mode_on', { mode: 'guide' }],
     ['flow_bypass', 'bypass_on', { on: true, confirmed: true }],
     ['flow_save_result', 'agent_result', { role: 'executor', stdout: 'B结果', code: 0 }],
@@ -479,7 +479,8 @@ try {
     fixture(sid)
     const a = loadState(sid)
     const b = { ...a, card: { ...a.card, goal: 'B实际接纳', verify: { cmd: 'node -e "process.exit(0)"' } },
-      card_ts: a.card_ts + 1000, completed_ok: true, claimed: true, claimed_role: 'auditor' }
+      card_ts: a.card_ts + 1000, completed_ok: true, claimed: true, claimed_role: 'auditor',
+      audit_batch: { batch_id: 'batch-admission-test', card_ts: a.card_ts + 1000 } }
     writeFileSync(admissionSpec, JSON.stringify({ sid, state: b }))
     if (kind) inject(kind)
     const response = await invoke(tool, { sessionId: sid, ...extra })
@@ -504,7 +505,7 @@ try {
     ['flow_mode', { mode: 'guide' }, 'mode_on'],
     ['flow_claim', { role: 'executor' }, null],
     ['flow_dispatch', { cwd: project }, null],
-    ['flow_audit_submit', { axis: 'spec', verdict: 'PASS', evidence: '旧A' }, null],
+    ['flow_audit_submit', { axis: 'spec', verdict: 'PASS', evidence: '旧A', batch_id: 'batch-admission-test' }, null],
     ['flow_bypass', { on: true, confirmed: true }, null],
     ['flow_falsify', { cwd: project }, 'falsify_denied'],
   ]) {
@@ -512,6 +513,7 @@ try {
     fixture(sid)
     const a = loadState(sid)
     a.claimed = true
+    a.audit_batch = { batch_id: 'batch-admission-test', card_ts: a.card_ts }
     saveState(sid, a)
     if (existsSync(lockReady)) unlinkSync(lockReady)
     writeFileSync(lockProbe, sid)
@@ -566,8 +568,11 @@ try {
   writeFileSync(path.join(project, 'existing.js'), 'export const value = 2\n')
   assert.equal(data(await invoke('flow_run_verify', { sessionId: vsid, cwd: project })).ok, true)
   assert.equal(data(await invoke('flow_falsify', { sessionId: vsid, cwd: project })).verdict, 'meaningful')
+  const axesRes = data(await invoke('flow_audit_axes', { sessionId: vsid, cwd: project }))
+  assert.equal(axesRes.ok, true)
+  const batchId = axesRes.batch_id
   for (const axis of ['standards', 'spec'])
-    await invoke('flow_audit_submit', { sessionId: vsid, axis, verdict: 'PASS', evidence: '真实RPC测试' })
+    await invoke('flow_audit_submit', { sessionId: vsid, axis, verdict: 'PASS', evidence: '真实RPC测试', batch_id: batchId })
   inject('claimed')
   const auditorArgs = { sessionId: vsid, role: 'auditor' }
   assert.equal((await invoke('flow_claim', auditorArgs)).isError, true)
@@ -629,8 +634,11 @@ try {
     writeFileSync(path.join(work, 'value.js'), 'export const value = 2\n')
     assert.equal(data(await invoke('flow_run_verify', { sessionId: sid, cwd: work })).ok, true)
     assert.equal(data(await invoke('flow_falsify', { sessionId: sid, cwd: work })).verdict, 'meaningful')
+    const axesRes = data(await invoke('flow_audit_axes', { sessionId: sid, cwd: work }))
+    assert.equal(axesRes.ok, true)
+    const batchId = axesRes.batch_id
     for (const axis of ['standards', 'spec'])
-      await invoke('flow_audit_submit', { sessionId: sid, axis, verdict: 'PASS', evidence: '真实取消隔离RPC' })
+      await invoke('flow_audit_submit', { sessionId: sid, axis, verdict: 'PASS', evidence: '真实取消隔离RPC', batch_id: batchId })
     await invoke('flow_claim', { sessionId: sid, role: 'auditor' })
     assert.equal(data(await invoke('flow_verdict', { sessionId: sid, verdict: 'PASS', role: 'auditor', cwd: work })).completed_ok, true)
     assert.deepEqual(loadState(sid).audit_history_pending.map(e => e.id).sort(), cancellationIds)

@@ -1,3 +1,12 @@
+## [3.6.7] - 2026-12-07 — v3.6.7 Bridge全链路挑战握手复用、审计批次强制核对不补绑、Diff按范围过滤与全量脱敏、剔除开发与测试脚本
+
+### ✨ 核心修复与安全整改 | Fixes & Hardening
+
+- **Bridge 端口探测与复用全链路挑战握手认证**：`client/carlos.js` 中 `isBridgeRunning` 与 `startBridge` 就绪等待均强制携带 Nonce 挑战并核验 SHA-256 签名，未通过双向零知识握手认证绝不判定就绪或复用，彻底阻断未授权进程窃听或篡改。
+- **审计提交强制校验 `batch_id`（坚决不替调用者补绑）**：`src/handlers/audit.js` 中 `flow_audit_submit` 将 `batch_id` 作为硬性必填项，若缺失、已失效或与当前任务卡不匹配直接返回失败并阻断提交；在 `commitState` 内部对最新状态的 `audit_batch.batch_id` 进行二次断言。
+- **Auditor Diff 提示词按范围采集与全量脱敏**：`flow_audit_axes` 在生成 Auditor 提示词与采集 `git diff` 时，严格限定在任务卡声明的 `[...scope, ...new_files]` 范围之内，并全量执行 `redact()` 脱敏过滤凭据与敏感路径，防止无关改动或密钥外泄。
+- **市场包与生产分发彻底洁净**：`package.json` 的 `files` 白名单与分发包物理剔除 `check-all.sh`、`smoke-test.js` 和一切测试文件，冒烟测试使用动态随机临时 Token。
+
 ## [3.6.6] - 2026-12-06 — v3.6.6 纯净白名单目录打包、init安全状态摘要与Bridge握手认证加固
 
 ### ✨ 新增 | Added

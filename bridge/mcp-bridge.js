@@ -190,7 +190,10 @@ const server = createServer((socket) => {
       if (!t) continue
 
       // 健康检查与双向挑战握手
-      if (t === 'GET /health') {
+      if (t.startsWith('GET /health')) {
+        // 若携带挑战握手参数，返回 proof 签名
+        const match = t.match(/^GET \/health\s+(.+)$/)
+        const nonce = match ? match[1].trim() : ''
         const health = {
           status: 'ok',
           root: MCP_ROOT,
@@ -201,6 +204,10 @@ const server = createServer((socket) => {
           idle_for_ms: Date.now() - lastActivity,
           active_sockets: activeSockets,
           pending_count: pendingClients.size,
+        }
+        if (nonce) {
+          const tokenHash = createHash('sha256').update(TOKEN).digest('hex')
+          health.proof = createHash('sha256').update(nonce + ':' + tokenHash).digest('hex')
         }
         socket.write(JSON.stringify(health) + '\n')
         continue

@@ -246,9 +246,10 @@ try {
 
   // 双轴门禁：落 PASS 前必须收齐 Standards / Spec 两轴证据
   const submitAxes = async (sid) => {
-    await tool("flow_audit_axes", { sessionId: sid });
-    await tool("flow_audit_submit", { sessionId: sid, axis: "standards", verdict: "PASS", findings: ["符合规范"], evidence: "包级实测人工核验" });
-    await tool("flow_audit_submit", { sessionId: sid, axis: "spec", verdict: "PASS", findings: ["验收满足"], evidence: "包级实测人工核验" });
+    const axesRes = await tool("flow_audit_axes", { sessionId: sid });
+    const batchId = axesRes.batch_id;
+    await tool("flow_audit_submit", { sessionId: sid, axis: "standards", verdict: "PASS", findings: ["符合规范"], evidence: "包级实测人工核验", batch_id: batchId });
+    await tool("flow_audit_submit", { sessionId: sid, axis: "spec", verdict: "PASS", findings: ["验收满足"], evidence: "包级实测人工核验", batch_id: batchId });
   };
 
   await req("initialize", { protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "pkg-e2e", version: "1" } });

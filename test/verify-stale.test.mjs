@@ -176,14 +176,17 @@ function call(tool, args) {
 
 // 提交双轴审计结论（PASS 裁定的前置：Standards + Spec 均 PASS）
 async function submitAxes(sid) {
-  await call("flow_audit_axes", { sessionId: sid });
+  const axesRes = await call("flow_audit_axes", { sessionId: sid });
+  const batchId = axesRes.data?.batch_id || axesRes.batch_id;
   await call("flow_audit_submit", {
     sessionId: sid, axis: "standards", verdict: "PASS",
     findings: ["符合规范"], evidence: "A1 自动化验证",
+    batch_id: batchId,
   });
   await call("flow_audit_submit", {
     sessionId: sid, axis: "spec", verdict: "PASS",
     findings: ["验收满足"], evidence: "A1 自动化验证",
+    batch_id: batchId,
   });
 }
 

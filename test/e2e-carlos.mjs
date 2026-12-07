@@ -79,9 +79,10 @@ function check(name, cond, detail = "") {
  * 经 flow_audit_submit 提交 —— 这里用人工核验结果模拟 subagent 回传。
  */
 async function submitAxes(sid) {
-  await call("flow_audit_axes", { sessionId: sid });
-  await call("flow_audit_submit", { sessionId: sid, axis: "standards", verdict: "PASS", findings: ["符合规范"], evidence: "端测人工核验" });
-  await call("flow_audit_submit", { sessionId: sid, axis: "spec", verdict: "PASS", findings: ["验收满足"], evidence: "端测人工核验" });
+  const axesRes = await call("flow_audit_axes", { sessionId: sid });
+  const batchId = axesRes.batch_id;
+  await call("flow_audit_submit", { sessionId: sid, axis: "standards", verdict: "PASS", findings: ["符合规范"], evidence: "端测人工核验", batch_id: batchId });
+  await call("flow_audit_submit", { sessionId: sid, axis: "spec", verdict: "PASS", findings: ["验收满足"], evidence: "端测人工核验", batch_id: batchId });
 }
 
 /**
@@ -773,8 +774,15 @@ async function main() {
     await call("flow_falsify", { sessionId: sid, cwd: WORK });
     await call("flow_claim", { sessionId: sid, role: "auditor" });
   }
-  const axSubmit = (sid, axis, verdict, findings) =>
-    call("flow_audit_submit", { sessionId: sid, axis, verdict, findings: findings || ["ok"], evidence: "manual" });
+  const axSubmit = async (sid, axis, verdict, findings) => {
+    let state = (await call("flow_status", { sessionId: sid }));
+    let batchId = state.audit_batch?.batch_id;
+    if (!batchId) {
+      const axesRes = await call("flow_audit_axes", { sessionId: sid });
+      batchId = axesRes.batch_id;
+    }
+    return call("flow_audit_submit", { sessionId: sid, axis, verdict, findings: findings || ["ok"], evidence: "manual", batch_id: batchId });
+  };
 
   // 27a. 两轴未齐（一轴都没提交）→ 拒绝 PASS
   const AX1 = AX(1);
@@ -1176,15 +1184,16 @@ async function main() {
       roleDocText.slice(0, 140));
 
     await call("flow_claim", { sessionId: DOC, role: "auditor" });
-    await call("flow_audit_axes", { sessionId: DOC });
+    const docAxes = await call("flow_audit_axes", { sessionId: DOC });
+    const docBatchId = docAxes.data?.batch_id || docAxes.batch_id;
     // 证据不带当前内容令牌：拒绝
-    await call("flow_audit_submit", { sessionId: DOC, axis: "standards", verdict: "PASS", findings: ["ok"], evidence: "看过了没问题可以放行的" });
-    await call("flow_audit_submit", { sessionId: DOC, axis: "spec", verdict: "PASS", findings: ["ok"], evidence: "验收标准满足没有遗漏可放行" });
+    await call("flow_audit_submit", { sessionId: DOC, axis: "standards", verdict: "PASS", findings: ["ok"], evidence: "看过了没问题可以放行的", batch_id: docBatchId });
+    await call("flow_audit_submit", { sessionId: DOC, axis: "spec", verdict: "PASS", findings: ["ok"], evidence: "验收标准满足没有遗漏可放行", batch_id: docBatchId });
     r = await call("flow_verdict", { sessionId: DOC, verdict: "PASS", notes: "无令牌", cwd: WORK });
     check("32e. 两轴证据没有绑定当前文档内容 → 拒绝 PASS", r.ok === false && /没有绑定当前文档内容/.test(r.error || ""), (r.error || "").slice(0, 90));
     const T = tok("docs/e2e-guide.md");
-    await call("flow_audit_submit", { sessionId: DOC, axis: "standards", verdict: "PASS", findings: ["ok"], evidence: "逐条对照验收标准检查了当前内容：" + T });
-    await call("flow_audit_submit", { sessionId: DOC, axis: "spec", verdict: "PASS", findings: ["ok"], evidence: "验收标准均已满足，核对对象：" + T });
+    await call("flow_audit_submit", { sessionId: DOC, axis: "standards", verdict: "PASS", findings: ["ok"], evidence: "逐条对照验收标准检查了当前内容：" + T, batch_id: docBatchId });
+    await call("flow_audit_submit", { sessionId: DOC, axis: "spec", verdict: "PASS", findings: ["ok"], evidence: "验收标准均已满足，核对对象：" + T, batch_id: docBatchId });
     r = await call("flow_verdict", { sessionId: DOC, verdict: "PASS", notes: "文档卡", cwd: WORK });
     check("32f. 文档卡全链路 PASS（未跑 verify / falsify；结果标注 code_checks=not_applicable）",
       r.ok && r.data?.completed_ok === true && r.data?.code_checks === "not_applicable" && !("verify_passed" in (r.data || {})),
