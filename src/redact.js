@@ -18,11 +18,24 @@ const CREDENTIAL_PATTERNS = [
   [/\bsk-[A-Za-z0-9_-]{10,}\b/g, '<凭据>'],
   [/\bBearer\s+[A-Za-z0-9._~+/=-]{8,}/gi, 'Bearer <凭据>'],
   [/\bBasic\s+[A-Za-z0-9+/=]{8,}/gi, 'Basic <凭据>'],
-  // 私钥块整体遮掉，避免残留 base64 片段
-  [/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g, '<私钥>'],
+  // 私钥块整体遮掉，避免残留 base64 片段（含 OPENSSH / PGP 的 BLOCK 变体）。
+  // 末尾允许 $ 兑底：被截断的私钥（只有 BEGIN 没有 END）同样整体遮掉。
+  [/-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----|$)/g, '<私钥>'],
+  // URL 内嵌凭据：https://user:pass@host、postgres://u:p@host/db（保留协议与主机，便于定位）
+  [/\b([a-z][a-z0-9+.-]*:\/\/)[^/\s:@]+:[^/\s@]+@/gi, '$1<凭据>@'],
+  // webhook 地址：URL 本身就是凭据
+  [/https?:\/\/hooks\.slack\.com\/services\/[A-Za-z0-9/_-]+/g, '<webhook>'],
+  [/https?:\/\/(?:ptb\.|canary\.)?discord(?:app)?\.com\/api\/webhooks\/[0-9]+\/[A-Za-z0-9_-]+/g, '<webhook>'],
+  // JWT：三段式 base64url，头部固定以 eyJ 开头
+  [/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g, '<凭据>'],
+  // 其他厂商令牌：Google API Key、Stripe 密钥、npm 令牌、Twilio 密钥
+  [/\bAIza[0-9A-Za-z_-]{30,}\b/g, '<凭据>'],
+  [/\b(?:sk|rk)_(?:live|test)_[0-9A-Za-z]{16,}\b/g, '<凭据>'],
+  [/\bnpm_[0-9A-Za-z]{30,}\b/g, '<凭据>'],
+  [/\bSK[0-9a-fA-F]{32}\b/g, '<凭据>'],
   // 键值形态：兼顾 JSON（"password": "x"）与命令行（password=x）
   [
-    /((?:"|')?(?:password|passwd|pwd|token|secret|api[_-]?key|authorization|access[_-]?key)(?:"|')?\s*[:=]\s*)(?:"|')?[^\s"',;}]+/gi,
+    /((?:"|')?(?:password|passwd|pwd|token|secret|api[_-]?key|authorization|access[_-]?key|private[_-]?key|accountkey|connection[_-]?string|auth[_-]?token)(?:"|')?\s*[:=]\s*)(?:"|')?[^\s"',;}]+/gi,
     '$1<凭据>',
   ],
 ]

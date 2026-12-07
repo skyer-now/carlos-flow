@@ -1,3 +1,26 @@
+## [3.6.9] - 2026-12-07 — 确认卡片倒计时与五态展示、工件落盘脱敏、验证命令不可逆副作用拦截
+
+### ✨ 新增 | Added
+
+- **确认卡片双段倒计时与五态展示**（`main.js`）：阶段 1（待确认）与阶段 2（已授权待重试）各自按 `MM:SS` 每秒刷新，归零就地转为已失效并移除按钮；覆盖待确认 / 阶段 1 超时 / 主动拒绝 / 已授权待消费 / 已核销 / 阶段 2 凭据过期六种展示分支。
+- **敏感文件置顶 + 常规文件折叠**：`package.json`、`ghost.json`、`.env`、`.npmrc`、`id_rsa` 与 `.github`、`.ssh`、`.aws` 等路径下的文件单独置顶，其余折叠进「常规代码与测试文件」详情块；分组仅用于展示，不参与授权判定。
+- **新增规则 R16：验证命令不可逆外部副作用拦截**（`src/rules.js`）：命中 `npm publish`、`docker push`、`git push`（`--dry-run` 除外）、`gh release/workflow run`、`kubectl apply|delete`、`helm install|upgrade`、`terraform apply|destroy`、托管平台 deploy、`aws s3 cp|sync|rm`、`gcloud deploy` 时判 FAIL 阻断。R16 已登记进 `RULES_METADATA`（15 → 16）。
+
+### 🔒 安全加固 | Security
+
+- **工件落盘前脱敏**（`src/verify-output.js`）：超过摘要上限的 `available-output.json` 写入前执行 `redact()` 并标记 `redacted: true`；`output_metadata` 的 `sha256` / `output_hash` 仍基于原始文本，证据指纹不变。
+- **凭据遮蔽覆盖非标准形态**（`src/redact.js`）：私钥 OPENSSH / PGP BLOCK 变体与截断私钥、URL 内嵌密码、Slack/Discord webhook、JWT、Google AIza、Stripe、npm 令牌、Twilio，以及 `private_key`、`accountkey`、`connection_string`、`auth_token` 键名。
+
+### 🧪 测试 | Tests
+
+- `test/cindy-dispatch.mjs` 新增 G1–G12（倒计时逐秒递减、敏感文件前置、六态分支、阶段 2 超时实证）。
+- `test/stage2-failure-memory.test.mjs` 新增非标准凭据脱敏用例与工件脱敏落盘用例。
+- `test/rules-engine.test.mjs` 新增 R16 拦截与放行用例；元数据断言同步为 16 条并新增 id 连续性断言。
+
+### ⚠️ 升级提示
+
+- 若历史上把发布 / 部署命令写进了 `verify.cmd`，本次升级后会被 R16 阻断，请把发布动作移出验证命令，或将规则引擎切到 bypass 模式。
+
 ## [3.6.8] - 2026-12-07 — v3.6.8 插件彻底移出Bridge网络监听与脚本、纯运行时白名单打包、宿主stdio专属与随机令牌冒烟测试
 
 ### ✨ 核心修复与安全整改 | Fixes & Hardening

@@ -4,6 +4,7 @@ import path from 'node:path'
 import os from 'node:os'
 import { createHash, randomBytes } from 'node:crypto'
 import { spawn } from 'node:child_process'
+import { redact } from './redact.js'
 
 export const VERIFY_SUMMARY_BYTES = 4096 // 单流摘要上限字节数（含折叠标记）
 export const ARTIFACT_KEEP_MAX_COUNT = 30 // 最多保留最近 30 份 artifact
@@ -379,10 +380,13 @@ export async function presentVerifyOutput(result, { flowHome, sessionId, outputH
     requireDirectoryIdentity(dir, ownedIdentity)
 
     file = path.join(dir, 'available-output.json')
+    // 落盘前脱敏：工件会交给审计员读，磁盘上不该留明文凭据。
+    // 元数据里的 sha256 与 output_hash 仍基于原始文本（它们是证据指纹，不是内容）。
     const available = JSON.stringify({
       exitCode: result.exitCode,
-      stdout: result.stdout,
-      stderr: result.stderr,
+      stdout: redact(result.stdout),
+      stderr: redact(result.stderr),
+      redacted: true,
       output_hash: outputHash,
       source: 'runner-returned text; not complete original process output',
     })

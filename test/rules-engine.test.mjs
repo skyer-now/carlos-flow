@@ -85,6 +85,38 @@ describe('Carlos Flow 15 条通用与 AI 编程专属防撞规则全量实测', 
       const safeKill = 'taskkill /F /PID 12345';
       assert.equal(checkCommandRules(safeKill).ok, true);
     });
+
+    it('R16: 阻断验证命令里的不可逆外部副作用（发布/部署/推远端）', () => {
+      // 负对照只回滚文件，回滚不了已发出去的包、镜像与远端提交，所以这类命令一律先拦。
+      const irreversible = [
+        'npm publish',
+        'npm run build && git push origin main',
+        'docker push registry.example.com/app:1.0.0',
+        'kubectl apply -f k8s/',
+        'terraform destroy -auto-approve',
+        'gh release create v1.0.0',
+        'fly deploy',
+      ];
+      for (const cmd of irreversible) {
+        const res = checkCommandRules(cmd);
+        assert.equal(res.ok, false, `必须阻断：${cmd}`);
+        assert.equal(res.violations[0].rule, 'R16', `规则号必须是 R16：${cmd}`);
+        assert.ok(res.violations[0].message.includes('不可逆外部副作用'));
+      }
+
+      // 正常验证命令不得误杀（含同名子串与 dry-run）
+      const allowed = [
+        'node --test test/a.test.mjs',
+        'npm test',
+        'npm run build',
+        'npm run release',
+        'node test/publish-gate.mjs',
+        'git push --dry-run',
+      ];
+      for (const cmd of allowed) {
+        assert.equal(checkCommandRules(cmd).ok, true, `不得误杀：${cmd}`);
+      }
+    });
   });
 
   describe('四、AI 编程恶习专属防御 (R11 ~ R15)', () => {
@@ -156,9 +188,16 @@ function handleData() {
     });
   });
 
-  it('规则元数据完整性：15 条规则均包含有效 id、name 和 category', () => {
-    assert.equal(RULES_METADATA.length, 15);
-    for (let i = 1; i <= 15; i++) {
+  it('规则元数据完整性：16 条规则均包含有效 id、name 和 category', () => {
+    // R16（不可逆外部副作用拦截）已登记，规则总数由 15 增至 16。
+    assert.equal(RULES_METADATA.length, 16);
+    // 登记表必须连续且不重号：防止只加实现不加登记（或相反）。
+    assert.deepEqual(
+      RULES_METADATA.map((r) => r.id),
+      Array.from({ length: 16 }, (_, i) => `R${i + 1}`),
+      '规则 id 必须从 R1 连续到 R16，不得跳号或重号',
+    );
+    for (let i = 1; i <= 16; i++) {
       const rule = RULES_METADATA.find((r) => r.id === `R${i}`);
       assert.ok(rule, `R${i} 必须存在`);
       assert.ok(rule.name.length > 0);

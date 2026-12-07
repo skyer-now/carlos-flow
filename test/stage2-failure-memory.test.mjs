@@ -215,6 +215,51 @@ describe('阶段二 · 项目隔离失败记忆', () => {
     // 文件名仍可用于定位排查
     assert.ok(redact('D:\\客户报价\\2026\\明细.xlsx').includes('明细.xlsx'))
   })
+
+  it('脱敏覆盖非标准凭据：JWT、AIza、Stripe、npm、webhook、URL 内嵌密码、截断私钥', () => {
+    const cases = [
+      ['postgres://acme:s3cr3tPwd@db.internal:5432/prod', 's3cr3tPwd'],
+      ['https://user:token123@github.com/x', 'token123'],
+      ['eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0In0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9', 'eyJhbGci'],
+      ['AIzaSyD-1234567890abcdefghijklmnopqrstu', 'AIzaSyD'],
+      ['sk_live_51H8xQ2abcdefghijKLMNOP', 'sk_live_51H8'],
+      ['npm_abcdefghijklmnopqrstuvwxyz0123456789', 'npm_abcdef'],
+      ['https://hooks.slack.com/services/T000/B000/XXXXYYYY', 'services/T000'],
+      ['-----BEGIN OPENSSH PRIVATE KEY-----\nAAAAB3Nza\n-----END OPENSSH PRIVATE KEY-----', 'AAAAB3Nza'],
+      ['"private_key": "-----BEGIN RSA PRIVATE KEY-----xxxx"', 'xxxx'],
+      ['AccountKey=Zm9vYmFyYmF6cXV4MTIzNDU2Nzg5MA==', 'Zm9vYmFy'],
+    ]
+    for (const [input, secret] of cases) {
+      const out = redact(input)
+      assert.ok(!out.includes(secret), `未脱敏：${input} -> ${out}`)
+    }
+    // 协议与主机名保留，审阅时仍能定位是哪个服务
+    assert.ok(redact('postgres://u:p@db.internal:5432/prod').includes('db.internal'))
+  })
+
+  it('verify 大输出工件落盘前已脱敏，元数据仍基于原始文本', async () => {
+    const { presentVerifyOutput } = await import('../src/verify-output.js')
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'carlos-artifact-redact-'))
+    try {
+      const secret = 'sk_live_' + 'a'.repeat(24)
+      const stdout = 'token ' + secret + '\n' + 'A'.repeat(5000)
+      const res = await presentVerifyOutput(
+        { ok: true, exitCode: 0, stdout, stderr: '' },
+        { flowHome: home, sessionId: 'sid-redact', outputHash: 'hash-redact' },
+      )
+      const artifactPath = res.output_metadata.artifact && res.output_metadata.artifact.path
+      assert.ok(artifactPath, '超过摘要上限必须落盘工件')
+      const raw = fs.readFileSync(artifactPath, 'utf8')
+      assert.ok(!raw.includes(secret), '工件不得保留明文凭据')
+      const parsed = JSON.parse(raw)
+      assert.equal(parsed.redacted, true)
+      assert.equal(parsed.output_hash, 'hash-redact')
+      // 指纹仍基于原始文本（证据链不因脱敏而变）
+      assert.equal(res.output_metadata.stdout.sha256, createHash('sha256').update(stdout).digest('hex'))
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true })
+    }
+  })
 })
 
 describe('阶段二 · 验证失败采集（只收业务断言失败）', () => {

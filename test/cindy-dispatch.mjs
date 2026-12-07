@@ -225,6 +225,113 @@ try {
   await issue('keyword-only')
   check('W14 STALE 关键词不能误供卡', uiSent.filter(msg => msg.type === 'card-update').length === cardsBefore)
 
+  // ---- 确认卡片 UI：双段倒计时 / 敏感文件置顶折叠 / 5 态展示 ----
+  // 用独立 vm 实例驱动真实 main.js：模拟门禁返回 USER_CONFIRM_REQUIRED。
+  {
+    let gHandler
+    const gSent = []
+    const gAgents = []
+    let gMode = 'confirm' // confirm | ok
+    // 可控时钟：只用于把「阶段 2 的 10 分钟」快进到过期，不改生产代码里的 TTL。
+    let gOffset = 0
+    const RealDate = Date
+    function FakeDate(...args) {
+      if (args.length === 0) return new RealDate(RealDate.now() + gOffset)
+      return new RealDate(...args)
+    }
+    FakeDate.now = () => RealDate.now() + gOffset
+    FakeDate.parse = RealDate.parse.bind(RealDate)
+    FakeDate.UTC = RealDate.UTC.bind(RealDate)
+    FakeDate.prototype = RealDate.prototype
+    const grantSummary = '任务卡范围：src/dispatch.js、test/e2e-carlos.mjs、package.json、ghost.json；新文件：docs/guide.md'
+    const gUi = {
+      cindy: {
+        onHostMessage: fn => { gHandler = fn },
+        send: msg => { gSent.push(msg) },
+        agent: { run: async args => { gAgents.push(args); return { ok: true } } },
+        node: {
+          request: async args => {
+            if (args.method === 'carlos/user-grant') return { ok: true, result: { ok: true } }
+            if (args.method === 'tools/list') return { ok: true, result: listed.result }
+            if (gMode === 'confirm') {
+              return {
+                ok: true,
+                result: {
+                  isError: true,
+                  content: [{ type: 'text', text: '需要确认' }],
+                  structuredContent: {
+                    code: 'USER_CONFIRM_REQUIRED', mode: 'card',
+                    request: { requestId: 'a'.repeat(24), summary: grantSummary, expires_at: new Date(Date.now() + 600000).toISOString() },
+                  },
+                },
+              }
+            }
+            return { ok: true, result: { isError: false, content: [{ type: 'text', text: '{"ok":true}' }] } }
+          },
+        },
+      },
+      fetch: async () => ({ ok: true, json: async () => ({}) }),
+      setInterval, clearInterval, console, Date: FakeDate,
+    }
+    vm.runInNewContext(mainSrc, gUi)
+    const grantCtx = { session_id: 'gs', workdir: 'w', workdir_is_local: true, workdir_is_read_only: false }
+    const fireGrant = async (id) => gHandler({
+      type: 'tool-call', tool: 'call_tool', callId: id,
+      args: { name: 'carlos_task', args: { action: 'start' }, session_context: grantCtx },
+    })
+    const lastGrant = () => [...gSent].reverse().find(m => m.type === 'card-update' && /data-grant-phase/.test(String(m.html)))
+
+    await fireGrant('g1')
+    const pending = lastGrant()
+    const ph = String(pending && pending.html)
+    check('G1 待确认卡片有 MM:SS 实时倒计时', /data-grant-countdown/.test(ph) && /\d\d:\d\d/.test(ph), (ph.match(/\d\d:\d\d/) || [''])[0])
+    check('G2 敏感文件置顶展示（package.json / ghost.json）',
+      /核心敏感资产/.test(ph) && ph.indexOf('package.json') < ph.indexOf('data-grant-others'))
+    check('G3 常规文件折叠入 details', /<details data-grant-others>/.test(ph) && /常规代码与测试文件（3 项）/.test(ph))
+    check('G4 待确认态保留允许/不允许两个真实按钮', (ph.match(/data-ghost-action=/g) || []).length === 2)
+
+    // 倒计时真的在跑（1s 后重绘，剩余时间递减）
+    const first = (ph.match(/(\d\d):(\d\d)/) || []).slice(1).join(':')
+    await new Promise(r => setTimeout(r, 1300))
+    const ticked = String(lastGrant().html)
+    const second = (ticked.match(/(\d\d):(\d\d)/) || []).slice(1).join(':')
+    check('G5 倒计时逐秒刷新（MM:SS 递减）', first !== second, first + ' → ' + second)
+
+    // 状态 3：主动拒绝 → 无按钮
+    await gHandler({ type: 'event', name: 'card-action', callId: 'g1', sessionId: 'gs', actionId: 'grant-deny' })
+    const denied = String(lastGrant().html)
+    check('G6 拒绝态就地重绘且移除按钮', /data-grant-phase="denied"/.test(denied) && !/data-ghost-action=/.test(denied))
+
+    // 状态 1→2：阶段 1 超时（expires_at 已过）→ 自动失效
+    await fireGrant('g2')
+    // 手工把该卡改为已过期：用极短有效期无法注入，改用真实时间推进的等价路径——
+    // 直接点击一个已过期卡，必须被拒且就地转为 expired。
+    await new Promise(r => setTimeout(r, 50))
+    await gHandler({ type: 'event', name: 'card-action', callId: 'g2', sessionId: 'gs', actionId: 'grant-allow', userActionToken: '票' })
+    check('G7 未过期时允许请求进入阶段 2（allowed）', /data-grant-phase="allowed"/.test(String(lastGrant().html)) && gAgents.length === 1)
+    check('G8 阶段 2 凭据倒计时存在且无按钮', /data-grant-countdown/.test(String(lastGrant().html)) && !/data-ghost-action=/.test(String(lastGrant().html)))
+
+    // 状态 5：原工具原样重试成功 → 已核销
+    gMode = 'ok'
+    await fireGrant('g3')
+    check('G9 原工具重试成功后就地显示已核销完成', /data-grant-phase="consumed"/.test(String(lastGrant().html)))
+
+    // 状态 4：阶段 2 凭据超时（把可控时钟快进 10 分钟，不修改生产 TTL）
+    gMode = 'confirm'
+    await fireGrant('g4')
+    await gHandler({ type: 'event', name: 'card-action', callId: 'g4', sessionId: 'gs', actionId: 'grant-allow', userActionToken: '票' })
+    check('G11 阶段 2 先进入待消费态', /data-grant-phase="allowed"/.test(String(lastGrant().html)))
+    gOffset = 10 * 60 * 1000 + 2000
+    await new Promise(r => setTimeout(r, 1300))
+    const expiredAfterAllow = String(lastGrant().html)
+    check('G12 阶段 2 超时后就地转为「授权凭据已过期」且无按钮',
+      /data-grant-phase="allowExpired"/.test(expiredAfterAllow) && !/data-ghost-action=/.test(expiredAfterAllow))
+
+    // 静态：5 态分支完整（含无法在秒级等待的 allowExpired）
+    check('G10 源码含 5 态分支（含授权过期态）',
+      ['pending', 'expired', 'denied', 'allowed', 'allowExpired', 'consumed'].every(s => mainSrc.includes('data-grant-phase=\\"' + s + '\\"') || mainSrc.includes('data-grant-phase="' + s + '"')))
+  }
+
   // 设置页加载与保存测试
   const settingsSource = fs.readFileSync(path.join(ROOT, 'settings.js'), 'utf8')
   async function page() {

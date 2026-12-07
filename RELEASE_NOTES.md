@@ -1,34 +1,26 @@
-# Carlos Flow v3.6.3 发布说明
+# Carlos Flow v3.6.9 发布说明
 
-本版重点优化本地 MCP 架构的审计材料异步安全采集、审查批次强校验隔离与自动化验收覆盖闭环，提升个人开发与多 Agent 协同下的审查准确性与执行安全性。
+本版聚焦三件事：把「用户确认卡片」从一句话 + 两个按钮，补成真正可用的确认界面；把大输出工件里可能残留的明文凭据在落盘前清掉；把验证命令里不可逆的外部发布动作拦在门外。
 
-## 双轴审查输入加固与批次强校验（T16）
+## 确认卡片：倒计时、敏感文件置顶与五态展示
 
-- 在派发 Standards / Spec 双轴审查（`flow_audit_axes`）时，服务端自动生成唯一的审查批次身份凭据（`audit_batch`），并在短锁 CAS 内原子提交。
-- 提交审查结论（`flow_audit_submit`）时将 `batch_id` 设为必填项，在入口与 `commitState` 临界区内进行双重严格核验；若批次缺失、不匹配或任务卡在期间刷新变动，服务端直接拒绝提交，杜绝旧卡或过期审查结果跨卡复用。
-- 状态底层架构升级至 `schemaVersion: 6`，并提供对历史状态版本的显式平滑迁移。
+- `main.js` 的授权确认卡片新增 **双段 10 分钟实时倒计时**：阶段 1（待用户确认）与阶段 2（已授权、等待工具重试）各自按 `MM:SS` 每秒刷新，归零就地切换为「已失效」并移除按钮，不会留下可点击的过期入口。
+- 卡片按 **敏感资产优先** 排版：`package.json`、`ghost.json`、`.env`、`.npmrc`、`id_rsa` 以及 `.github`、`.ssh`、`.aws` 等路径下的文件单独置顶列出，其余常规代码与测试文件折叠进「常规代码与测试文件」详情块，长清单不再淹没关键文件。
+- 完整覆盖五类可见状态：待确认 / 阶段 1 超时失效 / 用户主动拒绝 / 已授权待消费 / 已核销完成，另有阶段 2 凭据过期态。
+- **安全语义零改动**：授权判定仍然只认「宿主真实点击 + 请求摘要绑定」，`GRANT_TTL_MS`、`takeGrant` 消费即删、`requestDigest` 绑定全部保持原样。
 
-## 自动化材料与验收覆盖闭环（T17）
+## 工件落盘脱敏：大输出不再原样留在磁盘
 
-- 服务端根据当前任务卡的授权修改范围（`scope` 与 `new_files`）自动提取关联文件条目（`f1, f2...`），并与验收条目（`a1, a2...`）一同随审查批次下发。
-- 支持审查员在提交审查结论时回传简短结构化的覆盖处置回执字典（`coverage_disposition`），确保所有改动文件与验收指标覆盖齐全可追溯。
+- 验证输出超过摘要上限后落盘的 `available-output.json`，现在**写入前先脱敏**，并标记 `redacted: true`；`output_metadata` 里的 `sha256` 与 `output_hash` 仍基于原始文本，证据指纹不受影响。
+- `redact` 新增对非标准凭据的识别：私钥块的 OPENSSH / PGP BLOCK 变体与**截断私钥**、URL 内嵌密码（`postgres://u:p@host`、`https://user:pass@host`）、Slack 与 Discord webhook、JWT、Google `AIza`、Stripe `sk_live_`/`rk_live_`、npm 令牌、Twilio 密钥，键名表补 `private_key`、`accountkey`、`connection_string`、`auth_token`。
 
-## 审查材料异步安全采集与工件保护（T14/T15）
+## 验证命令：拦截不可逆外部副作用（R16）
 
-- `flow_audit_axes` 改用受限非阻塞异步 Git 子进程执行 Diff 采集，设置 15 秒超时与错误处理，避免长命令同步阻塞主服务事件循环。
-- 严格核验任务卡绑定的 Git Worktree 与项目根目录合法性，工作区未登记、未就绪或目录冲突时立即拒绝，杜绝静默回落主目录。
-- 超过 4KB 的大 Diff 补丁自动生成受保护的会话私有工件句柄，Prompt 中附带安全切片读取指引，支持按行分段续读，消除上下文溢出风险。
-- 审计合同 Prompt 写入时加入轴专属标识与唯一随机后缀，采用排他写入模式，防止同毫秒同角色 Prompt 文件相互覆盖。
+- `checkCommandRules` 新增 **R16**：验证命令中出现 `npm/pnpm/yarn publish`、`docker push`、`git push`（`--dry-run` 除外）、`gh release / workflow run / repo delete`、`kubectl apply|delete|rollout`、`helm install|upgrade`、`terraform apply|destroy`、`fly/vercel/netlify/railway/heroku deploy`、`aws s3 cp|sync|rm`、`gcloud deploy` 时直接判定失败并阻断。
+- 理由很直接：负对照只回滚文件，回滚不了已经发出去的包、镜像、远端提交或云端资源。发布与部署请放在发布流程里，不要塞进 `verify.cmd`。
+- R16 已登记进 `RULES_METADATA`（规则表 15 → 16），并新增 id 连续性断言，保证「只加实现不加登记」这类不一致能被测试抓到。
 
-## 基础修复与验证缓存隔离（T15-B/T15-C/V1）
+## 升级提示
 
-- 修正定长流式收集器 `BoundedStreamCollector` 双指针缓冲逻辑，消除 `keepBytes ~ 2*keepBytes` 边界下头尾重叠导致的文本重复与丢尾缺陷。
-- `flow_read_artifact` 扩展输出流选择（`stdout` / `stderr` / `both` / `raw`）、单次响应字节预算（`maxBytes`，默认 64KB）与超长单行分段起始偏移（`byteOffset`），支持大日志断点续读。
-- 越界范围检查（`enforceScope`）全面改用 `-z` 分隔符模式，准确解析含中文、空格与特殊字符的文件名。
-- 短路验证缓存（`flow_run_verify`）引入 `isolateHome` 环境维度隔离匹配，普通环境验证结果不得被隔离环境命中复用；支持显式传 `force: true` 强制重跑。
-
-## 保留规则与适用边界
-
-- 仅 Windows 实测；Node >= 22.12.0，Cindy 最低版本 0.1.150。
-- 按任务卡隔离的还原与审查不是全层沙箱；角色声明不代表独立身份凭证。
-- 原敏感操作硬性确认、新文件授权与免检授权规则严格保留。
+- 无需迁移动作，`schemaVersion` 不变。
+- 如果历史上有把发布命令写进 `verify.cmd` 的用法，本次升级后会被 R16 阻断，请把发布动作移出验证命令，或把规则引擎切到 bypass 模式。

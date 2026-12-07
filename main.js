@@ -347,7 +347,10 @@ async function callToolRequest(msg) {
     if (need && need.code === 'USER_CONFIRM_REQUIRED' && need.mode === 'card' && need.request &&
         typeof need.request.requestId === 'string' && /^[a-f0-9]{24}$/.test(need.request.requestId) &&
         context && typeof context.session_id === 'string' && context.session_id) {
-      issueGrantCard(msg.callId, context.session_id, need.request)
+      issueGrantCard(msg.callId, context.session_id, need.request, name)
+    } else if (context && typeof context.session_id === 'string' && context.session_id) {
+      // 原工具在授权后原样重试成功：仅用于把卡片推进到「已核销完成」展示态。
+      markGrantConsumed(context.session_id, name)
     }
     // 原样透传 MCP 结果：工具自身失败用 isError 表达，宿主会按错误内容展示，
     // 这保证了「直接声明工具」与「经 call_tool 转发」两条路径的语义一致。
@@ -367,7 +370,58 @@ function rulesOf(toolName) {
 // 只有用户真实点击时宿主才下发 userActionToken；我们再核对：点击属于本次签发的卡（callId）、
 // 同一宿主会话（sessionId）、未过期、未处理过。全部满足才经宿主私有方法 carlos/user-grant 记录授权。
 // 签发记录只在内存（插件常驻），不落盘、不接受 Agent 传入。
+// 本段只负责展示层（倒计时 / 敏感文件置顶折叠 / 状态文案），不改变任何授权判定语义。
 var grantIssued = Object.create(null)
+
+// 敏感资产识别：文件名命中或路径段命中即视为需要重点关注的受保护资产。
+var SENSITIVE_GRANT_FILES = {
+  'package.json': 1, 'package-lock.json': 1, 'ghost.json': 1, 'settings.json': 1,
+  'settings.local.json': 1, '.env': 1, '.npmrc': 1, '.netrc': 1, 'credentials': 1,
+  'id_rsa': 1, 'id_ed25519': 1, 'yarn.lock': 1, 'pnpm-lock.yaml': 1,
+}
+var SENSITIVE_GRANT_SEGMENTS = { '.github': 1, '.ssh': 1, '.aws': 1, '.gnupg': 1, 'secrets': 1, 'certs': 1, 'migrations': 1, 'deploy': 1 }
+
+function isSensitiveGrantTarget(p) {
+  var norm = String(p || '').replace(/\\/g, '/')
+  var segs = norm.split('/').filter(function (s) { return s })
+  if (!segs.length) return false
+  var base = segs[segs.length - 1].toLowerCase()
+  if (SENSITIVE_GRANT_FILES[base]) return true
+  if (/\.env($|\.)/.test(base)) return true
+  for (var i = 0; i < segs.length - 1; i++) {
+    if (SENSITIVE_GRANT_SEGMENTS[segs[i].toLowerCase()]) return true
+  }
+  return false
+}
+
+// 从卡片摘要里提取授权目标路径。摘要由服务端拼成「任务卡范围：a、b；新文件：c」这种形式，
+// 这里只做展示分组，绝不参与任何授权判定（授权仍只认 digest + 宿主点击）。
+function parseGrantTargets(summary) {
+  var raw = String(summary || '')
+  var found = []
+  var seen = Object.create(null)
+  var re = /[^\s、；;，,：:（）()【】]+/g
+  var m
+  while ((m = re.exec(raw))) {
+    var tok = m[0]
+    // 只收看起来像文件路径的 token（含扩展名或路径分隔符），过滤掉「任务卡范围」这类叙述词。
+    if (!/[./\\]/.test(tok)) continue
+    if (/^\d+$/.test(tok)) continue
+    if (seen[tok]) continue
+    seen[tok] = 1
+    found.push(tok)
+  }
+  var sensitive = found.filter(isSensitiveGrantTarget)
+  var others = found.filter(function (p) { return !isSensitiveGrantTarget(p) })
+  return { all: found, sensitive: sensitive, others: others }
+}
+
+function fmtRemain(ms) {
+  var total = Math.max(0, Math.floor(ms / 1000))
+  var mm = Math.floor(total / 60)
+  var ss = total % 60
+  return (mm < 10 ? '0' : '') + mm + ':' + (ss < 10 ? '0' : '') + ss
+}
 
 function escHtml(t) {
   return String(t == null ? '' : t).replace(/[&<>"']/g, function (c) {
@@ -375,14 +429,139 @@ function escHtml(t) {
   })
 }
 
-function issueGrantCard(callId, sid, request) {
+function stopGrantTimer(issued) {
+  if (issued && issued.timer) {
+    try { clearInterval(issued.timer) } catch (e) { /* 定时器已失效 */ }
+    issued.timer = null
+  }
+}
+
+// 5 态展示：pending / expired / denied / allowed / consumed（allowed 到期转 allowExpired）
+function grantBodyHtml(issued) {
+  var phase = issued.phase
+  if (phase === 'expired') {
+    return '<div data-grant-phase="expired" data-grant-key="grant-phase-expired"><p>📌 卡片已超过 10 分钟未确认，已按默认拒绝原则自动安全作废。</p>' +
+      '<p>🛡️ 门禁未放行任何文件写入，工作区与配置文件 100% 保持原样。</p>' +
+      '<p>💡 如仍需执行该操作，请在对话中让 AI 重新发起任务申请。</p></div>'
+  }
+  if (phase === 'denied') {
+    return '<div data-grant-phase="denied" data-grant-key="grant-phase-denied"><p>📌 你已明确拒绝本次任务授权申请。</p>' +
+      '<p>🛡️ 门禁已硬性阻断该操作，未放行任何文件改动。</p></div>'
+  }
+  if (phase === 'consumed') {
+    return '<div data-grant-phase="consumed" data-grant-key="grant-phase-consumed"><p>📌 AI 已成功执行本次授权操作，单次授权凭证已立即销毁。</p>' +
+      '<p>🛡️ 后续任何新的敏感文件修改或范围变更，均需发起独立确认。</p></div>'
+  }
+  if (phase === 'allowExpired') {
+    return '<div data-grant-phase="allowExpired" data-grant-key="grant-phase-allowExpired"><p>📌 已发放的单次授权凭据超过 10 分钟未被 AI 核销，已自动销毁。</p>' +
+      '<p>🛡️ 过期凭据已被物理删除，无法再用于放行操作。</p>' +
+      '<p>💡 若仍需执行，请在对话中让 AI 重新发起请求并重新确认。</p></div>'
+  }
+  if (phase === 'allowed') {
+    return '<div data-grant-phase="allowed" data-grant-key="grant-phase-allowed"><p>✅ 已允许本次；正在请原会话原样重试（单次凭据 10 分钟内有效）。</p>' +
+      '<p>ℹ️ 凭据仅在原样重试同一请求时消费一次，消费后立即销毁。</p></div>'
+  }
+  // pending：待确认
+  var t = issued.targets || { sensitive: [], others: [] }
+  var html = '<div data-grant-phase="pending" data-grant-key="grant-phase-pending">' +
+    '<p>📌 AI 提交的改动范围涉及受保护资产或超出免确认范围，需要你本人确认。</p>'
+  if (t.sensitive.length) {
+    html += '<p>🚨 核心敏感资产（' + t.sensitive.length + ' 项）：</p><ul style="margin:4px 0 8px 18px;padding:0">'
+    for (var i = 0; i < t.sensitive.length && i < 20; i++) html += '<li>' + escHtml(t.sensitive[i]) + '</li>'
+    html += '</ul>'
+  }
+  if (t.others.length) {
+    html += '<details data-grant-others><summary>📦 常规代码与测试文件（' + t.others.length + ' 项）</summary>' +
+      '<ul style="margin:4px 0 0 18px;padding:0">'
+    for (var j = 0; j < t.others.length && j < 60; j++) html += '<li>' + escHtml(t.others[j]) + '</li>'
+    html += '</ul></details>'
+  }
+  html += '<p style="margin-top:8px">ℹ️ 等待确认（阶段1）：请在 10 分钟内选择；归零后卡片自动作废。' +
+    '点击允许后仅向 AI 签发单次重试凭据（阶段2，10 分钟内有效），执行核验后立即销毁。</p></div>'
+  return html
+}
+
+function renderGrant(issued) {
+  var phase = issued.phase
+  var remaining = 0
+  var badge = ''
+  if (phase === 'pending') {
+    remaining = issued.expiresAt - Date.now()
+    badge = '<span data-grant-countdown style="white-space:nowrap;font-variant-numeric:tabular-nums">⏳ ' + fmtRemain(remaining) + ' 自动失效</span>'
+  } else if (phase === 'allowed') {
+    remaining = issued.consumeDeadline - Date.now()
+    badge = '<span data-grant-countdown style="white-space:nowrap;font-variant-numeric:tabular-nums">⏳ 凭据 ' + fmtRemain(remaining) + '</span>'
+  }
+  var buttons = ''
+  if (phase === 'pending') {
+    buttons = '<div style="display:flex;gap:8px;flex-wrap:wrap"><button data-ghost-action="grant-allow" data-ghost-primary>允许本次</button>' +
+      '<button data-ghost-action="grant-deny">不允许</button></div>'
+  }
+  var title = {
+    pending: '🛡️ 任务范围与权限确认', expired: '⏳ 授权请求已过期失效', denied: '🚫 操作已拒绝',
+    allowed: '✅ 已授权，等待 AI 重试', allowExpired: '⏳ 授权凭据已过期', consumed: '✅ 授权已核销完成',
+  }[phase] || '🛡️ 任务范围与权限确认'
+  var html = '<div style="padding:12px;color:var(--text-primary,#222)">' +
+    '<div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px">' +
+    '<strong style="flex:1">' + escHtml(title) + '</strong>' + badge + '</div>' +
+    grantBodyHtml(issued) + buttons + '</div>'
+  cindy.send({ type: 'card-update', callId: issued.callId, v: 2, state: 'done', height: phase === 'pending' ? 300 : 180, html: html })
+}
+
+// 统一的状态推进：停旧定时器 → 设置新阶段 → 渲染 → 必要时启动倒计时。
+function setGrantPhase(issued, phase) {
+  if (!issued) return
+  stopGrantTimer(issued)
+  issued.phase = phase
+  if (phase === 'allowed') {
+    issued.consumeDeadline = Date.now() + 600000
+  }
+  renderGrant(issued)
+  if (phase === 'pending' || phase === 'allowed') grantCountdown(issued)
+}
+
+function grantCountdown(issued) {
+  issued.timer = setInterval(function () {
+    var deadline = issued.phase === 'pending' ? issued.expiresAt
+      : issued.phase === 'allowed' ? issued.consumeDeadline : 0
+    if (!deadline) return
+    if (Date.now() >= deadline) {
+      setGrantPhase(issued, issued.phase === 'pending' ? 'expired' : 'allowExpired')
+      return
+    }
+    renderGrant(issued)
+  }, 1000)
+  if (issued.timer && typeof issued.timer.unref === 'function') issued.timer.unref()
+}
+
+function issueGrantCard(callId, sid, request, toolName) {
   var exp = Date.parse(request.expires_at)
-  grantIssued[callId] = { callId: callId, sid: sid, requestId: request.requestId,
-    summary: String(request.summary || '').slice(0, 600), expiresAt: Number.isFinite(exp) ? exp : Date.now() + 600000, done: false }
-  drawGrant(callId, '需要你确认：' + grantIssued[callId].summary + '。允许后，Agent 原样重试同一请求时仅放行这一次（10 分钟内有效）。', false)
+  var issued = {
+    callId: callId, sid: sid, requestId: request.requestId, tool: toolName || null,
+    summary: String(request.summary || '').slice(0, 600),
+    targets: parseGrantTargets(request.summary),
+    expiresAt: Number.isFinite(exp) ? exp : Date.now() + 600000,
+    consumeDeadline: 0, phase: 'pending', done: false, timer: null,
+  }
+  grantIssued[callId] = issued
+  setGrantPhase(issued, 'pending')
+}
+
+// 原工具在授权后原样重试成功：标记为「已核销完成」（仅展示层，不改授权判定）。
+function markGrantConsumed(sid, toolName) {
+  if (!sid || !toolName) return
+  Object.keys(grantIssued).forEach(function (k) {
+    var g = grantIssued[k]
+    if (!g || g.phase !== 'allowed' || g.sid !== sid) return
+    if (g.tool && g.tool !== toolName) return
+    g.done = true
+    setGrantPhase(g, 'consumed')
+  })
 }
 
 function drawGrant(callId, text, hide) {
+  var issued = grantIssued[callId]
+  if (issued && !hide) { renderGrant(issued); return }
   var buttons = hide ? '' : '<div style="display:flex;gap:8px;flex-wrap:wrap"><button data-ghost-action="grant-allow" data-ghost-primary>允许本次</button><button data-ghost-action="grant-deny">不允许</button></div>'
   cindy.send({
     type: 'card-update', callId: callId, v: 2, state: 'done', height: 160,
@@ -393,10 +572,15 @@ function drawGrant(callId, text, hide) {
 async function grantAction(msg) {
   if (['grant-allow', 'grant-deny'].indexOf(msg.actionId) < 0) return false
   var issued = grantIssued[msg.callId]
-  if (!issued || issued.done || issued.sid !== msg.sessionId || issued.expiresAt <= Date.now()) return true
+  if (!issued || issued.done || issued.sid !== msg.sessionId || issued.phase !== 'pending') return true
+  if (issued.expiresAt <= Date.now()) {
+    issued.done = true
+    setGrantPhase(issued, 'expired')
+    return true
+  }
   if (msg.actionId === 'grant-deny') {
     issued.done = true
-    drawGrant(msg.callId, '已拒绝；该操作不会被放行。', true)
+    setGrantPhase(issued, 'denied')
     return true
   }
   if (!msg.userActionToken) return true // 不是宿主认可的真实用户点击
@@ -408,12 +592,13 @@ async function grantAction(msg) {
       timeoutMs: 10000,
     })
     if (!res || !res.ok || !res.result || res.result.ok !== true) throw new Error('授权未记录')
-    drawGrant(msg.callId, '已允许本次；正在请原会话原样重试。', true)
+    setGrantPhase(issued, 'allowed')
     await cindy.agent.run({ mode: 'continue', userActionToken: msg.userActionToken,
       promptTemplate: '用户选择：{{user_message}}\n用户已在确认卡片上允许本次操作。请原样重试刚才被要求确认的同一个 Carlos 请求（参数不变），仅放行这一次；不要扩大范围。',
       userMessage: '允许本次',
     })
   } catch (error) {
+    stopGrantTimer(issued)
     drawGrant(msg.callId, '授权状态未知；不会自动重试，请让 Agent 重新发起请求。', true)
   }
   return true

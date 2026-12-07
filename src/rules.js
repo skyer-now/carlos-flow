@@ -1,4 +1,4 @@
-// rules.js — Carlos Flow 15 条通用与 AI 编程专属防撞规则引擎（Node ESM，零外部依赖）
+// rules.js — Carlos Flow 16 条通用与 AI 编程专属防撞规则引擎（Node ESM，零外部依赖）
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
@@ -18,7 +18,7 @@ function resolveFlowHome() {
 }
 
 /**
- * 15 条规则定义与元数据
+ * 16 条规则定义与元数据
  */
 export const RULES_METADATA = [
   // 维度 1：通用资产与凭据防泄露规则 (R1 ~ R3)
@@ -43,6 +43,10 @@ export const RULES_METADATA = [
   { id: 'R13', name: '盲目重写全局格式预警', category: 'agent_anti_cheat', level: 'WARN' },
   { id: 'R14', name: '注释掩盖未实现代码拦截', category: 'agent_anti_cheat', level: 'FAIL' },
   { id: 'R15', name: '测试文件修改与负对照证伪隔离', category: 'agent_anti_cheat', level: 'FAIL' },
+
+  // 维度 5：验证命令的外部副作用边界（R16）
+  // 验证命令一旦发布 / 部署 / 推远端，文件级回滚就救不回来了。
+  { id: 'R16', name: '不可逆外部副作用拦截', category: 'destructive_ops', level: 'FAIL' },
 ];
 
 // 默认告警阈值配置（可动态覆盖）
@@ -476,6 +480,32 @@ export function checkCommandRules(cmdText = '') {
       message: '🛑 检测到尝试无差别盲杀全局进程的命令（如 taskkill /IM node.exe）。',
       hint: '盲杀进程会导致当前工作软件（如 OpenCode/Cindy）被意外强杀崩溃，请指定具体 PID 退出。',
     });
+  }
+
+  // R16: 不可逆外部副作用拦截（验证命令只该验证，不该发布/部署/推远端）。
+  // 回滚只能恢复文件，恢复不了已经发出去的包、镜像、远端提交或云端资源。
+  // 确需跑这类命令时把规则引擎切到 bypass 模式（与应用内其他规则同一开关），不在命令里加例外。
+  const irreversiblePatterns = [
+    [/(?:^|[\s;&|(])(?:npm|pnpm|yarn)\s+(?:publish|unpublish|deprecate)\b/i, '发布 npm 包'],
+    [/\bdocker\s+(?:push|image\s+push)\b/i, '推送容器镜像'],
+    [/\bgit\s+push\b(?![^\n]*--dry-run)/i, '推送到远端仓库'],
+    [/\bgh\s+(?:release\s+(?:create|delete|edit)|workflow\s+run|repo\s+delete)\b/i, '执行 GitHub 发布/删库'],
+    [/\bkubectl\s+(?:apply|delete|replace|rollout|scale|patch)\b/i, '变更线上集群'],
+    [/\bhelm\s+(?:install|upgrade|uninstall|rollback)\b/i, '变更线上 Helm 发布'],
+    [/\bterraform\s+(?:apply|destroy|import)\b/i, '变更云端基础设施'],
+    [/\b(?:fly|flyctl|vercel|netlify|railway|heroku)\s+(?:deploy|--prod|promote)\b/i, '部署到托管平台'],
+    [/\baws\s+(?:s3\s+(?:cp|sync|rm|mv)|cloudformation\s+(?:deploy|delete-stack))\b/i, '变更云端存储/资源'],
+    [/\bgcloud\s+(?:app|run|functions)\s+deploy\b/i, '部署到 GCP'],
+  ]
+  for (const [pattern, label] of irreversiblePatterns) {
+    if (!pattern.test(cmd)) continue
+    violations.push({
+      rule: 'R16',
+      level: 'FAIL',
+      message: `🛑 验证命令包含不可逆外部副作用：${label}。`,
+      hint: '负对照只回滚文件，回滚不了已发布的包 / 镜像 / 远端提交 / 云端资源。请把发布与部署从 verify.cmd 里拿掉，验证只跑测试、类型检查与构建。',
+    })
+    break
   }
 
   const hasFail = violations.some((v) => v.level === 'FAIL');
