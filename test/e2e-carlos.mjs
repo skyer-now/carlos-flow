@@ -80,7 +80,7 @@ function check(name, cond, detail = "") {
  */
 async function submitAxes(sid) {
   const axesRes = await call("flow_audit_axes", { sessionId: sid });
-  const batchId = axesRes.batch_id;
+  const batchId = axesRes.data?.batch_id || axesRes.batch_id;
   await call("flow_audit_submit", { sessionId: sid, axis: "standards", verdict: "PASS", findings: ["符合规范"], evidence: "端测人工核验", batch_id: batchId });
   await call("flow_audit_submit", { sessionId: sid, axis: "spec", verdict: "PASS", findings: ["验收满足"], evidence: "端测人工核验", batch_id: batchId });
 }
@@ -776,10 +776,10 @@ async function main() {
   }
   const axSubmit = async (sid, axis, verdict, findings) => {
     let state = (await call("flow_status", { sessionId: sid }));
-    let batchId = state.audit_batch?.batch_id;
+    let batchId = state.data?.audit_batch?.batch_id || state.audit_batch?.batch_id;
     if (!batchId) {
       const axesRes = await call("flow_audit_axes", { sessionId: sid });
-      batchId = axesRes.batch_id;
+      batchId = axesRes.data?.batch_id || axesRes.batch_id;
     }
     return call("flow_audit_submit", { sessionId: sid, axis, verdict, findings: findings || ["ok"], evidence: "manual", batch_id: batchId });
   };
