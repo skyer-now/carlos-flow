@@ -1,3 +1,13 @@
+## [3.6.8] - 2026-12-07 — v3.6.8 插件彻底移出Bridge网络监听与脚本、纯运行时白名单打包、宿主stdio专属与随机令牌冒烟测试
+
+### ✨ 核心修复与安全整改 | Fixes & Hardening
+
+- **Cindy 插件与 Bridge 职责及通道彻底收敛**：Cindy 插件运行纯粹基于宿主 `mcp-stdio`（`src/index.js`），`.cindy` 插件包内彻底移除 `bridge/`、`client/`、`plugins/` 及一切网络监听、明文传输逻辑，彻底消除跨进程通信与未授权连接隐患。
+- **构建与分发彻底脱敏洁净（严格纯白名单打包）**：`scripts/build-plugin.mjs` 物理剔除 `check-all.sh`、`smoke-test.js`、`scripts/`、`test/`、`docs/`、`bridge/`、`client/` 等全部测试与发布辅助文件，插件包体积从 234 文件收缩至 77 个纯运行时文件。
+- **冒烟测试动态随机临时令牌**：`check-all.sh` 与 `smoke-test.js` 统一改为每次生成 32 字节独立随机临时令牌，杜绝任何固定或默认测试凭据。
+- **审计提交强制校验 `batch_id`（坚决不替调用者补绑）**：`src/handlers/audit.js` 中 `flow_audit_submit` 强制要求有效 `batch_id` 且在 `commitState` 临界区内二次核对，严禁代填。
+- **Auditor Diff 提示词按范围采集与全量脱敏**：`flow_audit_axes` 生成提示词与 Diff 严格限定在任务卡声明的 `[...scope, ...new_files]` 范围之内，并全量执行 `redact()` 脱敏。
+
 ## [3.6.7] - 2026-12-07 — v3.6.7 Bridge全链路挑战握手复用、审计批次强制核对不补绑、Diff按范围过滤与全量脱敏、剔除开发与测试脚本
 
 ### ✨ 核心修复与安全整改 | Fixes & Hardening

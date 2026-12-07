@@ -29,14 +29,15 @@ const outArg = argv.includes('--out') ? argv[argv.indexOf('--out') + 1] : null
 const OUT = path.resolve(outArg || path.join(ROOT, '.plugin-build', 'carlos-flow'))
 
 // 运行需要的目录（整目录复制）与根目录文件。新增运行文件时在这里登记，验收会兜住遗漏。
-const DIRS = ['src', 'client', 'bridge', 'plugins', 'ui', 'templates', 'vendor', 'assets', 'skills']
+// Cindy 插件运行时仅使用宿主 mcp-stdio 通道（src/index.js），不依赖 bridge、client 与 plugins。
+const DIRS = ['src', 'ui', 'templates', 'vendor', 'assets', 'skills']
 const FILES = [
   'main.js', 'settings.html', 'settings.js', 'ghost.json', 'package.json',
   'README.md', 'README.zh.md', 'README.en.md', 'LICENSE',
   'opencode.json', 'opencode.json.template', 'trigger-config.usable.json', 'trigger-config.example.json',
 ]
-const FORBIDDEN_TOP = ['test', 'scripts', 'docs']
-const SKIP = (name) => name === 'node_modules' || name.startsWith('.') || /\.(cindy|log|pid)$/i.test(name)
+const FORBIDDEN_TOP = ['test', 'scripts', 'docs', 'bridge', 'client']
+const SKIP = (name) => name === 'node_modules' || name.startsWith('.') || /\.(cindy|log|pid)$/i.test(name) || /\.test\.(m?js|cjs)$/i.test(name) || name === 'bridge-pid.js'
 
 const fail = (msg) => { console.error('❌ ' + msg); process.exitCode = 1 }
 
@@ -103,8 +104,8 @@ for (const r of refs.filter(Boolean)) {
 
 // 4. 验收：运行入口的相对依赖全部可解析
 const pkg = JSON.parse(fs.readFileSync(path.join(OUT, 'package.json'), 'utf8'))
+// Cindy 插件包仅以 main.js 与 ghost.node 为运行入口（通过 stdio 交互），不随包派发 npm CLI bin
 const entries = new Set(['src/index.js', 'main.js', 'settings.js', 'ui/narrator.js', ...(ghost.node && ghost.node.entries || [])])
-for (const b of Object.values(pkg.bin || {})) entries.add(String(b).replace(/^\.\//, ''))
 for (const f of files.filter((x) => x.startsWith('plugins/'))) entries.add(f)
 const seen = new Set()
 const missing = []

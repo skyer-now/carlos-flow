@@ -5,7 +5,7 @@
   "name": "Carlos 工作流",
   "description": "为个人开发者提供 AI 编程过程护航：用任务卡明确改动范围，记录派发、真实验证、负对照、审查和还原证据。支持有界文档任务与完成后的明确新需求换卡，改进触发识别，减少非代码交流的不必要打扰；保留敏感操作确认，不替代人工判断。",
   "whenToUse": "需要 AI 编程卫士护航与机械门禁校验时使用：提交任务卡留痕、派发 executor/auditor 子 Agent、用 AST 函数级作用域阻断越界改动、跑真实验证命令、证明测试有判别力（负对照）、记录裁定与双轴审计、查询审计流水、生成 Merkle 交付回执、走免检通道、生成一键还原计划。",
-  "version": "3.6.7",
+  "version": "3.6.8",
   "kind": "chip",
   "entry": "main.js",
   "card": {},
@@ -26,7 +26,7 @@
     "en": "README.en.md",
     "zh-CN": "README.zh.md"
   },
-  "releaseNotes": "【3.6.7 更新】\n1. Bridge 端口复用与就绪判定全链路挑战握手认证：连接后强制执行 Nonce 挑战与 SHA-256 签名校验，未通过认证绝不判定就绪或复用，杜绝明文或未核验连接。\n2. 审计提交强制核对 batch_id：flow_audit_submit 设为硬性必填项并严格核验当前卡片批次，严禁替调用方自动补绑。\n3. Auditor Diff 提示词按范围过滤与全量脱敏：生成提示词时严格限定在任务卡声明的 scope/new_files 列表内，并全量执行凭据与路径脱敏。\n4. 市场包与生产分发彻底洁净：物理剔除 check-all.sh、smoke-test.js 与一切测试文件，冒烟测试使用动态临时 Token。\n适用与限制：仅 Windows 实测，Node >=22.12.0，Cindy >=0.1.150。按任务隔离还原与审查不是全层沙箱，敏感操作确认与免检授权规则严格保留。",
+  "releaseNotes": "【3.6.8 更新】\n1. Cindy 插件通道收敛：Cindy 插件运行纯粹基于宿主 mcp-stdio 通道（src/index.js），.cindy 插件包内彻底移除 bridge/、client/ 及一切网络监听，杜绝明文或未核验跨进程传输。\n2. 纯运行时白名单打包：严格采用白名单导出目录构建 .cindy，物理排除 check-all.sh、smoke-test.js、scripts/、test/、docs/ 等全部测试与发布辅助文件（产物仅 77 个纯运行时文件）。\n3. 冒烟测试动态随机令牌：所有自动化自检与冒烟脚本统一采用 32 字节动态随机临时 Token，消除硬编码与默认凭据。\n4. 审计批次强校验与 Diff 全量脱敏：flow_audit_submit 强制核验 batch_id 且禁止代填；flow_audit_axes 严格按任务卡 scope/new_files 范围采集 Diff 并全量执行 redact 脱敏。\n适用与限制：仅 Windows 实测，Node >=22.12.0，Cindy >=0.1.150。按任务隔离还原与审查不是全层沙箱，敏感操作确认与免检授权规则严格保留。",
   "node": {
     "entry": "src/index.js",
     "entries": [

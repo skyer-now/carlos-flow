@@ -5,8 +5,9 @@ set -u
 
 cd "$(dirname "$0")" || exit 1
 
-# 冒烟测试需要一个 Token；未设置时用临时值，避免因本地缺环境变量而误报失败。
-export CARLOS_BRIDGE_TOKEN="${CARLOS_BRIDGE_TOKEN:-gatekeeper-local-token}"
+# 冒烟测试需要一个 Token；每次生成随机临时令牌，避免硬编码或固定令牌。
+RANDOM_HEX=$(node -e 'console.log(require("node:crypto").randomBytes(16).toString("hex"))')
+export CARLOS_BRIDGE_TOKEN="${CARLOS_BRIDGE_TOKEN:-$RANDOM_HEX}"
 export BRIDGE_PORT="${BRIDGE_PORT:-28099}"
 
 echo "=== Gatekeeper: 语法校验 ==="
