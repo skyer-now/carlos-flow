@@ -117,6 +117,14 @@ describe('Carlos Flow 15 条通用与 AI 编程专属防撞规则全量实测', 
         assert.equal(checkCommandRules(cmd).ok, true, `不得误杀：${cmd}`);
       }
     });
+
+    it('R7/R8/R16 命令拦截在普通验证与负对照中表现一致', () => {
+      for (const cmd of ['rm -rf /', 'taskkill /F /IM node.exe', 'npm publish']) {
+        const res = checkCommandRules(cmd);
+        assert.equal(res.ok, false, `命令规则检查必须拦截：${cmd}`);
+        assert.ok(res.violations.some((v) => v.level === 'FAIL'));
+      }
+    });
   });
 
   describe('四、AI 编程恶习专属防御 (R11 ~ R15)', () => {

@@ -348,6 +348,30 @@ const TOOLS = [
         if (!activeCardTs) {
           return fail('当前任务卡缺少有效的服务端状态卡号（state.card_ts），拒绝执行负对照。')
         }
+
+        // 15条通用防撞规则：R7/R8/R16 危险命令与全局盲杀、不可逆外部副作用前置拦截
+        const cmdRulesCheck = checkCommandRules(state.card.verify.cmd)
+        if (!cmdRulesCheck.ok) {
+          const failViolation = cmdRulesCheck.violations.find((v) => v.level === 'FAIL')
+          if (failViolation) {
+            const reason = `负对照命令规则拦截：${failViolation.message}`
+            const invalidated = await invalidateLastFalsify(
+              sessionId,
+              state.card_ts,
+              reason,
+              falsifiedIdentity,
+            )
+            audit('decision', sessionId, {
+              kind: 'command_denied',
+              rule: failViolation.rule,
+              reason: failViolation.message,
+            })
+            if (!invalidated.ok) {
+              return fail(`${failViolation.message}\n💡 提示：${failViolation.hint}（既有负对照结论未能作废：${invalidated.reason}）`)
+            }
+            return fail(`${failViolation.message}\n💡 提示：${failViolation.hint}`)
+          }
+        }
         let r
         try {
           r = await runNegativeControl(

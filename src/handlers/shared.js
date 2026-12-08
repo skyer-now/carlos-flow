@@ -940,6 +940,10 @@ async function invalidateLastFalsify(sid, cardTs, reason, identity) {
         return
       }
       s2.last_falsify = null
+      s2.completed_ok = false
+      s2.verdict = null
+      s2.verdict_role = null
+      s2.verdict_ts = 0
     })
   } catch (e) {
     const msg = e && e.message ? e.message : String(e)

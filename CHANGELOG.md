@@ -1,3 +1,15 @@
+## [3.6.10] - 2026-12-08 — 负对照前置命令规则核验、失效时彻底撤销完成态与裁定、规则覆盖对齐
+
+### 🔒 安全加固 | Security
+
+- **负对照前置危险命令防御规则检查（G1）**（`src/handlers/verify.js`）：在 `flow_falsify` 执行 `runNegativeControl` 之前，前置调用 `checkCommandRules` 检查验证命令，统一拦截 R7（根目录删除）、R8（全局盲杀）、R16（不可逆外部发布/部署副作用）等破坏性指令，杜绝借由负对照绕过规则防御。
+- **证据失效级联撤销完成态与裁定（G2）**（`src/handlers/shared.js`）：在 `invalidateLastFalsify` 内原子重置 `completed_ok = false`、`verdict = null`、`verdict_role = null` 及 `verdict_ts = 0`，消除证据作废后历史绿灯残留的缺陷。
+
+### 🧪 测试 | Tests
+
+- `test/rules-engine.test.mjs` 补充断言 R7/R8/R16 命令在两套验证检查中的统一拦截行为。
+- 全量回归测试（rules-engine / stage2 / cindy-dispatch / hardening / falsify-restore / scope / cas / audit / check-all）100% 通过。
+
 ## [3.6.9] - 2026-12-07 — 确认卡片倒计时与五态展示、工件落盘脱敏、验证命令不可逆副作用拦截
 
 ### ✨ 新增 | Added
