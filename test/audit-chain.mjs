@@ -187,10 +187,17 @@ async function retirementChecks(source) {
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10)
     }
   }
+  const secretPathsSource = path.join(path.dirname(source), 'secret-paths.js')
+  if (fs.existsSync(secretPathsSource)) {
+    fs.copyFileSync(secretPathsSource, path.join(process.env.CARLOS_FLOW_HOME, 'secret-paths.js'))
+  }
   const isolatedModule = async (name, expose = false) => {
     const priorHome = process.env.CARLOS_FLOW_HOME
     const caseHome = path.join(priorHome, name)
     fs.mkdirSync(caseHome, { recursive: true })
+    if (fs.existsSync(secretPathsSource)) {
+      fs.copyFileSync(secretPathsSource, path.join(caseHome, 'secret-paths.js'))
+    }
     const file = path.join(caseHome, 'state.mjs')
     let text = fs.readFileSync(source, 'utf8')
     if (expose) text += '\nexport { withAuditLock }\n'
