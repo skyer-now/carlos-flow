@@ -28,15 +28,29 @@ assert.equal(tools.length, 31)
 //     ③ 本次受限新增：kind 属性（首位，枚举 code/doc）与描述后缀，下面逐字断言。
 const first22 = schemas.slice(0, 22)
 const sha = value => createHash('sha256').update(JSON.stringify(value)).digest('hex')
+// A（2026-12-09 审定）：flow_bypass 无可验证用户授权时直接拒绝（BYPASS_NOT_AUTHORIZED），不再生成确认请求/卡片，
+// 工具描述随之更正。这是该批次唯一的契约变更：先逐字断言新描述，再把 flow_bypass 描述还原成 HEAD 原文，
+// 证明其余全部契约与 HEAD 摘要逐项一致，最后才钉新摘要。
+const OLD_BYPASS_TAIL = '开启需要用户本人授权：用户在对话中明确说过绕过词（宿主钩子登记），或在确认卡片上点击允许；' +
+  'Agent 传 confirmed=true 不能代替用户授权。'
+const bypassTool = first22.find(t => t.name === 'flow_bypass')
+const bypassTailAt = bypassTool.description.indexOf('开启需要用户本人授权：')
+assert.ok(bypassTailAt > 0, 'flow_bypass 描述保留「开启需要用户本人授权」段')
+assert.ok(bypassTool.description.includes('BYPASS_NOT_AUTHORIZED') && bypassTool.description.includes('不会生成确认请求或确认卡片'), 'A：描述必须明确无授权直接拒绝、不生成确认卡片')
+assert.ok(!bypassTool.description.includes('确认卡片上点击允许'), 'A：描述不得再宣称免检可经确认卡片授权')
+assert.ok(bypassTool.description.includes('升级前已签发、未过期的单次卡片授权仍可兑现一次'), 'A：描述必须如实说明已签发单次卡片授权的兼容策略')
+const first22BeforeA = structuredClone(first22)
+first22BeforeA.find(t => t.name === 'flow_bypass').description = bypassTool.description.slice(0, bypassTailAt) + OLD_BYPASS_TAIL
 // B01: flow_audit_submit 的 inputSchema 声明 required:['batch_id','axis','verdict']
 const auditSubmitSchema = first22.find(t => t.name === 'flow_audit_submit').inputSchema
 assert.deepEqual(auditSubmitSchema.required, ['batch_id', 'axis', 'verdict'], 'B01：flow_audit_submit 必须在 schema 层声明 required（batch_id 必填）')
 for (const field of auditSubmitSchema.required) assert.ok(field in auditSubmitSchema.properties, 'B01：required 字段必须在 properties 中声明：' + field)
-const first22WithoutB01 = structuredClone(first22)
+const first22WithoutB01 = structuredClone(first22BeforeA)
 delete first22WithoutB01.find(t => t.name === 'flow_audit_submit').inputSchema.required
 assert.equal(sha(first22WithoutB01.filter(t => t.name !== 'flow_submit_requirement')), 'c6b14afb14d09ff0c2ecdd221b4bef5555438613c9b23d19f982b7fd181535f8', 'B01：除 required 外其余 21 个底层操作与旧摘要逐项一致')
 assert.equal(sha(first22WithoutB01), 'c6fa8f662098a391d9a663b894b8ae65ab6f32c4be667741ef2bc5ab18470918', 'B01：除 required 外底层 22 个操作与旧摘要逐项一致')
-assert.equal(sha(first22.filter(t => t.name !== 'flow_submit_requirement')), 'ea6eed37cf3e0b4413bb438ad8b167f9ac542854997e224bcd980f1e5609126d', '其余 21 个底层操作与 HEAD 逐项一致（B01 后新摘要）')
+assert.equal(sha(first22BeforeA.filter(t => t.name !== 'flow_submit_requirement')), 'ea6eed37cf3e0b4413bb438ad8b167f9ac542854997e224bcd980f1e5609126d', '除 flow_bypass 描述外其余 21 个底层操作与 HEAD 逐项一致')
+assert.equal(sha(first22.filter(t => t.name !== 'flow_submit_requirement')), '29726445db4de147cb14c5b6c33ac942cfebfa5cc71b018cb479bc4b89932b06', '其余 21 个底层操作固定摘要（含 A：flow_bypass 无授权直接拒绝的新描述）')
 const submitContract = structuredClone(first22.find(t => t.name === 'flow_submit_requirement'))
 assert.equal(Object.keys(submitContract.inputSchema.properties)[0], 'kind', 'kind 是 flow_submit_requirement 的首个属性')
 assert.deepEqual(submitContract.inputSchema.properties.kind, {
@@ -50,7 +64,8 @@ assert.ok(!submitContract.inputSchema.required, 'kind 是可选参数：缺省�
 submitContract.description = submitContract.description.slice(0, -kindSuffix.length)
 delete submitContract.inputSchema.properties.kind
 assert.equal(sha(submitContract), 'a66f70fbe2c5c860391501a7d58e5f4ce29c86b5a9fa7e071a53297cb5c4ceb2', 'flow_submit_requirement 去掉 kind 新增后的剩余契约')
-assert.equal(sha(first22), '317cc93b73a63371eac1f59ba6b1750cdc148383186bc903b2e524a4e669aab9', '底层 22 个操作的顺序、描述、Schema 固定摘要（含 kind 与 B01 required）')
+assert.equal(sha(first22BeforeA), '317cc93b73a63371eac1f59ba6b1750cdc148383186bc903b2e524a4e669aab9', '除 flow_bypass 描述外底层 22 个操作与 HEAD 摘要逐项一致')
+assert.equal(sha(first22), 'e8c456ce426fe4553e52cae5c31c491cdd516e568074c768b361085e08954b20', '底层 22 个操作的顺序、描述、Schema 固定摘要（含 kind、B01 required 与 A 的 flow_bypass 新描述）')
 const facadeNames = tools.filter(t => t.name.startsWith('carlos_')).map(t => t.name)
 assert.deepEqual(facadeNames, ['carlos_task', 'carlos_verify', 'carlos_review', 'carlos_manage'], '四个门面顺序固定')
 assert.ok(tools.some(t => t.name === 'flow_read_artifact'), '工件读取工具 flow_read_artifact 必须存在')

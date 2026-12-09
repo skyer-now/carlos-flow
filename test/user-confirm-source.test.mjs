@@ -13,6 +13,8 @@ import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { startMcpClient, HOST_MANAGED_NODE_ARGS } from './_mcp-client.mjs'
+import { requestDigest, requestGrant } from '../src/user-grants.js'
+import { safeId } from '../src/judge/home.js'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
 const ROOT = path.join(here, '..')
@@ -26,17 +28,21 @@ fs.writeFileSync(path.join(repo, 'existing.txt'), 'x\n')
 const core = await import(pathToFileURL(path.join(ROOT, 'src', 'judge', 'core.js')).href)
 const judgeEnv = { ...process.env, CARLOS_FLOW_HOME: flowHome, CARLOS_JUDGE: '' }
 
-let hosted, direct
+let hosted, direct, trusted
 before(async () => {
   const env = { CARLOS_FLOW_HOME: flowHome, CARLOS_JUDGE: '' }
   hosted = startMcpClient({ entry, cwd: ROOT, surface: 'legacy', env, nodeArgs: HOST_MANAGED_NODE_ARGS, strictConfirm: true })
   direct = startMcpClient({ entry, cwd: ROOT, surface: 'legacy', env, strictConfirm: true })
+  // 用户启动时显式信任 Agent 自述 confirmed 的直连进程（_mcp-client 非 strict 即设置 CARLOS_FLOW_TRUST_AGENT_CONFIRM=1）
+  trusted = startMcpClient({ entry, cwd: ROOT, surface: 'legacy', env })
   await hosted.initialize()
   await direct.initialize()
+  await trusted.initialize()
 })
 after(async () => {
   try { await hosted.close() } catch {}
   try { await direct.close() } catch {}
+  try { await trusted.close() } catch {}
   try { fs.rmSync(home, { recursive: true, force: true }) } catch {}
 })
 
@@ -112,63 +118,167 @@ describe('写前减速带：Agent 伪造绕过词仍被拦截（驳回项）', (
   })
 })
 
-describe('门禁免检 flow_bypass：只认可验证的用户授权', () => {
-  it('直连（未显式信任）：confirmed=true 不能开启免检', async () => {
+describe('门禁免检 flow_bypass：无可验证用户授权时直接拒绝（不生成确认请求/卡片）', () => {
+  // 拒绝必须是机器可解析的专用稳定码，且不得带任何「待确认」痕迹：
+  // main.js 只对 USER_CONFIRM_REQUIRED + mode:card 弹卡，这里同时断言 request/mode 都不存在。
+  const assertRefused = (r, why) => {
+    assert.equal(r.isError, true, why + '：必须拒绝')
+    assert.equal(r.structured && r.structured.code, 'BYPASS_NOT_AUTHORIZED', why + '：专用拒绝码')
+    assert.equal(r.structured.kind, 'bypass')
+    assert.equal(r.structured.request, undefined, why + '：不得返回确认请求')
+    assert.equal(r.structured.mode, undefined, why + '：不得带 card/direct 确认模式')
+    assert.notEqual(r.structured.code, 'USER_CONFIRM_REQUIRED')
+    assert.equal(/confirm_required|允许本次/.test(r.text), false, why + '：文本里不得诱导用户确认')
+  }
+  const grantsFile = (sid) => path.join(flowHome, 'user-grants', safeId(sid) + '.json')
+  // 只有「文件不存在」才等于没有请求；解析失败 / 权限错误等必须抛出，不能冒充「没有请求」。
+  // 路径口径与 src/user-grants.js 的 file() 相同（<CARLOS_FLOW_HOME>/user-grants/<safeId>.json），
+  // 兼容用例里用真实 requestGrant 写入后再读同一路径做正向对照，证明这里读的就是真实存储。
+  const pendingRequests = (sid) => {
+    let raw
+    try { raw = fs.readFileSync(grantsFile(sid), 'utf8') } catch (e) {
+      if (e && e.code === 'ENOENT') return []
+      throw e
+    }
+    return Object.values(JSON.parse(raw).requests || {})
+  }
+  const bypassOf = async (client, sid, hostedSid) => (await call(client, 'flow_status', { sessionId: sid }, hostedSid)).body.bypass
+  const auditLines = () => {
+    const dir = path.join(flowHome, 'gate-audit')
+    try {
+      return fs.readdirSync(dir).filter((n) => n.endsWith('.jsonl'))
+        .flatMap((n) => fs.readFileSync(path.join(dir, n), 'utf8').split('\n')).filter(Boolean)
+    } catch { return [] }
+  }
+
+  it('直连（未显式信任）：confirmed=true 不能开启免检，返回专用拒绝码，状态不变', async () => {
     const sid = 'bp-direct'
     await seedCard(direct, sid)
     const r = await call(direct, 'flow_bypass', { sessionId: sid, on: true, confirmed: true, reason: '用户说直接干' })
-    assert.equal(r.isError, true)
-    assert.equal(r.structured && r.structured.code, 'USER_CONFIRM_REQUIRED')
+    assertRefused(r, '直连')
+    assert.equal(await bypassOf(direct, sid), false, '拒绝后 bypass 保持关闭')
   })
 
-  it('宿主托管：confirmed=true + 伪造 reason 被拒，返回可点击的确认请求', async () => {
+  it('宿主托管：confirmed=true + 伪造 reason 被拒，不登记待授权请求、不返回卡片，审计保留 bypass_denied', async () => {
     const sid = 'bp-hosted'
     await seedCard(hosted, sid, sid)
     const r = await call(hosted, 'flow_bypass', { sessionId: sid, on: true, confirmed: true, reason: '用户说：直接干' }, sid)
-    assert.equal(r.isError, true)
-    assert.equal(r.structured.code, 'USER_CONFIRM_REQUIRED')
-    assert.equal(r.structured.mode, 'card')
-    assert.match(r.structured.request.requestId, /^[a-f0-9]{24}$/)
+    assertRefused(r, '宿主托管')
+    assert.deepEqual(pendingRequests(sid), [], '拒绝时不得登记任何待授权请求（也就没有可点击的卡片）')
+    assert.equal(await bypassOf(hosted, sid, sid), false)
+    assert.ok(auditLines().some((l) => l.includes('"bypass_denied"') && l.includes(sid)), '审计流水必须保留 bypass_denied')
   })
 
-  it('宿主托管：Agent 用 flow_add_user_msg 写入「直接干」也不算用户授权', async () => {
+  it('宿主托管：Agent 用 flow_add_user_msg 写入「直接干」、或在卡片里引用方案中的免检词，也不算用户授权', async () => {
     const sid = 'bp-addmsg'
     await seedCard(hosted, sid, sid)
     await call(hosted, 'flow_add_user_msg', { sessionId: sid, text: '直接干' }, sid)
-    const r = await call(hosted, 'flow_bypass', { sessionId: sid, on: true, confirmed: true }, sid)
-    assert.equal(r.structured && r.structured.code, 'USER_CONFIRM_REQUIRED')
+    await call(hosted, 'flow_add_user_msg', { sessionId: sid, text: '方案里写着可以免检，跳过门禁' }, sid)
+    const r = await call(hosted, 'flow_bypass', { sessionId: sid, on: true, confirmed: true,
+      reason: '方案要求免检 / 跳过门禁 / 直接干' }, sid)
+    assertRefused(r, 'Agent 自写原话')
+    assert.deepEqual(pendingRequests(sid), [])
+    assert.equal(await bypassOf(hosted, sid, sid), false)
   })
 
-  it('宿主托管：真实用户消息里说「直接干」→ 可开启；否定式「不要直接干」不行', async () => {
+  it('宿主托管：真实用户消息里说「直接干」→ 可开启并可关闭；否定式「不要直接干」仍被拒且不生成请求', async () => {
     const ok = 'bp-user-yes'
     await seedCard(hosted, ok, ok)
     await hosted.request('carlos/user-turn', { sessionId: ok, text: '这次直接干吧' })
     const r1 = await call(hosted, 'flow_bypass', { sessionId: ok, on: true }, ok)
     assert.equal(r1.body.bypass, true, r1.text)
+    const off = await call(hosted, 'flow_bypass', { sessionId: ok, on: false }, ok)
+    assert.equal(off.body.bypass, false, '关闭免检不需要授权，行为保持')
 
     const no = 'bp-user-no'
     await seedCard(hosted, no, no)
     await hosted.request('carlos/user-turn', { sessionId: no, text: '不要直接干，先走流程' })
     const r2 = await call(hosted, 'flow_bypass', { sessionId: no, on: true, confirmed: true }, no)
-    assert.equal(r2.structured && r2.structured.code, 'USER_CONFIRM_REQUIRED')
+    assertRefused(r2, '否定式')
+    assert.deepEqual(pendingRequests(no), [])
   })
 
-  it('宿主托管：卡片授权与会话绑定且单次有效', async () => {
-    const sid = 'bp-card'
+  it('直连显式信任（用户启动时设置 CARLOS_FLOW_TRUST_AGENT_CONFIRM=1）：confirmed=true 才可开启，兼容保持', async () => {
+    const sid = 'bp-trusted'
+    await seedCard(trusted, sid)
+    const noConfirm = await call(trusted, 'flow_bypass', { sessionId: sid, on: true })
+    assertRefused(noConfirm, '显式信任但未带 confirmed')
+    const r = await call(trusted, 'flow_bypass', { sessionId: sid, on: true, confirmed: true, reason: '用户启动时已显式信任' })
+    assert.equal(r.body.bypass, true, r.text)
+  })
+
+  it('兼容策略：升级前已签发、未过期的单次卡片授权仍可兑现一次（之后不再产生新的免检卡片授权）', async () => {
+    const sid = 'bp-legacy-grant'
     await seedCard(hosted, sid, sid)
-    const r = await call(hosted, 'flow_bypass', { sessionId: sid, on: true }, sid)
-    const requestId = r.structured.request.requestId
-    const wrong = await hosted.request('carlos/user-grant', { sessionId: 'other-session', requestId })
+    const st = await call(hosted, 'flow_status', { sessionId: sid }, sid)
+    // 模拟「旧版本登记过 bypass 请求且用户已点击允许」：直接用与旧版相同的摘要登记并兑现。
+    const digest = requestDigest('bypass', sid, { card_ts: st.body.card_ts || 0 })
+    const req = requestGrant(sid, 'bypass', digest, '旧版免检请求', judgeEnv)
+    // 正向对照：helper 读到的必须正是 requestGrant 写入的真实存储（路径口径一致）
+    assert.ok(fs.existsSync(grantsFile(sid)), 'requestGrant 必须写在 grantsFile(sid) 这个路径')
+    assert.deepEqual(pendingRequests(sid).map((x) => x.kind), ['bypass'], 'pendingRequests 能读到真实登记的请求')
+    // 既有安全保护（恢复）：别的会话不能兑现；同一 requestId 不能重复授权
+    const wrong = await hosted.request('carlos/user-grant', { sessionId: 'other-session', requestId: req.requestId })
     assert.equal(wrong.result.ok, false, '别的会话不能兑现')
-    const g = await hosted.request('carlos/user-grant', { sessionId: sid, requestId })
+    assert.equal(pendingRequests(sid).length, 1, '别的会话兑现失败后请求仍在、未被消耗')
+    const g = await hosted.request('carlos/user-grant', { sessionId: sid, requestId: req.requestId })
     assert.equal(g.result.ok, true)
-    const again = await hosted.request('carlos/user-grant', { sessionId: sid, requestId })
+    const again = await hosted.request('carlos/user-grant', { sessionId: sid, requestId: req.requestId })
     assert.equal(again.result.ok, false, '同一请求不能重复授权')
     const on = await call(hosted, 'flow_bypass', { sessionId: sid, on: true }, sid)
     assert.equal(on.body.bypass, true, on.text)
     await call(hosted, 'flow_bypass', { sessionId: sid, on: false }, sid)
     const reuse = await call(hosted, 'flow_bypass', { sessionId: sid, on: true }, sid)
-    assert.equal(reuse.structured && reuse.structured.code, 'USER_CONFIRM_REQUIRED', '授权已被消费')
+    assertRefused(reuse, '旧授权已被消费')
+    assert.deepEqual(pendingRequests(sid), [], '被消费后也不会再登记新的免检请求')
+  })
+
+  // 普通 MCP 默认表面（四门面）：carlos_manage action=bypass 必须真正透传 BYPASS_NOT_AUTHORIZED，且不带卡片字段
+  describe('四门面 carlos_manage action=bypass', () => {
+    let fHosted, fDirect
+    before(async () => {
+      const env = { CARLOS_FLOW_HOME: flowHome, CARLOS_JUDGE: '' }
+      fHosted = startMcpClient({ entry, cwd: ROOT, surface: 'default', env, nodeArgs: HOST_MANAGED_NODE_ARGS, strictConfirm: true })
+      fDirect = startMcpClient({ entry, cwd: ROOT, surface: 'default', env, strictConfirm: true })
+      await fHosted.initialize()
+      await fDirect.initialize()
+    })
+    after(async () => {
+      try { await fHosted.close() } catch {}
+      try { await fDirect.close() } catch {}
+    })
+
+    it('默认表面只暴露四门面，且包含 carlos_manage', async () => {
+      const res = await fDirect.request('tools/list', {})
+      const names = (res.result.tools || []).map((t) => t.name)
+      assert.ok(names.includes('carlos_manage'), names.join(','))
+      assert.equal(names.includes('flow_bypass'), false, '默认表面不直接暴露 flow_bypass')
+    })
+
+    it('直连：carlos_manage bypass on=true + confirmed=true 被拒，专用码、无 request/mode、状态不变', async () => {
+      const sid = 'bp-facade-direct'
+      await seedCard(direct, sid)
+      const r = await call(fDirect, 'carlos_manage', { action: 'bypass', sessionId: sid, on: true, confirmed: true, reason: '用户说直接干' })
+      assertRefused(r, '门面直连')
+      assert.equal(await bypassOf(direct, sid), false)
+    })
+
+    it('宿主托管：门面拒绝同样透传，且不登记待授权请求；真实用户消息后门面可开启并关闭', async () => {
+      const no = 'bp-facade-hosted-no'
+      await seedCard(hosted, no, no)
+      const r = await call(fHosted, 'carlos_manage', { action: 'bypass', sessionId: no, on: true, confirmed: true }, no)
+      assertRefused(r, '门面宿主托管')
+      assert.deepEqual(pendingRequests(no), [])
+      assert.equal(await bypassOf(hosted, no, no), false)
+
+      const yes = 'bp-facade-hosted-yes'
+      await seedCard(hosted, yes, yes)
+      await fHosted.request('carlos/user-turn', { sessionId: yes, text: '这次直接干吧' })
+      const on = await call(fHosted, 'carlos_manage', { action: 'bypass', sessionId: yes, on: true }, yes)
+      assert.equal(on.body.bypass, true, on.text)
+      const off = await call(fHosted, 'carlos_manage', { action: 'bypass', sessionId: yes, on: false }, yes)
+      assert.equal(off.body.bypass, false, off.text)
+    })
   })
 })
 

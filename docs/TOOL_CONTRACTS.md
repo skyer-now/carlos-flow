@@ -878,7 +878,7 @@ v2.15.0 在 ubuntu CI 上挂的两处（`URL.pathname` 取路径、超时只杀�
 | 维度 | 内容 |
 |---|---|
 | **状态门** | 只读 `card` 判存在性；写 `bypass` / `bypass_ts`。派发后自动清零 |
-| **问题层** | 用户说"直接干 / 跳过门禁 / 免检"时的**逃生阀**。只认宿主可验证的用户授权，Agent 自述 `confirmed:true` 不算 |
+| **问题层** | 用户说"直接干 / 跳过门禁 / 免检"时的**逃生阀**。只认宿主可验证的用户授权，Agent 自述 `confirmed:true` 不算；无可验证授权时**直接拒绝**，不生成确认请求/卡片 |
 | **读写字段** | 读：`card`。写：`bypass, bypass_ts` |
 | **测试覆盖** | 2 个文件：`e2e-carlos.mjs`、`p0-gates.mjs`（4 处调用） |
 
@@ -886,7 +886,9 @@ v2.15.0 在 ubuntu CI 上挂的两处（`URL.pathname` 取路径、超时只杀�
 
 **关键约束**
 - 无卡时不允许开启（免检只能在已留痕的前提下使用）
-- `on=true` 需要宿主可验证的用户授权：近 30 分钟内真实用户消息（Cindy will-user-message / OpenCode prompt 钩子登记）里明确说了绕过词（否定式不算），或用户在确认卡片上点击「允许本次」（与会话、当前任务卡绑定，单次有效）；否则返回 `USER_CONFIRM_REQUIRED` 并记录 `bypass_denied`
+- `on=true` 需要宿主可验证的用户授权，来源只有：① 近 30 分钟内**用户本人**真实消息（Cindy will-user-message / OpenCode prompt 钩子登记）里明确说了绕过词（否定式不算）；② 直连 stdio 模式下用户启动 MCP 服务时显式设置 `CARLOS_FLOW_TRUST_AGENT_CONFIRM=1` 才沿用 Agent 自述 `confirmed=true`（宿主托管时忽略该变量）；③ 兼容：升级前已签发、未过期（≤10 分钟）的单次卡片授权仍可兑现一次（`userAuthorized` 仍会消费该授权；本版起不再为免检产生任何新的卡片授权）
+- 没有可验证授权时**直接拒绝**：返回 `isError:true` 与专用稳定码 `structuredContent.code = BYPASS_NOT_AUTHORIZED`（`kind:"bypass"`），**不**调用 `requestGrant`、**不**返回 `request` / `mode`、**不**返回 `USER_CONFIRM_REQUIRED`（宿主 `main.js` 只对 `USER_CONFIRM_REQUIRED` + `mode:card` 弹卡，所以不会向用户弹免检卡）；`bypass` 状态不变，并记录审计 `decision/bypass_denied`。中文提示要求 Agent 回头处理原先的阻断，不要再次申请免检。Agent 的 `confirmed=true` / `reason` / `flow_add_user_msg` 文本 / 引用方案里的免检词都不算授权；授权词表不变（直接干 / 跳过门禁 / 免检），未扩大。关闭免检（`on=false`）无需授权，行为不变
+- 已知边界：用户本人真实消息里未被否定的绕过词（哪怕是在引用某份方案）仍会被视为授权——这是既有的词表判定，本次未改动
 - 直连 stdio 模式没有可验证入口：只有用户在启动 MCP 服务时设置 `CARLOS_FLOW_TRUST_AGENT_CONFIRM=1`，才沿用 Agent 自述 `confirmed=true`（宿主托管时忽略该变量）
 - 每次 dispatch 后自动清零，防止"忘记关免检"长期生效
 
@@ -1191,7 +1193,7 @@ npm run test:all            # 全量测试（含 sensitive / lock / falsify）
 |---|---|---|
 | 写前减速带绕过（`bypass`） | 真实用户消息里的绕过词：OpenCode prompt 钩子（进程内 `onVerifiedUserMessage`）、Cindy will-user-message 钩子（宿主私有方法 `carlos/user-turn`） | `flow_judge op=user_message` 的 text、任何自封的可信字段 |
 | 减速带确认码 | 同上（用户回复「确认 <码>」） | 同上 |
-| 门禁免检 `flow_bypass on=true` | 同上的绕过词，或确认卡片点击（`carlos/user-grant`） | `confirmed=true`、`reason`、`flow_add_user_msg` 写入的文本 |
+| 门禁免检 `flow_bypass on=true` | 同上的绕过词（不再提供新的确认卡片；升级前已签发且未过期的单次卡片授权仍可兑现一次）；直连另需用户启动时显式设置 `CARLOS_FLOW_TRUST_AGENT_CONFIRM=1` | `confirmed=true`、`reason`、`flow_add_user_msg` 写入的文本；无授权时直接返回 `BYPASS_NOT_AUTHORIZED`，不弹卡 |
 | 敏感路径 / 新文件 / 追加范围 | 确认卡片点击（与会话 + scope + 新文件清单的摘要绑定，单次有效） | `confirmed=true`、`userMessages`、`flow_add_user_msg` |
 
 - `carlos/user-turn` / `carlos/user-grant` 是**宿主私有 JSON-RPC 方法**，不是 MCP 工具：只在由 Cindy 宿主托管启动的进程里存在（`globalThis.__CINDY_NODE__`），

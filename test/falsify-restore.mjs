@@ -971,6 +971,74 @@ const fileBBytesBeforeIncomplete = fs.readFileSync(fileB, 'utf8');
   }
 }
 
+// 16. 真实快照 → 修改 → 负对照：含「纯合成凭据夹具」的普通测试源码不得被快照/负对照排除（2026-12-09 复核）。
+//     复核结论：本版 snapshotFiles / runNegativeControl 只按路径与字节工作，没有任何「内容扫描」（secret_content 之类）逻辑，
+//     因此「测试文件被内容扫描误排除」在本版不成立；这里用真实函数钉住该事实，防止今后有人加内容扫描时静默退化。
+//     同时保留既有「敏感路径」规则的负例：规则只看路径，凭据夹具所在的普通 *.test.mjs 路径不算敏感，真正的凭据路径仍算。
+{
+  const { snapshotFiles } = await import("../src/dispatch.js");
+  const { isSecretBearingPath } = await import("../src/secret-paths.js");
+  const { createHash } = await import("node:crypto");
+  const sha256 = (b) => createHash("sha256").update(b).digest("hex");
+
+  const sidB = sid + "-synthetic-fixture";
+  const wkB = fs.mkdtempSync(path.join(os.tmpdir(), "carlos-falsify-fixture-"));
+  fs.mkdirSync(path.join(wkB, "test"), { recursive: true });
+  const fixtureFile = path.join(wkB, "test", "credential-fixture.test.mjs");
+  // 全部是公开示例 / 占位值，不是任何真实凭据；写在测试源码里是典型的「安全相关测试夹具」。
+  const fixtureHead = [
+    "// 纯合成凭据夹具：仅用于测试，不是任何真实凭据",
+    "const FAKE_AWS_ACCESS_KEY = 'AKIAIOSFODNN7EXAMPLE'",
+    "const FAKE_GITHUB_TOKEN = 'ghp_' + 'x'.repeat(36)",
+    "const FAKE_PASSWORD_LINE = 'password=synthetic-not-a-secret'",
+    "const FAKE_PEM = '-----BEGIN PRIVATE KEY-----\\nSYNTHETIC-FIXTURE-ONLY\\n-----END PRIVATE KEY-----'",
+  ].join("\n");
+  const ORIG_B = fixtureHead + "\nexport const status = 'broken'\n";
+  const FIXED_B = fixtureHead + "\nexport const status = 'fixed'\n";
+  fs.writeFileSync(fixtureFile, ORIG_B, "utf8");
+
+  const tsB = Date.now();
+  saveState(sidB, { ...defaultState(), card_ts: tsB, card: { goal: "fixture-test", quote: "test", scope: [fixtureFile], verify: { cmd: "" }, env: { project: wkB } } });
+
+  // 16a. 真实快照：普通测试源码（含合成凭据）必须被完整快照，不被排除
+  const snap = snapshotFiles(sidB, [fixtureFile], wkB, tsB);
+  check("16a. 含纯合成凭据夹具的普通测试源码可被快照（未被排除、无 error）",
+    Array.isArray(snap) && snap.length === 1 && !snap[0].error && snap[0].created === false && !!snap[0].backup,
+    JSON.stringify(snap && snap[0] ? { created: snap[0].created, hasBackup: !!snap[0].backup, error: snap[0].error } : snap));
+  check("16b. 快照字节与摘要精确等于原文件", !!snap[0] && snap[0].sha === sha256(Buffer.from(ORIG_B, "utf8")) && fs.readFileSync(snap[0].backup, "utf8") === ORIG_B);
+
+  // 16c. 模拟「修复」：把 broken 改成 fixed，再跑真实负对照
+  fs.writeFileSync(fixtureFile, FIXED_B, "utf8");
+  const cmdB = `node -e "const c=require('fs').readFileSync(process.argv[1],'utf8');process.exit(/status = .fixed./.test(c)?0:1)" "${fixtureFile}"`;
+  const rB = await runNegativeControl(sidB, cmdB, wkB);
+  check("16c. 负对照判定 meaningful（改动前验证失败、改动后通过）", rB.ok === true && rB.verdict === "meaningful", rB.verdict || rB.error);
+  // 16c 补强：不只看 verdict，还看实际退出码——改动前（还原成快照内容）必须非零，改动后必须为 0。
+  check("16c-1. 改动前验证实际退出码非零", !!rB.before && Number.isInteger(rB.before.exitCode) && rB.before.exitCode !== 0 && rB.before.ok === false,
+    rB.before ? `before.exitCode=${rB.before.exitCode}` : "无 before 字段");
+  check("16c-2. 改动后验证实际退出码为 0", !!rB.after && rB.after.exitCode === 0 && rB.after.ok === true,
+    rB.after ? `after.exitCode=${rB.after.exitCode}` : "无 after 字段");
+  check("16c-3. 前后工作区摘要不同（前=快照内容，后=修复内容）", !!rB.before && !!rB.after && rB.before.hash !== rB.after.hash);
+  check("16d. finally 之后工作区字节精确还原为「修复后」内容（含全部合成夹具行）",
+    Buffer.from(fs.readFileSync(fixtureFile)).equals(Buffer.from(FIXED_B, "utf8")));
+  check("16e. 还原被逐文件核对通过（restore.ok）", !!rB.restore && rB.restore.ok === true && rB.restore.checked >= 1 && (rB.restore.mismatched || []).length === 0,
+    rB.restore ? `checked=${rB.restore.checked}` : "无 restore 字段");
+  check("16f. 派发快照备份文件未被负对照改动", !!snap[0] && fs.readFileSync(snap[0].backup, "utf8") === ORIG_B);
+  check("16f-1. 负对照之后备份文件 SHA-256 与快照记录、原文件摘要精确一致",
+    !!snap[0] && sha256(fs.readFileSync(snap[0].backup)) === snap[0].sha && snap[0].sha === sha256(Buffer.from(ORIG_B, "utf8")),
+    snap[0] ? snap[0].sha.slice(0, 16) : "");
+
+  // 16g. 既有敏感路径规则的负例保持：只看路径，不看内容。
+  //      注意：这里断言的只是 isSecretBearingPath 对路径的「识别」结果；它不等于「所有凭据都被快照/负对照底层隔离」，
+  //      本版 snapshotFiles/runNegativeControl 并不据此拒绝或排除文件（该规则作用于任务卡/范围校验层）。
+  for (const p of [".env", "config/.env.local", "certs/server.pem", "secrets/token.json", ".ssh/id_rsa", "deploy/server.key"]) {
+    check("16g. 敏感路径仍被识别：" + p, isSecretBearingPath(p) === true);
+  }
+  for (const p of ["test/credential-fixture.test.mjs", "src/secret-scan.js", "docs/secret-handling.md"]) {
+    check("16h. 普通路径不被当作敏感路径（凭据夹具所在的测试源码）：" + p, isSecretBearingPath(p) === false);
+  }
+  try { fs.rmSync(wkB, { recursive: true, force: true }); } catch {}
+}
+
 try { fs.rmSync(WORK, { recursive: true, force: true }); } catch {}
 try { fs.rmSync(HOME, { recursive: true, force: true }); } catch {}
 console.log(`\n════ 结果: ${pass} 通过 / ${fail} 失败 ════`);

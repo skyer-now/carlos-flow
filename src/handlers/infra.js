@@ -1,6 +1,5 @@
 // infra 领域：真实工具实现与原始契约。
 import { requestDigest, userAuthorized } from '../user-grants.js'
-import { attachConfirmRequest } from './user-auth.js'
 import { realTargetPath, pathKey } from '../card.js'
 import {
   audit,
@@ -605,8 +604,11 @@ const TOOLS = [
     description:
       '开关免检模式（bypass）。当用户明确说“直接干 / 跳过门禁 / 免检 / 别管流程”时调用。' +
       'on=true 打开，on=false 关闭，每次开关都会写入审计流水并留下时间戳与理由。' +
-      '开启需要用户本人授权：用户在对话中明确说过绕过词（宿主钩子登记），或在确认卡片上点击允许；' +
-      'Agent 传 confirmed=true 不能代替用户授权。',
+      '开启需要用户本人授权：只认用户本人在对话中明确说出的绕过词（宿主钩子登记，否定式不算）；' +
+      '没有可验证授权时直接拒绝并返回 BYPASS_NOT_AUTHORIZED，不会生成确认请求或确认卡片，Agent 应回头处理原先的阻断而不是再次申请免检。' +
+      'Agent 传 confirmed=true、reason 或 flow_add_user_msg 写入的文本都不能代替用户授权' +
+      '（直连模式仅当用户启动 MCP 服务时显式设置 CARLOS_FLOW_TRUST_AGENT_CONFIRM=1 才沿用 confirmed；' +
+      '升级前已签发、未过期的单次卡片授权仍可兑现一次，之后不再产生新的免检卡片授权）。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -636,17 +638,25 @@ const TOOLS = [
         }
 
         // 开启免检属于放宽类操作：只认宿主可验证的用户授权——
-        //   · 近 30 分钟内真实用户消息（宿主钩子登记）里明确说了「直接干 / 跳过门禁 / 免检」；或
-        //   · 用户在确认卡片上点击了「允许本次」（与本会话、当前任务卡绑定）。
-        // Agent 传入的 confirmed=true / reason 原话不能代替用户授权（直连模式需用户启动时显式信任）。
+        //   · 近 30 分钟内真实用户消息（宿主钩子登记）里明确说了「直接干 / 跳过门禁 / 免检」（否定式不算）；
+        //   · 兼容：升级前已签发、未过期（≤10 分钟）的单次卡片授权仍由 userAuthorized 兑现一次；
+        //   · 直连模式：用户启动时显式设置 CARLOS_FLOW_TRUST_AGENT_CONFIRM=1 才采用 Agent 的 confirmed。
+        // 没有可验证授权时直接拒绝：不登记确认请求、不返回可点击卡片，避免把「申请免检」变成 Agent 可反复触发的打扰。
+        // Agent 传入的 confirmed=true / reason 原话 / 引用方案里的免检词都不能代替用户授权。
         let bypassAuth = { ok: true, via: null }
         const bypassDigest = requestDigest('bypass', sessionId, { card_ts: state.card_ts || 0 })
         if (a.on === true) {
           bypassAuth = userAuthorized(sessionId, 'bypass', bypassDigest, { agentConfirmed: a.confirmed === true })
           if (!bypassAuth.ok) {
             audit('decision', sessionId, { kind: 'bypass_denied', reason: '无可验证的用户授权' })
-            return attachConfirmRequest(fail('开启免检需要用户本人授权。'), sessionId, 'bypass', bypassDigest,
-              '开启免检：本任务卡下一次派发跳过门禁校验')
+            // 机器可解析的稳定拒绝码（刻意不同于 USER_CONFIRM_REQUIRED，宿主 main.js 只对后者弹卡）。
+            return {
+              ...fail(
+                '开启免检被拒绝：当前没有可验证的用户授权（只认用户本人在对话中亲自说出的绕过词，由宿主钩子登记）。' +
+                  '本次不会生成确认请求或确认卡片。请回到原先被门禁拦住的问题，按提示补齐或修正后继续，不要再次申请免检。',
+              ),
+              structuredContent: { ok: false, code: 'BYPASS_NOT_AUTHORIZED', kind: 'bypass' },
+            }
           }
         }
 

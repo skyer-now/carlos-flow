@@ -270,9 +270,11 @@ async function main() {
     await strict.initialize();
     const attempt = async confirmed => (await strict.request('tools/call', { name: 'flow_bypass', arguments: { sessionId: SID, on: true, confirmed, reason: '自述确认必须被拒' } })).result;
     const first = await attempt(false);
-    denied = first?.isError === true;
+    // A：拒绝必须是专用稳定码，且不带确认请求/卡片模式（不诱导 Agent 再次申请免检）。
+    const noCard = x => x?.structuredContent?.code === 'BYPASS_NOT_AUTHORIZED' && x.structuredContent.request === undefined && x.structuredContent.mode === undefined;
+    denied = first?.isError === true && noCard(first);
     const second = await attempt(true);
-    selfReportedDenied = second?.isError === true && /用户本人|CARLOS_FLOW_TRUST_AGENT_CONFIRM/.test(second.content?.[0]?.text || '');
+    selfReportedDenied = second?.isError === true && noCard(second) && /用户本人|CARLOS_FLOW_TRUST_AGENT_CONFIRM/.test(second.content?.[0]?.text || '');
   } finally { await strict.close(); }
   r = await call("flow_bypass", { sessionId: SID, on: false, reason: "端测结束" });
   check("11. flow_bypass 开关", denied && selfReportedDenied && r.ok && r.data?.bypass === false,
