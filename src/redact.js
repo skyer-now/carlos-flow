@@ -33,9 +33,14 @@ const CREDENTIAL_PATTERNS = [
   [/\b(?:sk|rk)_(?:live|test)_[0-9A-Za-z]{16,}\b/g, '<凭据>'],
   [/\bnpm_[0-9A-Za-z]{30,}\b/g, '<凭据>'],
   [/\bSK[0-9a-fA-F]{32}\b/g, '<凭据>'],
-  // 键值形态：兼顾 JSON（"password": "x"）与命令行（password=x）
+  // 键值与自然语言引述形态：兼顾带引号的多词值（"foo bar"）、全半角引号与反引号、带转义引号、未闭合值、反斜杠续行与截断未配对反斜杠、JSON、命令行与自然语言（支持全角冒号与跨行）
+  // 英文键名使用单词边界 \b 防止 compass=enabled / bypass=enabled 等普通变量被误伤
   [
-    /((?:"|')?(?:password|passwd|pwd|token|secret|api[_-]?key|authorization|access[_-]?key|private[_-]?key|accountkey|connection[_-]?string|auth[_-]?token)(?:"|')?\s*[:=]\s*)(?:"|')?[^\s"',;}]+/gi,
+    /((?:"|'|`|“|‘)?\b(?:password|passwd|passphrase|pass|pwd|token|secret|api[_-]?key|auth|authorization|access[_-]?key|private[_-]?key|accountkey|connection[_-]?string|auth[_-]?token)\b(?:"|'|`|”|’)?\s*(?:[:=：]|\s+is\s+|\s+was\s+set\s+to\s+|\s+was\s+|\s+set\s+to\s+|\s+changed\s+to\s+|是|为|设为|重置为|改成)\s*)(?:"(?:\\(?:[\s\S]|$)|[^"\\])*(?:"|$)|'(?:\\(?:[\s\S]|$)|[^'\\])*(?:'|$)|`(?:\\(?:[\s\S]|$)|[^`\\])*(?:`|$)|“(?:\\(?:[\s\S]|$)|[^”\\])*(?:”|$)|‘(?:\\(?:[\s\S]|$)|[^’\\])*(?:’|$)|[^\s"',;“”‘’}]+)/gi,
+    '$1<凭据>',
+  ],
+  [
+    /((?:密码|口令|密钥|令牌|私钥)\s*(?:[:=：]|是|为|设为|重置为|改成)\s*)(?:"(?:\\(?:[\s\S]|$)|[^"\\])*(?:"|$)|'(?:\\(?:[\s\S]|$)|[^'\\])*(?:'|$)|`(?:\\(?:[\s\S]|$)|[^`\\])*(?:`|$)|“(?:\\(?:[\s\S]|$)|[^”\\])*(?:”|$)|‘(?:\\(?:[\s\S]|$)|[^’\\])*(?:’|$)|[^\s"',;“”‘’}]+)/gi,
     '$1<凭据>',
   ],
 ]
@@ -67,6 +72,18 @@ export function redact(text) {
     return `${lead}<绝对路径>/${baseName(String(m).slice(lead.length))}`
   })
 
+  for (const [re, rep] of CREDENTIAL_PATTERNS) s = s.replace(re, rep)
+  return s
+}
+
+/**
+ * 仅对文本中的凭据/密钥/令牌进行脱敏（不破坏文件系统路径）。
+ * 用于需要保留项目绝对路径的内部状态/日志落盘。
+ */
+export function redactCredentials(text) {
+  let s = String(text == null ? '' : text)
+  // eslint-disable-next-line no-control-regex
+  s = s.replace(/\u001b\[[0-9;]*[A-Za-z]/g, '')
   for (const [re, rep] of CREDENTIAL_PATTERNS) s = s.replace(re, rep)
   return s
 }

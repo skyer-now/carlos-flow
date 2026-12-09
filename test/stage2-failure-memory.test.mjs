@@ -32,6 +32,7 @@ const {
   confirmFailureExperience,
   redact,
 } = await import('../src/failure-memory.js')
+const { redactCredentials } = await import('../src/redact.js')
 const { inferProactiveGuidelines } = await import('../src/dispatch.js')
 const { generateQASheet, exportQASheet } = await import('../ui/narrator.js')
 
@@ -235,6 +236,43 @@ describe('阶段二 · 项目隔离失败记忆', () => {
     }
     // 协议与主机名保留，审阅时仍能定位是哪个服务
     assert.ok(redact('postgres://u:p@db.internal:5432/prod').includes('db.internal'))
+  })
+
+  it('脱敏覆盖中英双语自然语言凭据、全半角冒号与引述形态', () => {
+    const bilingualCases = [
+      // 中文自然语言与标点
+      ['我的数据库密码是 "Root@2026#Secure"', 'Root@2026#Secure'],
+      ["接口的访问密钥为 'ak_live_abcdef123456'", 'ak_live_abcdef123456'],
+      ['配置项私钥设为 “MIIEowIBAAKCAQEA”', 'MIIEowIBAAKCAQEA'],
+      ['用户口令：P@ssw0rd123', 'P@ssw0rd123'],
+      ['临时令牌改成 `tok_sandbox_998877`', 'tok_sandbox_998877'],
+      ['系统密钥为 secret_val_xyz', 'secret_val_xyz'],
+      // 英文自然语言与语法
+      ['The api_key is "sk_live_1234567890abcdef"', 'sk_live_1234567890abcdef'],
+      ["My production password was set to 'MyP@ssw0rd!2026'", 'MyP@ssw0rd!2026'],
+      ['Database connection_string is "Server=127.0.0.1;Password=secret123"', 'secret123'],
+      ['Auth_token changed to `bearer_token_val_456`', 'bearer_token_val_456'],
+      ['Passphrase was "correct-horse-battery-staple"', 'correct-horse-battery-staple'],
+    ]
+    for (const [input, secret] of bilingualCases) {
+      const out = redact(input)
+      assert.ok(!out.includes(secret), `中英双语脱敏未覆盖：${input} -> ${out}`)
+    }
+
+    // 负向与边界用例
+    // 1. 仅脱敏凭据的 redactCredentials 必须保全文件系统绝对路径
+    const absPathInput = 'database password="secret123" at D:/cindy/my-project/src/auth.js'
+    const credOnlyOut = redactCredentials(absPathInput)
+    assert.ok(!credOnlyOut.includes('secret123'), 'redactCredentials 必须脱敏凭据')
+    assert.ok(credOnlyOut.includes('D:/cindy/my-project/src/auth.js') || credOnlyOut.includes('D:\\cindy\\my-project\\src\\auth.js'), 'redactCredentials 不得破坏绝对路径')
+
+    // 2. 普通文本词汇仅作字段名时不误伤吞字，不误伤含子串的变量（如 compass / bypass）
+    const normalText = 'The password field is required in form validation; compass=enabled; bypass=true; secretary=alice'
+    const normalOut = redact(normalText)
+    assert.ok(normalOut.includes('form validation'), '普通语境词汇不得异常破坏后续文本')
+    assert.ok(normalOut.includes('compass=enabled'), '不得误脱敏 compass=enabled')
+    assert.ok(normalOut.includes('bypass=true'), '不得误脱敏 bypass=true')
+    assert.ok(normalOut.includes('secretary=alice'), '不得误脱敏 secretary=alice')
   })
 
   it('verify 大输出工件落盘前已脱敏，元数据仍基于原始文本', async () => {
