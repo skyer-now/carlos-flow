@@ -12,6 +12,8 @@ export const CARD_MARKER = 'FLOW_CARD:';
 //   · 缺省 / 'code'：代码卡（真实 verify + 负对照）；
 //   · 'doc'：纯文档卡（免代码 verify / 负对照，范围与双轴审查照常）。
 export const CARD_KINDS = ['code', 'doc'];
+import { isSecretBearingPath } from './secret-paths.js'
+export { isSecretBearingPath }
 
 const SENSITIVE_NAMES = new Set([
   '.env', '.env.local', '.env.development', '.env.production', '.env.test',

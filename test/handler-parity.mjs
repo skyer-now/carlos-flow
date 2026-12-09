@@ -28,7 +28,15 @@ assert.equal(tools.length, 31)
 //     ③ 本次受限新增：kind 属性（首位，枚举 code/doc）与描述后缀，下面逐字断言。
 const first22 = schemas.slice(0, 22)
 const sha = value => createHash('sha256').update(JSON.stringify(value)).digest('hex')
-assert.equal(sha(first22.filter(t => t.name !== 'flow_submit_requirement')), 'c6b14afb14d09ff0c2ecdd221b4bef5555438613c9b23d19f982b7fd181535f8', '其余 21 个底层操作与 HEAD 逐项一致')
+// B01: flow_audit_submit 的 inputSchema 声明 required:['batch_id','axis','verdict']
+const auditSubmitSchema = first22.find(t => t.name === 'flow_audit_submit').inputSchema
+assert.deepEqual(auditSubmitSchema.required, ['batch_id', 'axis', 'verdict'], 'B01：flow_audit_submit 必须在 schema 层声明 required（batch_id 必填）')
+for (const field of auditSubmitSchema.required) assert.ok(field in auditSubmitSchema.properties, 'B01：required 字段必须在 properties 中声明：' + field)
+const first22WithoutB01 = structuredClone(first22)
+delete first22WithoutB01.find(t => t.name === 'flow_audit_submit').inputSchema.required
+assert.equal(sha(first22WithoutB01.filter(t => t.name !== 'flow_submit_requirement')), 'c6b14afb14d09ff0c2ecdd221b4bef5555438613c9b23d19f982b7fd181535f8', 'B01：除 required 外其余 21 个底层操作与旧摘要逐项一致')
+assert.equal(sha(first22WithoutB01), 'c6fa8f662098a391d9a663b894b8ae65ab6f32c4be667741ef2bc5ab18470918', 'B01：除 required 外底层 22 个操作与旧摘要逐项一致')
+assert.equal(sha(first22.filter(t => t.name !== 'flow_submit_requirement')), 'ea6eed37cf3e0b4413bb438ad8b167f9ac542854997e224bcd980f1e5609126d', '其余 21 个底层操作与 HEAD 逐项一致（B01 后新摘要）')
 const submitContract = structuredClone(first22.find(t => t.name === 'flow_submit_requirement'))
 assert.equal(Object.keys(submitContract.inputSchema.properties)[0], 'kind', 'kind 是 flow_submit_requirement 的首个属性')
 assert.deepEqual(submitContract.inputSchema.properties.kind, {
@@ -42,7 +50,7 @@ assert.ok(!submitContract.inputSchema.required, 'kind 是可选参数：缺省�
 submitContract.description = submitContract.description.slice(0, -kindSuffix.length)
 delete submitContract.inputSchema.properties.kind
 assert.equal(sha(submitContract), 'a66f70fbe2c5c860391501a7d58e5f4ce29c86b5a9fa7e071a53297cb5c4ceb2', 'flow_submit_requirement 去掉 kind 新增后的剩余契约')
-assert.equal(sha(first22), 'c6fa8f662098a391d9a663b894b8ae65ab6f32c4be667741ef2bc5ab18470918', '底层 22 个操作的顺序、描述、Schema 固定摘要（含 kind）')
+assert.equal(sha(first22), '317cc93b73a63371eac1f59ba6b1750cdc148383186bc903b2e524a4e669aab9', '底层 22 个操作的顺序、描述、Schema 固定摘要（含 kind 与 B01 required）')
 const facadeNames = tools.filter(t => t.name.startsWith('carlos_')).map(t => t.name)
 assert.deepEqual(facadeNames, ['carlos_task', 'carlos_verify', 'carlos_review', 'carlos_manage'], '四个门面顺序固定')
 assert.ok(tools.some(t => t.name === 'flow_read_artifact'), '工件读取工具 flow_read_artifact 必须存在')
@@ -78,8 +86,9 @@ assert.deepEqual(replies.find(r => r.id === 2).result.tools, schemas)
 for (let i = 0; i < cases.length; i++) {
   const result = replies.find(r => r.id === i + 3)?.result
   assert.equal(result?.isError, true, `${cases[i][0]} 缺参或非法值必须拒绝`)
-  // 原子 claim/审查提交无 required 字段：缺业务前置条件是领域拒绝，不伪称 Schema 缺参。
-  if (i === 0 || i === 2) {
+  // 原子 claim 无 required 字段：缺业务前置条件是领域拒绝，不伪称 Schema 缺参。
+  // B01 后审查提交（i===2）在 Schema 层声明 batch_id/axis/verdict 必填，缺参走 INVALID_TOOL_ARGUMENTS，末尾额外断言 missing 含 batch_id。
+  if (i === 0) {
     assert.equal(result.structuredContent, undefined)
     continue
   }
@@ -92,6 +101,7 @@ for (let i = 0; i < cases.length; i++) {
   assert.deepEqual(result.structuredContent.originalArguments, expectedArgs)
   assert.ok(result.structuredContent.schema)
   assert.ok(Array.isArray(result.structuredContent.missing))
+  if (i === 2) assert.ok(result.structuredContent.missing.includes('batch_id'), 'B01：缺 batch_id 必须在 Schema 层被报为缺失字段')
 }
 const { auditRequests, guideError, fail } = await import('../src/handlers/shared.js')
 const card = { goal: ' 已填目标 ', quote: '用户原话', scope: ['existing.js'], acceptance: [], verify: { cmd: '' }, confirmed: false }

@@ -38,6 +38,8 @@ export const FLOW_HOME = path.normalize(
   expandHome(process.env.CARLOS_FLOW_HOME) ||
     path.join(os.homedir(), '.carlos-flow'),
 )
+import { isSecretBearingPath } from './secret-paths.js'
+export { isSecretBearingPath }
 export const AUDIT_DIR = path.join(FLOW_HOME, 'gate-audit')
 export const TELEMETRY_DIR = path.join(FLOW_HOME, 'gate-telemetry')
 export const RUNS_DIR = path.join(FLOW_HOME, 'gate-state', 'runs')
@@ -1897,11 +1899,11 @@ function platformField(fields) {
   return platform ? { platform } : {}
 }
 
-// 最终落盘记录上限 16MiB（兼容历史百万“中文😀”约10MB回归）；业务输入预检更保守。
-// 包括 JSON 转义、平台/时间/身份/链包装及换行，拒绝而非截断。
+// 最终落盘记录上限 16MiB（兼容历史百万“中文😀”约10MB回归）；业务输入预检更保守（512KB）。
 export const AUDIT_RECORD_MAX_BYTES = 16 * 1024 * 1024
 export const AUDIT_INPUT_MAX_BYTES = 512 * 1024
 export const AUDIT_INPUT_MAX_ITEMS = 4096
+
 function auditCapacityError(kind, bytes) {
   const error = new Error(`审计容量超限：${kind} ${bytes} 字节，上限 ${AUDIT_RECORD_MAX_BYTES}；未截断或删除证据，需人工处理`)
   error.code = 'AUDIT_CAPACITY'

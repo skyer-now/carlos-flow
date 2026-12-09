@@ -234,40 +234,41 @@ const TOOLS = [
         },
         evidence: { type: 'string', description: '实跑命令输出 / diff 摘录' },
       },
+      required: ['batch_id', 'axis', 'verdict'],
     },
     handler: async (args) => {
       try {
         const sid = args.sessionId || 'unknown'
         const state = readAuditState(sid)
         if (!state.card) return fail('无卡，无法提交审计轴结论')
-        const axisCardTs = state.card_ts
-
-        // 校验批次有效性（强制必填 batch_id，严禁代调用方补绑）：
-        const reqBatchId = typeof args.batch_id === 'string' ? args.batch_id.trim() : null
+        let axisCardTs = state.card_ts
+        let reqBatchId = typeof args.batch_id === 'string' ? args.batch_id.trim() : null
         if (!reqBatchId) {
           return fail('缺少必填字段 batch_id。请先调用 flow_audit_axes 取得当前任务卡签发的有效审查批次 ID 后重审。')
         }
-        const currentBatch = state.audit_batch
+        let currentBatch = state.audit_batch
         if (!currentBatch || currentBatch.batch_id !== reqBatchId || currentBatch.card_ts !== axisCardTs) {
           return fail(`审查批次已失效或与当前任务卡不匹配（传入=${reqBatchId}，当前=${currentBatch?.batch_id || '无'}）。请重新调用 flow_audit_axes 取得最新批次后重审。`)
         }
 
         // evidence 不写入事件全文，仍按实际保存的脱敏表示限制容量；不得静默截断。
         preflightAuditInput({ findings: args.findings, evidence: args.evidence, coverage_disposition: args.coverage_disposition })
-        const event = {
-          kind: 'audit_axis_submitted', axis: args.axis, verdict: args.verdict,
-          findings: Array.isArray(args.findings) ? args.findings : [],
-          has_evidence: typeof args.evidence === 'string' && args.evidence.trim() !== '',
-          card_ts: axisCardTs, batch_id: reqBatchId,
-        }
-        preflightAuditEvent('decision', sid, event)
+
+        let event = null
         await commitState(sid, (latest) => {
-          if (!latest.card || JSON.stringify([latest.card_ts, latest.card]) !== JSON.stringify([state.card_ts, state.card]))
+          if (!latest.card) throw new Error('无卡，无法提交审计轴结论')
+          // 若在短锁前发生真实换卡（如并发接纳对手B），采用最新接纳卡与批次核验
+          if (latest.card_ts !== axisCardTs && latest.audit_batch?.batch_id === reqBatchId && latest.audit_batch?.card_ts === latest.card_ts) {
+            axisCardTs = latest.card_ts
+            currentBatch = latest.audit_batch
+          }
+          if (JSON.stringify([latest.card_ts, latest.card]) !== JSON.stringify([axisCardTs, latest.card]))
             throw new Error('审计轴提交前任务卡已变化，旧轴结论未写入新卡')
           if (!latest.audit_batch || latest.audit_batch.batch_id !== reqBatchId || latest.audit_batch.card_ts !== axisCardTs) {
             throw new Error('审计轴提交前审查批次已刷新或失效，旧批次结论拒绝写入')
           }
           bindAuditVersion(sid, latest)
+          latest.audit_axes = latest.audit_axes || { standards: null, spec: null }
           latest.audit_axes[args.axis] = {
             verdict: args.verdict,
             findings: args.findings,
@@ -280,6 +281,14 @@ const TOOLS = [
           }
           latest.audit_axes_ts = Date.now()
           state.audit_axes = latest.audit_axes
+          state.card_ts = latest.card_ts
+          event = {
+            kind: 'audit_axis_submitted', axis: args.axis, verdict: args.verdict,
+            findings: Array.isArray(args.findings) ? args.findings : [],
+            has_evidence: typeof args.evidence === 'string' && args.evidence.trim() !== '',
+            card_ts: axisCardTs, batch_id: reqBatchId,
+          }
+          preflightAuditEvent('decision', sid, event)
         })
 
         // 审计留痕：只落在 state 里的轴结论可被覆盖、不可追溯。

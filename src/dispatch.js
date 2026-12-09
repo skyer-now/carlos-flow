@@ -16,6 +16,8 @@ import {
 //   · pathKey —— win32 折叠大小写、其它平台敏感，授权写法与落盘写法必须同口径；
 //   · realTargetPath —— 唯一一份「这条路径真实落在哪里」的解析。
 import { pathKey, realTargetPath } from './card.js'
+import { isSecretBearingPath } from './secret-paths.js'
+export { isSecretBearingPath }
 import {
   loadProjectFailureMemory,
   saveProjectFailureMemory,
