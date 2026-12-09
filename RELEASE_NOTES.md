@@ -1,19 +1,20 @@
-# Carlos Flow v3.6.10 发布说明
+# Carlos Flow v3.6.11 发布说明
 
-本版重点闭合普通验证与负对照的命令规则执行一致性，并强化验证/负对照失效时对完成态与历史裁定的级联撤销保障。
+本版本主要优化 Agent 免检授权交互体验，切断无授权时的频繁确认弹窗打扰；完善测试夹具负对照支持；并闭合 batch_id 批次强校验与审计容量防爆保障。
 
-## 普通验证与负对照规则一致性闭合（G1）
+## 免检交互优化：无授权申请静默拒绝（A）
 
-- 在 `src/handlers/verify.js` 的负对照执行入口（`falsify`），严格在获取任务卡身份后、正式执行 `runNegativeControl` 之前，前置调用 `checkCommandRules` 危险命令防御规则链。
-- 全量覆盖 R7（递归删除项目根目录）、R8（全局盲杀进程）、R16（不可逆外部发布/部署副作用）等规则拦截，杜绝通过切换为负对照入口绕过命令规则审查。
-- 规则拒绝时作为「本次无法执行」返回并安全作废旧负对照证据，绝不将其误记为「改动前测试失败」的负对照有效证据。
+- `src/handlers/infra.js` 中，Agent 调用 `flow_bypass` 时若无可验证的用户授权，直接返回稳定拒绝码 `BYPASS_NOT_AUTHORIZED`，不再主动生成确认请求或弹出确认卡片。
+- 保留真实用户原话中的明确免检授权（由宿主钩子登记）及显式直连信任机制（`CARLOS_FLOW_TRUST_AGENT_CONFIRM=1`）。
+- 兼容升级前已签发且未过期的单次卡片授权，但不再签发新的免检确认卡，根治 AI 在遇到门禁拦截时频繁向用户抛出免检选择题的打扰问题。
 
-## 证据失效级联撤销完成态（G2）
+## 测试夹具负对照支持与基线核验（B）
 
-- 在 `src/handlers/shared.js` 的 `invalidateLastFalsify` 辅助函数中，除清空 `last_falsify` 外，显式重置 `completed_ok = false`、`verdict = null`、`verdict_role = null` 及 `verdict_ts = 0`。
-- 彻底消除负对照失效或异常后持久化字段中仍残留 `completed_ok: true` 与 `verdict: PASS` 绿灯的风险，保障状态视图与真实有效证据的强一致性。
+- 在 `test/falsify-restore.mjs` 中补充实测用例，验证包含合成凭据占位符的测试源码（如安全规则测试夹具）在快照、负对照（meaningful 判定）及 finally 状态还原中的完整支持。
+- 确认公版路径凭据识别（`isSecretBearingPath`）与测试源码快照流程的清晰边界，防止正常工程测试文件被误排除。
 
-## 回归测试与规则集对齐
+## 核心机制与审计加固
 
-- `test/rules-engine.test.mjs` 补充覆盖 R7/R8/R16 命令在验证与负对照检查中的一致性拦截断言。
-- 完整跑通 `hardening`、`falsify-restore`、`scope-enforcement`、`verify-cas`、`audit-chain`、`cindy-dispatch` 与全量冒烟测试。
+- 强化 `flow_audit_submit` 的 `batch_id` 必填与双重批次校验，杜绝审查结果串批。
+- 审计 Diff 限定作用域范围与工件切片读取，规范凭据路径真源（`src/secret-paths.js`）。
+- 补齐顶层 512KB 审计输入容量硬上限防爆拦截。
