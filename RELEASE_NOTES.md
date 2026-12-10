@@ -1,20 +1,26 @@
-# Carlos Flow v3.6.11 发布说明
+# Carlos Flow v3.6.13 发布说明
 
-本版本主要优化 Agent 免检授权交互体验，切断无授权时的频繁确认弹窗打扰；完善测试夹具负对照支持；并闭合 batch_id 批次强校验与审计容量防爆保障。
+本版本彻底去除人工确认卡片与弹窗交互（v10 架构升级），改为规则在后台全自动改判与静默护航；消除对编程小白用户的选择题打扰。
 
-## 免检交互优化：无授权申请静默拒绝（A）
+## 核心交互升级：彻底拆除确认卡片与弹窗
 
-- `src/handlers/infra.js` 中，Agent 调用 `flow_bypass` 时若无可验证的用户授权，直接返回稳定拒绝码 `BYPASS_NOT_AUTHORIZED`，不再主动生成确认请求或弹出确认卡片。
-- 保留真实用户原话中的明确免检授权（由宿主钩子登记）及显式直连信任机制（`CARLOS_FLOW_TRUST_AGENT_CONFIRM=1`）。
-- 兼容升级前已签发且未过期的单次卡片授权，但不再签发新的免检确认卡，根治 AI 在遇到门禁拦截时频繁向用户抛出免检选择题的打扰问题。
+- 物理拆除 `main.js` 中的 `issueGrantCard`、`grantIssued`、`grantCountdown`、`grantAction` 等全部旧确认卡、倒计时渲染与交互按钮；
+- 后端不再向宿主签发 `USER_CONFIRM_REQUIRED` 状态，Agent 不再被选择题打断，消除了在手机端或电脑端频繁弹出「允许本次 / 不允许」的打扰。
 
-## 测试夹具负对照支持与基线核验（B）
+## 纯函数改判引擎与全自动规则放行/阻断
 
-- 在 `test/falsify-restore.mjs` 中补充实测用例，验证包含合成凭据占位符的测试源码（如安全规则测试夹具）在快照、负对照（meaningful 判定）及 finally 状态还原中的完整支持。
-- 确认公版路径凭据识别（`isSecretBearingPath`）与测试源码快照流程的清晰边界，防止正常工程测试文件被误排除。
+- **高危操作后台直接硬阻断**：写真实密钥凭据（`.env` 等）、篡改宿主配置（`.claude/settings*.json`、`.workbuddy/` 等）或门禁状态目录时，门禁在后台直接硬阻断并向 AI 回传精准报错原因，由 AI 在后台自愈修复或通俗汇报，不弹卡打扰用户；
+- **常规开发操作自动放行**：修改 `package.json`、依赖锁文件、新文件授权及合法追加范围由 `autoRuleDecision` 自动放行并审计记录 `confirmed_via: auto_rule`；
+- **危险命令安全改判**：破坏性 Shell 命令（`git push --force`、`git reset --hard`、`git clean -fd` 等）自动硬阻断；构建产物递归删除（`rm -rf node_modules`/`dist`）经严格防绕过校验后自动放行；常规发布命令与非递归安全删除自动放行；
+- **放行模板文件**：写判定口径精确放行 `.env.example`、`.env.template` 等模板文件。
 
-## 核心机制与审计加固
+## 任务卡与新文件授权解耦
 
-- 强化 `flow_audit_submit` 的 `batch_id` 必填与双重批次校验，杜绝审查结果串批。
-- 审计 Diff 限定作用域范围与工件切片读取，规范凭据路径真源（`src/secret-paths.js`）。
-- 补齐顶层 512KB 审计输入容量硬上限防爆拦截。
+- 新文件授权理由不再强制要求在用户原话中字符级锚定，提供非空说明即可由规则自动放行；
+- 拆解 `confirmed` 字段，任务卡自动放行标记 `confirmed_via: auto_rule`，彻底切断 AI 对人工授权的旁路依赖。
+
+## 测试与守卫
+
+- **AST 断言守卫零退化**（`scripts/check-ast-assertions.mjs`）：等强迁移测试断言，消除旧确认码签名差异，实测 0 退化通过；
+- **全量测试套件回归**：`npm run test:all` 46 阶段 100% 绿灯全部通过（EXIT 0）；
+- **文档与契约同步**：三语 README、`TOOL_CONTRACTS.md`、`TRIGGER_GUIDE.md` 全面清理历史减速带确认码引导文案。
