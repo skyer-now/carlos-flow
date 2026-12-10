@@ -1,3 +1,23 @@
+## [3.6.14] - 2026-12-10 — OpenCode 原生安装、原生权限出口与进程内触发（阶段 1-4）
+
+### ✨ 新增 | Added
+
+- **OpenCode 原生安装**（`client/carlos.js`）：`init --target opencode` 现在把 MCP 合并进真正的宿主配置 `~/.config/opencode/opencode.json`（先备份、只增不删、保留用户其它键），并把 `carlos-flow-judge.js` / `carlos-flow-trigger.js` 复制到 `~/.config/opencode/plugins/`，另写一份安装标记。旧版写到 `plugin/opencode.json` 的那份配置不生效，已废弃。
+- **安全兜底规则**（`opencode.json.template`、`client/carlos.js`）：为凭证文件、强制推送、硬重置、`git clean` 补 `ask` 级原生规则，只补缺失项、不覆盖用户已有值。插件正常时由插件改判、不弹窗；插件没加载时才回落到原生确认，避免「插件坏了就完全裸奔」。
+- **`resources/templates/list`**（`src/mcp-stdio.mjs`）：补空列表应答，消除 OpenCode 每个会话一条 `-32601 Method not found`。
+
+### 🚀 改进 | Changed
+
+- **judge 改用原生权限出口**（`plugins/carlos-flow-judge.js`、`src/judge/core.js`）：优先注册 `permission.evaluate`，拒绝走原生通道、错误信息干净；`execute.before` 只在旧版本（无 evaluate）时作为抛错兜底。用户确认后的重试会把配置层 `ask` 改判为 `allow`，不再二次弹窗。
+- **trigger 改为进程内调用**（`plugins/carlos-flow-trigger.js`）：直接加载 `flow_trigger_check` 处理器，不再每条消息冷启一个 node 进程；加载失败时自动回退原来的 stdio 方式。
+
+### 🧪 测试与守卫 | Tests & Guards
+
+- 新增 OpenCode 安装用例（合法 JSON、合并保留、只增不删、字节幂等、坏 JSON 拒绝、`--all` 不猜目录）；
+- 新增 `resources/templates/list` 协议用例；
+- 新增原生权限出口映射用例（edit / shell / read，确认后 `confirmed` 只放行一次）；
+- `npm run test:all` 全绿（EXIT 0）；OpenCode 2.4.2 实机回归通过。
+
 ## [3.6.13] - 2026-12-10 — 彻底去除用户确认交互改为规则全自动改判（v10）
 
 ### 🚀 核心架构与交互升级 | Architecture & Experience

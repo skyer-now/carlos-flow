@@ -1,26 +1,32 @@
-# Carlos Flow v3.6.13 发布说明
+# Carlos Flow v3.6.14 发布说明
 
-本版本彻底去除人工确认卡片与弹窗交互（v10 架构升级），改为规则在后台全自动改判与静默护航；消除对编程小白用户的选择题打扰。
+本版本面向 OpenCode 用户，修好安装入口、补上原生安全兜底，并把门禁判定与自动触发挪到更稳的宿主通道上。功能行为与 v3.6.13 一致，不引入新的确认卡片或弹窗。
 
-## 核心交互升级：彻底拆除确认卡片与弹窗
+## 一、OpenCode 安装入口修好了
 
-- 物理拆除 `main.js` 中的 `issueGrantCard`、`grantIssued`、`grantCountdown`、`grantAction` 等全部旧确认卡、倒计时渲染与交互按钮；
-- 后端不再向宿主签发 `USER_CONFIRM_REQUIRED` 状态，Agent 不再被选择题打断，消除了在手机端或电脑端频繁弹出「允许本次 / 不允许」的打扰。
+- `carlos-flow init --target opencode` 现在写的是 OpenCode 真正读取的 `~/.config/opencode/opencode.json`，不再往 `plugin/` 子目录写一份不生效的配置。
+- 安装时会先备份原文件，只做增量合并：你已有的 provider、permission、其它 MCP 服务都原样保留。
+- 同时把门禁插件 `carlos-flow-judge.js` 与自动触发插件 `carlos-flow-trigger.js` 复制到 `~/.config/opencode/plugins/`，并写一份 `carlos-flow.installed.json` 版本标记，升级时可直接核对。
+- `init --all` 只在本来就存在 `~/.config/opencode` 目录时才动 OpenCode，不替没安装的宿主创建目录。
 
-## 纯函数改判引擎与全自动规则放行/阻断
+## 二、插件失效时不再完全裸奔
 
-- **高危操作后台直接硬阻断**：写真实密钥凭据（`.env` 等）、篡改宿主配置（`.claude/settings*.json`、`.workbuddy/` 等）或门禁状态目录时，门禁在后台直接硬阻断并向 AI 回传精准报错原因，由 AI 在后台自愈修复或通俗汇报，不弹卡打扰用户；
-- **常规开发操作自动放行**：修改 `package.json`、依赖锁文件、新文件授权及合法追加范围由 `autoRuleDecision` 自动放行并审计记录 `confirmed_via: auto_rule`；
-- **危险命令安全改判**：破坏性 Shell 命令（`git push --force`、`git reset --hard`、`git clean -fd` 等）自动硬阻断；构建产物递归删除（`rm -rf node_modules`/`dist`）经严格防绕过校验后自动放行；常规发布命令与非递归安全删除自动放行；
-- **放行模板文件**：写判定口径精确放行 `.env.example`、`.env.template` 等模板文件。
+- 新增一组原生 `ask` 兜底规则：凭证文件（`.env` 等）、`git push --force` / `-f`、`git reset --hard`、`git clean`。
+- 插件正常工作时，由门禁插件直接改判，不弹窗；只有当插件没加载或被升级弄坏时，才会回落到 OpenCode 自己的确认提示。
+- 只补缺失的规则，不覆盖你已有的 permission 设置，也不放宽任何现有规则。
 
-## 任务卡与新文件授权解耦
+## 三、门禁判定走原生权限通道
 
-- 新文件授权理由不再强制要求在用户原话中字符级锚定，提供非空说明即可由规则自动放行；
-- 拆解 `confirmed` 字段，任务卡自动放行标记 `confirmed_via: auto_rule`，彻底切断 AI 对人工授权的旁路依赖。
+- 门禁插件优先注册 OpenCode 的 `permission.evaluate`，拒绝通过原生通道返回，错误信息更干净，模型能直接读懂并自行修正。
+- 旧版本没有这个通道时，自动回退到原来的抛错拦截，行为不变。
+- 你回复确认码之后的原样重试，会被判定为「已确认放行」，不会再触发第二次原生确认。
 
-## 测试与守卫
+## 四、自动触发不再每条消息冷启进程
 
-- **AST 断言守卫零退化**（`scripts/check-ast-assertions.mjs`）：等强迁移测试断言，消除旧确认码签名差异，实测 0 退化通过；
-- **全量测试套件回归**：`npm run test:all` 46 阶段 100% 绿灯全部通过（EXIT 0）；
-- **文档与契约同步**：三语 README、`TOOL_CONTRACTS.md`、`TRIGGER_GUIDE.md` 全面清理历史减速带确认码引导文案。
+- 触发插件改为在 OpenCode 进程内直接调用 `flow_trigger_check`，不再为每条用户消息启动一个 node 进程。
+- 进程内加载失败时自动回退到原来的 stdio 调用，触发行为与之前一致。
+
+## 五、其它
+
+- 补上 MCP 的 `resources/templates/list` 空应答，OpenCode 日志里不再每个会话刷一条 `Method not found`。
+- 新增安装、协议、权限出口三组回归用例；`npm run test:all` 全绿，OpenCode 2.4.2 实机回归通过。

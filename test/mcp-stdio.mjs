@@ -160,6 +160,11 @@ try {
   const rd = await client.request("resources/read", { uri: "carlos://rules/standards" });
   check("8c. resources/read 能读到资源内容", !!(rd.result && rd.result.contents && rd.result.contents[0] && rd.result.contents[0].text));
   check("8b. prompts/list 回空列表", Array.isArray(prompts.result && prompts.result.prompts));
+  // 8d. resources/templates/list 必须回空列表，不能是 -32601
+  //     背景（2026-12-10 实测）：握手声明了 resources 能力但没实现这个方法，
+  //     OpenCode 每个会话都记一条 Method not found。
+  const templates = await client.request("resources/templates/list", {});
+  check("8d. resources/templates/list 回空模板列表", Array.isArray(templates.result && templates.result.resourceTemplates) && templates.result.resourceTemplates.length === 0);
 
   // 8b. 宿主用 require() 加载随包入口 —— 有顶层 await 就会 ERR_REQUIRE_ASYNC_MODULE
   //     （2026-11-17 实测：插件一调就「Node 工作进程已退出」，排查成本很高）

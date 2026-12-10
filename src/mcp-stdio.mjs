@@ -134,6 +134,11 @@ export class StdioServer {
           ]
         });
         return;
+      case "resources/templates/list":
+        // 规范里 templates/list 与 list 是两件事：我们只提供固定资源、没有 URI 模板。
+        // 必须回空列表 —— 之前没实现，OpenCode 每个会话都记一条 -32601 Method not found。
+        this.reply(id, { resourceTemplates: [] });
+        return;
       case "resources/read": {
         const uri = message.params && message.params.uri;
         if (uri === "carlos://rules/standards") {

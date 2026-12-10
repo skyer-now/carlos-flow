@@ -85,9 +85,12 @@ carlos-flow init --target cindy
 carlos-flow init --target opencode
 ```
 
-生成两处：
-- `~/.config/opencode/plugin/opencode.json`（全局 MCP 注册）
-- 当前目录 `.mcprc`（项目级 MCP 配置）
+生成 / 更新三处：
+- `~/.config/opencode/opencode.json`（真正的宿主配置：合并 MCP，先备份、只增不删）
+- `~/.config/opencode/plugins/carlos-flow-judge.js` 与 `carlos-flow-trigger.js`（门禁与自动触发插件）
+- `~/.config/opencode/carlos-flow.installed.json`（版本与文件清单，便于升级核对）
+
+同时会补几条**缺失的**安全兜底规则（凭证文件、强推、硬重置、`git clean` 设为 `ask`）；用户已有的值一律保留，不覆盖、不放宽。插件正常时由插件改判、不弹窗；插件没加载时才弹原生确认。
 
 **重启 OpenCode**。
 
@@ -145,7 +148,7 @@ carlos-flow flow_status '{"sessionId":"x"}'
 | 平台 | 旧（手动配置） | 新（init 生成） |
 |------|---------------|-----------------|
 | **Cindy** | 手动编辑 `~/.cindy/ghosts/carlos-flow.json` | `carlos-flow init --target cindy` 自动生成 |
-| **OpenCode** | 手动编辑 `~/.config/opencode/plugin/opencode.json` + `.mcprc` | `carlos-flow init --target opencode` 自动生成 |
+| **OpenCode** | 手动编辑 `~/.config/opencode/opencode.json` + 手动放插件 | `carlos-flow init --target opencode` 自动合并配置并安装插件 |
 | **Cursor** | 手动创建 `.cursor/mcp.json` | `carlos-flow init --target cursor` 自动生成 |
 | **Cline** | 手动创建 `.cline/mcp.json` | `carlos-flow init --target cline` 自动生成 |
 | **VS Code** | 手动创建 `.vscode/mcp.json` | `carlos-flow init --target vscode` 自动生成 |

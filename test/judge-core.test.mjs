@@ -24,6 +24,7 @@ const snap = await import(J('snapshot.js'))
 const ledger = await import(J('ledger.js'))
 const l1 = await import(J('audit-l1.js'))
 const core = await import(J('core.js'))
+const failsafe = await import(J('failsafe.js'))
 const homeMod = await import(J('home.js'))
 
 const SCRATCH_ROOT = path.join(ROOT, '.judge-test')
@@ -765,4 +766,66 @@ test('门禁状态目录：删除命令即使目标不在临时目录判定之�
   assert.equal(d(String.raw`del %USERPROFILE%\.carlos-flow\user-grants\s.json`).includes('gate_tamper'), true)
   assert.equal(d('Remove-Item ~/.carlos-flow/judge.json').includes('gate_tamper'), true)
   assert.deepEqual(d('ls ~/.carlos-flow'), [])
+})
+
+// ---- 原生权限出口（permission.evaluate）---------------------------------------------
+//
+// 背景（2026-12-10 实测 2.2.2 / 2.4.2）：原生出口只给 action 与 resources，没有工具名和入参。
+// 写类 resources 是相对 cwd 的路径，shell 的 resources 是命令字符串本身。
+// 这里钉死还原规则，避免"换出口就悄悄不拦了"。
+
+test('原生出口：edit 的 .env 仍按凭证类拦，相对路径按 cwd 解析', () => {
+  const { env } = mkEnv()
+  const proj = mkProject()
+  core.onUserMessage({ env, sid: 'pe1', platform: 'test', text: '加个配置' })
+  const r = core.onPermissionEvaluate({ env, sid: 'pe1', platform: 'test', agent: 'build', cwd: proj, action: 'edit', resources: ['.env'] })
+  assert.equal(r.action, 'nag')
+  assert.equal(r.code, 'credential_write')
+  assert.match(r.message, /凭证类文件/)
+})
+
+test('原生出口：shell 命令按语义分类，普通命令放行', () => {
+  const { env } = mkEnv()
+  const proj = mkProject()
+  core.onUserMessage({ env, sid: 'pe2', platform: 'test', text: '清理一下' })
+  const bad = core.onPermissionEvaluate({ env, sid: 'pe2', platform: 'test', agent: 'build', cwd: proj, action: 'shell', resources: ['git checkout -- src/app.js'] })
+  assert.equal(bad.action, 'nag')
+  assert.equal(bad.code, 'danger_shell')
+  const good = core.onPermissionEvaluate({ env, sid: 'pe2', platform: 'test', agent: 'build', cwd: proj, action: 'shell', resources: ['npm test'] })
+  assert.equal(good.action, 'allow')
+})
+
+test('原生出口：读操作不拦；确认后重试返回 confirmed=true 供出口改判 ask', () => {
+  const { env } = mkEnv()
+  const proj = mkProject()
+  core.onUserMessage({ env, sid: 'pe3', platform: 'test', text: '加个配置' })
+  const read = core.onPermissionEvaluate({ env, sid: 'pe3', platform: 'test', agent: 'build', cwd: proj, action: 'read', resources: ['.env'] })
+  assert.equal(read.action, 'allow')
+
+  const first = core.onPermissionEvaluate({ env, sid: 'pe3', platform: 'test', agent: 'build', cwd: proj, action: 'edit', resources: ['.env'] })
+  assert.equal(first.action, 'nag')
+  const code = first.confirmation.code
+  assert.equal(core.onVerifiedUserMessage({ env, sid: 'pe3', platform: 'test', text: '确认 ' + code }).confirmed, 1)
+  const retry = core.onPermissionEvaluate({ env, sid: 'pe3', platform: 'test', agent: 'build', cwd: proj, action: 'edit', resources: ['.env'] })
+  assert.equal(retry.action, 'allow')
+  assert.equal(retry.confirmed, true, '确认放行必须带 confirmed 标记，出口据此把配置层 ask 改回 allow')
+  // 只放行一次
+  const again = core.onPermissionEvaluate({ env, sid: 'pe3', platform: 'test', agent: 'build', cwd: proj, action: 'edit', resources: ['.env'] })
+  assert.equal(again.action, 'nag')
+})
+
+// ---- 原生权限兜底规则（配置层 ask 的归属判定）---------------------------------------
+
+test('兜底规则：认凭证文件与危险命令，不误伤普通文件', () => {
+  assert.equal(failsafe.matchesFailsafe('edit', ['.env']), true)
+  assert.equal(failsafe.matchesFailsafe('edit', ['.env.local']), true)
+  assert.equal(failsafe.matchesFailsafe('edit', ['config/.env.production']), true)
+  assert.equal(failsafe.matchesFailsafe('edit', ['.env.example']), true, '模板文件也在兜底范围内，但判定核心会放行，插件据此不弹窗')
+  assert.equal(failsafe.matchesFailsafe('edit', ['src/app.js']), false)
+  assert.equal(failsafe.matchesFailsafe('shell', ['git push --force origin main']), true)
+  assert.equal(failsafe.matchesFailsafe('shell', ['git push -f origin main']), true)
+  assert.equal(failsafe.matchesFailsafe('shell', ['git reset --hard HEAD']), true)
+  assert.equal(failsafe.matchesFailsafe('shell', ['git clean -fdx']), true)
+  assert.equal(failsafe.matchesFailsafe('shell', ['git status']), false)
+  assert.equal(failsafe.matchesFailsafe('read', ['.env']), false)
 })

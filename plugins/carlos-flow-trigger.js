@@ -33,10 +33,10 @@
 //   · 任何异常都只记日志、绝不阻断用户消息（插件出错不应该让 OpenCode 挂掉）。
 
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve, dirname } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const DEBUG = process.env.CARLOS_FLOW_TRIGGER_DEBUG === "1";
 const ENABLED = process.env.CARLOS_FLOW_TRIGGER !== "off";
@@ -74,7 +74,42 @@ function findMcpServer() {
       if (existsSync(p)) return p;
     } catch {}
   }
+  // 原生安装（init --target opencode）时插件在 ~/.config/opencode/plugins/，
+  // 包本体不在这条路径上 —— 读宿主配置里的 mcp command 拿真实安装位置。
+  // 不读这份配置就会「插件装好了却静默不触发」。
+  const cfgDirs = [
+    join(process.env.XDG_CONFIG_HOME || join(homedir(), ".config"), "opencode"),
+    join(homedir(), ".config", "opencode"),
+    join(homedir(), "AppData", "Roaming", "opencode"),
+  ];
+  for (const dir of cfgDirs) {
+    try {
+      const j = JSON.parse(readFileSync(join(dir, "opencode.json"), "utf8").replace(/^﻿/, ""));
+      const cmd = j && j.mcp && j.mcp["carlos-flow"] && j.mcp["carlos-flow"].command;
+      const entry = Array.isArray(cmd) ? cmd.find((x) => typeof x === "string" && /index\.js$/.test(x)) : null;
+      if (entry) return resolve(entry);
+    } catch { /* 没有该配置：忽略 */ }
+  }
   return null;
+}
+
+// 状态目录对齐：MCP 子进程拿到的是 opencode.json 里 mcp.environment 的 CARLOS_FLOW_HOME，
+// 插件进程默认拿不到。不同步就会「插件把状态写进 ~/.carlos-flow，MCP 却读另一个目录」。
+// 只在进程内没有显式设置时采用配置里的值，不覆盖用户环境变量。
+function adoptFlowHomeFromConfig() {
+  if (process.env.CARLOS_FLOW_HOME) return;
+  const cfgDirs = [
+    join(process.env.XDG_CONFIG_HOME || join(homedir(), ".config"), "opencode"),
+    join(homedir(), ".config", "opencode"),
+    join(homedir(), "AppData", "Roaming", "opencode"),
+  ];
+  for (const dir of cfgDirs) {
+    try {
+      const j = JSON.parse(readFileSync(join(dir, "opencode.json"), "utf8").replace(/^﻿/, ""));
+      const v = j && j.mcp && j.mcp["carlos-flow"] && j.mcp["carlos-flow"].environment && j.mcp["carlos-flow"].environment.CARLOS_FLOW_HOME;
+      if (typeof v === "string" && v.trim()) { process.env.CARLOS_FLOW_HOME = v.trim(); return; }
+    } catch { /* 没有该配置：忽略 */ }
+  }
 }
 
 // 找 node：OpenCode 桌面端的插件运行时是 Bun，process.execPath 是 opencode 自己，
@@ -171,6 +206,33 @@ async function callMcpTool(serverPath, toolName, args, timeoutMs = 15000) {
   });
 }
 
+// 进程内调用：只加载一次 MCP 目录里的 flow_trigger_check handler，之后同进程调用。
+// 为什么：每条用户消息冷启一个 node 进程（握手 + 单次调用 + 退出）要几百毫秒，
+// 还会与常驻 MCP 进程争同一份状态文件。加载失败（旧版包、缺文件）时返回 null，
+// 调用方自动回退到原来的 stdio 方式，行为不变。
+let triggerToolPromise = null;
+function loadTriggerTool(serverPath) {
+  if (!triggerToolPromise) {
+    triggerToolPromise = (async () => {
+      const { createCatalog } = await import(pathToFileURL(join(dirname(serverPath), "handlers", "catalog.js")).href);
+      const tools = createCatalog(() => { throw new Error("facade 工具不可用于进程内触发"); });
+      const tool = tools.find((t) => t.name === "flow_trigger_check");
+      if (!tool || typeof tool.handler !== "function") throw new Error("flow_trigger_check 不可用");
+      return tool;
+    })().catch(() => null);
+  }
+  return triggerToolPromise;
+}
+
+async function callTriggerInProcess(serverPath, args) {
+  const tool = await loadTriggerTool(serverPath);
+  if (!tool) return null;
+  const out = await tool.handler(args);
+  const text = (out && out.content && out.content[0] && out.content[0].text) || "";
+  if (out && out.isError) return { ok: false, error: String(text).slice(0, 300) };
+  try { return { ok: true, data: JSON.parse(text) }; } catch { return { ok: false, error: "bad json: " + String(text).slice(0, 200) }; }
+}
+
 // 从 parts 里取出用户消息文本（只看 type==="text" 的部分）
 function extractText(parts) {
   if (!Array.isArray(parts)) return "";
@@ -182,6 +244,7 @@ function extractText(parts) {
 }
 
 export const CarlosFlowTriggerPlugin = async ({ client, $, worktree, directory }) => {
+  adoptFlowHomeFromConfig();
   const serverPath = findMcpServer();
   if (!serverPath) {
     console.error("[carlos-flow-trigger] 未找到 MCP server（src/index.js），自动触发未启用");
@@ -201,11 +264,9 @@ export const CarlosFlowTriggerPlugin = async ({ client, $, worktree, directory }
 
       const sessionId = input.sessionID || "default";
       try {
-        const res = await callMcpTool(serverPath, "flow_trigger_check", {
-          sessionId,
-          message,
-          cwd: worktree || directory || process.cwd(),
-        });
+        const args = { sessionId, message, cwd: worktree || directory || process.cwd() };
+        let res = await callTriggerInProcess(serverPath, args);
+        if (!res) res = await callMcpTool(serverPath, "flow_trigger_check", args);
 
         if (!res.ok) {
           if (DEBUG) console.error("[carlos-flow-trigger] 调用失败:", res.error);
@@ -240,6 +301,7 @@ export default {
   // V1 兼容层：1.18.x 要求 default export 带 server()
   server: async (input) => CarlosFlowTriggerPlugin(input || {}),
   setup: async (context) => {
+    adoptFlowHomeFromConfig();
     const serverPath = findMcpServer();
     if (!serverPath) console.error("[carlos-flow-trigger] 未找到 MCP server（src/index.js），自动触发未启用");
     try {
@@ -248,11 +310,13 @@ export default {
           if (!ENABLED || !serverPath) return;
           const message = ev && ev.prompt && typeof ev.prompt.text === "string" ? ev.prompt.text.trim() : "";
           if (!message) return;
-          const res = await callMcpTool(serverPath, "flow_trigger_check", {
+          const args = {
             sessionId: ev.sessionID || "default",
             message,
             cwd: (context.location && context.location.directory) || process.cwd(),
-          });
+          };
+          let res = await callTriggerInProcess(serverPath, args);
+          if (!res) res = await callMcpTool(serverPath, "flow_trigger_check", args);
           if (DEBUG) console.error("[carlos-flow-trigger] v2", res.ok ? JSON.stringify(res.data).slice(0, 200) : res.error);
         } catch (e) {
           if (DEBUG) console.error("[carlos-flow-trigger] 异常:", e && e.message ? e.message : e);

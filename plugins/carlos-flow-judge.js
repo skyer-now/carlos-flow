@@ -50,6 +50,7 @@ function findRoot() {
   }
   // 兜底：opencode.json 里 carlos-flow MCP 的启动参数通常指向 <root>/src/index.js
   for (const cfg of [
+    join(process.env.XDG_CONFIG_HOME || join(homedir(), ".config"), "opencode", "opencode.json"),
     join(homedir(), ".config", "opencode", "opencode.json"),
     join(homedir(), "AppData", "Roaming", "opencode", "opencode.json"),
   ]) {
@@ -64,6 +65,36 @@ function findRoot() {
     try { if (existsSync(join(c, "src", "judge", "core.js"))) return c; } catch { /* 忽略 */ }
   }
   return null;
+}
+
+// 状态目录对齐：MCP 子进程拿到的是 opencode.json 里 mcp.environment 的 CARLOS_FLOW_HOME，
+// 插件进程默认拿不到；不同步会让判定状态和 MCP 读到的目录不一致。
+function adoptFlowHomeFromConfig() {
+  if (process.env.CARLOS_FLOW_HOME) return;
+  const cfgs = [
+    join(process.env.XDG_CONFIG_HOME || join(homedir(), ".config"), "opencode", "opencode.json"),
+    join(homedir(), ".config", "opencode", "opencode.json"),
+    join(homedir(), "AppData", "Roaming", "opencode", "opencode.json"),
+  ];
+  for (const cfg of cfgs) {
+    try {
+      const j = JSON.parse(readFileSync(cfg, "utf8").replace(/^﻿/, ""));
+      const v = j && j.mcp && j.mcp["carlos-flow"] && j.mcp["carlos-flow"].environment && j.mcp["carlos-flow"].environment.CARLOS_FLOW_HOME;
+      if (typeof v === "string" && v.trim()) { process.env.CARLOS_FLOW_HOME = v.trim(); return; }
+    } catch { /* 没有该配置：忽略 */ }
+  }
+}
+
+let failsafePromise = null;
+function loadFailsafe() {
+  if (!failsafePromise) {
+    failsafePromise = (async () => {
+      const root = findRoot();
+      if (!root) return null;
+      try { return await import(pathToFileURL(join(root, "src", "judge", "failsafe.js")).href); } catch { return null; }
+    })();
+  }
+  return failsafePromise;
 }
 
 let grantsPromise = null;
@@ -224,6 +255,7 @@ function guardedToolBefore(cwdOf) {
 
 // ---------- V1（CLI 1.18.x）----------
 export const CarlosFlowJudgePlugin = async ({ client, worktree, directory }) => {
+  adoptFlowHomeFromConfig();
   const cwd = worktree || directory || process.cwd();
   // V1 SDK：client.session.get({ path: { id } }) → { data: Session }
   const getSession = client && client.session && typeof client.session.get === "function"
@@ -257,9 +289,49 @@ export default {
   // V1 兼容层：1.18.x 要求 default export 带 server()
   server: async (input) => CarlosFlowJudgePlugin(input || {}),
   setup: async (context) => {
+    adoptFlowHomeFromConfig();
     const cwdOf = () => (context && (context.location?.directory || context.directory)) || process.cwd();
+    let evaluateActive = false;
+    // 首选：OpenCode 原生权限出口。判定在 evaluate 里做，拒绝走原生通道（错误信息干净、无弹窗）。
+    // 实测（2.2.2 / 2.4.2）：write/edit → action=edit、resources=[相对路径]；shell → action=shell、
+    // resources=[命令字符串]；被本钩子改判 deny 后工具不会执行，也不会再进 execute.before 之后的执行阶段。
     try {
-      context.tool.hook("execute.before", guardedToolBefore(cwdOf));
+      if (context.permission && typeof context.permission.hook === "function") {
+        await context.permission.hook("evaluate", safe(async (ev) => {
+          if (!ev || typeof ev !== "object") return;
+          const sid = ev.sessionID;
+          remember(sid, ev.agent);
+          const core = await loadCore();
+          if (!core) return;
+          const r = core.onPermissionEvaluate({
+            sid, platform: PLATFORM, agent: ev.agent, cwd: cwdOf(),
+            action: ev.action, resources: ev.resources,
+          });
+          if (r.action === "nag" && r.mode === "enforce") {
+            ev.effect = "deny";
+            ev.message = r.message;
+          } else if (ev.effect === "ask") {
+            // 配置层兜底是 ask：插件在正常工作时接管判定，不再弹原生确认。
+            // 只接管我们自己加的那几类兜底规则，用户自己配置的 ask 原样保留。
+            const fs = await loadFailsafe();
+            if (r.confirmed === true || (fs && fs.matchesFailsafe(ev.action, ev.resources))) {
+              ev.effect = "allow";
+            }
+          }
+        }));
+        evaluateActive = true;
+      }
+    } catch (e) {
+      console.error("[carlos-flow-judge] evaluate 注册失败，回退 execute.before 抛错拦截：", e && e.message ? e.message : e);
+    }
+    try {
+      // 没有原生 evaluate 时（旧版本）才用 execute.before 抛错兜底。
+      // 两者不能同时对同一操作生效 —— execute.before 抛错会跳过 evaluate。
+      context.tool.hook("execute.before", async (payload) => {
+        remember(payload && payload.sessionID, payload && payload.agent);
+        if (evaluateActive) return;
+        await guardedToolBefore(cwdOf)(payload);
+      });
       context.session.hook("prompt", safe(async (ev) => {
         const prompt = ev && ev.prompt;
         if (!prompt || typeof prompt.text !== "string") return;
@@ -270,7 +342,7 @@ export default {
         await handlePrompt(ev.sessionID, prompt.text, cwdOf(), (extra) => { prompt.text += extra; }, verified);
       }));
       context.session.hook("experimental.idle", safe((ev) => handleIdle(context, ev, cwdOf())));
-      log("v2 钩子已注册", "cwd=" + cwdOf(), "keys=" + Object.keys(context || {}).join(","), "loc=" + JSON.stringify(context && context.location));
+      log("v2 钩子已注册", "cwd=" + cwdOf(), "evaluate=" + evaluateActive, "keys=" + Object.keys(context || {}).join(","), "loc=" + JSON.stringify(context && context.location));
     } catch (e) {
       console.error("[carlos-flow-judge] v2 注册失败：", e && e.message ? e.message : e);
     }

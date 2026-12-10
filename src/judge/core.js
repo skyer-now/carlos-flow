@@ -11,7 +11,7 @@
 //   3. 减速带是"拦一次要求确认"，不是硬拒绝——不该审的场景不能把日常开发拖慢。
 //
 // 所有函数都不抛错：内部异常按"放行 + 记降级事件"处理，判定核心自己出问题不能阻塞用户。
-import { toolClass, extractWriteTargets, classifyPath, countsTowardScale, pathKey } from './paths.js'
+import { toolClass, extractWriteTargets, classifyPath, countsTowardScale, pathKey, normalizePath } from './paths.js'
 import { classifyShell } from './shell.js'
 import { classifyEmotion } from './emotion.js'
 import { loadConfig, projectSettings } from './config.js'
@@ -191,7 +191,10 @@ export function onToolBefore(ctx) {
     let nag = null // { code, mode, detail }
 
     if (tclass === 'write') {
-      const ex = extractWriteTargets(ctx.tool, ctx.input, ctx.cwd)
+      // onPermissionEvaluate 已经拿到了宿主解析好的目标列表（相对 cwd），不再从入参里猜。
+      const ex = Array.isArray(ctx.targets)
+        ? { targets: ctx.targets.map((p) => ({ path: p, op: 'write' })), unknown: false }
+        : extractWriteTargets(ctx.tool, ctx.input, ctx.cwd)
       result.unknownTarget = ex.unknown
       const targets = ex.targets.map((t) => ({ ...t, cls: classifyPath(t.path, env) }))
       result.targets = targets
@@ -246,6 +249,8 @@ export function onToolBefore(ctx) {
         if (memoryConsumed) {
           const persisted = S.saveSession(st, env)
           if (persisted) {
+            // 标记「这一次是用户确认后放行」：原生 evaluate 出口据此把配置层兜底的 ask 改回 allow。
+            result.confirmed = true
             emitEvent('nag_confirmed', { sid: st.sid, platform: identityOf(ctx).platform, agent, code: nag.code, mode: nag.mode, tool: ctx.tool }, env)
           } else {
             // 状态保存失败：回写确认信息以防丢失，且在 enforce 模式下拒绝放行
@@ -320,6 +325,29 @@ export function onToolBefore(ctx) {
     return { action: 'allow', mode: 'enforce', targets: [], unknownTarget: false }
   }
   return result
+}
+
+/**
+ * 原生权限出口（OpenCode permission.evaluate）。
+ *
+ * 宿主给的是 action（edit/shell/read…）与 resources（写类=相对路径，shell=命令字符串），
+ * 没有工具名和原始入参。这里把它们还原成判定核心认识的形状：
+ *   · shell → 命令分类；edit → 目标路径分类；其余（read/other）一律放行。
+ * 与 onToolBefore 共用同一套决策，避免两条出口行为不一致。
+ */
+export function onPermissionEvaluate(ctx) {
+  const action = String((ctx && ctx.action) || '')
+  const resources = Array.isArray(ctx && ctx.resources)
+    ? ctx.resources.filter((r) => typeof r === 'string' && r.trim())
+    : []
+  if (action === 'shell') {
+    return onToolBefore({ ...ctx, tool: 'shell', input: { command: resources[0] || '' } })
+  }
+  if (action === 'edit') {
+    const targets = resources.map((r) => normalizePath(r, ctx && ctx.cwd)).filter(Boolean)
+    return onToolBefore({ ...ctx, tool: 'write', targets })
+  }
+  return { action: 'allow', mode: 'enforce', targets: [], unknownTarget: false }
 }
 
 // ---- 回合末检查点 ------------------------------------------------------------

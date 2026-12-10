@@ -12,6 +12,7 @@ import { resolve, join, dirname, isAbsolute, parse } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import os from "node:os";
 import { PID_DIR, pidFile, PID_FILE_RE } from "../src/bridge-pid.js";
+import { FAILSAFE_PERMISSION } from "../src/judge/failsafe.js";
 
 // 状态/审计根目录默认值：与 src/state.js 的 FLOW_HOME 保持一致（跨平台）
 const DEFAULT_FLOW_HOME = join(os.homedir(), ".carlos-flow");
@@ -816,6 +817,119 @@ function runInit() {
       }
     };
   };
+  // ---- OpenCode 原生安装 ----
+  //
+  // 背景（2026-12-10 实测）：旧实现把配置写到 ~/.config/opencode/plugin/opencode.json，
+  // 而 OpenCode 读的是 ~/.config/opencode/opencode.json —— 写进 plugin 子目录的那份不生效；
+  // judge / trigger 两个插件也从未被安装。结果是「按官方步骤装完，MCP 不通、门禁不生效」。
+  //
+  // 现在的做法：
+  //   1) 合并进真正的宿主配置（先备份、只增不删、原样保留用户其它键）；
+  //   2) mcp command 写真实可解析的安装路径 —— judge 找不到包根时会读它，写错就静默降级；
+  //   3) 两个插件复制到 plugins/（复数，实测 2.2.2 / 2.4.2 都加载）；
+  //   4) 写一份安装标记（版本 + 文件清单），方便升级核对。
+  //
+  // permission 只补「缺失的兜底规则」，从不放宽或覆盖用户已有的值：
+  // 兜底用 ask 而不是 deny —— 配置层 deny 是终局，会让 judge 的「确认一次后放行」永远走不到；
+  // ask 在插件正常时由 judge 改判（不弹窗），插件没加载时才弹原生确认，正好是 fail-safe。
+  const stripBom = (s) => (s.charCodeAt(0) === 0xFEFF ? s.slice(1) : s);
+  const installOpenCode = (homeDir) => {
+    const ocDir = join(homeDir, '.config', 'opencode');
+    const cfgPath = join(ocDir, 'opencode.json');
+    const pluginsDir = join(ocDir, 'plugins');
+    mkdirSync(pluginsDir, { recursive: true });
+    const flowHome = process.env.CARLOS_FLOW_HOME || join(homeDir, '.carlos-flow');
+    const version = JSON.parse(readFileSync(join(ROOT_ABS, 'package.json'), 'utf8')).version;
+
+    const { leaf: oldCfg } = inspect(cfgPath);
+    let bytes = null, value = {};
+    if (oldCfg) {
+      const fd = openSync(cfgPath, constants.O_RDONLY | (constants.O_NOFOLLOW || 0));
+      try { bytes = readFileSync(fd); } finally { closeSync(fd); }
+      const text = stripBom(bytes.toString('utf8'));
+      try { value = JSON.parse(text); } catch { throw new Error('现有 ' + cfgPath + ' 不是合法 JSON，已停止且未做任何修改'); }
+      if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('现有 opencode.json 根必须为对象，已停止且未做任何修改');
+    }
+    const next = JSON.parse(JSON.stringify(value));
+
+    // 1) MCP：更新 command / type / enabled，保留用户在同一条目里写的其它键
+    if (next.mcp === undefined) next.mcp = {};
+    if (!next.mcp || typeof next.mcp !== 'object' || Array.isArray(next.mcp)) throw new Error('现有 mcp 字段不是对象，已停止且未做任何修改');
+    const prevEntry = next.mcp['carlos-flow'] && typeof next.mcp['carlos-flow'] === 'object' && !Array.isArray(next.mcp['carlos-flow'])
+      ? next.mcp['carlos-flow'] : {};
+    const prevEnv = prevEntry.environment && typeof prevEntry.environment === 'object' && !Array.isArray(prevEntry.environment)
+      ? prevEntry.environment : {};
+    next.mcp['carlos-flow'] = {
+      ...prevEntry,
+      type: 'local',
+      command: [process.execPath, join(ROOT_ABS, 'src', 'index.js')],
+      enabled: true,
+      environment: { ...prevEnv, CARLOS_FLOW_HOME: flowHome },
+    };
+
+    // 2) 安全兜底：只补缺失键，值永远是 ask
+    const added = [];
+    if (typeof next.permission !== 'string') {
+      if (next.permission === undefined) next.permission = { '*': 'allow' };
+      if (next.permission && typeof next.permission === 'object' && !Array.isArray(next.permission)) {
+        for (const [action, patterns] of Object.entries(FAILSAFE_PERMISSION)) {
+          const cur = next.permission[action];
+          // 用户把整类设成字符串（整体 allow/deny）时不拆他的结构
+          if (cur !== undefined && (cur === null || typeof cur !== 'object' || Array.isArray(cur))) continue;
+          next.permission[action] = { ...(cur || {}) };
+          for (const pattern of patterns) {
+            if (!Object.hasOwn(next.permission[action], pattern)) {
+              next.permission[action][pattern] = 'ask';
+              added.push(action + ':' + pattern);
+            }
+          }
+        }
+      }
+    }
+
+    // 3) 配置落盘：内容有变化才写，写前留备份
+    const hadBom = !!bytes && bytes.length >= 3 && bytes[0] === 0xEF && bytes[1] === 0xBB && bytes[2] === 0xBF;
+    const nextText = (hadBom ? '\ufeff' : '') + JSON.stringify(next, null, 2) + '\n';
+    let changed = false;
+    if (!bytes || bytes.toString('utf8') !== nextText) {
+      changed = true;
+      if (bytes) {
+        const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+        publish(cfgPath + '.bak-carlos-' + stamp, bytes, null);
+      }
+      publish(cfgPath, nextText, oldCfg, bytes || undefined);
+    }
+
+    // 4) 插件：内容一致就不重写（幂等）
+    const publishIfChanged = (file, content) => {
+      const { leaf: cur } = inspect(file);
+      if (cur) {
+        const fd = openSync(file, constants.O_RDONLY | (constants.O_NOFOLLOW || 0));
+        let same = false;
+        try { same = readFileSync(fd).equals(content); } finally { closeSync(fd); }
+        if (same) return false;
+      }
+      const oldBytes = cur ? readFileSync(file) : undefined;
+      publish(file, content, cur, oldBytes);
+      return true;
+    };
+    const copied = [];
+    for (const name of ['carlos-flow-judge.js', 'carlos-flow-trigger.js']) {
+      const src = readFileSync(join(ROOT_ABS, 'plugins', name));
+      if (publishIfChanged(join(pluginsDir, name), src)) copied.push(name);
+    }
+
+    // 5) 安装标记（确定性内容，便于比对与升级核对）
+    const marker = JSON.stringify({
+      package: 'carlos-flow', version, config: cfgPath,
+      plugins: ['carlos-flow-judge.js', 'carlos-flow-trigger.js'],
+    }, null, 2) + '\n';
+    publishIfChanged(join(ocDir, 'carlos-flow.installed.json'), Buffer.from(marker, 'utf8'));
+
+    return { ok: true, target: 'opencode', config: cfgPath, plugins: ['carlos-flow-judge.js', 'carlos-flow-trigger.js'], permission_added: added, config_changed: changed };
+  };
+
+  const home = resolve(os.homedir());
   const target = opts['--target'] || process.env.CARLOS_INIT_TARGET || (opts.all ? 'generic' : '');
   if (opts.all && (opts['--target'] || opts['--file'] || opts['--path'] || opts['--container'])) throw new Error('--all不可混合自定义参数');
   if (opts['--file'] && opts['--path'] && opts['--file'] !== opts['--path']) throw new Error('文件别名参数冲突');
@@ -827,21 +941,34 @@ function runInit() {
   } else {
     if (opts['--file'] || opts['--path'] || opts['--container']) throw new Error('自定义参数须用于custom-file/custom-path');
     if (!['generic', 'cursor', 'cindy', 'opencode', 'vscode', 'cline', 'claude', 'claude-code', 'workbuddy', 'codex', 'trae', 'qoder'].includes(target)) throw new Error('用法：init --target generic，或custom-file --file 配置.json --container mcpServers');
-    if (opts.all || target === 'cursor') {
-      const marker = resolve('.cursor');
-      try {
-        const s = lstatSync(marker);
-        if (s.isSymbolicLink() || !s.isDirectory()) throw new Error('Cursor标记不是可信普通目录');
-        merge(join(marker, 'mcp.json'), 'mcpServers');
-      } catch (e) { if (e.code !== 'ENOENT') throw e; }
+    if (target === 'opencode') {
+      // 显式要求安装 OpenCode：直接装，不需要事先存在配置目录
+      exported = installOpenCode(home);
+    } else {
+      if (opts.all || target === 'cursor') {
+        const marker = resolve('.cursor');
+        try {
+          const s = lstatSync(marker);
+          if (s.isSymbolicLink() || !s.isDirectory()) throw new Error('Cursor标记不是可信普通目录');
+          merge(join(marker, 'mcp.json'), 'mcpServers');
+        } catch (e) { if (e.code !== 'ENOENT') throw e; }
+      }
+      if (opts.all) {
+        // 只有用户本来就有 OpenCode 配置目录时才动它：不替没装的宿主创建目录
+        try {
+          const s = lstatSync(join(home, '.config', 'opencode'));
+          if (s.isSymbolicLink() || !s.isDirectory()) throw new Error('OpenCode 配置目录不是可信普通目录');
+          installOpenCode(home);
+        } catch (e) { if (e.code !== 'ENOENT') throw e; }
+      }
+      exported = merge(resolve('carlos-mcp.json'), 'mcpServers');
+      const rules = '# AI开发约束\n\n仅作提示，不替代门禁，也不保证宿主自动读取。修改前明确范围；真实执行验证；未经用户授权不提交、不发布。\n';
+      for (const name of ['AGENTS.md', 'AI-DEV-CONSTRAINTS.md']) {
+        const file = resolve(name);
+        if (!inspect(file).leaf) publish(file, rules);
+      }
+      if (target !== 'generic') console.error('已导出通用stdio配置；其它宿主仍不写专属目录（OpenCode 请用 --target opencode）。');
     }
-    exported = merge(resolve('carlos-mcp.json'), 'mcpServers');
-    const rules = '# AI开发约束\n\n仅作提示，不替代门禁，也不保证宿主自动读取。修改前明确范围；真实执行验证；未经用户授权不提交、不发布。\n';
-    for (const name of ['AGENTS.md', 'AI-DEV-CONSTRAINTS.md']) {
-      const file = resolve(name);
-      if (!inspect(file).leaf) publish(file, rules);
-    }
-    if (target !== 'generic') console.error('原生安装/运行未验证，已导出通用stdio配置；不写Cindy/OpenCode旧插件目录。');
   }
   console.log(JSON.stringify(exported, null, 2));
 }

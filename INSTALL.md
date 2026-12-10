@@ -47,7 +47,7 @@ carlos-flow init --target custom-path --path ./host.json --container servers
 
 ## 自动识别和规则文件
 
-`init --all` 只尝试已有可靠标记，目前仅已有 `.cursor` 普通目录；无标记只做通用导出。不会凭空创建其他宿主目录。遇到链接标记或不安全配置拒绝操作。
+`init --all` 只尝试已有可靠标记：已有 `.cursor` 普通目录，或已有 `~/.config/opencode` 普通目录。无标记只做通用导出，不会凭空创建其他宿主目录。遇到链接标记或不安全配置拒绝操作。
 
 `AGENTS.md` 与 `AI-DEV-CONSTRAINTS.md` 只在不存在时生成，不覆盖用户已有文件。它们只是提示，不保证所有宿主自动读取，更不能替代真实门禁。
 
@@ -55,7 +55,8 @@ carlos-flow init --target custom-path --path ./host.json --container servers
 
 - **Qoder 与通义灵码是不同产品**，不能因为同属某厂商就互认配置路径。
 - **Claude Desktop 与 Claude Code 是不同客户端**；`cline` 也不是 Claude Desktop 的别名。
-- `cindy`、`opencode`、`claude` 等旧目标目前降级通用导出，不等同原生安装。不再直写 Cindy 旧 `.cindy/ghosts` 或 OpenCode 旧 `plugin` 目录。
+- **OpenCode 已是原生安装**：`carlos-flow init --target opencode` 会把 MCP 合并进真正的宿主配置 `~/.config/opencode/opencode.json`（先备份、只增不删），并把 judge / trigger 两个插件复制到 `~/.config/opencode/plugins/`，同时写一份安装标记。旧版写到 `plugin/opencode.json` 的做法不生效，已废弃。
+- `cindy`、`claude` 等其它目标目前仍是通用导出，不等同原生安装。
 - VS Code 等宿主必须核对当前版本 schema；本文只说明 `servers` 容器可以显式合并，不据此承诺某个宿主已验收。
 
 官方参考（规范/产品说明，不是本项目实测凭据）：

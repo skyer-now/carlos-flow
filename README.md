@@ -1,7 +1,7 @@
 # Carlos 工作流 (Carlos-Flow)
 
 [![Build Status](https://img.shields.io/badge/build-passing-brightgreen)](https://github.com/skyer-now/carlos-flow)
-[![Version](https://img.shields.io/badge/version-3.6.13-blue)](https://www.npmjs.com/package/carlos-flow)
+[![Version](https://img.shields.io/badge/version-3.6.14-blue)](https://www.npmjs.com/package/carlos-flow)
 [![Glama](https://glama.ai/mcp/servers/skyer-now/carlos-flow/badge)](https://glama.ai/mcp/servers/skyer-now/carlos-flow)
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
@@ -26,7 +26,7 @@
 
 ---
 
-## 🌟 核心特性与亮点 (v3.6.13)
+## 🌟 核心特性与亮点 (v3.6.14)
 
 ### v3.6.1 更新说明
 
@@ -134,14 +134,17 @@ npm install -g carlos-flow
 ### 2. 针对你的开发平台初始化
 ```bash
 carlos-flow init --target generic
+carlos-flow init --target opencode
 carlos-flow init --target custom-file --file ./host.json --container mcpServers
 # 等价别名：custom-path / --path；未知容器、JSONC、坏JSON和链接路径拒写
 carlos-flow init --all
 ```
 
-生成的 `carlos-mcp.json` 使用标准 stdio：`command` 为当前 Node 可执行文件，`args` 直接指向包内 `src/index.js`，不是 Bridge 入口。`init` 不启动 Bridge、不生成令牌、不写全局宿主配置；已有 `carlos-flow` 条目与 Markdown 规则文件保留原字节。仅接受严格 JSON 的显式 `mcpServers` / `servers` 容器；不能据此推断任意宿主原生 schema。`--all` 只对已存在的可靠标记（目前为 `.cursor` 普通目录）尝试合并，否则仅通用导出。规则文件只是提示，不保证所有工具自动加载。
+生成的 `carlos-mcp.json` 使用标准 stdio：`command` 为当前 Node 可执行文件，`args` 直接指向包内 `src/index.js`，不是 Bridge 入口。`init` 不启动 Bridge、不生成令牌、不写全局宿主配置；已有 `carlos-flow` 条目与 Markdown 规则文件保留原字节。仅接受严格 JSON 的显式 `mcpServers` / `servers` 容器；不能据此推断任意宿主原生 schema。`--all` 只对已存在的可靠标记（`.cursor` 普通目录，或 `~/.config/opencode` 普通目录）尝试合并，否则仅通用导出。规则文件只是提示，不保证所有工具自动加载。
 
-Qoder 与通义灵码是不同产品；Claude Desktop 与 Claude Code 也是不同客户端。`claude` 等旧目标目前降级通用导出，不等同原生安装。停止写入 Cindy 旧 `.cindy/ghosts`、OpenCode 旧 `plugin` 目录。未逐一进行真实宿主安装、连接、调用验收的平台，不宣称完全支持。
+`carlos-flow init --target opencode` 是原生安装：把 MCP 合并进 `~/.config/opencode/opencode.json`（先备份、只增不删、保留用户其它键），把 judge / trigger 两个插件复制到 `~/.config/opencode/plugins/`，并写一份安装标记。它只补缺失的安全兜底规则（凭证文件、强推、硬重置、`git clean` 设为 `ask`），用户已有的值一律不覆盖；插件正常时由插件改判、不弹窗，插件没加载时才弹原生确认。
+
+Qoder 与通义灵码是不同产品；Claude Desktop 与 Claude Code 也是不同客户端。`claude` 等旧目标目前降级通用导出，不等同原生安装；OpenCode 已改为原生安装，不再写旧的 `plugin` 目录。未逐一进行真实宿主安装、连接、调用验收的平台，不宣称完全支持。
 
 配置前请核对官方材料：[MCP stdio](https://modelcontextprotocol.io/specification/latest/basic/transports)、[Claude Desktop](https://modelcontextprotocol.io/quickstart/user)、[Claude Code](https://code.claude.com/docs/en/mcp)、[OpenCode](https://opencode.ai/docs/mcp-servers/)、[Qoder](https://docs.qoder.com/)、[通义灵码](https://help.aliyun.com/zh/lingma/)。以上是规范/产品参考，不是本项目实测凭据。
 
@@ -162,7 +165,7 @@ Cindy 插件采用高效的两段式目录：
 - `call_tool` —— 执行具体门禁门面或底层操作，参数填错或缺失时自动下发大白话自纠指引。
 
 ### 在 OpenCode / Cursor / VS Code 等平台中调用
-直接使用标准 MCP 协议，通过对话让 AI 助手调用门禁工具链。
+OpenCode 先跑 `carlos-flow init --target opencode` 再重启：MCP、门禁插件、自动触发一起就位；其它平台通过标准 MCP 协议接入，在对话里让 AI 助手调用门禁工具链。
 
 ---
 

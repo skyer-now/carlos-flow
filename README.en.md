@@ -34,7 +34,7 @@ When using AI coding assistants (like OpenCode, Claude Code, Cursor, VS Code, or
 
 ---
 
-## 🌟 Highlights & New Features in v3.6.13
+## 🌟 Highlights & New Features in v3.6.14
 
 ### v3.6.1 更新说明
 
@@ -147,6 +147,9 @@ carlos-flow init --target claude-desktop
 # Scan installed platforms and connect each (only strict-JSON ones are written)
 carlos-flow init --all
 
+# OpenCode: native install (config merge + plugins)
+carlos-flow init --target opencode
+
 # Generic export / custom file
 carlos-flow init --target generic
 carlos-flow init --target custom-file --file ./host.json --container mcpServers
@@ -159,7 +162,7 @@ carlos-flow init --target custom-file --file ./host.json --container mcpServers
 
 Writable platforms (strict JSON with standard `{command,args}`): Cursor (global), Claude Desktop, Windsurf / Devin, WorkBuddy, Trae / Trae CN, Qoder, VS Code (`servers` in `mcp.json`), Cline.
 
-**Detected but never rewritten**: VS Code / Cursor `settings.json` (JSONC — rewriting as JSON would destroy comments and formatting), Codex (TOML), OpenCode (own `mcp` shape). These only print a paste-ready snippet; the original file stays untouched.
+**Detected but never rewritten**: VS Code / Cursor `settings.json` (JSONC — rewriting as JSON would destroy comments and formatting) and Codex (TOML). These only print a paste-ready snippet; the original file stays untouched. OpenCode is a native target: `init --target opencode` merges `~/.config/opencode/opencode.json` (backup first, additive only), copies the judge / trigger plugins into `~/.config/opencode/plugins/`, and adds only the missing safety fallback rules as `ask` — values you already set are never overwritten.
 
 **No path guessing, no directory creation**: when a platform is not installed the command reports `not_installed` and falls back to the generic export.
 
@@ -167,7 +170,7 @@ This section corrects earlier platform claims: the standard stdio export is `car
 
 **A written entry is not a working platform**: the config entry only means the MCP server is declared; whether the host loads it and can actually call it still needs per-platform verification.
 
-Qoder and Tongyi Lingma are different products; Claude Desktop and Claude Code are different clients. Legacy targets fall back to the generic export and never write the old Cindy `.cindy/ghosts` or OpenCode `plugin` directories. Generating a config is not a native install: hosts that have not been measured are not claimed as fully supported (不宣称完全支持，须在 custom-file / stdio 通用导出下接入).
+Qoder and Tongyi Lingma are different products; Claude Desktop and Claude Code are different clients. Legacy targets fall back to the generic export and never write the old Cindy `.cindy/ghosts` directory; OpenCode is installed natively instead of the retired `plugin` directory. Generating a config is not a native install: hosts that have not been measured are not claimed as fully supported (不宣称完全支持，须在 custom-file / stdio 通用导出下接入).
 
 Official references: [MCP stdio](https://modelcontextprotocol.io/specification/latest/basic/transports), [Claude Desktop](https://modelcontextprotocol.io/quickstart/user), [Claude Code](https://code.claude.com/docs/en/mcp), [OpenCode](https://opencode.ai/docs/mcp-servers/), [Qoder](https://docs.qoder.com/), [Tongyi Lingma](https://help.aliyun.com/zh/lingma/). These are specifications and product references, not measured evidence from this project.
 

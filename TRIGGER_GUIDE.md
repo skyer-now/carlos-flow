@@ -1,6 +1,6 @@
 # Carlos Flow 智能触发引擎使用指南
 
-> **版本**: v3.6.13
+> **版本**: v3.6.14
 > **适用**：`carlos-flow` 单包架构（2.6.0+）
 > **代码位置**：`src/trigger.js`（零外部依赖的纯 JavaScript 实现）
 
@@ -522,7 +522,7 @@ stderr 输出：
 >
 > 三条触发路径（行为一致）：
 > 1. **MCP 工具** —— 调 `flow_trigger_check`（任何 MCP 宿主均可）
-> 2. **OpenCode 插件** —— `plugins/carlos-flow-trigger.js` 监听 `chat.message` 自动调用（opencode 版专有）
+> 2. **OpenCode 插件** —— `plugins/carlos-flow-trigger.js` 监听会话的 `prompt` 事件自动调用（V2 插件 API，2.2.2 / 2.4.2 实测）；`carlos-flow init --target opencode` 会把它装进 `~/.config/opencode/plugins/`
 > 3. **命令行客户端** —— `node client/carlos.js ... --triggerMessage "..."`
 
 ## 📊 评分计算详解
@@ -907,5 +907,5 @@ MIT License
 
 ---
 
-**版本**: v3.6.13
+**版本**: v3.6.14
 **更新日期**: 2026-11-26

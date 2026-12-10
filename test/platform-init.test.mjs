@@ -88,10 +88,75 @@ test('已有Cursor标记才合并，其余宿主与两份规则不覆盖', () =>
   writeFileSync(join(f.root, 'AI-DEV-CONSTRAINTS.md'), '用户约束');
   const r = f.run('--all'); assert.equal(r.status, 0, r.stderr);
   assert.ok(JSON.parse(readFileSync(join(f.root, '.cursor', 'mcp.json'))).mcpServers['carlos-flow']);
-  for (const target of ['opencode', 'qoder', 'claude', 'claude-code']) assert.equal(f.run('--target', target).status, 0);
+  for (const target of ['qoder', 'claude', 'claude-code']) assert.equal(f.run('--target', target).status, 0);
   for (const dir of ['.qoder', '.claude', '.vscode', '.cline']) assert.equal(existsSync(join(f.root, dir)), false);
   assert.equal(readFileSync(join(f.root, 'AI-DEV-CONSTRAINTS.md'), 'utf8'), '用户约束');
+  // --all 不替没装的宿主创建 OpenCode 目录；只有显式 --target opencode 才装
+  assert.equal(existsSync(join(f.home, '.config', 'opencode')), false);
   assert.deepEqual(readdirSync(f.home), []);
+});
+test('opencode 安装：配置合法、命令指向包、插件与标记就位', () => {
+  const f = fixture();
+  const r = f.run('--target', 'opencode'); assert.equal(r.status, 0, r.stderr);
+  const out = JSON.parse(r.stdout);
+  const ocDir = join(f.home, '.config', 'opencode');
+  assert.equal(out.config, join(ocDir, 'opencode.json'));
+  const cfg = JSON.parse(readFileSync(join(ocDir, 'opencode.json'), 'utf8'));
+  const entry = cfg.mcp['carlos-flow'];
+  assert.equal(entry.type, 'local');
+  assert.equal(entry.command[0], process.execPath);
+  assert.equal(entry.command[1], join(dirname(dirname(cli)), 'src', 'index.js'));
+  assert.equal(entry.environment.CARLOS_FLOW_HOME, join(f.home, '.carlos-flow'));
+  // 兜底规则只补缺失项，默认值必须是 ask（deny 会让确认放行永远走不到）
+  assert.equal(cfg.permission.edit['*.env'], 'ask');
+  assert.equal(cfg.permission.bash['git push --force*'], 'ask');
+  for (const name of ['carlos-flow-judge.js', 'carlos-flow-trigger.js']) {
+    assert.equal(readFileSync(join(ocDir, 'plugins', name), 'utf8'), readFileSync(join(dirname(dirname(cli)), 'plugins', name), 'utf8'));
+  }
+  const marker = JSON.parse(readFileSync(join(ocDir, 'carlos-flow.installed.json'), 'utf8'));
+  assert.equal(marker.package, 'carlos-flow');
+  assert.equal(marker.version, JSON.parse(readFileSync(join(dirname(dirname(cli)), 'package.json'), 'utf8')).version);
+});
+test('opencode 安装合并用户配置、只增不删且二次执行字节幂等', () => {
+  const f = fixture();
+  const ocDir = join(f.home, '.config', 'opencode'); mkdirSync(ocDir, { recursive: true });
+  const cfgPath = join(ocDir, 'opencode.json');
+  const before = {
+    主题: '用户',
+    mcp: { other: { command: 'keep' } },
+    permission: { '*': 'allow', edit: { '*.env': 'deny', '用户规则': 'ask' } },
+  };
+  writeFileSync(cfgPath, JSON.stringify(before, null, 2));
+  assert.equal(f.run('--target', 'opencode').status, 0);
+  const once = JSON.parse(readFileSync(cfgPath, 'utf8'));
+  assert.equal(once.主题, '用户');
+  assert.equal(once.mcp.other.command, 'keep');
+  assert.ok(once.mcp['carlos-flow']);
+  // 用户已有的值一律保留，不被兜底覆盖
+  assert.equal(once.permission.edit['*.env'], 'deny');
+  assert.equal(once.permission.edit['用户规则'], 'ask');
+  assert.equal(once.permission.edit['*.env.*'], 'ask');
+  const bytes = readFileSync(cfgPath);
+  assert.equal(f.run('--target', 'opencode').status, 0);
+  assert.deepEqual(readFileSync(cfgPath), bytes);
+});
+test('opencode 安装遇到坏 JSON 拒绝且原字节不动', () => {
+  const f = fixture();
+  const ocDir = join(f.home, '.config', 'opencode'); mkdirSync(ocDir, { recursive: true });
+  const cfgPath = join(ocDir, 'opencode.json');
+  writeFileSync(cfgPath, '{ 坏配置');
+  const r = f.run('--target', 'opencode');
+  assert.notEqual(r.status, 0);
+  assert.match(r.stderr, /不是合法 JSON/);
+  assert.equal(readFileSync(cfgPath, 'utf8'), '{ 坏配置');
+});
+test('--all 只在已有 opencode 目录时安装，不替没装的宿主建目录', () => {
+  const f = fixture();
+  assert.equal(f.run('--all').status, 0);
+  assert.equal(existsSync(join(f.home, '.config', 'opencode')), false);
+  mkdirSync(join(f.home, '.config', 'opencode'), { recursive: true });
+  assert.equal(f.run('--all').status, 0);
+  assert.ok(existsSync(join(f.home, '.config', 'opencode', 'opencode.json')));
 });
 test('servers容器完整合并与原字节幂等', () => {
   const f = fixture(), file = join(f.root, 'host.json');

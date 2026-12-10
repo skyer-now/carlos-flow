@@ -13,20 +13,19 @@
       }
     }
   },
-  "instructions": [
-    "__ROOT__/README.md"
-  ],
-  "model": "<YOUR_PREFERRED_MODEL>",
-  "agent": {
-    "carlos": {
-      "permission": {
-        "question": "allow",
-        "*": "allow"
-      }
-    }
-  },
   "permission": {
-    "question": "allow",
-    "*": "allow"
+    "*": "allow",
+    "edit": {
+      "*.env": "ask",
+      "*.env.*": "ask",
+      "**/.env": "ask",
+      "**/.env.*": "ask"
+    },
+    "bash": {
+      "git push --force*": "ask",
+      "git push -f*": "ask",
+      "git reset --hard*": "ask",
+      "git clean*": "ask"
+    }
   }
 }
