@@ -79,6 +79,11 @@ if (pkg) {
   if (m && m[1] === ver) pass(`TRIGGER_GUIDE.md = ${m[1]}`);
   else fail(`TRIGGER_GUIDE.md 版本 = ${m ? m[1] : "(提取不到)"}，期望 ${ver}`);
 
+  const relNotes = readText(join(ROOT, "RELEASE_NOTES.md")) || "";
+  const relNotesVer = (relNotes.match(/^# Carlos Flow v(\d+\.\d+\.\d+) 发布说明/m) || [])[1];
+  if (relNotesVer === ver) pass(`RELEASE_NOTES.md 顶部 = v${relNotesVer}`);
+  else fail(`RELEASE_NOTES.md 顶部 = ${relNotesVer ? `v${relNotesVer}` : "(提取不到)"}，期望 v${ver}`);
+
   const changelog = readText(join(ROOT, "CHANGELOG.md")) || "";
   const topVer = (changelog.match(/^## \[(\d+\.\d+\.\d+)\]/m) || [])[1];
   if (topVer === ver) pass(`CHANGELOG.md 顶部 = ${topVer}`);

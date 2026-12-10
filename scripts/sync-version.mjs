@@ -110,6 +110,23 @@ if (guide) {
   }
 }
 
+// ---- 3b. RELEASE_NOTES.md 顶部大标题 ----
+let relNotes = readText("RELEASE_NOTES.md");
+if (relNotes) {
+  const relNotesMatch = relNotes.match(/^# Carlos Flow v(\d+\.\d+\.\d+) 发布说明/m);
+  const relNotesVer = relNotesMatch ? relNotesMatch[1] : null;
+
+  if (relNotesVer === ver) {
+    console.log("  ✅ RELEASE_NOTES.md 顶部已是 v" + ver);
+  } else if (CHECK_ONLY) {
+    if (!changedFiles.includes("RELEASE_NOTES.md")) changedFiles.push("RELEASE_NOTES.md");
+    console.log("  ❌ RELEASE_NOTES.md 顶部需同步");
+  } else {
+    const updatedNotes = relNotes.replace(/^# Carlos Flow v\d+\.\d+\.\d+ 发布说明/m, `# Carlos Flow v${ver} 发布说明`);
+    writeText("RELEASE_NOTES.md", updatedNotes);
+  }
+}
+
 // ---- 4. CHANGELOG.md ----
 let changelog = readText("CHANGELOG.md");
 if (changelog) {
