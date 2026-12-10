@@ -1,3 +1,25 @@
+## [3.6.13] - 2026-12-10 — 彻底去除用户确认交互改为规则全自动改判（v10）
+
+### 🚀 核心架构与交互升级 | Architecture & Experience
+
+- **彻底去除人工确认卡片与弹窗交互**（`main.js`）：
+  - 物理拆除 `issueGrantCard`、`grantIssued`、`grantCountdown`、`grantAction` 等全部旧确认卡、倒计时渲染与交互按钮；
+  - 后端不再签发 `USER_CONFIRM_REQUIRED` 状态，消除对小白用户的选择题打扰。
+- **纯函数改判引擎与全自动规则放行/阻断**（`src/judge/rule-verdict.js`、`src/secret-write.js`、`src/judge/repo-root.js`）：
+  - **敏感资产后台直接硬阻断**：写真实密钥凭据（`.env` 等）、篡改宿主配置（`.claude/settings*.json`、`.workbuddy/` 等）或门禁状态目录时，门禁在后台直接阻断并向 AI 回传精准报错原因，由 AI 尝试自愈或通俗汇报，不弹卡打扰用户；
+  - **常规开发文件自动放行**：修改 `package.json`、依赖锁文件、新文件授权及合法追加范围由 `autoRuleDecision` 自动放行并审计记录 `confirmed_via: auto_rule`；
+  - **危险命令安全改判**：破坏性 Shell 命令（`git push --force`、`git reset --hard`、`git clean -fd` 等）自动硬阻断；构建产物递归删除（`rm -rf node_modules`/`dist`）经严格防绕过校验后自动放行；常规发布命令与非递归安全删除自动放行；
+  - **放行模板文件**：写判定口径精确放行 `.env.example`、`.env.template` 等模板文件。
+- **任务卡与新文件授权解耦**（`src/card.js`、`src/handlers/gate.js`）：
+  - 新文件授权理由不再强制要求在用户原话中字符级锚定，提供非空说明即可由规则放行；
+  - 拆解 `confirmed` 字段，任务卡自动放行标记 `confirmed_via: auto_rule`，彻底切断 AI 对人工授权的旁路依赖。
+
+### 🧪 测试与守卫 | Tests & Guards
+
+- **AST 断言守卫零退化**（`scripts/check-ast-assertions.mjs`）：等强迁移测试断言，消除旧确认码签名差异，实测 0 退化通过；
+- **全量测试套件回归**：`npm run test:all` 46 阶段全绿（EXIT 0）；
+- **文档与契约同步**：三语 README、`TOOL_CONTRACTS.md`、`TRIGGER_GUIDE.md` 全面清理历史减速带确认码引导文案。
+
 ## [3.6.12] - 2026-12-09 — 中英双语凭据脱敏增强与自然语言引述形态支持
 
 ### 🔒 安全脱敏与防御 | Security

@@ -124,7 +124,7 @@ const CODE_EXT = new Set([
   '.json', '.yml', '.yaml', '.toml', '.xml',
 ])
 
-function isCredential(segs, base) {
+export function isCredential(segs, base) {
   if (/^\.env(\.|$)/.test(base) && !/(example|sample|template|dist)$/.test(base)) return true
   if (CRED_FILES.has(base)) return true
   for (const seg of segs.slice(0, -1)) if (CRED_SEGMENTS.has(seg)) return true

@@ -718,13 +718,6 @@ await import(${JSON.stringify(new URL('../src/index.js', import.meta.url).href)}
           arguments: args,
         })
       for (const args of [
-        { ...base, confirmed: false },
-        {
-          sessionId: sid,
-          cwd: HOME,
-          appendScope: ['added.js'],
-          reason: card.quote,
-        },
         { ...base, sessionId: 'missing-append-card' },
         { ...base, appendScope: [] },
         { ...base, appendScope: ['not-present.js'] },

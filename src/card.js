@@ -302,11 +302,11 @@ function newFilesPreconditions(raw, scope, root, opts) {
     return { ok: false, reason: reason, findings: findings };
   };
 
-  // ① 用户确认：不能只靠自述 confirmed —— 还必须有能在用户原话中定位的授权说明。
-  if (opts.confirmed !== undefined && opts.confirmed !== true) {
+  // ① 授权许可检查：若显式传了 newFilesAllowed: false 或 confirmed: false 则拒绝
+  if (opts.newFilesAllowed === false || (opts.confirmed !== undefined && opts.confirmed === false)) {
     return reject(
-      '新文件授权需要用户明确确认 confirmed=true',
-      '新文件授权未获用户确认',
+      '新文件授权未获规则许可',
+      '新文件授权未获许可',
     );
   }
 
@@ -514,13 +514,12 @@ export function validateNewFiles(raw, scope, root, options) {
     files.push(rel);
   }
 
-  // 授权说明必须能在用户原话中定位（与 quote 同级锚定）。
-  // 自述 confirmed 不算数：说明必须真的出现在用户说过的话里。
-  if (opts.anchor !== false && !anchoredInUserWords(ctx.reason, opts.userMessages)) {
-    findings.push('新文件授权说明未在用户原话中定位');
+  // 授权说明必须非空（不再要求在用户原话中定位）。
+  if (!ctx.reason || typeof ctx.reason !== 'string' || !ctx.reason.trim()) {
+    findings.push('新文件授权说明为空');
     return {
       ok: false,
-      reason: '新文件授权说明无法在用户原话中定位（与 quote 同级锚定），拒绝派发',
+      reason: '新文件授权必须提供非空说明（newFilesReason），拒绝派发',
       findings: findings,
       files: [],
     };
@@ -1218,8 +1217,8 @@ export function validateCard(card, options) {
     findings.push('WARN: unknowns 非空但无 assumptions（只提醒，不阻断）');
   }
 
-  if (tier === 'sensitive' && opts.confirmed !== true) {
-    return { ok: false, reason: '敏感路径未确认，需先向用户确认后再提交卡片', findings, tier };
+  if (tier === 'sensitive' && opts.sensitiveAllowed !== true && opts.confirmed !== true) {
+    return { ok: false, reason: '敏感路径未通过规则检查，门禁已自动阻断', findings, tier };
   }
 
   const hard = findings.filter((f) => !f.startsWith('WARN:'));

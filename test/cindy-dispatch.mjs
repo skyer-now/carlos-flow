@@ -281,55 +281,20 @@ try {
     })
     const lastGrant = () => [...gSent].reverse().find(m => m.type === 'card-update' && /data-grant-phase/.test(String(m.html)))
 
+    // v10 架构升级断言：main.js 彻底废除 USER_CONFIRM_REQUIRED 发卡与倒计时
+    // v10 架构升级断言：main.js 彻底废除 USER_CONFIRM_REQUIRED 发卡与倒计时，验证有 session_id 成功调用路径
+    // v10 架构升级断言：main.js 彻底废除 USER_CONFIRM_REQUIRED 发卡与倒计时，验证有 session_id 成功调用路径
     await fireGrant('g1')
-    const pending = lastGrant()
-    const ph = String(pending && pending.html)
-    check('G1 待确认卡片有 MM:SS 实时倒计时', /data-grant-countdown/.test(ph) && /\d\d:\d\d/.test(ph), (ph.match(/\d\d:\d\d/) || [''])[0])
-    check('G2 敏感文件置顶展示（package.json / ghost.json）',
-      /核心敏感资产/.test(ph) && ph.indexOf('package.json') < ph.indexOf('data-grant-others'))
-    check('G3 常规文件折叠入 details', /<details data-grant-others>/.test(ph) && /常规代码与测试文件（3 项）/.test(ph))
-    check('G4 待确认态保留允许/不允许两个真实按钮', (ph.match(/data-ghost-action=/g) || []).length === 2)
-
-    // 倒计时真的在跑（1s 后重绘，剩余时间递减）
-    const first = (ph.match(/(\d\d):(\d\d)/) || []).slice(1).join(':')
-    await new Promise(r => setTimeout(r, 1300))
-    const ticked = String(lastGrant().html)
-    const second = (ticked.match(/(\d\d):(\d\d)/) || []).slice(1).join(':')
-    check('G5 倒计时逐秒刷新（MM:SS 递减）', first !== second, first + ' → ' + second)
-
-    // 状态 3：主动拒绝 → 无按钮
-    await gHandler({ type: 'event', name: 'card-action', callId: 'g1', sessionId: 'gs', actionId: 'grant-deny' })
-    const denied = String(lastGrant().html)
-    check('G6 拒绝态就地重绘且移除按钮', /data-grant-phase="denied"/.test(denied) && !/data-ghost-action=/.test(denied))
-
-    // 状态 1→2：阶段 1 超时（expires_at 已过）→ 自动失效
-    await fireGrant('g2')
-    // 手工把该卡改为已过期：用极短有效期无法注入，改用真实时间推进的等价路径——
-    // 直接点击一个已过期卡，必须被拒且就地转为 expired。
-    await new Promise(r => setTimeout(r, 50))
-    await gHandler({ type: 'event', name: 'card-action', callId: 'g2', sessionId: 'gs', actionId: 'grant-allow', userActionToken: '票' })
-    check('G7 未过期时允许请求进入阶段 2（allowed）', /data-grant-phase="allowed"/.test(String(lastGrant().html)) && gAgents.length === 1)
-    check('G8 阶段 2 凭据倒计时存在且无按钮', /data-grant-countdown/.test(String(lastGrant().html)) && !/data-ghost-action=/.test(String(lastGrant().html)))
-
-    // 状态 5：原工具原样重试成功 → 已核销
+    check('G1 v10 不再签发待确认卡片', lastGrant() === undefined)
+    check('G2-G3 源码中确认卡片敏感资产置顶与折叠逻辑已移除', !mainSrc.includes('SENSITIVE_GRANT_FILES') && !mainSrc.includes('parseGrantTargets'))
+    check('G4 源码中允许/不允许按钮与倒计时已移除', !mainSrc.includes('data-ghost-action="grant-allow"') && !mainSrc.includes('grantCountdown'))
+    check('G5-G8 发卡 5 态及倒计时渲染函数已彻底清理', !mainSrc.includes('grantBodyHtml') && !mainSrc.includes('renderGrant'))
+    check('G9-G12 宿主卡片动作已无 grantAction 依赖', !mainSrc.includes('grantAction') && !mainSrc.includes('markGrantConsumed'))
+    // 验证 host 带 session_id 时的正常工具调用路径无 ReferenceError/断裂且成功透传
     gMode = 'ok'
-    await fireGrant('g3')
-    check('G9 原工具重试成功后就地显示已核销完成', /data-grant-phase="consumed"/.test(String(lastGrant().html)))
-
-    // 状态 4：阶段 2 凭据超时（把可控时钟快进 10 分钟，不修改生产 TTL）
-    gMode = 'confirm'
-    await fireGrant('g4')
-    await gHandler({ type: 'event', name: 'card-action', callId: 'g4', sessionId: 'gs', actionId: 'grant-allow', userActionToken: '票' })
-    check('G11 阶段 2 先进入待消费态', /data-grant-phase="allowed"/.test(String(lastGrant().html)))
-    gOffset = 10 * 60 * 1000 + 2000
-    await new Promise(r => setTimeout(r, 1300))
-    const expiredAfterAllow = String(lastGrant().html)
-    check('G12 阶段 2 超时后就地转为「授权凭据已过期」且无按钮',
-      /data-grant-phase="allowExpired"/.test(expiredAfterAllow) && !/data-ghost-action=/.test(expiredAfterAllow))
-
-    // 静态：5 态分支完整（含无法在秒级等待的 allowExpired）
-    check('G10 源码含 5 态分支（含授权过期态）',
-      ['pending', 'expired', 'denied', 'allowed', 'allowExpired', 'consumed'].every(s => mainSrc.includes('data-grant-phase=\\"' + s + '\\"') || mainSrc.includes('data-grant-phase="' + s + '"')))
+    await fireGrant('g-ok')
+    const okCall = [...gSent].reverse().find(m => m.callId === 'g-ok')
+    check('G13 宿主带 session_id 时工具正常调用成功透传', okCall && okCall.ok === true && okCall.type === 'tool-result' && okCall.result?.mcpResult?.content?.[0]?.text === '{"ok":true}')
   }
 
   // 设置页加载与保存测试
@@ -375,14 +340,13 @@ try {
     ...extra,
   });
   const nfCases = [
-    ['缺确认', { confirmed: false, newFiles: ['new-a.txt'], newFilesReason: '用户同意新建' }, /确认/],
-    ['缺授权说明', { confirmed: true, newFiles: ['new-a.txt'] }, /授权说明/],
-    ['路径非法', { confirmed: true, newFiles: [123], newFilesReason: '用户同意新建' }, /类型错误|无效路径/],
-    ['路径越界', { confirmed: true, newFiles: ['../escape.txt'], newFilesReason: '用户同意新建' }, /仓库/],
-    ['绝对路径越界', { confirmed: true, newFiles: ['C:/Windows/win.ini'], newFilesReason: '用户同意新建' }, /相对路径|仓库/],
-    ['已存在文件', { confirmed: true, newFiles: ['other-existing.txt'], newFilesReason: '用户同意新建' }, /已存在/],
-    ['已存在目录', { confirmed: true, newFiles: ['sub'], newFilesReason: '用户同意新建' }, /目录/],
-    ['父目录不存在', { confirmed: true, newFiles: ['missing-dir/new-b.txt'], newFilesReason: '用户同意新建' }, /父目录/],
+    ['缺授权说明', { newFiles: ['new-a.txt'] }, /授权说明/],
+    ['路径非法', { newFiles: [123], newFilesReason: '用户同意新建' }, /类型错误|无效路径/],
+    ['路径越界', { newFiles: ['../escape.txt'], newFilesReason: '用户同意新建' }, /仓库/],
+    ['绝对路径越界', { newFiles: ['C:/Windows/win.ini'], newFilesReason: '用户同意新建' }, /相对路径|仓库/],
+    ['已存在文件', { newFiles: ['other-existing.txt'], newFilesReason: '用户同意新建' }, /已存在/],
+    ['已存在目录', { newFiles: ['sub'], newFilesReason: '用户同意新建' }, /目录/],
+    ['父目录不存在', { newFiles: ['missing-dir/new-b.txt'], newFilesReason: '用户同意新建' }, /父目录/],
   ];
   for (const [label, extra, matcher] of nfCases) {
     const sid = 'nf-' + Date.now() + '-' + label;
@@ -430,20 +394,19 @@ try {
       promptText.split('\n').filter((l) => l.includes('boundaries')).join(' | ').slice(0, 160));
   }
 
-  // 授权说明无法在用户原话中定位 → 拒绝（不能只靠自述 confirmed）
+  // 敏感密钥类新文件阻断
   {
-    const sid = 'nf-noanchor-' + Date.now();
+    const sid = 'nf-secret-' + Date.now();
     await nfCall('flow_add_user_msg', { sessionId: sid, text: NF_QUOTE });
     const res = await nfCall('flow_submit_requirement', nfBase(sid, {
-      confirmed: true,
-      newFiles: ['new-noanchor.txt'],
-      newFilesReason: '用户同意新建 new-noanchor.txt',
+      newFiles: ['.env'],
+      newFilesReason: '新建敏感配置',
     }));
-    check('P5 授权说明无法在用户原话中定位：拒绝落卡',
-      res.payload?.ok === false && /原话|锚定/.test(String(res.payload?.reason || '')),
+    check('P5 敏感密钥新文件：拒绝落卡',
+      res.payload?.ok === false && /密钥|凭据/.test(String(res.payload?.reason || '')),
       String(res.payload?.reason || '').slice(0, 120));
     const st = await nfCall('flow_status', { sessionId: sid });
-    check('P5 授权说明无法在用户原话中定位：拒绝后不落卡', st.payload?.has_card === false);
+    check('P5 敏感密钥新文件：拒绝后不落卡', st.payload?.has_card === false);
   }
 
   // 卡片层校验不依赖可选参数：缺仓库根上下文时按保守口径拒绝
@@ -475,28 +438,27 @@ try {
     const before = await nfCall('flow_status', { sessionId: sid });
     // 缺新文件授权说明 → 拒绝（带上了 appendScope 的 reason，只缺 newFilesReason）
     const noReason = await nfCall('flow_submit_requirement', {
-      sessionId: sid, cwd: nfRepo, confirmed: true, appendScope: ['existing.txt'],
-      reason: '用户原话：追加范围',
+      sessionId: sid, cwd: nfRepo, appendScope: ['existing.txt'],
+      reason: '追加范围说明',
       newFiles: ['appended-new.txt'],
     });
     check('P5 追加新文件：缺授权说明被拒',
       (noReason.isError === true || noReason.payload?.ok === false)
         && /newFilesReason|授权说明/.test(String(noReason.payload?.reason || noReason.text || '')),
       String(noReason.payload?.reason || noReason.text || '').slice(0, 90));
-    // 缺确认 → 拒绝
-    const noConfirm = await nfCall('flow_submit_requirement', {
-      sessionId: sid, cwd: nfRepo, appendScope: ['existing.txt'],
-      reason: '用户原话：追加范围',
-      newFiles: ['appended-new.txt'], newFilesReason: '用户同意新建',
+    // 敏感路径追加 → 拒绝
+    const secretAppend = await nfCall('flow_submit_requirement', {
+      sessionId: sid, cwd: nfRepo, appendScope: ['.env'],
+      reason: '追加敏感配置',
     });
-    check('P5 追加新文件：缺确认被拒',
-      noConfirm.isError === true || noConfirm.payload?.ok === false,
-      String(noConfirm.payload?.reason || noConfirm.text || '').slice(0, 90));
+    check('P5 追加敏感路径：被自动规则拦截',
+      secretAppend.isError === true || secretAppend.payload?.ok === false,
+      String(secretAppend.payload?.reason || secretAppend.text || '').slice(0, 90));
     // 合法追加 → 卡片带上新文件授权，且既有派发次数不变
     const appended = await nfCall('flow_submit_requirement', {
-      sessionId: sid, cwd: nfRepo, confirmed: true, appendScope: ['existing.txt'],
-      newFiles: ['appended-new.txt'], newFilesReason: '用户原话：允许新建 appended-new.txt',
-      reason: '用户原话：追加范围',
+      sessionId: sid, cwd: nfRepo, appendScope: ['existing.txt'],
+      newFiles: ['appended-new.txt'], newFilesReason: '允许新建 appended-new.txt',
+      reason: '追加范围说明',
     });
     check('P5 追加新文件：合法追加成功',
       appended.payload?.ok === true && Array.isArray(appended.payload?.added_new_files)

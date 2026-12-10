@@ -184,18 +184,26 @@ async function main() {
   check("3. flow_submit_requirement", r.ok && r.data?.ok === true, r.ok ? `tier=${r.data.tier}` : r.error);
 
   // 3b. 锚点否决（错误 quote 必须被拒）
-  r = await call("flow_submit_requirement", {
-    sessionId: SID, goal: "x", quote: "这句话不在用户原话里",
-    scope: [ROOT + "/README.md"], acceptance: ["a"], confirmed: true,
-  });
-  check("3b. 锚点否决生效", r.ok && r.data?.ok === false && /锚点/.test(r.data.reason || ""), r.ok ? "已拒绝" : r.error);
+  {
+    const SID_3B = SID + "-3b";
+    await call("flow_add_user_msg", { sessionId: SID_3B, text: QUOTE });
+    r = await call("flow_submit_requirement", {
+      sessionId: SID_3B, goal: "x", quote: "这句话不在用户原话里",
+      scope: ["target.txt"], acceptance: ["a"], confirmed: true, cwd: WORK,
+    });
+    check("3b. 锚点否决生效", r.ok && r.data?.ok === false && /锚点/.test(r.data.reason || ""), r.ok ? "已拒绝" : r.error);
+  }
 
-  // 3c. 敏感路径未确认必须被拒
-  r = await call("flow_submit_requirement", {
-    sessionId: SID, goal: "x", quote: QUOTE,
-    scope: [ROOT + "/package.json"], acceptance: ["a"], confirmed: false,
-  });
-  check("3c. 敏感路径拦截", r.ok && r.data?.ok === false, r.ok ? "已拒绝" : r.error);
+  // 3c. 敏感路径拦截（敏感密钥自动规则拦截）
+  {
+    const SID_3C = SID + "-3c";
+    await call("flow_add_user_msg", { sessionId: SID_3C, text: QUOTE });
+    r = await call("flow_submit_requirement", {
+      sessionId: SID_3C, goal: "x", quote: QUOTE,
+      scope: [".env"], acceptance: ["a"], confirmed: false, cwd: WORK,
+    });
+    check("3c. 敏感路径拦截", r.ok && r.data?.ok === false && /密钥/.test(r.data.reason || ""), r.ok ? "已拒绝" : r.error);
+  }
 
   // 3d. 不传 cwd + 相对路径 scope：必须自动按 git 仓库根解析（而不是报「文件不存在」）
   //

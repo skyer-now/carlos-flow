@@ -544,7 +544,7 @@ v2.15.0 在 ubuntu CI 上挂的两处（`URL.pathname` 取路径、超时只杀�
 - 还原时 `created:true` 的条目按「删除该文件」处理（只删普通文件，见 `flow_falsify`）
 - 派发合同的「任务边界」必须**列出获授权的新文件**：执行者只看得到 prompt，
   看不到卡片字段 —— 不列出来就等于没授权
-- `appendScope` 分支同样可追加新文件授权（需用户本人确认——宿主确认卡片点击——外加 `newFilesReason`，
+- `appendScope` 分支同样可追加新文件授权（需提供非空授权说明 `newFilesReason` 并过自动规则，
   且说明要能在**可验证的**用户原话中定位；用户在卡片上看到完整清单并允许时，清单本身即授权依据），追加后既有派发次数、快照、角色与证据保持不变
 - **逐文件保留授权依据**：每个获授权新文件各自记一条说明（`card.new_files_reasons`）。
   追加授权时旧文件的说明**不得被新说明覆盖** —— 覆盖等于抹掉历史授权依据。
@@ -836,7 +836,7 @@ v2.15.0 在 ubuntu CI 上挂的两处（`URL.pathname` 取路径、超时只杀�
 
 审查须两轴当前卡代、时间不早于验证、有证据且结论属于 PASS/WARN；FAIL 阻塞，WARN 以计数保留。最终完成还要求真实 `completed_ok`、auditor PASS、派发记录及不早于验证和双轴的最终裁定时间。审计待确认、还原失败、陈旧任务、免检均阻塞。自报步骤、缓存、`verified`、executor 自批与未知结果不参与推进。投影是状态存储内的保守一致性摘要，不证明文件未被外部伪造，也不代替后端裁定、审计链核验或 Host 授权。
 
-验证：`test/verify-ui.mjs` 保留原 narrator 风格断言，新增完整正负矩阵及真实 stdio `flow_status` fixture（无卡、占位卡、非 Git 指纹不可用），逐字节确认工具不写 fixture 状态。真实 Host 页面、启动工具、确认卡及点击续接属于后续 Phase2，Phase1 不声称完整桌面向导验收。
+验证：`test/verify-ui.mjs` 保留原 narrator 风格断言，新增完整正负矩阵及真实 stdio `flow_status` fixture（无卡、占位卡、非 Git 指纹不可用），逐字节确认工具不写 fixture 状态。真实 Host 页面、启动工具及点击续接属于后续 Phase2，Phase1 不声称完整桌面向导验收。
 
 > **注意**：`verify_passed` 与 `verified` 语义不同。`verified` 只表示"是否已有裁定"，不代表验证通过。
 
@@ -1192,9 +1192,9 @@ npm run test:all            # 全量测试（含 sensitive / lock / falsify）
 | 放宽类操作 | 可验证来源 | 不再采信 |
 |---|---|---|
 | 写前减速带绕过（`bypass`） | 真实用户消息里的绕过词：OpenCode prompt 钩子（进程内 `onVerifiedUserMessage`）、Cindy will-user-message 钩子（宿主私有方法 `carlos/user-turn`） | `flow_judge op=user_message` 的 text、任何自封的可信字段 |
-| 减速带确认码 | 同上（用户回复「确认 <码>」） | 同上 |
+| 减速带自动改判 | 规则自动判定（凭据与破坏性命令自动阻断，常规开发放行） | 自动改判 |
 | 门禁免检 `flow_bypass on=true` | 同上的绕过词（不再提供新的确认卡片；升级前已签发且未过期的单次卡片授权仍可兑现一次）；直连另需用户启动时显式设置 `CARLOS_FLOW_TRUST_AGENT_CONFIRM=1` | `confirmed=true`、`reason`、`flow_add_user_msg` 写入的文本；无授权时直接返回 `BYPASS_NOT_AUTHORIZED`，不弹卡 |
-| 敏感路径 / 新文件 / 追加范围 | 确认卡片点击（与会话 + scope + 新文件清单的摘要绑定，单次有效） | `confirmed=true`、`userMessages`、`flow_add_user_msg` |
+| 敏感路径 / 新文件 / 追加范围 | 规则自动判定（敏感凭据与宿主配置硬阻断，常规开发放行并审计记 auto_rule） | `confirmed=true`、`userMessages`、`flow_add_user_msg` |
 
 - `carlos/user-turn` / `carlos/user-grant` 是**宿主私有 JSON-RPC 方法**，不是 MCP 工具：只在由 Cindy 宿主托管启动的进程里存在（`globalThis.__CINDY_NODE__`），
   此时 stdin 只有宿主在写；Agent 的调用只能以 `tools/call` 到达。直连 stdio 时这两个方法返回 `-32601`。
