@@ -183,7 +183,7 @@ function runClean(opts) {
 
 // ===== init 命令：一键生成宿主配置 =====
 if (toolName === "init") {
-  try { runInit(); } catch (error) {
+  try { await runInit(); } catch (error) {
     console.error("初始化拒绝：" + error.message + "；请使用 --target generic 导出并手工核对。");
     process.exit(1);
   }
@@ -658,7 +658,7 @@ function callMCP(method, params) {
 
 // ===== init 命令实现 =====
 // 初始化入口不访问Bridge。旧模板实现保留为未调用兼容参考，禁止从入口派发。
-function runInit() {
+async function runInit() {
   const opts = {};
   const args = process.argv.slice(3);
   for (let i = 0; i < args.length; i++) {
@@ -944,6 +944,13 @@ function runInit() {
     if (target === 'opencode') {
       // 显式要求安装 OpenCode：直接装，不需要事先存在配置目录
       exported = installOpenCode(home);
+    } else if (target === 'workbuddy') {
+      // 显式要求安装/部署 WorkBuddy 专用插件包
+      const { buildWorkbuddy, deployWorkbuddy, DEFAULT_INSTALL_DIR } = await import('../scripts/build-workbuddy.mjs');
+      const dist = buildWorkbuddy();
+      const deployed = deployWorkbuddy({ outDir: dist.outDir, target: DEFAULT_INSTALL_DIR });
+      console.log(`✅ WorkBuddy 专用插件构建并部署完成: ${deployed.dest}`);
+      exported = { ok: true, target: 'workbuddy', version: dist.version, path: deployed.dest };
     } else {
       if (opts.all || target === 'cursor') {
         const marker = resolve('.cursor');
