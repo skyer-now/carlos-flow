@@ -1,0 +1,20 @@
+{
+  "name": "carlos-flow-marketplace",
+  "owner": {
+    "name": "Carlos Flow Contributors"
+  },
+  "plugins": [
+    {
+      "name": "carlos-flow",
+      "source": "./",
+      "version": "3.7.26-wb.2",
+      "description": "Carlos 工作流 WorkBuddy 专用门禁插件：任务卡留痕、写前范围守卫、Shell 重定向范围校验、收尾验证拦截。",
+      "tags": [
+        "guardrails",
+        "mcp",
+        "workflow",
+        "gate"
+      ]
+    }
+  ]
+}

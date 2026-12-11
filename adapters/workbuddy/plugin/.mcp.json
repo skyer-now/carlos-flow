@@ -1,0 +1,14 @@
+{
+  "mcpServers": {
+    "carlos-flow": {
+      "command": "node",
+      "args": [
+        "${CODEBUDDY_PLUGIN_ROOT}/src/index.js"
+      ],
+      "env": {
+        "CARLOS_FLOW_HOME": "~/.carlos-flow",
+        "CARLOS_FLOW_TOOL_SURFACE": "facade"
+      }
+    }
+  }
+}

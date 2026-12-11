@@ -1,0 +1,41 @@
+{
+  "hooks": {
+    "UserPromptSubmit": [
+      {
+        "__source": "carlos-flow",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CODEBUDDY_PLUGIN_ROOT}/adapters/workbuddy/hook.mjs\"",
+            "timeout": 20
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "__source": "carlos-flow",
+        "matcher": "Write|Edit|MultiEdit|NotebookEdit|ApplyPatch|Bash|PowerShell|write|edit|multiedit|bash|powershell|apply_patch|carlos_task|carlos_verify|carlos_review|carlos_manage|mcp__[^:]*__(carlos_task|carlos_verify|carlos_review|carlos_manage)",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CODEBUDDY_PLUGIN_ROOT}/adapters/workbuddy/hook.mjs\"",
+            "timeout": 20
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "__source": "carlos-flow",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CODEBUDDY_PLUGIN_ROOT}/adapters/workbuddy/hook.mjs\"",
+            "timeout": 30
+          }
+        ]
+      }
+    ]
+  }
+}

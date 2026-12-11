@@ -1,0 +1,14 @@
+{
+  "name": "carlos-flow",
+  "version": "3.7.26-wb.2",
+  "description": "Carlos 工作流 — WorkBuddy 专用轻量门禁插件。提供机械门禁、留痕开卡、写前受控范围守卫、Shell 重定向范围校验、敏感配置确认与危险命令确认。",
+  "author": "Carlos Flow Contributors",
+  "license": "MIT",
+  "keywords": [
+    "carlos",
+    "workflow",
+    "gate",
+    "workbuddy",
+    "guard"
+  ]
+}
