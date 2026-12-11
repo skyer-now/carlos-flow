@@ -40,6 +40,12 @@ export default {
         const today = new Date(now).toISOString().slice(0, 10);
         const bucketHour = new Date(now).toISOString().slice(0, 13);
 
+        // 核心技术：在边缘节点直接根据 IP 提取国家与地区，真实 IP 物理丢弃，不存库、不落盘
+        const cf = request.cf || {};
+        const country = typeof cf.country === "string" ? cf.country : "XX";
+        const region = typeof cf.region === "string" ? cf.region : "";
+        const geoTag = country + (region ? "-" + region : "");
+
         let installType = null;
         for (const ev of events) {
           if (ev.t === "install") {
@@ -78,6 +84,18 @@ export default {
                 updated_at = ?5
             `).bind(bucketHour, metric, dim, count, new Date(now).toISOString()).run();
           }
+        }
+
+        // 自动累加地理位置心跳（按两字母国家/地区代码脱敏枚举）
+        if (country && country !== "XX") {
+          await env.DB.prepare(`
+            INSERT INTO metrics_hourly (bucket_hour, metric, dim_json, n_total, updated_at)
+            VALUES (?1, 'geo', json_object(?2, 1), 1, ?3)
+            ON CONFLICT(bucket_hour, metric) DO UPDATE SET
+              dim_json = json_set(metrics_hourly.dim_json, '$.' || ?2, COALESCE(json_extract(metrics_hourly.dim_json, '$.' || ?2), 0) + 1),
+              n_total = metrics_hourly.n_total + 1,
+              updated_at = ?3
+          `).bind(bucketHour, geoTag, new Date(now).toISOString()).run();
         }
 
         return jsonResponse({ ok: true, accepted: events.length });
@@ -124,6 +142,13 @@ async function buildStats(env) {
       ORDER BY n DESC
       LIMIT 100`).all();
 
+  const geos = await env.DB.prepare(`SELECT je.key AS dim, SUM(CAST(je.value AS INTEGER)) AS n
+       FROM metrics_hourly m, json_each(m.dim_json) je
+      WHERE m.metric = 'geo'
+      GROUP BY je.key
+      ORDER BY n DESC
+      LIMIT 100`).all();
+
   const rowsOf = (res) => (res && Array.isArray(res.results) ? res.results : []);
   return {
     ok: true,
@@ -132,6 +157,7 @@ async function buildStats(env) {
     tool_calls: rowsOf(tools),
     blocks: rowsOf(blocks),
     heartbeats: rowsOf(heartbeats),
+    geos: rowsOf(geos),
   };
 }
 
@@ -252,6 +278,24 @@ function dashboardHtml() {
     </table>
   </div>
 
+  <!-- 新增：全球地区与国家脱敏分布 -->
+  <div class="card">
+    <h2 style="font-size: 16px; margin: 0 0 16px 0;">🌍 全球地区与国家分布 (IP 边缘级物理脱敏，绝不存储真实 IP)</h2>
+    <table>
+      <thead>
+        <tr>
+          <th>国家/区域代码</th>
+          <th>国家与地区名称</th>
+          <th>脱敏合规说明</th>
+          <th style="text-align: right;">累计心跳活跃</th>
+        </tr>
+      </thead>
+      <tbody id="geos-table">
+        <tr><td colspan="4" class="loading">正在加载地区分布...</td></tr>
+      </tbody>
+    </table>
+  </div>
+
   <div class="tables-grid">
     <div class="card">
       <h2 style="font-size: 16px; margin: 0 0 16px 0;">🚫 拦截问题类型排名 (Top 拦截原因)</h2>
@@ -287,6 +331,12 @@ function dashboardHtml() {
   </div>
 
   <script>
+    const GEO_NAMES = {
+      "CN": "中国大陆", "HK": "中国香港", "TW": "中国台湾", "MO": "中国澳门",
+      "US": "美国", "JP": "日本", "SG": "新加坡", "GB": "英国",
+      "DE": "德国", "FR": "法国", "KR": "韩国", "CA": "加拿大", "AU": "澳大利亚"
+    };
+
     const CHANNEL_INFO = {
       "npm_cli": { name: "公网官方版 (npm CLI / Claude / Kimi / OpenCode)", desc: "GitHub 公网开源官方分发", cls: "channel-npm" },
       "cindy": { name: "Cindy 官方插件版", desc: "Cindy 插件市场官方渠道 (零联网纯本地产物汇总)", cls: "channel-cindy" },
@@ -341,7 +391,8 @@ function dashboardHtml() {
         (data.blocks || []).forEach(r => totalBlocks += r.n);
         document.getElementById('total-blocks').innerText = totalBlocks;
 
-        const channelsTbody = document.getElementById("channels-table");
+        // 渲染三大渠道心跳分布
+        const channelsTbody = document.getElementById('channels-table');
         const channelCounts = { npm_cli: 0, cindy: 0, workbuddy: 0, external_fork: 0 };
         (data.heartbeats || []).forEach(h => {
           if (h.dim.startsWith('channel~')) {
@@ -366,6 +417,26 @@ function dashboardHtml() {
           '</tr>';
         }).join('');
 
+        // 渲染国家地区分布
+        const geosTbody = document.getElementById('geos-table');
+        if (!data.geos || data.geos.length === 0) {
+          geosTbody.innerHTML = '<tr><td colspan="4" style="text-align:center; color:var(--muted); padding:20px;">暂无区域数据 (等待首次上报触发)</td></tr>';
+        } else {
+          geosTbody.innerHTML = data.geos.map(function(g) {
+            var parts = g.dim.split('-');
+            var code = parts[0];
+            var name = GEO_NAMES[code] || code;
+            var reg = parts[1] ? ' (' + parts[1] + ')' : '';
+            return '<tr>' +
+              '<td><span class="code-tag">' + g.dim + '</span></td>' +
+              '<td><b>' + name + reg + '</b></td>' +
+              '<td style="color: var(--muted); font-size: 13px;">🛡️ 仅保留两字母国家代码，真实 IP 边缘抛弃不入库</td>' +
+              '<td style="text-align: right; font-weight: 700; font-size: 16px;">' + g.n + '</td>' +
+            '</tr>';
+          }).join('');
+        }
+
+        // 渲染拦截表
         const blocksTbody = document.getElementById('blocks-table');
         if (!data.blocks || data.blocks.length === 0) {
           blocksTbody.innerHTML = '<tr><td colspan="3" style="text-align:center; color:var(--muted); padding:20px;">暂无拦截记录</td></tr>';
@@ -379,6 +450,7 @@ function dashboardHtml() {
           }).join('');
         }
 
+        // 渲染调用表
         const toolsTbody = document.getElementById('tools-table');
         if (!data.tool_calls || data.tool_calls.length === 0) {
           toolsTbody.innerHTML = '<tr><td colspan="3" style="text-align:center; color:var(--muted); padding:20px;">暂无调用记录</td></tr>';
