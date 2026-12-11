@@ -1,3 +1,17 @@
+## [3.6.15] - 2026-12-11 — 多宿主统一门禁内核、Kimi/Claude 物理硬门禁实测与合规分析报告
+
+### ✨ 新增 | Added
+
+- **多宿主统一门禁决策微内核**（`src/judge/gate-eval.js`）：为多平台提供纯函数标准决策接口，集中实现未开卡拦截、任务卡 scope 白名单、高危命令阻断、间接重定向与脚本偷写防护，以及门禁自身防篡改。
+- **Kimi Code 适配器**（`plugins/carlos-flow-kimi-hook.cjs`）：轻量化接入 Kimi CLI PreToolUse 钩子（退出码 2），已跑通真实会话拦截与开卡闭环。
+- **Claude Code 适配器**（`plugins/carlos-flow-claude-hook.cjs`）：适配 Claude Code CLI 与 Claude Desktop 桌面端 Code 标签页，实测捕获真实桌面端 UI 阻断现场。
+- **数据流与合规分析报告**（`docs/DATA_FLOW_AND_COMPLIANCE_REPORT.md`）：详述本地门禁与遥测数据流物理隔离机制、IP 边缘丢弃规范与数据安全合规性。
+
+### 🚀 改进 | Changed
+
+- **适配器大幅瘦身**：将重复的路径解析与状态扫描逻辑下沉至微内核，单一宿主适配层代码减少 70%+。
+- **宿主状态严谨定性**：纠正此前表述，正式撤回 Codex 物理硬门禁结论，Cursor 严格保持为「待桌面实测验证」。
+
 ## [3.6.14] - 2026-12-10 — OpenCode 原生安装、原生权限出口与进程内触发（阶段 1-4）
 
 ### ✨ 新增 | Added

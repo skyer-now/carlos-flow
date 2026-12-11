@@ -36,7 +36,7 @@ const SELF_DIR = path.dirname(SELF)
 // telemetry/uploader/ → 上两级是包根（npm 安装后即 node_modules/carlos-flow）
 const PKG_ROOT = path.resolve(SELF_DIR, '..', '..')
 
-const TIMEOUT_MS = 1500
+const TIMEOUT_MS = 10000
 const MAX_DIMS_PER_METRIC = 64
 const OVERFLOW_DIM = '__overflow__'
 const MAX_BACKOFF_MS = 60 * 60 * 1000
