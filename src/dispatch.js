@@ -2528,7 +2528,8 @@ export async function runNegativeControl(sid, cmd, cwd, options = {}) {
         continue
       }
     }
-    saved.push({ orig, savedPath, existed, isDir: false })
+    const currentSha = savedPath ? digestOf(savedPath) : null
+    saved.push({ orig, savedPath, existed, isDir: false, sha: currentSha })
   }
 
   if (backupFailures.length > 0) {
