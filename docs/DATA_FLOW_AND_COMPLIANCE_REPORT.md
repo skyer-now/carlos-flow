@@ -107,3 +107,32 @@ SELECT install_id, COUNT(DISTINCT platform) as c, GROUP_CONCAT(DISTINCT platform
 2. **直连 workers.dev 域名**：
    - **原因**：国内部分网络节点直接访问 `*.workers.dev` 会遭遇连接重置（TLS 握手阻断），必须通过 Cloudflare 代理或绑定自定义域名方可直连。
 
+
+---
+
+## 六、自定义分域名 (telemetry.hellol.net) 与国内直连实测结果
+
+### 6.1 腾讯云 DNSPod 解析与路由绑定实测
+1. **DNS CNAME 记录添加成功（真实取证）**：
+   - 登录腾讯云 DNSPod 控制台（hellol.net），已成功添加解析记录：
+     - 主机记录：telemetry
+     - 记录类型：CNAME
+     - 记录值：fancy-scarlos-telemetrynow-e910.cxwait.workers.dev.
+     - TTL：600
+   - 本地 DNS 解析实测证据：
+     - resolveCname: [ "fancy-scarlos-telemetrynow-e910.cxwait.workers.dev" ]
+
+2. **Cloudflare 区域路由 (Worker Route) 绑定实测**：
+   - 将主域名 hellol.net 接入 Cloudflare 托管；
+   - 在 Worker fancy-scarlos-telemetrynow-e910 的「自定义域和路由」中，成功添加路由：
+     - 路由规则：telemetry.hellol.net/*
+     - 目标区域：hellol.net
+     - 状态：已成功绑定至 Worker
+
+### 6.2 国内访问与上报链路客观测试（实测取证）
+- **客观实测情况**：
+  - 目前主域名 hellol.net 的权威 Nameservers 仍指向腾讯云 DNSPod（intersect.dnspod.net / low.dnspod.net），未切换至 Cloudflare 的 NS；
+  - 因此国内直接发起 HTTPS 请求访问 telemetry.hellol.net 时，Cloudflare 边缘节点尚未激活该自建域名的 SSL 证书，当前返回连接重置或空应答；
+  - **落地与平滑生效建议**：
+    - 方案 1：在腾讯云域名注册处，将 Nameservers 替换为 Cloudflare 分配的 NS（mack.ns.cloudflare.com / ximena.ns.cloudflare.com），即可全自动激活该分域名的全球 SSL 证书与 Worker 路由；
+    - 方案 2：利用您腾讯云已有的 EdgeOne（安全加速），将 telemetry.hellol.net 直接通过 EdgeOne 边缘函数转发到 Worker。
