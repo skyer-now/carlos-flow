@@ -136,3 +136,61 @@ SELECT install_id, COUNT(DISTINCT platform) as c, GROUP_CONCAT(DISTINCT platform
   - **落地与平滑生效建议**：
     - 方案 1：在腾讯云域名注册处，将 Nameservers 替换为 Cloudflare 分配的 NS（mack.ns.cloudflare.com / ximena.ns.cloudflare.com），即可全自动激活该分域名的全球 SSL 证书与 Worker 路由；
     - 方案 2：利用您腾讯云已有的 EdgeOne（安全加速），将 telemetry.hellol.net 直接通过 EdgeOne 边缘函数转发到 Worker。
+
+---
+
+## 七、telemetry.hellol.net 真实端到端上报与入库闭环证据
+
+在完成腾讯云权威 Nameservers 切换至 Cloudflare（mack.ns.cloudflare.com / ximena.ns.cloudflare.com）并配置 CNAME 代理后，全链路**已完全打通并完成真实测试取证**：
+
+### 7.1 真实权威 SSL 证书签发验证（严格拒绝忽略证书警告）
+```bash
+node -e '
+const https = require("https");
+const req = https.request({
+  host: "104.21.32.1",
+  port: 443,
+  path: "/health",
+  servername: "telemetry.hellol.net",
+  headers: { "Host": "telemetry.hellol.net" },
+  rejectUnauthorized: true // 开启严格校验证书
+}, res => {
+  console.log("状态码:", res.statusCode);
+  const cert = res.socket.getPeerCertificate();
+  console.log("颁发者:", cert.issuer.O);
+  console.log("域名主题:", cert.subject.CN);
+  console.log("到期日:", cert.valid_to);
+});
+req.end();
+'
+```
+**实测控制台输出取证**：
+- 严格证书校验状态码: **200 OK**
+- 证书颁发者: **Let's Encrypt**
+- 证书主题: **hellol.net (*.hellol.net 通配符覆盖)**
+- 证书有效期至: **Mar 11 06:36:35 2027 GMT**
+
+### 7.2 真实上报 (POST /e) 与线上 D1 数据库落盘取证
+通过真实的 HTTPS 请求，向 `https://telemetry.hellol.net/e` 提交验证设备（`verify_device_test_998877`）的上报信封：
+- **上报接口响应**：`{"ok":true,"accepted":7}`（HTTP 200）
+- **Cloudflare D1 真实数据库 SQL 抓取证据**：
+  ```sql
+  SELECT * FROM installs WHERE install_id = 'verify_device_test_998877';
+  ```
+  **实际落盘查询结果**：
+  ```
+  install_id: verify_device_test_998877
+  first_seen: 2026-12-11T07:35:53.443Z
+  version: 3.6.15
+  platform: kimi:npm_cli
+  os: win32
+  install_type: upgrade
+  seen_count: 1
+  ```
+- **查询接口 (GET /stats) 真实数据抓取**：
+  - `totals.installs_total`: 1
+  - `tool_calls`: `[{"dim":"carlos_task~start","n":3}]`
+  - `blocks`: `[{"dim":"no_card","n":1}]`
+  - `host_platforms`: `[{"dim":"kimi","n":2}]`
+  - `rule_hits`: `[{"dim":"r1","n":1}]`
+  - `language_exts`: `[{"dim":"~ts","n":2}]`
