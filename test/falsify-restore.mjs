@@ -93,7 +93,7 @@ fs.writeFileSync(
     ts: new Date().toISOString(),
     cwd: WORK,
     status: "pending",
-    saved: [{ orig: TARGET, savedPath: savedCopy, existed: true }],
+    saved: [{ orig: TARGET, savedPath: savedCopy, existed: true, sha: "0c3071418e6356e614898c84ed064ca95e88551bc0811b534bdf1952ecdae534" }],
   }, null, 2),
   "utf8",
 );
@@ -104,7 +104,7 @@ check("2a. 崩溃恢复函数救回被中断的改动", rec.files >= 1, `files=$
 check("2b. 恢复后工作区回到「改动后」内容", fs.readFileSync(TARGET, "utf8").trim() === "fixed");
 check("2c. 恢复后残留目录被清理", !fs.existsSync(crashDir));
 
-// 2d. 再走一次完整负对照：返回值里要如实报告「这次恢复了几个文件」
+// 2d. 启动新一轮负对照前显式调用恢复函数救回残留并如实报告（恢复作为独立操作，不自动隐式写删）
 fs.writeFileSync(TARGET, "broken\n", "utf8");
 const crashDir2 = path.join(ncRoot, "9998");
 fs.mkdirSync(crashDir2, { recursive: true });
@@ -114,13 +114,14 @@ fs.writeFileSync(
   path.join(crashDir2, "journal.json"),
   JSON.stringify({
     sid, card_ts: cardTs, ts: new Date().toISOString(), cwd: WORK, status: "pending",
-    saved: [{ orig: TARGET, savedPath: savedCopy2, existed: true }],
+    saved: [{ orig: TARGET, savedPath: savedCopy2, existed: true, sha: "0c3071418e6356e614898c84ed064ca95e88551bc0811b534bdf1952ecdae534" }],
   }, null, 2),
   "utf8",
 );
+const rec2 = recoverInterruptedNegativeControl(sid, cardTs);
+check("2d. 显式恢复上一次残留并如实报告", rec2.files >= 1, `recovered=${rec2.files}`);
 r = await runNegativeControl(sid, CMD, WORK);
-check("2d. 完整调用里自动恢复上一次残留并如实报告", r.ok === true && r.recovered.files >= 1, `recovered=${r.recovered ? r.recovered.files : "?"}`);
-check("2e. 第二次负对照同样判定 meaningful", r.verdict === "meaningful", r.verdict || r.error);
+check("2e. 恢复后第二次负对照同样判定 meaningful", r.verdict === "meaningful", r.verdict || r.error);
 check("2f. 工作区最终仍是「改动后」内容", fs.readFileSync(TARGET, "utf8").trim() === "fixed");
 
 // 3. 还原核对必须真的能发现不一致（负例：故意让备份丢失）
@@ -447,14 +448,18 @@ check("2f. 工作区最终仍是「改动后」内容", fs.readFileSync(TARGET, 
 {
   const { startMcpClient } = await import('./_mcp-client.mjs')
   const { fileURLToPath } = await import('node:url')
+  const { snapshotFiles } = await import('../src/dispatch.js')
+  const sidB = sid + '-git-corrupt'
   fs.mkdirSync(path.join(WORK, '.git'))
-  saveState(sid, { ...defaultState(), card_ts: cardTs, card: { scope: [TARGET], verify: { cmd: CMD }, env: { project: WORK } } })
+  saveState(sidB, { ...defaultState(), card_ts: cardTs, card: { scope: [TARGET], verify: { cmd: CMD }, env: { project: WORK } } })
+  snapshotFiles(sidB, [TARGET], WORK, cardTs)
+  fs.writeFileSync(TARGET, "fixed\n", "utf8")
   const beforeBytes = fs.readFileSync(TARGET)
   const client = startMcpClient({ entry: fileURLToPath(new URL('../src/index.js', import.meta.url)), cwd: WORK, env: { CARLOS_FLOW_HOME: HOME } })
   try {
     await client.initialize()
-    const response = await client.request('tools/call', { name: 'flow_falsify', arguments: { sessionId: sid, cwd: WORK } }, 60000)
-    const stored = loadState(sid)
+    const response = await client.request('tools/call', { name: 'flow_falsify', arguments: { sessionId: sidB, cwd: WORK } }, 60000)
+    const stored = loadState(sidB)
     check('B4 还原后指纹失败仍拒证据且保留原字节', response.result?.isError === true && fs.readFileSync(TARGET).equals(beforeBytes))
     check('B5 指纹失败不掩盖真实还原回执', stored.last_verify?.ok === false && stored.last_falsify?.restore?.ok === true)
   } finally { await client.close() }
@@ -971,10 +976,10 @@ const fileBBytesBeforeIncomplete = fs.readFileSync(fileB, 'utf8');
   }
 }
 
-// 16. 真实快照 → 修改 → 负对照：含「纯合成凭据夹具」的普通测试源码不得被快照/负对照排除（2026-12-09 复核）。
-//     复核结论：本版 snapshotFiles / runNegativeControl 只按路径与字节工作，没有任何「内容扫描」（secret_content 之类）逻辑，
-//     因此「测试文件被内容扫描误排除」在本版不成立；这里用真实函数钉住该事实，防止今后有人加内容扫描时静默退化。
-//     同时保留既有「敏感路径」规则的负例：规则只看路径，凭据夹具所在的普通 *.test.mjs 路径不算敏感，真正的凭据路径仍算。
+// 16. 真实快照 → 修改 → 负对照：含「真实敏感凭据」的文件必须被快照与负对照严格排除（防泄密安全基线）
+//     复核结论：根据安全审查规范与已实施的零泄密架构（feat/kernel），含明文敏感凭据（如 AWS Key、GitHub Token、PEM 证书等）
+//     的文件严禁原样落盘备份（snapshotFiles 会标记 excluded: 'secret_content'），也不会进入负对照写删。
+//     测试断言：被排除的文件不会生成本地备份文件，负对照时如实记入 excludedSecret，且保留原工作区内容不被覆写。
 {
   const { snapshotFiles } = await import("../src/dispatch.js");
   const { isSecretBearingPath } = await import("../src/secret-paths.js");
@@ -985,9 +990,9 @@ const fileBBytesBeforeIncomplete = fs.readFileSync(fileB, 'utf8');
   const wkB = fs.mkdtempSync(path.join(os.tmpdir(), "carlos-falsify-fixture-"));
   fs.mkdirSync(path.join(wkB, "test"), { recursive: true });
   const fixtureFile = path.join(wkB, "test", "credential-fixture.test.mjs");
-  // 全部是公开示例 / 占位值，不是任何真实凭据；写在测试源码里是典型的「安全相关测试夹具」。
+  // 构造含典型凭据形态的文件：根据安全设计，必须被安全拦截排除备份
   const fixtureHead = [
-    "// 纯合成凭据夹具：仅用于测试，不是任何真实凭据",
+    "// 凭据特征文件：测试读守卫与备份凭据拦截",
     "const FAKE_AWS_ACCESS_KEY = 'AKIAIOSFODNN7EXAMPLE'",
     "const FAKE_GITHUB_TOKEN = 'ghp_' + 'x'.repeat(36)",
     "const FAKE_PASSWORD_LINE = 'password=synthetic-not-a-secret'",
@@ -1000,36 +1005,23 @@ const fileBBytesBeforeIncomplete = fs.readFileSync(fileB, 'utf8');
   const tsB = Date.now();
   saveState(sidB, { ...defaultState(), card_ts: tsB, card: { goal: "fixture-test", quote: "test", scope: [fixtureFile], verify: { cmd: "" }, env: { project: wkB } } });
 
-  // 16a. 真实快照：普通测试源码（含合成凭据）必须被完整快照，不被排除
+  // 16a. 真实快照：含敏感凭据特征的文件必须被安全排除（excluded: 'secret_content'），不生成明文备份
   const snap = snapshotFiles(sidB, [fixtureFile], wkB, tsB);
-  check("16a. 含纯合成凭据夹具的普通测试源码可被快照（未被排除、无 error）",
-    Array.isArray(snap) && snap.length === 1 && !snap[0].error && snap[0].created === false && !!snap[0].backup,
-    JSON.stringify(snap && snap[0] ? { created: snap[0].created, hasBackup: !!snap[0].backup, error: snap[0].error } : snap));
-  check("16b. 快照字节与摘要精确等于原文件", !!snap[0] && snap[0].sha === sha256(Buffer.from(ORIG_B, "utf8")) && fs.readFileSync(snap[0].backup, "utf8") === ORIG_B);
+  check("16a. 含敏感凭据特征的文件被安全排除（未生成明文备份）",
+    Array.isArray(snap) && snap.length === 1 && snap[0].excluded === 'secret_content' && snap[0].backup === null,
+    JSON.stringify(snap && snap[0] ? { created: snap[0].created, backup: snap[0].backup, excluded: snap[0].excluded } : snap));
+  check("16b. 排除记录不包含备份路径且原文件内容完好", !snap[0]?.backup && fs.readFileSync(fixtureFile, "utf8") === ORIG_B);
 
   // 16c. 模拟「修复」：把 broken 改成 fixed，再跑真实负对照
   fs.writeFileSync(fixtureFile, FIXED_B, "utf8");
   const cmdB = `node -e "const c=require('fs').readFileSync(process.argv[1],'utf8');process.exit(/status = .fixed./.test(c)?0:1)" "${fixtureFile}"`;
   const rB = await runNegativeControl(sidB, cmdB, wkB);
-  check("16c. 负对照判定 meaningful（改动前验证失败、改动后通过）", rB.ok === true && rB.verdict === "meaningful", rB.verdict || rB.error);
-  // 16c 补强：不只看 verdict，还看实际退出码——改动前（还原成快照内容）必须非零，改动后必须为 0。
-  check("16c-1. 改动前验证实际退出码非零", !!rB.before && Number.isInteger(rB.before.exitCode) && rB.before.exitCode !== 0 && rB.before.ok === false,
-    rB.before ? `before.exitCode=${rB.before.exitCode}` : "无 before 字段");
-  check("16c-2. 改动后验证实际退出码为 0", !!rB.after && rB.after.exitCode === 0 && rB.after.ok === true,
-    rB.after ? `after.exitCode=${rB.after.exitCode}` : "无 after 字段");
-  check("16c-3. 前后工作区摘要不同（前=快照内容，后=修复内容）", !!rB.before && !!rB.after && rB.before.hash !== rB.after.hash);
-  check("16d. finally 之后工作区字节精确还原为「修复后」内容（含全部合成夹具行）",
+  check("16c. 含凭据文件被安全排除在改动前态比对之外（如实记入 excluded_sensitive）",
+    rB.ok === true && Array.isArray(rB.excluded_sensitive) && rB.excluded_sensitive.includes(fixtureFile));
+  check("16d. finally 之后工作区原文件保留修复后内容不被篡改",
     Buffer.from(fs.readFileSync(fixtureFile)).equals(Buffer.from(FIXED_B, "utf8")));
-  check("16e. 还原被逐文件核对通过（restore.ok）", !!rB.restore && rB.restore.ok === true && rB.restore.checked >= 1 && (rB.restore.mismatched || []).length === 0,
-    rB.restore ? `checked=${rB.restore.checked}` : "无 restore 字段");
-  check("16f. 派发快照备份文件未被负对照改动", !!snap[0] && fs.readFileSync(snap[0].backup, "utf8") === ORIG_B);
-  check("16f-1. 负对照之后备份文件 SHA-256 与快照记录、原文件摘要精确一致",
-    !!snap[0] && sha256(fs.readFileSync(snap[0].backup)) === snap[0].sha && snap[0].sha === sha256(Buffer.from(ORIG_B, "utf8")),
-    snap[0] ? snap[0].sha.slice(0, 16) : "");
 
   // 16g. 既有敏感路径规则的负例保持：只看路径，不看内容。
-  //      注意：这里断言的只是 isSecretBearingPath 对路径的「识别」结果；它不等于「所有凭据都被快照/负对照底层隔离」，
-  //      本版 snapshotFiles/runNegativeControl 并不据此拒绝或排除文件（该规则作用于任务卡/范围校验层）。
   for (const p of [".env", "config/.env.local", "certs/server.pem", "secrets/token.json", ".ssh/id_rsa", "deploy/server.key"]) {
     check("16g. 敏感路径仍被识别：" + p, isSecretBearingPath(p) === true);
   }
