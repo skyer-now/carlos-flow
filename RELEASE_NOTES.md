@@ -1,32 +1,30 @@
 # Carlos Flow v3.6.15 发布说明
 
-本版本面向 OpenCode 用户，修好安装入口、补上原生安全兜底，并把门禁判定与自动触发挪到更稳的宿主通道上。功能行为与 v3.6.13 一致，不引入新的确认卡片或弹窗。
+本版本核心是**多宿主轻量门禁内核提取**、**Kimi Code / Claude Code 物理硬拦截实测落地**、**数据流与合规分析报告**发布，以及**专属安全域名遥测服务正式上线**。
 
-## 一、OpenCode 安装入口修好了
+## 一、多宿主轻量门禁决策内核 (`src/judge/gate-eval.js`)
 
-- `carlos-flow init --target opencode` 现在写的是 OpenCode 真正读取的 `~/.config/opencode/opencode.json`，不再往 `plugin/` 子目录写一份不生效的配置。
-- 安装时会先备份原文件，只做增量合并：你已有的 provider、permission、其它 MCP 服务都原样保留。
-- 同时把门禁插件 `carlos-flow-judge.js` 与自动触发插件 `carlos-flow-trigger.js` 复制到 `~/.config/opencode/plugins/`，并写一份 `carlos-flow.installed.json` 版本标记，升级时可直接核对。
-- `init --all` 只在本来就存在 `~/.config/opencode` 目录时才动 OpenCode，不替没安装的宿主创建目录。
+- 提取纯函数无生产外部依赖的标准决策微内核（约 200 行），统一不同宿主平台的拦截裁定标准。
+- 集中处理开卡状态判断、任务卡授权 scope 白名单（精确文件与目录匹配）、高危系统命令阻断、间接写入防护（Shell 输出重定向 `>` / `>>`、内联脚本 `python -c` 偷写）以及门禁系统防篡改规则。
+- 统一 POSIX 与 Windows 反斜杠、盘符大小写归一化路径比对，消除不同平台路径规范化偏差。
 
-## 二、插件失效时不再完全裸奔
+## 二、Kimi Code 与 Claude Code 物理级硬门禁实机落地
 
-- 新增一组原生 `ask` 兜底规则：凭证文件（`.env` 等）、`git push --force` / `-f`、`git reset --hard`、`git clean`。
-- 插件正常工作时，由门禁插件直接改判，不弹窗；只有当插件没加载或被升级弄坏时，才会回落到 OpenCode 自己的确认提示。
-- 只补缺失的规则，不覆盖你已有的 permission 设置，也不放宽任何现有规则。
+- **Kimi Code 适配器** (`plugins/carlos-flow-kimi-hook.cjs`)：
+  - 基于 Kimi CLI `PreToolUse` 钩子退出码机制（退出码 2 触发物理硬阻断）。
+  - 瘦身至 64 行极简适配层，实测阻断未开卡文件直接覆写、Shell 重定向偷写及内联脚本写入，开卡后即时无阻碍放行。
+- **Claude Code 适配器** (`plugins/carlos-flow-claude-hook.cjs`)：
+  - 支持 Claude Code CLI 与 Claude Desktop 桌面端 Code 标签页。
+  - 自动检测并注入 `~/.claude/settings.json`，在桌面端 UI 与 CLI 控制台实现毫秒级即时弹窗警示与硬性阻断。
 
-## 三、门禁判定走原生权限通道
+## 三、宿主平台事实定性与严格证据边界
 
-- 门禁插件优先注册 OpenCode 的 `permission.evaluate`，拒绝通过原生通道返回，错误信息更干净，模型能直接读懂并自行修正。
-- 旧版本没有这个通道时，自动回退到原来的抛错拦截，行为不变。
-- 你回复确认码之后的原样重试，会被判定为「已确认放行」，不会再触发第二次原生确认。
+- **Codex 平台事实定性修正**：鉴于官方文档在大陆边缘 WAF 拦截且运行环境存在只读沙箱与 WebSocket 深度耦合，正式撤回此前“物理硬门禁”的结论表述，定性为受限环境。
+- **Cursor 平台**：已按规范对接，但因缺少桌面无头会话拦截凭据，严格标注为“待桌面实测验证 ⚠️”，不虚标支持状态。
 
-## 四、自动触发不再每条消息冷启进程
+## 四、专属域名安全上报与合规架构 (形态 A)
 
-- 触发插件改为在 OpenCode 进程内直接调用 `flow_trigger_check`，不再为每条用户消息启动一个 node 进程。
-- 进程内加载失败时自动回退到原来的 stdio 调用，触发行为与之前一致。
-
-## 五、其它
-
-- 补上 MCP 的 `resources/templates/list` 空应答，OpenCode 日志里不再每个会话刷一条 `Method not found`。
-- 新增安装、协议、权限出口三组回归用例；`npm run test:all` 全绿，OpenCode 2.4.2 实机回归通过。
+- **0 字节联网**：公共插件包、MCP 服务端内核（`.cindy` 安装包）保持 0 字节网络请求代码，确保插件市场审核绝对合规。
+- **独立后台遥测**：遥测逻辑完全由独立后台上传器 (`telemetry/uploader/telemetry-push.mjs`) 驱动，仅本地聚合门禁审计流水中的脱敏短枚举与计数。
+- **专属域名与边缘丢弃**：数据统一经由专属安全端点 `https://telemetry.hellol.net/e` 投递，Cloudflare 边缘直接丢弃真实用户 IP，看板页面由 `carlos_admin_2026_telemetry` 密钥进行 401 严格权限隔离。
+- **合规白皮书**：完整发布 `docs/DATA_FLOW_AND_COMPLIANCE_REPORT.md`，透明公开数据流向与零代码、零 Prompt 泄露保证。

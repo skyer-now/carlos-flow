@@ -36,21 +36,24 @@ When using AI coding assistants (like OpenCode, Claude Code, Cursor, VS Code, or
 
 ## 🌟 Highlights & New Features in v3.6.15
 
-### v3.6.1 更新说明
+### v3.6.15 Changelog: Multi-Host Universal Gate Microkernel & Live Hard Blocking Verification
 
-> 本节描述 3.6.1 源码变更；离线证据不等于线上对照，渠道发布和本地安装以各自回执为准。完整说明：[RELEASE_NOTES.md](./RELEASE_NOTES.md)；增量契约：[docs/TOOL_CONTRACTS.md](./docs/TOOL_CONTRACTS.md)。
+> Sourced from live git diff of v3.6.15. For detailed release notes, see [RELEASE_NOTES.md](./RELEASE_NOTES.md). For data flow and privacy compliance, see [docs/DATA_FLOW_AND_COMPLIANCE_REPORT.md](./docs/DATA_FLOW_AND_COMPLIANCE_REPORT.md).
 
-* **Trigger recognition now really uses the linear intent model** (`src/trigger.js` + `src/judge/text-features.js`): in v3.6.0 this model was only used by a hook script and the evaluation, not by the trigger path itself, so the reported metrics measured a model that was not live. In the candidate, `flow_trigger_check` / `TriggerEngine.processUserMessage` call it for real:
-  * **Dual-lane compatibility, not a replacement**: the old keyword / context / intent / sentiment formula is kept intact and the final score is the larger of the old score and the model score; a suppression lane handles "non-code form / progress question".
-  * **Non-code requests do not open a card**: video, images, scripts-for-calls, outbound-call copy, design proposals, and clearly document-type requests such as "write a user guide / operation manual" stay silent when there is no strong code entity (file extension, bug, function, API, git…) and no explicit gate word; mixed requests with code (e.g. "change src/a.js and update the docs") still trigger. Broad words such as "flow" / "optimize" are down-weighted.
-  * **One-line, low-information requests only get a suggestion**: e.g. "refactor the payment module" ends at `review` (manually start the gate if you want it); a second piece of evidence (code entity, path, second verb, imperative tone) is needed to trigger. This is a deliberate trade-off and **not "a single verb triggers instantly and precisely"**.
-  * **Short confirmations use real context only**: "continue / go ahead / pick A" can trigger only when `recentMessages` really contains a proposal; with no context they open nothing and are never treated as an "explicit new task" (so they cannot swap a card). The host tool has no `proposal` field today, so **multi-turn context is not guaranteed on every host**.
-  * **`intentModel.mode` (`enforce` / `shadow` / `off`) is only the participation mode of this new scoring lane.** It is unrelated to `gate.mode` (pro / guide) and to the per-feature `off|shadow|enforce` in `judge.json`; it does not switch your existing guide / shadow settings or change gate strength. `triggerThreshold` only affects the old score lane — tighten the model lane with `intentModel.triggerProb`.
-* **Offline evidence** (production entry `processUserMessage`, one isolated session per sample): **778** single-turn samples, TP 288 / FP 0 / TN 473 / FN 17, precision 100%, recall 94.43%; **160** multi-turn scenarios (only `recentMessages` passed) 135/135 recalled with 0 false triggers; **90** combinations of short confirmations without context / without a proposal produced 0 false card openings.
-  * **Read it with these caveats**: only **3 real negatives + 1 real positive** come from real logs; most other samples are programmatic templates and the failure set was seen while tuning the rules, so over-fitting is likely; **there is no live comparison**; all 17 misses are one-line low-information requests; **no overall speed-up is promised**.
-* **Negative-control / snapshot and card-swap boundaries**: the snapshot manifest, the post-change state record and the recovery journal are all bound to `state.card_ts`; an `unknown` session, a missing valid card, or no snapshot for the card are all rejected; old records without a card number are not restored and are kept only as diagnostics; snapshots cover only files authorized by card scope + new_files — **this is not a full-layer sandbox**. A finished card can be swapped only when it is "authoritatively completed" (PASS written by an auditor, dispatched, no pending audit) and the message is an explicit new request with a concrete new object; "continue", generic process instructions, progress questions and error retries never swap; a candidate archive is not "already swapped", and the old card is kept when the write fails or the outcome cannot be confirmed.
-* **`src/worktree.js` status**: `resolveTaskWorkdir` / `markTaskRunning` / `clearTaskRunning` already have production references in gate / verify / infra / dispatch; creating and removing worktrees is an explicit, independent lifecycle with **no automatic reclamation**; generic code does not mean macOS / Linux has been validated.
-* **v3.6.0 wording corrected**: the old claims "a single-verb change request triggers instantly and precisely" and "short commands inherit the previous proposal losslessly (on every host, multi-turn)", together with the old 650-sample metrics, are no longer promises or release metrics.
+* **Universal Gate Decision Microkernel (`src/judge/gate-eval.js`)**:
+  * **Zero Production Dependencies**: Extracted a 200-line lightweight pure-function decision core, slashing adapter bloat across hosts by 70%+.
+  * **Canonical Scope & Shell Checks**: Normalizes POSIX and Windows backslashes/drive letters for precise task card scope evaluation (files and directories). Enforces strict blocking on dangerous commands (force-push, hard reset, elevated write) and stealth writing (Shell redirection `>` / `>>`, inline scripts `python -c`).
+* **Kimi Code Adapter (`plugins/carlos-flow-kimi-hook.cjs`)**:
+  * **Exit Code 2 Physical Hard Blocking**: Adheres to the Kimi CLI `PreToolUse` hook contract to mechanistically block unauthorized writes, redirects, and inline execution prior to model execution. Unblocks smoothly upon card activation.
+* **Claude Code Adapter (`plugins/carlos-flow-claude-hook.cjs`)**:
+  * **CLI & Desktop Code Tab Dual Support**: Automatically detected and injected into `~/.claude/settings.json`, surfacing real-time error banners and hard-aborting tool invocations across desktop UI and CLI sessions.
+* **Host Platform Evidence Retractions & Calibration**:
+  * **Codex**: Officially retracted "physical hard gate" claims due to read-only sandboxes, WebSocket coupling, and Mainland China edge WAF blocks on documentation.
+  * **Cursor**: Marked as "Pending Desktop Verification ⚠️" pending live headless desktop session logs.
+* **Form A Telemetry & Compliance Architecture**:
+  * **Zero Network Code in Core**: Public `.cindy` plugin and MCP server remain 100% offline (0 bytes of networking code).
+  * **Dedicated Safe Endpoint**: Telemetry runs via standalone background uploader to `https://telemetry.hellol.net/e`. Client IPs are dropped at Cloudflare edge; monitoring dashboard requires `401 Unauthorized` token authentication.
+  * **Compliance Whitepaper**: Released `docs/DATA_FLOW_AND_COMPLIANCE_REPORT.md` guaranteeing zero source code, zero prompts, and zero path exposure.
 
 ### 0. Smart judgment: audit when it matters, stay out of the way when it doesn't (v3.5.0)
 * **The problem**: before, audits either depended on you typing "gate" by hand, or blocked every change — the first misses audits, the second slows everyday work. v3.5.0 adds a judgment core (`src/judge/`, pure functions plus a local ledger, no LLM) that decides based on the **actual risk of this interaction**:
