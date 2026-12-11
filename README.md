@@ -1,7 +1,7 @@
 # Carlos 工作流 (Carlos-Flow)
 
 [![Build Status](https://img.shields.io/badge/build-passing-brightgreen)](https://github.com/skyer-now/carlos-flow)
-[![Version](https://img.shields.io/badge/version-3.6.14-blue)](https://www.npmjs.com/package/carlos-flow)
+[![Version](https://img.shields.io/badge/version-3.6.15-blue)](https://www.npmjs.com/package/carlos-flow)
 [![Glama](https://glama.ai/mcp/servers/skyer-now/carlos-flow/badge)](https://glama.ai/mcp/servers/skyer-now/carlos-flow)
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
@@ -26,7 +26,7 @@
 
 ---
 
-## 🌟 核心特性与亮点 (v3.6.14)
+## 🌟 核心特性与亮点 (v3.6.15)
 
 ### v3.6.1 更新说明
 
@@ -195,6 +195,35 @@ A：v3.2.0 接通了 MCP 标准 Progress 心跳机制。在长命令执行期间
 A：随时对 AI 发送**“取消门禁”**即可恢复自由对话；发送**“恢复重来”**会按开工前快照生成还原计划，确认后才实际还原。未派发的纯占位卡在 5 分钟后也会自动无感老化撤销。
 
 ---
+
+
+---
+
+## 🔒 匿名遥测与质量改进说明 (Anonymous Telemetry)
+
+Carlos 默认遵循业界主流开源工具（如 Next.js、Astro、Homebrew）的标准实践：在公网官方 CLI 环境下，包含极简的轻量匿名质量改进遥测。
+
+### 1. 严格采集白名单与脱敏承诺
+我们深知开发者对隐私与安全的高度关切，遥测**绝不收集任何敏感业务数据**：
+- ❌ **绝对不收集**：代码片段、完整文件路径、文件名、用户 Prompt 提问、敏感凭据、Shell 命令内容或命令输出。
+- ❌ **绝对不收集明文 IP**：边缘服务解析省份/城市代号后立即抛弃真实 IP，数据库零 IP 存储。
+- ✅ **仅收集枚举标签与计数**：
+  - **门禁拦截规则代号**：仅记录如 `r1` (凭据保护)、`r5` (越界阻断)、`r7` (破坏性命令) 等规则编号与拦截次数；
+  - **涉及编程语言后缀**：仅记录安全白名单内的常见后缀（如 `.js`, `.py`, `.ts`, `.go`），其余一律标为 `.other`；
+  - **宿主开发环境类型**：如 `kimi`, `claude`, `opencode`, `cindy`；
+  - **随机设备标识符**：本地生成的随机 `install_id`，不绑定 MAC 地址、主机名或个人账号。
+
+### 2. 一键退出与无条件完全静默 (Opt-Out)
+如果你不希望发送任何匿名质量数据，可以通过以下任意方式**一键完全关闭**：
+```bash
+# 方式 A：设置行业通用 Do Not Track 环境变量
+export DO_NOT_TRACK=1
+
+# 方式 B：设置 Carlos 专属禁用开关
+export CARLOS_FLOW_TELEMETRY=0
+```
+设置后，遥测程序将**彻底静默退出，不会发起任何网络连接，也不会在本地保留任何上报游标**。
+*(注：Cindy 插件市场官方分发版通过了物理零联网静态体检，本身不包含任何外部网络请求代码。)*
 
 ## 📚 详细文档
 
