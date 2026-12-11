@@ -15,9 +15,17 @@ import {
 // 路径键与真实路径解析与卡片层共用同一份（src/card.js）：
 //   · pathKey —— win32 折叠大小写、其它平台敏感，授权写法与落盘写法必须同口径；
 //   · realTargetPath —— 唯一一份「这条路径真实落在哪里」的解析。
-import { pathKey, realTargetPath } from './card.js'
-import { isSecretBearingPath } from './secret-paths.js'
+import { pathKey, realTargetPath, isSecretBearingPath } from './card.js'
 export { isSecretBearingPath }
+import { hasSecretContent } from './secret-paths.js'
+// 子 Agent 结果落盘前必须脱敏。此前只调用、没有导入，导致 saveAgentResult
+// 在 try 里抛 ReferenceError 又被吞掉，静默返回 null —— 结果一份都没落盘。
+import { redactCredentials } from './redact.js'
+
+// 读取前校验统一由 read-guard.js 提供（快照/负对照/恢复/文档基线/指纹/审计共用一套）。
+export { inspectReadTarget as inspectBackupTarget } from './read-guard.js'
+import { inspectReadTarget } from './read-guard.js'
+const inspectBackupTarget = inspectReadTarget // 兼容既有调用点的旧名字
 import {
   loadProjectFailureMemory,
   saveProjectFailureMemory,
@@ -320,6 +328,16 @@ function backupFileNameFor(sha, orig) {
   return `sha-${sha.slice(0, 32)}${ext}`
 }
 
+// 备份记录的 SHA-256 必须存在且是 64 位小写十六进制（F02：缺失/非法即拒，不允许条件式跳过校验）。
+const BACKUP_SHA256_RE = /^[0-9a-f]{64}$/
+function hasValidBackupSha(e) {
+  return !!e && typeof e.sha === 'string' && BACKUP_SHA256_RE.test(e.sha)
+}
+function assertBackupSha(e) {
+  if (!hasValidBackupSha(e))
+    throw new Error('Backup record missing or invalid sha256')
+}
+
 // 同步接口遇锁冲突立即失败，不阻塞事件循环等待。
 // 活跃或未知身份不按时间过期；死亡身份由回收竞争协议处理。
 function backupHash(data) {
@@ -356,9 +374,20 @@ function backupPath(dir, file) {
     /^(manifest|\.backup)/.test(path.basename(full))
   )
     throw new Error('Unsafe backup path')
-  if (fs.existsSync(full) && !fs.lstatSync(full).isFile())
-    throw new Error('Unsafe backup symlink/type')
+  if (fs.existsSync(full)) {
+    const st = fs.lstatSync(full)
+    if (!st.isFile() || st.isSymbolicLink() || (typeof st.nlink === 'number' && st.nlink > 1))
+      throw new Error('Unsafe backup symlink/type')
+  }
   return full
+}
+
+// 引用集合的键：必须与「删除判重」用同一个口径。
+// Windows 文件系统大小写不敏感，而 Set 比较大小写敏感：同一份 blob 在 manifest 里写成
+// `sha-ABC…`、在垃圾候选里写成 `sha-abc…` 时，旧实现会认定“没人引用”把它删掉。
+function refKey(p) {
+  const abs = path.resolve(String(p))
+  return process.platform === 'win32' ? abs.toLowerCase() : abs
 }
 export function prepareBackupBlob(dir, target, bytes) {
   backupPath(dir, target)
@@ -382,29 +411,134 @@ function backupText(dir) {
     throw e
   }
 }
-export function backupManifestEntries(dir) {
+export function backupManifestEntries(dir, opts = {}) {
+  const allowMissingSha = opts.allowMissingSha === true
   return backupText(dir)
     .split('\n')
     .filter((l) => l.trim())
     .map((l) => {
-      const e = JSON.parse(l)
-      if (!e || typeof e !== 'object')
-        throw new Error('Invalid manifest record')
+      let e
+      try {
+        e = JSON.parse(l)
+      } catch {
+        if (opts.strict === true) throw new Error('Invalid manifest record')
+        return null
+      }
+      if (!e || typeof e !== 'object') {
+        if (opts.strict === true) throw new Error('Invalid manifest record')
+        return null
+      }
+      // 所有历史备份读取前统一排除凭据存储：这类条目一律不再读取或复用。
+      // 只读核验里不做删除：副本由事务内的 pruneSnapshotsLocked 在确认无引用后清理。
+      if (isSecretBearingPath(e.orig)) return null
       if (e.backup) {
-        const bytes = fs.readFileSync(backupPath(dir, e.backup))
-        if (e.sha && backupHash(bytes) !== e.sha)
-          throw new Error('Backup hash mismatch')
+        if (!allowMissingSha) {
+          if (!hasValidBackupSha(e)) {
+            if (opts.strict === true) throw new Error('Backup record missing or invalid sha256')
+            return null
+          }
+        }
+        const bp = backupPath(dir, e.backup)
+        if (!fs.existsSync(bp)) {
+          if (opts.strict === true) throw new Error('Referenced backup missing')
+          return null
+        }
+        const bytes = fs.readFileSync(bp)
+        if (e.sha && backupHash(bytes) !== e.sha) {
+          if (opts.strict === true) throw new Error('Backup hash mismatch')
+          return null
+        }
+        if (hasSecretContent(bytes)) {
+          if (opts.strict === true) throw new Error('Backup content contains secret')
+          return null
+        }
       }
       return e
     })
+    .filter((e) => e !== null)
 }
+/**
+ * 校验单条备份记录的完整性与安全性（借 Cindy 完整性校验思路）：
+ *   - 路径存在性、安全路径限制；
+ *   - 备份内容 SHA-256 一致性；
+ *   - 敏感凭据内容排查。
+ */
+export function validateBackupEntry(dir, entry, opts = {}) {
+  if (!entry || typeof entry !== 'object') {
+    return { ok: false, reason: 'invalid_entry', orig: null }
+  }
+  const orig = typeof entry.orig === 'string' ? entry.orig : null
+  if (!orig) return { ok: false, reason: 'missing_orig', orig: null }
+
+  if (entry.excluded) {
+    return { ok: true, orig, excluded: String(entry.excluded) }
+  }
+
+  if (entry.created === true) {
+    return { ok: true, orig, created: true }
+  }
+
+  if (!entry.backup) {
+    return { ok: false, reason: 'missing_backup_target', orig }
+  }
+
+  let bp
+  try {
+    bp = backupPath(dir, entry.backup)
+  } catch (err) {
+    return { ok: false, reason: 'unsafe_backup_path', orig, error: err.message }
+  }
+
+  if (!fs.existsSync(bp)) {
+    return { ok: false, reason: 'backup_file_missing', orig, backup: entry.backup }
+  }
+
+  let bytes
+  try {
+    bytes = fs.readFileSync(bp)
+  } catch (err) {
+    return { ok: false, reason: 'read_error', orig, error: err.message }
+  }
+
+  const actualSha = backupHash(bytes)
+  if (entry.sha && actualSha !== entry.sha) {
+    return { ok: false, reason: 'hash_mismatch', orig, expected: entry.sha, actual: actualSha }
+  }
+
+  if (hasSecretContent(bytes)) {
+    return { ok: false, reason: 'secret_content_detected', orig }
+  }
+
+  return { ok: true, orig, sha: actualSha, bytes: bytes.length }
+}
+
+/**
+ * 校验全量备份集合的完整性（借 Cindy 完整性校验思路）：
+ * 逐目标核实是否存在、摘要是否匹配，返回完整性报告对象。
+ */
+export function validateBackupSet(dir, opts = {}) {
+  const entries = backupManifestEntries(dir, opts)
+  const results = []
+  let allOk = true
+  for (const e of entries) {
+    const res = validateBackupEntry(dir, e, opts)
+    if (!res.ok) allOk = false
+    results.push(res)
+  }
+  return { ok: allOk, total: results.length, entries: results }
+}
+
 export function snapshotIdentity(sid, baseline = []) {
   try {
     const dir = path.join(RUNS_DIR, sanitizeId(sid), 'backup')
     const manifest = path.join(dir, 'manifest.jsonl')
     // 不把缺失清单伪装成空快照；只读，不触发事务恢复。
     const before = fs.readFileSync(manifest)
-    const entries = backupManifestEntries(dir).map((e) => {
+    const entries = backupManifestEntries(dir, { strict: true }).map((e) => {
+      // 密钥材料不做副本：这类条目没有备份也没有 sha，属于预期的“已排除”状态。
+      if (e && e.excluded && typeof e.orig === 'string' && e.orig) {
+        return { orig: e.orig, backup: null, created: false, sha: null, backup_sha256: null, excluded: String(e.excluded) }
+      }
       if (
         typeof e.orig !== 'string' ||
         !e.orig ||
@@ -415,7 +549,10 @@ export function snapshotIdentity(sid, baseline = []) {
       const actualHash = e.backup
         ? backupHash(fs.readFileSync(backupPath(dir, e.backup)))
         : null
-      if (e.sha && actualHash !== e.sha) throw new Error('备份摘要不符')
+      if (e.backup) {
+        assertBackupSha(e)
+        if (actualHash !== e.sha) throw new Error('备份摘要不符')
+      }
       return {
         orig: e.orig,
         backup: e.backup ?? null,
@@ -454,13 +591,15 @@ function recoverBackup(dir) {
   if (current !== tx.before && current !== tx.after)
     throw new Error('Ambiguous backup transaction')
   if (current === tx.after) {
+    // 引用集合用与 prune 同一把 key，且允许历史条目缺 sha：
+    // 恢复阶段只需“哪些 blob 还被引用”，不能因为一条旧记录缺摘要就把整个事务卡死。
     const refs = new Set(
-      backupManifestEntries(dir)
+      backupManifestEntries(dir, { allowMissingSha: true })
         .filter((e) => e.backup)
-        .map((e) => path.resolve(e.backup)),
+        .map((e) => refKey(e.backup)),
     )
     for (const f of garbage) {
-      if (refs.has(f))
+      if (refs.has(refKey(f)))
         throw new Error('Recovery would delete referenced backup')
       try {
         fs.unlinkSync(f)
@@ -670,8 +809,9 @@ export function commitBackupManifest(dir, entries, garbage = []) {
     (entries.length ? '\n' : '')
   for (const e of entries)
     if (e.backup) {
+      assertBackupSha(e)
       const bytes = fs.readFileSync(backupPath(dir, e.backup))
-      if (e.sha && backupHash(bytes) !== e.sha)
+      if (backupHash(bytes) !== e.sha)
         throw new Error('Prepared backup hash mismatch')
     }
   const temp = `manifest-${randomBytes(16).toString('hex')}.tmp`
@@ -697,10 +837,34 @@ export function commitBackupManifest(dir, entries, garbage = []) {
 
 // 清理：每个 orig 只保留最近 maxVersions 条 manifest 记录，并删除不再被引用的 blob。
 // 只在快照时调用（低频），不参与任何热路径。
+// 不过滤的原始清单解析：只取路径与备份文件名，**不读取任何副本内容**。
+// 用于让备份事务识别「被过滤掉的旧引用」，避免它们变成永久残留。
+function rawManifestRefs(dir) {
+  return backupText(dir)
+    .split(String.fromCharCode(10))
+    .filter((l) => l.trim())
+    .map((l) => {
+      try {
+        const e = JSON.parse(l)
+        if (!e || typeof e !== 'object') return null
+        return { orig: e.orig || null, backup: e.backup || null }
+      } catch {
+        return null
+      }
+    })
+    .filter(Boolean)
+}
+
 function pruneSnapshotsLocked(dir, maxVersions) {
   if (!Number.isInteger(maxVersions) || maxVersions < 1)
     throw new Error('Invalid retention')
-  const all = backupManifestEntries(dir)
+  const all = backupManifestEntries(dir, { allowMissingSha: true, strict: true })
+  for (const e of all) {
+    if (e && e.backup) {
+      const bp = backupPath(dir, e.backup)
+      if (!fs.existsSync(bp)) throw new Error('Referenced backup missing')
+    }
+  }
   const byOrig = new Map()
   for (const e of all) {
     if (!e || !e.orig) continue
@@ -719,11 +883,14 @@ function pruneSnapshotsLocked(dir, maxVersions) {
     }
   }
   const referenced = new Set()
-  for (const e of kept) if (e.backup) referenced.add(path.resolve(e.backup))
+  for (const e of kept) if (e.backup) referenced.add(refKey(e.backup))
+  // 原始引用集合包含被过滤掉的旧条目：它们若不再被保留条目引用，就该作为垃圾清理。
+  // 判重与 recoverBackup 共用 refKey（否则大小写/分隔符差异会让保留中的 blob 被误删）。
+  const rawRefs = rawManifestRefs(dir)
   const garbage = [
     ...new Set(
-      all
-        .filter((e) => e.backup && !referenced.has(path.resolve(e.backup)))
+      rawRefs
+        .filter((e) => e.backup && !referenced.has(refKey(e.backup)))
         .map((e) => path.resolve(e.backup)),
     ),
   ]
@@ -740,20 +907,37 @@ export function pruneSnapshots(sid, maxVersions = SNAPSHOT_KEEP_VERSIONS) {
 // 不存在→created:true；复制失败→error 且不中断其余
 export function snapshotFiles(sid, paths, cwd, cardTs = null) {
   return withBackupTransaction(sid, (bdir) => {
-    const previous = backupManifestEntries(bdir)
+    const previous = backupManifestEntries(bdir, { allowMissingSha: true })
     const entries = []
     const list = Array.isArray(paths) ? paths : []
     for (const p of list) {
       const ts = new Date().toISOString()
       const orig = path.isAbsolute(p) ? p : path.join(cwd || process.cwd(), p)
-      if (!fs.existsSync(orig)) {
+      // 统一读取前校验：凭据存储、父目录链接、越界路径、非普通文件一律不读。
+      const rootDir = cwd || path.dirname(orig)
+      const probe = inspectBackupTarget(orig, rootDir)
+      if (!probe.ok) {
+        const skipped = { ts, orig, backup: null, created: false, excluded: probe.excluded }
+        if (probe.error) skipped.error_detail = String(probe.error).slice(0, 200)
+        if (cardTs) skipped.card_ts = cardTs
+        entries.push(skipped)
+        continue
+      }
+      if (probe.missing) {
         const item = { ts, orig, backup: null, created: true }
         if (cardTs) item.card_ts = cardTs
         entries.push(item)
         continue
       }
       try {
-        const buf = fs.readFileSync(orig)
+        const buf = fs.readFileSync(probe.realPath)
+        // 审核要求：不要仅凭路径和文件类型认定无凭据；含密钥或无法确认可安全备份的内容不得原样落盘
+        if (hasSecretContent(buf)) {
+          const skipped = { ts, orig, backup: null, created: false, excluded: 'secret_content' }
+          if (cardTs) skipped.card_ts = cardTs
+          entries.push(skipped)
+          continue
+        }
         const sha = createHash('sha256').update(buf).digest('hex')
         const backup = path.join(bdir, backupFileNameFor(sha, orig))
         let deduped = false
@@ -788,6 +972,54 @@ export function snapshotFiles(sid, paths, cwd, cardTs = null) {
   })
 }
 
+// 备份来源校验：写回/读取的副本必须位于本会话运行目录（backup/ 或 negative_control/）内，
+// 防止清单或日志被改成指向任意文件（例如凭据文件）后原样写回。
+export function isSessionBackupPath(sid, p, expectedSha = null) {
+  if (typeof p !== 'string' || !p) return false
+
+  // 1. 恢复源先从未解析的原始字面路径检查 lstat：链接/非普通文件/硬链接立即拒绝
+  const literal = path.resolve(p)
+  try {
+    const literalSt = fs.lstatSync(literal)
+    if (literalSt.isSymbolicLink() || !literalSt.isFile()) return false
+    if (typeof literalSt.nlink === 'number' && literalSt.nlink > 1) return false
+  } catch {
+    return false
+  }
+
+  // 2. 真实路径与会话备份子目录边界检查
+  const base = path.join(RUNS_DIR, sanitizeId(sid))
+  const realBase = realTargetPath(base)
+  const realFile = realTargetPath(literal)
+  if (realBase.error || realFile.error) return false
+  const b = pathKey(realBase.path)
+  const f = pathKey(realFile.path)
+  const backupPrefix = b + '/backup/'
+  const ncPrefix = b + '/negative_control/'
+  if (!f.startsWith(backupPrefix) && !f.startsWith(ncPrefix)) return false
+
+  // 3. 统一读前校验入口（凭据路径、硬链接、单文件边界）
+  const probe = inspectReadTarget(literal, realBase.path)
+  if (!probe.ok || probe.missing) return false
+
+  // 4. 打开文件复查副本正文：含凭据或无法判定的副本一律不得复用
+  let buf = null
+  try {
+    buf = fs.readFileSync(probe.realPath)
+    if (hasSecretContent(buf)) return false
+  } catch {
+    return false
+  }
+
+  // 5. 校验 SHA-256 摘要一致性
+  if (expectedSha) {
+    if (!/^[a-f0-9]{64}$/.test(String(expectedSha))) return false
+    const got = createHash('sha256').update(buf).digest('hex')
+    if (got !== expectedSha) return false
+  }
+  return true
+}
+
 export function readManifest(sid, filterCardTs = null) {
   const file = path.join(RUNS_DIR, sanitizeId(sid), 'backup', 'manifest.jsonl')
   try {
@@ -812,6 +1044,10 @@ export function readManifest(sid, filterCardTs = null) {
     const latest = new Map()
     for (const e of all) {
       if (!e || !e.orig) continue
+      // 旧快照重新校验：本修复前产生的密钥类条目可能已经把明文副本写进 backup/。
+      // 这类条目一律不复用（避免拿旧副本还原/对比），并尽力删除遗留副本。
+      // 只过滤不删除：副本清理由备份事务在确认无引用后统一处理。
+      if (isSecretBearingPath(e.orig)) continue
       const existing = latest.get(e.orig)
       if (!existing || e.ts >= existing.ts) {
         latest.set(e.orig, e)
@@ -851,7 +1087,8 @@ export function writeDispatchPrompt(sid, role, message, cwd, options = {}) {
     const axisSuffix = options.axis ? `_${options.axis}` : ''
     const randSuffix = Math.random().toString(36).slice(2, 8)
     const file = path.join(dir, `${Date.now()}_${role}${axisSuffix}_${randSuffix}.prompt.txt`)
-    const content = message || ''
+    const rawContent = message || ''
+    const content = redactCredentials(rawContent)
     fs.writeFileSync(file, content, { encoding: 'utf8', flag: 'wx' })
     return { file, content }
   } catch (e) {
@@ -1013,8 +1250,10 @@ export function saveAgentResult(sid, role, stdout, stderr, code) {
     const dir = path.join(RUNS_DIR, sanitizeId(sid), 'dispatch')
     fs.mkdirSync(dir, { recursive: true })
     const file = path.join(dir, `${Date.now()}_${role}.result.json`)
-    const out = truncateOutput(stdout)
-    const err = truncateOutput(stderr)
+    const rawOut = truncateOutput(stdout)
+    const rawErr = truncateOutput(stderr)
+    const out = { ...rawOut, text: redactCredentials(rawOut.text) }
+    const err = { ...rawErr, text: redactCredentials(rawErr.text) }
     const rec = {
       ts: new Date().toISOString(),
       role,
@@ -1764,6 +2003,72 @@ export function pruneNegativeControlDirs(sid, keep = NEGATIVE_CONTROL_KEEP_MAX) 
 // 扫描并恢复被中断的负对照。返回 { dirs, files, unresolved, skipped }。
 // 只处理「日志还标着 pending」且「card_ts 与当前要求一致」的目录：正常结束的目录在 finishJournal 里已被删除。
 // 必须入口 loadState 确认真实 card 且权威 state.card_ts 有效；缺状态/unknown 直接拒绝；省略参数按当前卡过滤，绝不全历史。
+/**
+ * 只读扫描负对照事务状态：不执行写入或删除动作。
+ * 审核要求：启动新一轮时只读检查旧事务，日志缺失、损坏或恢复未核验时应阻断；恢复作为单独操作。
+ * 返回 { blocked: boolean, reason?: string, details?: any[] }
+ */
+export function inspectNegativeControlJournals(sid, targetCardTs) {
+  if (!sid || sid === 'unknown') {
+    return { blocked: false }
+  }
+  const root = negativeControlRoot(sid)
+  let names = []
+  try {
+    names = fs.readdirSync(root)
+  } catch {
+    return { blocked: false }
+  }
+
+  for (const name of names) {
+    const dir = path.join(root, name)
+    try {
+      const st = fs.lstatSync(dir)
+      if (!st.isDirectory() || st.isSymbolicLink()) continue
+    } catch {
+      continue
+    }
+
+    const journalFile = path.join(dir, 'journal.json')
+    let journal = null
+    try {
+      journal = JSON.parse(fs.readFileSync(journalFile, 'utf8'))
+    } catch (e) {
+      // 存在负对照临时目录但 journal.json 缺失或损坏：无法确认工作区是否处于未核验中间状态，必须阻断
+      return {
+        blocked: true,
+        reason: `检测到负对照历史事务目录 [${name}] 但还原日志 (journal.json) 缺失或损坏，无法确认工作区一致性，新一轮负对照已阻断。请检查修复或清理后重试。`,
+        dir,
+      }
+    }
+
+    // 仅针对当前卡号核验状态（旧卡日志保留，不跨卡阻塞）
+    if (journal && journal.card_ts === targetCardTs) {
+      // restoring / pending 都是「写删进行中或未核验」：一律视为未恢复。
+      if (journal.status === 'pending' || journal.status === 'restoring') {
+        return {
+          blocked: true,
+          reason: `检测到上一次负对照事务 [${name}] 处于未完成状态 (${journal.status})。为防止静默覆写或破坏工作区，新一轮负对照已阻断。请先显式确认并调用恢复操作后，再重新开始负对照；恢复材料已原地保留。`,
+          dir,
+          status: journal.status,
+        }
+      }
+      if (journal.status === 'restore_failed' || (Array.isArray(journal.unresolved) && journal.unresolved.length > 0)) {
+        const detail = (journal.unresolved || []).join('；') || '未解决项'
+        return {
+          blocked: true,
+          reason: `检测到历史负对照还原失败证据 [${name}]（存在未解决文件：${detail}）。恢复未完成，新一轮负对照已阻断。请先排除写保护或文件占用后再次调用恢复。`,
+          dir,
+          status: journal.status,
+          unresolved: journal.unresolved,
+        }
+      }
+    }
+  }
+
+  return { blocked: false }
+}
+
 export function recoverInterruptedNegativeControl(sid, ...args) {
   if (!sid || sid === 'unknown') {
     return { dirs: 0, files: 0, unresolved: [], skipped: [] }
@@ -1834,7 +2139,22 @@ export function recoverInterruptedNegativeControl(sid, ...args) {
     const items = []
     for (const e of Array.isArray(journal.saved) ? journal.saved : []) {
       if (!e || typeof e.orig !== 'string') continue
+      // 旧恢复记录重新校验：凭据存储 / 父目录链接 / 越界一律不复用，按未恢复记。
+      const journalProbe = inspectBackupTarget(e.orig, restoreBoundary)
+      if (!journalProbe.ok) {
+        out.unresolved.push(e.orig)
+        continue
+      }
       if (e.existed === true && e.savedPath) {
+        // 缺摘要就停止自动写回：无法证明内容一致时必须人工处理，不能猜。
+        if (!e.sha) {
+          out.unresolved.push(e.orig)
+          continue
+        }
+        if (!isSessionBackupPath(sid, e.savedPath, e.sha)) {
+          out.unresolved.push(e.orig)
+          continue
+        }
         items.push({ orig: e.orig, mode: 'write', source: e.savedPath })
         continue
       }
@@ -1853,6 +2173,27 @@ export function recoverInterruptedNegativeControl(sid, ...args) {
         a.result === 'deleted' ||
         a.result === 'absent'
       ) {
+        // 逐项比对期望摘要：不可读或不符都按未恢复记，保留日志与备份并阻断后续负对照。
+        const expected = (Array.isArray(journal.saved) ? journal.saved : []).find(
+          (x) => x && x.orig === a.orig,
+        )
+        let readable = true
+        let matched = true
+        if (a.result === 'restored') {
+          const wantSha = expected && typeof expected.sha === 'string' ? expected.sha : null
+          let got = 'UNKNOWN'
+          try {
+            got = fs.existsSync(a.orig) ? digestOf(a.orig) : 'ABSENT'
+          } catch {
+            got = 'UNKNOWN'
+          }
+          if (got === 'UNKNOWN' || got === 'ABSENT') readable = false
+          else if (wantSha && got !== wantSha) matched = false
+        }
+        if (!readable || !matched) {
+          out.unresolved.push(a.orig)
+          continue
+        }
         out.files++
         continue
       }
@@ -1916,7 +2257,8 @@ function verifyRestoredState(saved, expectedDigests) {
     }
     if (got !== want) mismatched.push(s.orig)
   }
-  return { ok: mismatched.length === 0, checked, mismatched, unreadable }
+  // 摘要缺失/不可读不能算「通过」：无法证明已恢复就是未恢复。
+  return { ok: mismatched.length === 0 && unreadable.length === 0, checked, mismatched, unreadable }
 }
 
 // 负对照：证明 verify.cmd 真的在测「本次改动」。
@@ -2053,8 +2395,50 @@ export async function runNegativeControl(sid, cmd, cwd, options = {}) {
       }
     }
   }
-  // 先把上一次「被中断的负对照」恢复掉（严格按当前 card_ts 恢复），否则脏状态会带进本次的 before/after 判定。
-  const recovered = recoverInterruptedNegativeControl(sid, activeCardTs)
+  // 审核要求：旧负对照恢复作为独立操作；启动新一轮时只读检查旧事务，日志缺失、损坏或恢复未核验时应阻断，绝不在新一轮自动写删。
+  const inspection = inspectNegativeControlJournals(sid, activeCardTs)
+  if (inspection.blocked) {
+    return {
+      ok: false,
+      error: formatError(inspection.reason),
+      inspection,
+    }
+  }
+
+  // 严格核验派发基线摘要：所有条目（无论是否存在）的派发备份/ABSENT 状态必须完备，且逐项与 manifest 中的 SHA-256 强比对
+  for (const e of entries) {
+    if (!e || !e.orig) continue
+    // 密钥材料没有副本，属于预期的“已排除”：不参与备份核验，也不得伪造摘要。
+    if (e.excluded) continue
+    if (e.created !== true) {
+      if (!e.backup) {
+        return {
+          ok: false,
+          error: formatError(`当前任务卡派发快照中目标 [${e.orig}] 的备份文件路径缺失，无法安全还原改动前状态，负对照拒绝执行。`),
+        }
+      }
+      const currentDigest = digestOf(e.backup)
+      if (currentDigest === 'UNKNOWN') {
+        return {
+          ok: false,
+          error: formatError(`当前任务卡派发快照中目标 [${e.orig}] 的备份文件 [${e.backup}] 无法读取，负对照拒绝执行。`),
+        }
+      }
+      if (!hasValidBackupSha(e)) {
+        return {
+          ok: false,
+          error: formatError(`当前任务卡派发快照中目标 [${e.orig}] 的备份记录缺少或含非法 SHA-256 摘要，无法核验派发基线，负对照拒绝执行。`),
+        }
+      }
+      if (currentDigest !== e.sha) {
+        return {
+          ok: false,
+          error: formatError(`当前任务卡派发快照中目标 [${e.orig}] 的备份文件摘要不匹配 (实际=${currentDigest}, 记录=${e.sha})，基线已损坏，负对照拒绝执行。`),
+        }
+      }
+    }
+  }
+
   const tmpDir = path.join(negativeControlRoot(sid), String(Date.now()))
   try {
     fs.mkdirSync(tmpDir, { recursive: true })
@@ -2069,8 +2453,11 @@ export async function runNegativeControl(sid, cmd, cwd, options = {}) {
 
   // ---- 状态 A：改动前态（派发时的快照，来自 manifest 备份） ----
   const preDigests = {}
+  const excludedSecret = []
   for (const e of entries) {
     if (!e || !e.orig) continue
+    // 密钥材料未做副本，也就不参与“改动前态”的摘要比对。
+    if (e.excluded) { excludedSecret.push(e.orig); continue }
     if (e.created === true) preDigests[e.orig] = 'ABSENT'
     else if (e.backup) preDigests[e.orig] = digestOf(e.backup)
     else preDigests[e.orig] = 'UNKNOWN' // 备份缺失 → 改动前态无法完整还原
@@ -2078,32 +2465,87 @@ export async function runNegativeControl(sid, cmd, cwd, options = {}) {
 
   // ---- 状态 B：改动后候选① —— 当前工作区（显式捕获，之后显式还原） ----
   const saved = []
+  const backupFailures = []
+  const falsifyRoot = resolveRestoreRoot(sid, cwd)
   for (const e of entries) {
     if (!e || !e.orig) continue
+    // 密钥材料：进入负对照前也不做原样副本（市场准入硬要求）。
+    if (e.excluded) continue
     const orig = e.orig
-    const existed = fs.existsSync(orig)
+    // 统一读取前校验：凭据存储 / 父目录链接 / 越界 / 非普通文件，一律不复制。
+    const probe = inspectBackupTarget(orig, falsifyRoot)
+    if (!probe.ok) {
+      excludedSecret.push(orig)
+      continue
+    }
+    let existed = false
+    let isDir = false
+    let isSymlink = false
+    try {
+      const st = fs.lstatSync(orig)
+      existed = true
+      isDir = st.isDirectory()
+      isSymlink = st.isSymbolicLink()
+    } catch (e) {
+      if (e && (e.code === 'ENOENT' || e.code === 'ENOTDIR')) {
+        existed = false
+      } else {
+        backupFailures.push({ orig, error: `检查文件状态失败: ${e && e.message ? e.message : e}` })
+        continue
+      }
+    }
+
+    if (existed && isSymlink) {
+      backupFailures.push({ orig, error: '目标路径是符号链接或 junction，为防止破坏外部文件，负对照拒绝执行' })
+      continue
+    }
+
+    if (existed && isDir) {
+      backupFailures.push({ orig, error: '目标路径是目录而非普通文件，负对照拒绝执行' })
+      continue
+    }
+
     let savedPath = null
     if (existed) {
       try {
+        const buf = fs.readFileSync(probe.realPath)
+        // 审核要求：不要仅凭路径和文件类型认定无凭据；含密钥内容不得原样落盘，也不得进入负对照写删流程
+        if (hasSecretContent(buf)) {
+          excludedSecret.push(orig)
+          continue
+        }
         savedPath = path.join(tmpDir, `${saved.length}_${path.basename(orig)}`)
-        fs.copyFileSync(orig, savedPath)
+        fs.writeFileSync(savedPath, buf, { flag: 'wx' })
+        // 强核验：备份文件必须可读且 SHA-256 摘要与原工作区文件严格一致
+        const origDigest = digestOf(orig)
+        const savedDigest = digestOf(savedPath)
+        if (origDigest === 'UNKNOWN' || savedDigest === 'UNKNOWN' || origDigest !== savedDigest) {
+          backupFailures.push({ orig, error: `备份摘要核验不一致 (原文件=${origDigest}, 备份=${savedDigest})` })
+          continue
+        }
       } catch (err) {
-        try {
-          process.stderr.write(
-            `[flow-falsify] 备份当前文件失败 ${orig}: ${err && err.message ? err.message : err}\n`,
-          )
-        } catch {}
+        backupFailures.push({ orig, error: `备份当前文件失败: ${err && err.message ? err.message : err}` })
+        continue
       }
     }
-    saved.push({ orig, savedPath, existed })
+    saved.push({ orig, savedPath, existed, isDir: false })
   }
+
+  if (backupFailures.length > 0) {
+    const detail = backupFailures.map((f) => `${f.orig}（${f.error}）`).join('；')
+    return {
+      ok: false,
+      error: formatError(`负对照前置备份核验失败，已立即中止且未改动工作区：${detail}`),
+      backup_failures: backupFailures,
+    }
+  }
+
   const currentDigests = {}
   for (const s of saved) {
     if (!s.existed) currentDigests[s.orig] = 'ABSENT'
     else if (s.savedPath) currentDigests[s.orig] = digestOf(s.savedPath)
     else currentDigests[s.orig] = 'UNKNOWN'
   }
-
   // ---- 状态 C：改动后候选② —— 本会话显式记录过的改动后态（按 activeCardTs 精确过滤） ----
   const recorded = readAfterState(sid, activeCardTs)
   const recordedMap = new Map()
@@ -2144,6 +2586,11 @@ export async function runNegativeControl(sid, cmd, cwd, options = {}) {
     const items = []
     for (const s of saved) {
       if (s.existed && s.savedPath) {
+        // 来源必须是本会话负对照目录里的普通文件，否则拒绝写回。
+        if (!isSessionBackupPath(sid, s.savedPath, s.sha || null)) {
+          failures.push({ orig: s.orig, error: '备份来源不在本会话备份目录内或摘要不匹配，拒绝写回' })
+          continue
+        }
         items.push({ orig: s.orig, mode: 'write', source: s.savedPath })
         continue
       }
@@ -2218,6 +2665,8 @@ export async function runNegativeControl(sid, cmd, cwd, options = {}) {
               orig: x.orig,
               savedPath: x.savedPath,
               existed: x.existed,
+              // 期望摘要：中断恢复后要逐项比对，证明真的回到了「改动后态」。
+              sha: x.savedPath ? digestOf(x.savedPath) : null,
             })),
             restore_log: restoreLog,
             ...(extra || {}),
@@ -2412,11 +2861,7 @@ export async function runNegativeControl(sid, cmd, cwd, options = {}) {
       pre_restore: preRestore
         ? { ok: preRestore.ok, failures: preRestore.failures }
         : null,
-      recovered: {
-        dirs: recovered.dirs,
-        files: recovered.files,
-        unresolved: recovered.unresolved,
-      },
+      recovered: { dirs: 0, files: 0, unresolved: [] },
     }
   }
 
@@ -2437,11 +2882,7 @@ export async function runNegativeControl(sid, cmd, cwd, options = {}) {
       pre_restore: preRestore
         ? { ok: preRestore.ok, failures: preRestore.failures }
         : null,
-      recovered: {
-        dirs: recovered.dirs,
-        files: recovered.files,
-        unresolved: recovered.unresolved,
-      },
+      recovered: { dirs: 0, files: 0, unresolved: [] },
     }
   }
 
@@ -2571,12 +3012,10 @@ export async function runNegativeControl(sid, cmd, cwd, options = {}) {
     },
     // 还原结果可核验：ok=false 表示工作区没能完整回到进入负对照前的状态
     restore: restoreReport,
+    // 本次负对照未覆盖的密钥材料（从未复制，因此也未还原）
+    excluded_sensitive: excludedSecret,
     // 本次调用开始时顺手恢复掉的「上一次被中断的负对照」残留
-    recovered: {
-      dirs: recovered.dirs,
-      files: recovered.files,
-      unresolved: recovered.unresolved,
-    },
+    recovered: { dirs: 0, files: 0, unresolved: [] },
   }
 }
 // 辅助建议映射表
@@ -2617,7 +3056,7 @@ const ERROR_SUGGESTIONS = {
   '路径在磁盘上不存在':
     ' scope 里的路径找不到。常见原因是没传 cwd，导致相对路径按 server 进程目录（而不是仓库根）解析。',
   '敏感路径':
-    ' scope 里包含凭据或项目明确追加的敏感路径，需要用户本人确认（Agent 自述 confirmed=true 不算）；普通依赖、构建、CI 与迁移文件已在初始范围声明时不重复要求点击。',
+    ' scope 里包含凭据或项目明确追加的敏感路径，将由门禁规则直接阻断；普通依赖、构建、CI 与迁移文件由规则自动放行。',
   '获取状态锁超时':
     ' 同一会话有另一个进程正在写状态，等它释放即可，不要绕过锁直接写。',
   '没有留痕':
@@ -2725,8 +3164,9 @@ export function enforceScope(scope, cwd, diffFiles) {
         windowsHide: true,
       })
       if (proc.status === 0 && typeof proc.stdout === 'string') {
-        for (const s of proc.stdout.split('\0')) {
-          const t = s.trim()
+        // G02：-z 输出只按 NUL 拆分、保留原始路径（文件名可含前导/尾随空格），绝不 trim，
+        // 否则「 evil.txt」会被误当成「evil.txt」而与授权范围错位匹配。
+        for (const t of proc.stdout.split('\0')) {
           if (t) collectedSet.add(t)
         }
       } else {
@@ -2756,8 +3196,9 @@ export function enforceScope(scope, cwd, diffFiles) {
         windowsHide: true,
       })
       if (proc.status === 0 && typeof proc.stdout === 'string') {
-        for (const s of proc.stdout.split('\0')) {
-          const t = s.trim()
+        // G02：-z 输出只按 NUL 拆分、保留原始路径（文件名可含前导/尾随空格），绝不 trim，
+        // 否则「 evil.txt」会被误当成「evil.txt」而与授权范围错位匹配。
+        for (const t of proc.stdout.split('\0')) {
           if (t) collectedSet.add(t)
         }
       } else {
@@ -2919,12 +3360,21 @@ function verifyAstSymbolScope(absFile, cwd, relFile, allowedSymbols) {
   // 1. 获取该文件在 Git 中的 Diff hunk 行号范围（支持未暂存和已暂存）
   let diffHunks = []
   try {
+    // 1. 获取该文件在 Git 中的 Diff hunk 行号范围（支持未暂存和已暂存，NUL 分隔）
     const diffProc = spawnSync('git', ['diff', 'HEAD', '-U0', '--no-color', '--', relFile], {
       cwd,
       encoding: 'utf8',
       timeout: 10000,
       windowsHide: true,
+      shell: false,
     })
+    if (diffProc.status !== 0 || diffProc.error) {
+      return {
+        ok: false,
+        reason: `Git Diff 取证失败 (status=${diffProc.status}, error=${diffProc.error?.message || diffProc.stderr?.trim() || '未知错误'})，无法判定符号级范围，严格阻断`,
+      }
+    }
+
     const out = diffProc.stdout || ''
     for (const line of out.split('\n')) {
       if (line.startsWith('@@')) {
@@ -2937,11 +3387,64 @@ function verifyAstSymbolScope(absFile, cwd, relFile, allowedSymbols) {
         }
       }
     }
+
+    // 若 git diff -U0 未解析出任何 hunk，进一步使用 git diff --name-only -z 校验该文件是否实际有变动
+    if (diffHunks.length === 0) {
+      const nameProc = spawnSync('git', ['diff', 'HEAD', '--name-only', '-z', '--', relFile], {
+        cwd,
+        encoding: 'utf8',
+        timeout: 10000,
+        windowsHide: true,
+        shell: false,
+      })
+      if (nameProc.status !== 0 || nameProc.error) {
+        return {
+          ok: false,
+          reason: `Git 变动校验异常 (status=${nameProc.status})，无法判定符号范围，严格阻断`,
+        }
+      }
+      // G02：-z 输出只按 NUL 拆分、保留原始路径（文件名可含前导/尾随空格），绝不 trim。
+      const changedList = nameProc.stdout ? nameProc.stdout.split('\0').filter(Boolean) : []
+      if (changedList.includes(relFile)) {
+        // 文件在 Git 中被检测为有变动，但无法取得可靠的逐行 hunk 差异（如二进制改动或异常格式）：Fail-Closed 严格拒绝
+        return {
+          ok: false,
+          reason: `文件 [${relFile}] 已检测到变动但无法取得可靠的符号级 Diff 行区间（如二进制或非文本改动），无法判定符号范围，严格阻断`,
+        }
+      }
+
+      // 核查该文件是否为未跟踪的新建文件（用 -z NUL 分隔精确读取）
+      const lsProc = spawnSync('git', ['ls-files', '--others', '--exclude-standard', '-z', '--', relFile], {
+        cwd,
+        encoding: 'utf8',
+        timeout: 10000,
+        windowsHide: true,
+        shell: false,
+      })
+      if (lsProc.status !== 0 || lsProc.error) {
+        return {
+          ok: false,
+          reason: `Git 未跟踪文件核查异常 (status=${lsProc.status})，无法判定符号级范围，严格阻断`,
+        }
+      }
+      const rawLs = lsProc.stdout ? lsProc.stdout.split('\0').filter(Boolean) : []
+      if (rawLs.includes(relFile)) {
+        // 未跟踪的新建文件：整文件全部为新增代码，必须将全部行数纳入改动区间核验
+        let lineCount = 1
+        try {
+          const fc = fs.readFileSync(absFile, 'utf8')
+          lineCount = Math.max(1, fc.split(/\r?\n/).length)
+        } catch (e) {
+          return { ok: false, reason: `读取未跟踪文件行数失败: ${e.message}，无法判定符号范围，严格阻断` }
+        }
+        diffHunks.push({ start: 1, end: lineCount })
+      }
+    }
   } catch (e) {
-    return { ok: false, reason: `读取 Git Diff 失败: ${e.message}` }
+    return { ok: false, reason: `读取 Git Diff 发生异常: ${e.message}，严格阻断` }
   }
 
-  // 没有任何改动行，判定通过
+  // 没有任何改动行且非未跟踪文件，判定通过
   if (diffHunks.length === 0) return { ok: true }
 
   // 2. 读取文件源码并用 acorn 解析 AST

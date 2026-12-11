@@ -1,3 +1,4 @@
+import {redactCredentials, isSensitiveKey } from './redact.js'
 // state.js — Carlos 工作流：持久化 / 审计 / quote 数据源（Node ESM，零外部依赖）
 import fs from 'node:fs'
 import path from 'node:path'
@@ -38,8 +39,6 @@ export const FLOW_HOME = path.normalize(
   expandHome(process.env.CARLOS_FLOW_HOME) ||
     path.join(os.homedir(), '.carlos-flow'),
 )
-import { isSecretBearingPath } from './secret-paths.js'
-export { isSecretBearingPath }
 export const AUDIT_DIR = path.join(FLOW_HOME, 'gate-audit')
 export const TELEMETRY_DIR = path.join(FLOW_HOME, 'gate-telemetry')
 export const RUNS_DIR = path.join(FLOW_HOME, 'gate-state', 'runs')
@@ -1536,49 +1535,36 @@ function auditPayload(rec) {
 //   → 记为敏感 value，脱敏：长度 ≤ 8 → `[脱敏]`，否则头尾各保留 4 个字符中间 ***
 //
 // 任何异常都不可抛（`audit` 必须永不抛错），脱敏失败则原地返回原值。
-function isSensitiveKey(k) {
+function isLeafSensitiveKey(k) {
   try {
-    return (
-      typeof k === 'string' &&
-      /[Ss]ecret|[Kk]ey|[Pp]assword|[Pp]wd|[Tt]oken|[Cc]redential|[Aa]uth/.test(
-        k,
-      )
-    )
+    if (typeof k !== 'string') return false
+    if (k === 'bypass' || k === 'bypass_ts') return false
+    // 敏感键判定必须「只遮真敏感」，不能把 passed_at / bypassed 这类普通字段一起遮掉：
+    // 那样既破坏状态可读性，也会让测试与用户误以为字段丢了。
+    //  · 整词敏感名：pass / passwd / password / passphrase / pwd / secret / token / auth …
+    //  · 含敏感词的复合名：apiToken / auth_token / clientSecret / accessKeyId …
+    return isSensitiveKey(k)
   } catch {
     return false
   }
 }
-const SENSITIVE_VALUES_RE =
-  /sk_|secret=|password=|token=|api_key=|sk_live|sk_test|secret:/i
-function isSensitiveValue(v) {
-  try {
-    return typeof v === 'string' && v.length > 0 && SENSITIVE_VALUES_RE.test(v)
-  } catch {
-    return false
-  }
-}
-function maskValue(v) {
-  try {
-    if (typeof v === 'string' && v.length > 0) {
-      if (v.length <= 8) return '[脱敏]'
-      return v.slice(0, 4) + '***' + v.slice(-4)
-    }
-    return v
-  } catch {
-    return v
-  }
-}
+
 function sanitizeValue(v) {
   try {
+    if (typeof v === 'string') {
+      return redactCredentials(v)
+    }
     if (Array.isArray(v)) return v.map(sanitizeValue)
     if (v && typeof v === 'object') {
       const out = {}
       for (const k of Object.keys(v)) {
         const val = v[k]
-        out[k] =
-          isSensitiveKey(k) || isSensitiveValue(val)
-            ? maskValue(val)
-            : sanitizeValue(val)
+        const isContainer = val && typeof val === 'object'
+        if (!isContainer && isLeafSensitiveKey(k)) {
+          out[k] = '[脱敏]'
+        } else {
+          out[k] = sanitizeValue(val)
+        }
       }
       return out
     }
@@ -1899,11 +1885,11 @@ function platformField(fields) {
   return platform ? { platform } : {}
 }
 
-// 最终落盘记录上限 16MiB（兼容历史百万“中文😀”约10MB回归）；业务输入预检更保守（512KB）。
+// 最终落盘记录上限 16MiB（兼容历史百万“中文😀”约10MB回归）；业务输入预检更保守。
+// 包括 JSON 转义、平台/时间/身份/链包装及换行，拒绝而非截断。
 export const AUDIT_RECORD_MAX_BYTES = 16 * 1024 * 1024
 export const AUDIT_INPUT_MAX_BYTES = 512 * 1024
 export const AUDIT_INPUT_MAX_ITEMS = 4096
-
 function auditCapacityError(kind, bytes) {
   const error = new Error(`审计容量超限：${kind} ${bytes} 字节，上限 ${AUDIT_RECORD_MAX_BYTES}；未截断或删除证据，需人工处理`)
   error.code = 'AUDIT_CAPACITY'
@@ -2385,6 +2371,8 @@ export function readAuditDetailed(opts = {}) {
 //   3. OpenCode SQLite            —— 宿主是 OpenCode 时直接读它的会话库
 // 任何异常 → 返回 null，绝不抛错。
 export async function getUserMessages(sid, limit = 20, cwd) {
+  // 读之前先把历史存量迁移一次：否则旧版本写下的明文摘要会一直留在盘上。
+  ensureUserMessageMigration()
   const out = []
 
   // 1. 环境变量注入
@@ -2404,20 +2392,28 @@ export async function getUserMessages(sid, limit = 20, cwd) {
     const file = path.join(sessionDir, 'user_msgs.jsonl')
     if (fs.existsSync(file)) {
       const raw = fs.readFileSync(file, 'utf8')
+      const nowIso = new Date().toISOString()
       for (const line of raw.split('\n')) {
         const t = line.trim()
         if (!t) continue
         try {
           const rec = JSON.parse(t)
-          if (rec && typeof rec.text === 'string' && rec.text !== '')
-            out.push(rec.text)
+          const source = rec && (typeof rec.anchor === 'string' && rec.anchor ? rec.anchor : rec.text)
+          if (typeof source === 'string' && source !== '') {
+            // 实时脱敏兜底：即使未完成批量迁移，读出时也绝不露明文
+            out.push(redactCredentials(source))
+          }
         } catch {}
       }
     }
   } catch {}
 
   // 3. OpenCode 会话库（宿主是 OpenCode 时的权威来源）
-  const fromOpenCode = await getOpenCodeUserMessages(sid, limit)
+  // 默认不直读 OpenCode 聊天库：那是别的应用的用户数据。
+  // 仅当用户显式设置 CARLOS_FLOW_ALLOW_OPENCODE_DB=1（明确授权）时才读，
+  // 否则只使用宿主注入的消息（CARLOS_USER_MSGS / 会话目录 user_msgs.jsonl）。
+  const openCodeAllowed = process.env.CARLOS_FLOW_ALLOW_OPENCODE_DB === '1'
+  const fromOpenCode = openCodeAllowed ? await getOpenCodeUserMessages(sid, limit) : null
   if (fromOpenCode && fromOpenCode.length) out.push(...fromOpenCode)
 
   if (!out.length) return null
@@ -2475,13 +2471,129 @@ export async function getOpenCodeUserMessages(sid, limit = 20) {
 }
 
 // 写入用户消息到会话目录（供 quote 锚点校验使用）
+//
+// 留存口径（与 README「留存与清理」一致，改动必须同步）：
+//   · 每会话最多保留最近 5 条；每条只存「已脱敏 + 截断到 200 字符」的摘要；
+//   · 另存 h = sha256(脱敏后全文)，用来在不保存原文的前提下比对锚点；
+//   · 历史存量在首次写入/读取时整体迁移一次：逐行重新脱敏与截断，
+//     无法解析的行只保留「已隔离」标记与哈希，不保留原始正文；
+//   · 迁移按行隔离：一条坏记录不会阻断同会话其它记录，也不会阻断其它会话。
+const USER_MSG_KEEP = 5 // 与 user-grants 的留存承诺保持一致
+const MAX_MSG_SUMMARY = 200
+const MSG_MIGRATION_MARK = '.user_msgs.migrated.v1'
+let msgMigrationDone = false
+
+function hashText(text) {
+  return createHash('sha256').update(String(text), 'utf8').digest('hex')
+}
+
+/** 把一条原始记录规范成可落盘形态；返回 null 表示这条不可恢复（应隔离）。 */
+function normalizeUserMsgRecord(rec, nowIso) {
+  if (!rec || typeof rec !== 'object' || (typeof rec.anchor !== 'string' && typeof rec.text !== 'string' && typeof rec.summary !== 'string')) return null
+  // 摘要给展示（≤200），锚点给 quote 校验（保留全文，仍已脱敏）——两份文本必须分离，
+  // 否则 200 字之后的授权锚点永远定位不到（2026-12-10 回归修复）。
+  const source = typeof rec.anchor === 'string' && rec.anchor ? rec.anchor : rec.text
+  const redacted = redactCredentials(source)
+  const summary = redacted.length > MAX_MSG_SUMMARY ? redacted.slice(0, MAX_MSG_SUMMARY) : redacted
+  return {
+    ts: typeof rec.ts === 'string' && rec.ts ? rec.ts : nowIso,
+    summary,
+    anchor: redacted,
+    h: typeof rec.h === 'string' && /^[0-9a-f]{64}$/.test(rec.h) ? rec.h : hashText(redacted),
+  }
+}
+
+/** 单行规范化：返回 { line } 或 { quarantined }。坏行绝不原样保留。 */
+function normalizeUserMsgLine(rawLine, nowIso) {
+  const trimmed = String(rawLine || '').trim()
+  if (!trimmed) return null
+  let parsed
+  try { parsed = JSON.parse(trimmed) } catch { parsed = undefined }
+  const normalized = normalizeUserMsgRecord(parsed, nowIso)
+  if (normalized) return { line: JSON.stringify(normalized), quarantined: false }
+  // 解析失败或结构不认识：只保留隔离标记与哈希，不保留原始正文（可能含明文凭据）。
+  return {
+    line: JSON.stringify({ ts: nowIso, quarantined: true, reason: 'unparsable', h: hashText(trimmed) }),
+    quarantined: true,
+  }
+}
+
+/**
+ * 迁移所有会话的历史消息文件（幂等，按目录标记）。
+ * 单条坏记录只隔离该条；单个文件失败不影响其它文件；任何异常都不抛出。
+ */
+export function migrateUserMessages(baseDir = RUNS_DIR) {
+  const stats = { scanned: 0, migrated: 0, quarantined: 0, failed: 0 }
+  let entries = []
+  try { entries = fs.readdirSync(baseDir, { withFileTypes: true }) } catch { return stats }
+  const nowIso = new Date().toISOString()
+  for (const entry of entries) {
+    if (!entry.isDirectory()) continue
+    const dir = path.join(baseDir, entry.name)
+    const mark = path.join(dir, MSG_MIGRATION_MARK)
+    if (fs.existsSync(mark)) continue
+    const file = path.join(dir, 'user_msgs.jsonl')
+    stats.scanned++
+    try {
+      if (!fs.existsSync(file)) {
+        fs.writeFileSync(mark, nowIso + String.fromCharCode(10), 'utf8')
+        continue
+      }
+      const raw = fs.readFileSync(file, 'utf8')
+      const out = []
+      for (const line of raw.split(String.fromCharCode(10))) {
+        const normalized = normalizeUserMsgLine(line, nowIso)
+        if (!normalized) continue
+        if (normalized.quarantined) stats.quarantined++
+        out.push(normalized.line)
+      }
+      const kept = out.slice(-USER_MSG_KEEP)
+      const tmp = file + '.' + process.pid + '.tmp'
+      fs.writeFileSync(tmp, kept.join(String.fromCharCode(10)) + String.fromCharCode(10), 'utf8')
+      fs.renameSync(tmp, file)
+      fs.writeFileSync(mark, nowIso + String.fromCharCode(10), 'utf8')
+      stats.migrated++
+    } catch {
+      stats.failed++ // 该会话留给下次重试，不影响其它会话
+    }
+  }
+  return stats
+}
+
+/** 进程内只跑一次历史迁移（若有失败不标记 done，允许下次重试）。 */
+function ensureUserMessageMigration() {
+  if (msgMigrationDone) return
+  try {
+    const stats = migrateUserMessages()
+    if (stats.failed === 0) {
+      msgMigrationDone = true
+    }
+  } catch { /* 迁移失败不阻断主流程 */ }
+}
+
 export function writeUserMessage(sid, text, cwd) {
   try {
+    ensureUserMessageMigration()
     const dir = resolveSessionDir(sid, cwd)
     fs.mkdirSync(dir, { recursive: true })
-    const file = path.join(dir, 'user_msgs.jsonl')
-    const rec = JSON.stringify({ ts: new Date().toISOString(), text }) + '\n'
-    fs.appendFileSync(file, rec, 'utf8')
+    const file = path.join(dir, "user_msgs.jsonl")
+    const nowIso = new Date().toISOString()
+    const lines = []
+    try {
+      for (const line of fs.readFileSync(file, "utf8").split(String.fromCharCode(10))) {
+        const normalized = normalizeUserMsgLine(line, nowIso)
+        if (normalized) lines.push(normalized.line)
+      }
+    } catch {}
+    const raw = typeof text === "string" ? text.slice(0, 4000) : String(text == null ? "" : text).slice(0, 4000)
+    const redacted = redactCredentials(raw)
+    const bounded = redacted.length > MAX_MSG_SUMMARY ? redacted.slice(0, MAX_MSG_SUMMARY) : redacted
+    lines.push(JSON.stringify({ ts: nowIso, summary: bounded, anchor: redacted, h: hashText(redacted) }))
+    // 原子裁剪：写临时文件再 rename，避免并发读到半截；历史超额记录随之清理。
+    const kept = lines.slice(-USER_MSG_KEEP)
+    const tmp = file + "." + process.pid + ".tmp"
+    fs.writeFileSync(tmp, kept.join(String.fromCharCode(10)) + String.fromCharCode(10), "utf8")
+    fs.renameSync(tmp, file)
     return true
   } catch {
     return false
@@ -2625,7 +2737,9 @@ function* fingerprintSteps(cwd) {
   // Git 记录仅以 LF 结束；路径自身的 CR 不可剥离，否则会误选相邻有效仓库。
   const gitRoot = rootText.slice(0, -1)
   if (!path.isAbsolute(gitRoot)) return failed('root', root)
-  const diff = spawnSync('git', ['diff', 'HEAD', '--no-color'], { ...gitOptions, cwd: gitRoot })
+  // 只取「路径 + 状态」而不是全仓补丁正文：指纹不需要内容补丁，
+  // 也不该为了哈希把整仓 diff（可能含凭据）读进内存。
+  const diff = spawnSync('git', ['diff', 'HEAD', '--name-status', '-z'], { ...gitOptions, cwd: gitRoot })
   if (!valid(diff)) return failed('diff', diff)
   const untracked = spawnSync(
     'git',
@@ -2778,9 +2892,48 @@ export async function workspaceFingerprintAsync(cwd, context) {
 }
 
 // 仅由上述短命受信子进程运行；读取阶段 metadata / content / close 均在可终止边界内。
+
+import { isSecretBearingPath } from './secret-paths.js'
+import { inspectReadTarget } from './read-guard.js'
+
 export function hashWorkspaceContent({ diff, files, gitRoot, flowHomeAbs }) {
   const h = createHash('sha256')
   h.update(diff)
+  // 已跟踪文件的**内容**必须计入指纹：只看 name-status 会让「同名文件内容被改」逃过 STALE 检测。
+  // 逐项做读前校验：凭据路径只记 excluded、链接/硬链接/非普通文件只记 unsafe，绝不读正文。
+  const trackedPaths = []
+  {
+    const parts = String(diff || '').split(String.fromCharCode(0)).filter((x) => x !== '')
+    for (let i = 0; i < parts.length; i += 2) {
+      const status = parts[i]
+      const p = parts[i + 1]
+      if (!status || !p) continue
+      if (status.startsWith('R') || status.startsWith('C')) {
+        if (parts[i + 2]) trackedPaths.push(parts[i + 2])
+        i += 1
+      } else {
+        trackedPaths.push(p)
+      }
+    }
+  }
+  for (const rel of trackedPaths) {
+    // 与快照/审计同一套读前校验：凭据、越界、链接、硬链接一律不读正文。
+    const probe = inspectReadTarget(path.resolve(gitRoot, rel), gitRoot)
+    if (!probe.ok) {
+      h.update('tracked-' + probe.excluded + ':' + rel)
+      continue
+    }
+    if (probe.missing) {
+      h.update('tracked-absent:' + rel)
+      continue
+    }
+    try {
+      h.update('tracked-content:' + rel + ':')
+      h.update(fs.readFileSync(probe.realPath))
+    } catch {
+      h.update('tracked-unreadable:' + rel)
+    }
+  }
   const readDeadline = Date.now() + 5000
   let readBytes = 0
   const chunk = Buffer.alloc(64 * 1024)
@@ -2804,6 +2957,16 @@ export function hashWorkspaceContent({ diff, files, gitRoot, flowHomeAbs }) {
   const flowHomeCanon = canon(flowHomeAbs)
   const gitRootCanon = canon(gitRoot)
   for (const f of files) {
+    // 凭据存储 / 越界 / 链接 / 硬链接：只记标记，绝不读正文。
+    const untrackedProbe = inspectReadTarget(path.resolve(gitRoot, f), gitRoot)
+    if (!untrackedProbe.ok) {
+      h.update('excluded:' + String(f))
+      continue
+    }
+    if (isSecretBearingPath(f)) {
+      h.update('excluded:' + String(f))
+      continue
+    }
     const abs = path.resolve(gitRoot, f)
     const absCanon = canon(abs)
     const inFlowHome =
