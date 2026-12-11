@@ -34,7 +34,7 @@ When using AI coding assistants (like OpenCode, Claude Code, Cursor, VS Code, or
 
 ---
 
-## 🌟 Highlights & New Features in v3.6.15
+## 🌟 Highlights & New Features in v3.8.0
 
 ### v3.6.15 Changelog: Multi-Host Universal Gate Microkernel & Live Hard Blocking Verification
 
