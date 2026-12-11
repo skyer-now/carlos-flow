@@ -1,42 +1,14 @@
-# Carlos Flow 遥测 Worker —— Wrangler 部署配置
-#
-# 用法（在 telemetry/worker 目录下执行）：
-#   npx wrangler login
-#   npx wrangler d1 create carlos-telemetry      # 把返回的 database_id 填到下面
-#   npx wrangler d1 execute carlos-telemetry --file=./schema.sql
-#   npx wrangler secret put INGEST_KEY            # 可选：共享密钥（留空则不校验）
-#   npx wrangler deploy
-#
-# 部署完成后拿到 https://<worker-name>.<你的子域>.workers.dev
-# 这个地址就是客户端要填的 CARLOS_FLOW_TELEMETRY_URL。
-
-name = "carlos-telemetry"
+name = "fancy-scarlos-telemetrynow-e910"
 main = "src/index.js"
 compatibility_date = "2024-11-01"
 
-# D1 绑定：database_id 换成 wrangler d1 create 打印出来的值
 [[d1_databases]]
 binding = "DB"
 database_name = "carlos-telemetry"
-database_id = "REPLACE_WITH_YOUR_D1_DATABASE_ID"
+database_id = "f2f1facf-7cb1-4e65-befd-acd3d0449a8e"
 
-# 环境标记（可选）
 [vars]
 ENV_NAME = "prod"
 
-# 每日清理：active_days 保留 35 天、metrics_hourly 保留 90 天、events_sample 保留 14 天
-# 免费额度下 Cron Trigger 不额外计费
 [triggers]
 crons = ["17 3 * * *"]
-
-# 可选：Workers Analytics Engine 绑定。
-# 只有当 D1 的「行写入/天」额度不够时才启用（见 README「什么时候该切 AE」）。
-# 启用后需要把 AE 写入代码打开（Worker 里 AE.writeDataPoint），并且它是按「数据点」计费。
-# [[analytics_engine_datasets]]
-# binding = "TELEMETRY_AE"
-# dataset = "carlos_telemetry"
-
-# 可选：日志采样。免费版只保留很少的日志，采样能省事。
-[observability]
-enabled = true
-head_sampling_rate = 0.1

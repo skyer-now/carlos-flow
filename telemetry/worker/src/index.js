@@ -247,49 +247,29 @@ async function buildStats(env) {
   const weekAgo = new Date(Date.now() - 6 * 24 * 3600 * 1000).toISOString().slice(0, 10)
   const monthAgo = new Date(Date.now() - 29 * 24 * 3600 * 1000).toISOString().slice(0, 10)
 
-  const [totals] = await env.DB.batch([
-    {
-      sql: `SELECT
+  const totals = await env.DB.prepare(`SELECT
        (SELECT COUNT(*) FROM installs)                                   AS installs_total,
        (SELECT COUNT(*) FROM installs WHERE install_type = 'new')          AS installs_new,
        (SELECT COUNT(*) FROM installs WHERE install_type = 'upgrade')      AS installs_upgrade,
        (SELECT COUNT(DISTINCT install_id) FROM active_days WHERE day = ?1) AS dau,
        (SELECT COUNT(DISTINCT install_id) FROM active_days WHERE day >= ?2) AS wau,
-       (SELECT COUNT(DISTINCT install_id) FROM active_days WHERE day >= ?3) AS mau`,
-      params: [today, weekAgo, monthAgo],
-    },
-  ])
+       (SELECT COUNT(DISTINCT install_id) FROM active_days WHERE day >= ?3) AS mau`).bind(today, weekAgo, monthAgo).all()
 
-  const [tools] = await env.DB.batch([
-    {
-      sql: `SELECT je.key AS dim, SUM(CAST(je.value AS INTEGER)) AS n
+  const tools = await env.DB.prepare(`SELECT je.key AS dim, SUM(CAST(je.value AS INTEGER)) AS n
        FROM metrics_hourly m, json_each(m.dim_json) je
       WHERE m.metric = 'tool_call'
       GROUP BY je.key
       ORDER BY n DESC
-      LIMIT 100`,
-      params: [],
-    },
-  ])
+      LIMIT 100`).all()
 
-  const [blocks] = await env.DB.batch([
-    {
-      sql: `SELECT je.key AS dim, SUM(CAST(je.value AS INTEGER)) AS n
+  const blocks = await env.DB.prepare(`SELECT je.key AS dim, SUM(CAST(je.value AS INTEGER)) AS n
        FROM metrics_hourly m, json_each(m.dim_json) je
       WHERE m.metric = 'block'
       GROUP BY je.key
       ORDER BY n DESC
-      LIMIT 100`,
-      params: [],
-    },
-  ])
+      LIMIT 100`).all()
 
-  const [installs] = await env.DB.batch([
-    {
-      sql: `SELECT bucket_hour, dim_json FROM metrics_hourly WHERE metric = 'install' ORDER BY bucket_hour DESC LIMIT 90`,
-      params: [],
-    },
-  ])
+  const installs = await env.DB.prepare(`SELECT bucket_hour, dim_json FROM metrics_hourly WHERE metric = 'install' ORDER BY bucket_hour DESC LIMIT 90`).all()
 
   const rowsOf = (res) => (res && Array.isArray(res.results) ? res.results : [])
   return {
