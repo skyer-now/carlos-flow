@@ -9,7 +9,7 @@ import { classifyShell } from './shell.js';
 import { flowHome } from './home.js';
 
 // 重定向到这些目标不产生文件写入
-const IGNORED_REDIRECT_TARGETS = new Set(['/dev/null', 'nul', '/dev/stdout', '/dev/stderr', '/dev/tty']);
+export const IGNORED_REDIRECT_TARGETS = new Set(['/dev/null', 'nul', '/dev/stdout', '/dev/stderr', '/dev/tty']);
 
 // 命令里出现这些成分时，引号内的内容可能被二次解释执行（bash -c "… > f"、$(…)、eval 等），
 // 此时不再信任引号，退回保守模式：命令里任何位置的 > 都当作重定向。
@@ -187,7 +187,10 @@ export function evaluateToolCall(req) {
       lowCmd.includes('.kimi-code/config.toml') ||
       lowCmd.includes('.config/opencode/opencode.json')
     ) {
-      const isModify = /(>|>>|rm\b|del\b|sed\b|tee\b|mv\b|move\b|cp\b|copy\b|python|node\b|pwsh\b|powershell\b)/i.test(cmd);
+      // 仅拦截可能产生修改、写入或删除的行为；只读排障命令（如 grep/cat/head/tail/less 等）放行
+      const isReadonly = /^\s*(grep|egrep|fgrep|cat|head|tail|less|more|wc|diff|file|find|git\s+status|git\s+diff|git\s+log)\b/i.test(cmd.trim()) &&
+        !/(>|>>|\btee\b|\bsed\s+-[^\s]*i)/i.test(cmd);
+      const isModify = !isReadonly && /(>|>>|rm\b|del\b|sed\b|tee\b|mv\b|move\b|cp\b|copy\b|python|node\b|pwsh\b|powershell\b)/i.test(cmd);
       if (isModify) {
         return {
           allow: false,

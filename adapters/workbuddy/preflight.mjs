@@ -26,6 +26,7 @@ import { enforceScope } from '../../src/dispatch.js'
 import { classifyImpact, decideAction } from '../../src/judge/impact-decision.js'
 import { hostConfigPath, ruleVerdict } from '../../src/judge/rule-verdict.js'
 import { isSecretForWrite } from '../../src/secret-write.js'
+import { IGNORED_REDIRECT_TARGETS } from '../../src/judge/gate-eval.js'
 import {
   isWriteTool,
   isShellTool,
@@ -192,14 +193,18 @@ async function evaluatePreflightInner(ctx) {
       return deny(`[Carlos 阻断] 命令写入目标解析异常 (${e?.message || e})，fail-closed 拦截。`)
     }
     if (shellTargets.length > 0) {
-      const verdict = judgeWriteTargets(ctx, shellTargets, '命令写入目标')
-      if (!verdict.allowed) {
-        return {
-          ...verdict,
-          reason: `${verdict.reason}（命令: ${cmd}）`,
+      // 过滤掉重定向到 /dev/null、nul、/dev/stdout 等不会真正落盘写入的目标
+      const realTargets = shellTargets.filter(t => !IGNORED_REDIRECT_TARGETS.has(String(t).toLowerCase()))
+      if (realTargets.length > 0) {
+        const verdict = judgeWriteTargets(ctx, realTargets, '命令写入目标')
+        if (!verdict.allowed) {
+          return {
+            ...verdict,
+            reason: `${verdict.reason}（命令: ${cmd}）`,
+          }
         }
+        return verdict
       }
-      return verdict
     }
 
     // 2b. 不写文件：按 ruleVerdict 判定规则自动处理

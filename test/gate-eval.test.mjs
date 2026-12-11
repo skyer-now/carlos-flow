@@ -24,7 +24,10 @@ test('只读命令不再被当成重定向写入', () => {
     'echo warn >&2',
     'cmd 2>&1 | head -5',
     'exec 3>&-',
-    'echo "a > b"'
+    'echo "a > b"',
+    'grep -n "gate-eval" plugins/carlos-flow-kimi-hook.cjs',
+    'cat .carlos-flow/state.json',
+    'head -n 20 .kimi-code/config.toml'
   ]
   for (const cmd of readOnly) {
     const r = bash(cmd)

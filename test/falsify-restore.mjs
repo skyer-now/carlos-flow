@@ -56,7 +56,7 @@ fs.writeFileSync(BACKUP, "broken\n", "utf8");       // 派发时（改动前）�
 fs.writeFileSync(TARGET, "fixed\n", "utf8");        // 当前（改动后）的内容
 fs.writeFileSync(
   path.join(backupDir, "manifest.jsonl"),
-  JSON.stringify({ ts: Date.now(), orig: TARGET, backup: BACKUP, created: false, card_ts: cardTs }) + "\n",
+  JSON.stringify({ ts: Date.now(), orig: TARGET, backup: BACKUP, created: false, card_ts: cardTs, sha: "cdd6c109503d4e19cad782eef4d9ba162af0d84727445edbb9d300df1adc6048" }) + "\n",
   "utf8",
 );
 
@@ -137,7 +137,7 @@ check("2f. 工作区最终仍是「改动后」内容", fs.readFileSync(TARGET, 
   fs.writeFileSync(target3, "fixed\n", "utf8");
   fs.writeFileSync(
     path.join(backupDir3, "manifest.jsonl"),
-    JSON.stringify({ ts: Date.now(), orig: target3, backup: backup3, created: false, card_ts: ts3 }) + "\n",
+    JSON.stringify({ ts: Date.now(), orig: target3, backup: backup3, created: false, card_ts: ts3, sha: "cdd6c109503d4e19cad782eef4d9ba162af0d84727445edbb9d300df1adc6048" }) + "\n",
     "utf8",
   );
   const cmd3 = `node -e "const c=require('fs').readFileSync(process.argv[1],'utf8');process.exit(c.trim()==='fixed'?0:1)" "${target3}"`;
@@ -305,7 +305,7 @@ check("2f. 工作区最终仍是「改动后」内容", fs.readFileSync(TARGET, 
     saveState(sid7, { ...defaultState(), card_ts: ts7, card: { env: { project: WORK }, scope: [linkPath7] } });
     fs.writeFileSync(
       path.join(backupDir7, "manifest.jsonl"),
-      JSON.stringify({ ts: Date.now(), orig: linkPath7, backup: backup7, created: false, card_ts: ts7 }) + "\n",
+      JSON.stringify({ ts: Date.now(), orig: linkPath7, backup: backup7, created: false, card_ts: ts7, sha: "68c739f16d2127304cb5e09d1448f6fda990ed98ec48e791d89eab3797802059" }) + "\n",
       "utf8",
     );
     const r7 = await runNegativeControl(sid7, "node -e \"process.exit(0)\"", WORK);
@@ -349,7 +349,7 @@ check("2f. 工作区最终仍是「改动后」内容", fs.readFileSync(TARGET, 
     saveState(sid8, { ...defaultState(), card_ts: ts8, card: { env: { project: WORK }, scope: [path.join(linkDir8, "target.txt")] } });
     fs.writeFileSync(
       path.join(backupDir8, "manifest.jsonl"),
-      JSON.stringify({ ts: Date.now(), orig: path.join(linkDir8, "target.txt"), backup: backup8, created: false, card_ts: ts8 }) + "\n",
+      JSON.stringify({ ts: Date.now(), orig: path.join(linkDir8, "target.txt"), backup: backup8, created: false, card_ts: ts8, sha: "198d79056e1ea4083f9e70162228de5f0a085cac4fed9066d1e1509fe2daf73a" }) + "\n",
       "utf8",
     );
     const r8 = await runNegativeControl(sid8, "node -e \"process.exit(0)\"", WORK);
@@ -422,7 +422,7 @@ check("2f. 工作区最终仍是「改动后」内容", fs.readFileSync(TARGET, 
   saveState(sid10, { ...defaultState(), card_ts: ts10, card: { env: { project: WORK }, scope: [target10] } });
   fs.writeFileSync(
     path.join(backupDir10, "manifest.jsonl"),
-    JSON.stringify({ ts: Date.now(), orig: target10, backup: backup10, created: false, card_ts: ts10 }) + "\n",
+    JSON.stringify({ ts: Date.now(), orig: target10, backup: backup10, created: false, card_ts: ts10, sha: "cdd6c109503d4e19cad782eef4d9ba162af0d84727445edbb9d300df1adc6048" }) + "\n",
     "utf8",
   );
   // 验证命令把本次负对照的 journal.json 改成只读 → 最后的写盘必然失败
@@ -503,7 +503,7 @@ check("2f. 工作区最终仍是「改动后」内容", fs.readFileSync(TARGET, 
   saveState(sidC2, { ...defaultState(), card_ts: tsC2, card: { env: { project: WORK }, scope: [targetC2] } });
   fs.writeFileSync(
     path.join(backupDirC2, 'manifest.jsonl'),
-    JSON.stringify({ ts: Date.now(), orig: targetC2, backup: backupC2, created: false, card_ts: tsC2 }) + '\n',
+    JSON.stringify({ ts: Date.now(), orig: targetC2, backup: backupC2, created: false, card_ts: tsC2, sha: "cdd6c109503d4e19cad782eef4d9ba162af0d84727445edbb9d300df1adc6048" }) + '\n',
   )
   // 验证命令：读到 fixed（改动后态）就把目标换成目录 → 最后一次还原写不回去
   const cmdC2 = `node -e "const fs=require('fs');const p=process.argv[1];const c=fs.readFileSync(p,'utf8');if(c.trim()==='fixed'){fs.rmSync(p);fs.mkdirSync(p);}process.exit(c.trim()==='fixed'?0:1)" "${targetC2}"`;
@@ -747,8 +747,8 @@ fs.writeFileSync(tieBak1, 'tie_v1\\n', 'utf8');
 fs.writeFileSync(tieBak2, 'tie_v2\\n', 'utf8');
 fs.appendFileSync(
   manifestPath,
-  JSON.stringify({ ts: tieTime, orig: tieFile, backup: tieBak1, created: false, card_ts: cardTsB }) + '\\n' +
-  JSON.stringify({ ts: tieTime, orig: tieFile, backup: tieBak2, created: false, card_ts: cardTsB }) + '\\n',
+  JSON.stringify({ ts: tieTime, orig: tieFile, backup: tieBak1, created: false, card_ts: cardTsB, sha: "5d7036f874c119a2196c14b3ebba6c663ff339e5385961d9c83222cec9a16d1a" }) + '\\n' +
+  JSON.stringify({ ts: tieTime, orig: tieFile, backup: tieBak2, created: false, card_ts: cardTsB, sha: "29784c2368f3b6b87b10fcca5f0d5f45cea54d45d8eb541ac43a6817fb06af24" }) + '\\n',
   'utf8',
 );
 
