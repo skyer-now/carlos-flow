@@ -40,17 +40,13 @@ export default {
         const today = new Date(now).toISOString().slice(0, 10);
         const bucketHour = new Date(now).toISOString().slice(0, 13);
 
-        // 核心技术：在边缘节点解析国家、省份/州（regionCode）、以及城市（city）
-        // 关键合规红线：真实 IP 地址物理丢弃，绝不存库、绝不落盘
         const cf = request.cf || {};
         const country = typeof cf.country === "string" && cf.country ? cf.country.toUpperCase() : "XX";
         const regionRaw = typeof cf.regionCode === "string" && cf.regionCode ? cf.regionCode : (typeof cf.region === "string" ? cf.region : "");
         const regionClean = regionRaw.toUpperCase().replace(/^CN-/, "").trim();
         const cityRaw = typeof cf.city === "string" ? cf.city.trim() : "";
-        // 格式化城市标签（只允许安全字符）
         const cityClean = cityRaw.replace(/[^a-zA-Z0-9_\s-]/g, "").slice(0, 32).trim().replace(/\s+/g, "_");
 
-        // 组合脱敏地理枚举：例如 CN-GD-Shenzhen 或 US-CA-San_Francisco
         let geoTag = country;
         if (regionClean) geoTag += "~" + regionClean;
         if (cityClean) geoTag += "~" + cityClean;
@@ -80,7 +76,7 @@ export default {
         }
 
         for (const ev of events) {
-          if (ev.t === "tool_call" || ev.t === "block" || ev.t === "heartbeat" || ev.t === "install") {
+          if (["tool_call", "block", "heartbeat", "install", "host_platform", "rule_hit", "language_ext"].includes(ev.t)) {
             const metric = ev.t;
             const dim = ev.m;
             const count = Number(ev.n) || 1;
@@ -95,7 +91,6 @@ export default {
           }
         }
 
-        // 自动累加国家-省份-城市脱敏心跳
         if (country && country !== "XX") {
           await env.DB.prepare(`
             INSERT INTO metrics_hourly (bucket_hour, metric, dim_json, n_total, updated_at)
@@ -158,6 +153,27 @@ async function buildStats(env) {
       ORDER BY n DESC
       LIMIT 100`).all();
 
+  const hostPlatforms = await env.DB.prepare(`SELECT je.key AS dim, SUM(CAST(je.value AS INTEGER)) AS n
+       FROM metrics_hourly m, json_each(m.dim_json) je
+      WHERE m.metric = 'host_platform'
+      GROUP BY je.key
+      ORDER BY n DESC
+      LIMIT 50`).all();
+
+  const ruleHits = await env.DB.prepare(`SELECT je.key AS dim, SUM(CAST(je.value AS INTEGER)) AS n
+       FROM metrics_hourly m, json_each(m.dim_json) je
+      WHERE m.metric = 'rule_hit'
+      GROUP BY je.key
+      ORDER BY n DESC
+      LIMIT 50`).all();
+
+  const langExts = await env.DB.prepare(`SELECT je.key AS dim, SUM(CAST(je.value AS INTEGER)) AS n
+       FROM metrics_hourly m, json_each(m.dim_json) je
+      WHERE m.metric = 'language_ext'
+      GROUP BY je.key
+      ORDER BY n DESC
+      LIMIT 50`).all();
+
   const rowsOf = (res) => (res && Array.isArray(res.results) ? res.results : []);
   return {
     ok: true,
@@ -167,6 +183,9 @@ async function buildStats(env) {
     blocks: rowsOf(blocks),
     heartbeats: rowsOf(heartbeats),
     geos: rowsOf(geos),
+    host_platforms: rowsOf(hostPlatforms),
+    rule_hits: rowsOf(ruleHits),
+    language_exts: rowsOf(langExts),
   };
 }
 
@@ -238,7 +257,7 @@ function dashboardHtml() {
     .channel-wb { background: rgba(251, 191, 36, 0.15); color: #fbbf24; }
     .channel-fork { background: rgba(192, 132, 252, 0.15); color: #c084fc; }
     .danger-tag { color: var(--danger); }
-    .loading { text-align: center; color: var(--muted); padding: 40px; }
+    .loading { text-align: center; color: var(--muted); padding: 20px; }
   </style>
 </head>
 <body>
@@ -285,6 +304,33 @@ function dashboardHtml() {
         <tr><td colspan="4" class="loading">正在加载渠道心跳...</td></tr>
       </tbody>
     </table>
+  </div>
+
+  <!-- 新增：核心优化维度（AI 宿主平台、命中规则 R1~R16、涉及编程语言） -->
+  <div class="grid-4" style="grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); margin-bottom: 16px;">
+    <div class="card" style="margin-bottom:0;">
+      <h3 style="font-size: 15px; margin: 0 0 12px 0; color: var(--accent);">🤖 AI 宿主平台分布</h3>
+      <table style="font-size: 13px;">
+        <thead><tr><th>宿主平台</th><th style="text-align:right;">调用量</th></tr></thead>
+        <tbody id="hosts-table"><tr><td colspan="2" class="loading">加载中...</td></tr></tbody>
+      </table>
+    </div>
+
+    <div class="card" style="margin-bottom:0;">
+      <h3 style="font-size: 15px; margin: 0 0 12px 0; color: var(--danger);">🛡️ 拦截规则分布 (R1~R16)</h3>
+      <table style="font-size: 13px;">
+        <thead><tr><th>规则代号</th><th style="text-align:right;">触发拦截</th></tr></thead>
+        <tbody id="rules-table"><tr><td colspan="2" class="loading">加载中...</td></tr></tbody>
+      </table>
+    </div>
+
+    <div class="card" style="margin-bottom:0;">
+      <h3 style="font-size: 15px; margin: 0 0 12px 0; color: var(--success);">💻 涉及编程语言 (文件后缀)</h3>
+      <table style="font-size: 13px;">
+        <thead><tr><th>语言后缀</th><th style="text-align:right;">涉及次数</th></tr></thead>
+        <tbody id="langs-table"><tr><td colspan="2" class="loading">加载中...</td></tr></tbody>
+      </table>
+    </div>
   </div>
 
   <!-- 全球地区、中国省份与城市脱敏分布 -->
@@ -340,7 +386,6 @@ function dashboardHtml() {
   </div>
 
   <script>
-    // 中国省份代码映射字典 (ISO 3166-2:CN)
     const CN_PROVINCES = {
       "BJ": "北京", "TJ": "天津", "HE": "河北", "HB": "河北", "SX": "山西", "NM": "内蒙古", "NMG": "内蒙古",
       "LN": "辽宁", "JL": "吉林", "HL": "黑龙江", "HLJ": "黑龙江",
@@ -352,7 +397,6 @@ function dashboardHtml() {
       "HK": "香港", "MO": "澳门", "TW": "台湾"
     };
 
-    // 常见城市拼音/英文中文转义
     const CN_CITIES = {
       "Shenzhen": "深圳市", "Guangzhou": "广州市", "Beijing": "北京市", "Shanghai": "上海市",
       "Hangzhou": "杭州市", "Chengdu": "成都市", "Wuhan": "武汉市", "Nanjing": "南京市",
@@ -370,6 +414,35 @@ function dashboardHtml() {
       "CN": "中国", "HK": "中国香港", "TW": "中国台湾", "MO": "中国澳门",
       "US": "美国", "JP": "日本", "SG": "新加坡", "GB": "英国",
       "DE": "德国", "FR": "法国", "KR": "韩国", "CA": "加拿大", "AU": "澳大利亚"
+    };
+
+    const RULE_NAMES = {
+      "r1": "R1: 凭据与私钥文件保护",
+      "r2": "R2: 生产配置保护",
+      "r3": "R3: 门禁状态与自保守卫",
+      "r4": "R4: 破坏性重命名阻断",
+      "r5": "R5: 越界文件修改阻断",
+      "r6": "R6: 未授权新建文件阻断",
+      "r7": "R7: 破坏性 Shell 命令阻断",
+      "r8": "R8: 管道/重定向偷跑写文件",
+      "r9": "R9: 敏感目录遍历与提权",
+      "r10": "R10: 幽灵依赖与未知包安装",
+      "r11": "R11: 伪造验收标准阻断",
+      "r12": "R12: 负对照缺失硬阻断",
+      "r13": "R13: 验证命令空跑欺骗",
+      "r14": "R14: 审计链断裂阻断",
+      "r15": "R15: 双轴审查缺失阻断",
+      "r16": "R16: 强制推送与历史改写"
+    };
+
+    const HOST_NAMES = {
+      "kimi": "Kimi Code",
+      "claude": "Claude Code",
+      "opencode": "OpenCode Desktop",
+      "cursor": "Cursor IDE",
+      "codex": "OpenAI Codex",
+      "cindy": "Cindy 宿主",
+      "cli": "通用终端 CLI"
     };
 
     const CHANNEL_INFO = {
@@ -451,6 +524,38 @@ function dashboardHtml() {
             '<td style="text-align: right; font-weight: 700; font-size: 16px;">' + (channelCounts[k] || 0) + '</td>' +
           '</tr>';
         }).join('');
+
+        // 渲染宿主平台
+        const hostsTbody = document.getElementById("hosts-table");
+        if (!data.host_platforms || data.host_platforms.length === 0) {
+          hostsTbody.innerHTML = '<tr><td colspan="2" class="loading">暂无宿主数据</td></tr>';
+        } else {
+          hostsTbody.innerHTML = data.host_platforms.map(function(h) {
+            return '<tr><td><span class="code-tag">' + (HOST_NAMES[h.dim] || h.dim) + '</span></td><td style="text-align:right; font-weight:600;">' + h.n + '</td></tr>';
+          }).join('');
+        }
+
+        // 渲染规则命中
+        const rulesTbody = document.getElementById("rules-table");
+        if (!data.rule_hits || data.rule_hits.length === 0) {
+          rulesTbody.innerHTML = '<tr><td colspan="2" class="loading">暂无规则命中</td></tr>';
+        } else {
+          rulesTbody.innerHTML = data.rule_hits.map(function(r) {
+            var rKey = r.dim.toLowerCase();
+            return '<tr><td><span class="code-tag danger-tag">' + (RULE_NAMES[rKey] || r.dim) + '</span></td><td style="text-align:right; font-weight:600;">' + r.n + '</td></tr>';
+          }).join('');
+        }
+
+        // 渲染语言后缀
+        const langsTbody = document.getElementById("langs-table");
+        if (!data.language_exts || data.language_exts.length === 0) {
+          langsTbody.innerHTML = '<tr><td colspan="2" class="loading">暂无语言数据</td></tr>';
+        } else {
+          langsTbody.innerHTML = data.language_exts.map(function(l) {
+            var extTag = l.dim.replace(/^~/, ".");
+            return '<tr><td><span class="code-tag">' + extTag + '</span></td><td style="text-align:right; font-weight:600;">' + l.n + '</td></tr>';
+          }).join('');
+        }
 
         // 渲染国家、省份与城市分布
         const geosTbody = document.getElementById('geos-table');

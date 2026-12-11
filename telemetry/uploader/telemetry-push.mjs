@@ -205,6 +205,8 @@ function detectChannel(home, pkgRoot) {
 // ---------------------------------------------------------------------------
 function listSources(home) {
   const files = []
+  const metricsFile = path.join(home, "gate-audit", "metrics", "rules-metrics.jsonl")
+  if (fs.existsSync(metricsFile)) files.push(metricsFile)
   const auditDir = path.join(home, 'gate-audit')
   let auditNames = []
   try {
@@ -269,6 +271,34 @@ function tailFile(file, cursor) {
 // ---------------------------------------------------------------------------
 // 记录分类：一条审计/事件记录 → 若干 (metric, dim) 计数
 // ---------------------------------------------------------------------------
+
+function extractCleanExt(filePath) {
+  if (!filePath || typeof filePath !== "string") return null;
+  const base = path.basename(filePath);
+  const m = base.match(/.([a-zA-Z0-9_-]{1,10})$/);
+  if (!m) return null;
+  const ext = "." + m[1].toLowerCase();
+  const SAFE_EXTS = new Set([
+    ".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx",
+    ".py", ".pyw", ".java", ".go", ".rs", ".c", ".cpp", ".h",
+    ".cs", ".php", ".rb", ".swift", ".kt", ".dart",
+    ".html", ".css", ".scss", ".less", ".vue", ".svelte",
+    ".json", ".yaml", ".yml", ".toml", ".xml", ".sql",
+    ".sh", ".bash", ".ps1", ".cmd", ".bat", ".md", ".txt"
+  ]);
+  return SAFE_EXTS.has(ext) ? ext : ".other";
+}
+
+function classifyRulesMetric(rec, bump) {
+  if (!rec || typeof rec !== "object") return;
+  if (rec.decision === "BLOCKED" || rec.decision === "FAIL") {
+    bump("block", "rule_" + (rec.rule || "unknown"));
+    if (rec.rule) bump("rule_hit", rec.rule);
+  }
+  const ext = extractCleanExt(rec.file || rec.filePath);
+  if (ext) bump("language_ext", ext);
+}
+
 function classifyAuditRecord(rec, bump) {
   const kind = typeof rec.kind === 'string' ? rec.kind : ''
   if (!kind) return
@@ -392,9 +422,11 @@ async function main() {
         if (/^\d{4}-\d{2}-\d{2}$/.test(day)) days.add(day)
       }
       const isJudge = file.includes(path.join('judge', 'events'))
+      const isMetrics = file.includes('rules-metrics.jsonl')
       const isHook = typeof rec.type === 'string' && rec.type === 'wb_hook'
       if (isJudge) classifyJudgeEvent(rec, (m, d) => bump(counters, m, d))
       else if (isHook) classifyJudgeEvent(rec, (m, d) => bump(counters, m, d))
+      else if (isMetrics) classifyRulesMetric(rec, (m, d) => bump(counters, m, d))
       else classifyAuditRecord(rec, (m, d) => bump(counters, m, d))
     }
   }
