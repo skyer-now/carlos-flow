@@ -36,7 +36,7 @@ const FILES = [
   'README.md', 'README.zh.md', 'README.en.md', 'LICENSE',
   'opencode.json', 'opencode.json.template', 'trigger-config.usable.json', 'trigger-config.example.json',
 ]
-const FORBIDDEN_TOP = ['test', 'scripts', 'docs', 'bridge', 'client']
+const FORBIDDEN_TOP = ['test', 'scripts', 'docs', 'bridge', 'client', 'adapters', 'telemetry']
 const SKIP = (name) => name === 'node_modules' || name.startsWith('.') || /\.(cindy|log|pid)$/i.test(name) || /\.test\.(m?js|cjs)$/i.test(name) || name === 'bridge-pid.js'
 
 const fail = (msg) => { console.error('❌ ' + msg); process.exitCode = 1 }
