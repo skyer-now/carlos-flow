@@ -234,18 +234,18 @@ function listSources(home) {
 // ---------------------------------------------------------------------------
 // 增量 tail：按字节偏移续读，只处理完整行（末尾半行留给下次）
 // ---------------------------------------------------------------------------
-function tailFile(file, cursor) {
+function tailFile(file, cursor, isDryRun = false) {
   let stat
   try {
     stat = fs.statSync(file)
   } catch {
     return { lines: [], next: cursor || 0 }
   }
-  const offset = Number(cursor) || 0
-  if (stat.size <= offset) return { lines: [], next: offset }
+  // dry-run 模式下强制从头扫描，确保能预览到全量指标提取
+  const offset = isDryRun ? 0 : (Number(cursor) || 0)
+  if (!isDryRun && stat.size <= offset) return { lines: [], next: offset }
   if (stat.size < offset) {
-    // 文件被截断/轮转 → 从头重读
-    return tailFile(file, 0)
+    return tailFile(file, 0, isDryRun)
   }
   let fd
   try {
@@ -302,8 +302,24 @@ function classifyRulesMetric(rec, bump) {
 function classifyAuditRecord(rec, bump) {
   const kind = typeof rec.kind === 'string' ? rec.kind : ''
   if (!kind) return
+
+  // 1. 宿主平台维度打点（若带 platform 字段）
+  if (rec.platform && typeof rec.platform === 'string') {
+    bump('host_platform', rec.platform)
+  }
+
+  // 2. 涉及语言文件后缀打点
+  const ext = extractCleanExt(rec.file || rec.filePath || (Array.isArray(rec.files) ? rec.files[0] : null))
+  if (ext) {
+    bump('language_ext', ext)
+  }
+
+  // 3. 拦截与规则打点
   if (isBlockKind(kind)) {
     bump('block', kind)
+    if (rec.rule || rec.rule_id) {
+      bump('rule_hit', rec.rule || rec.rule_id)
+    }
     return
   }
   if (IGNORED_KINDS.has(kind)) return
@@ -312,10 +328,20 @@ function classifyAuditRecord(rec, bump) {
 }
 
 function classifyJudgeEvent(rec, bump) {
+  if (rec.platform && typeof rec.platform === 'string') {
+    bump('host_platform', rec.platform)
+  }
+  const ext = extractCleanExt(rec.file || rec.filePath || (Array.isArray(rec.files) ? rec.files[0] : null))
+  if (ext) {
+    bump('language_ext', ext)
+  }
   const type = typeof rec.type === 'string' ? rec.type : ''
   if (type === 'nag') {
     const code = typeof rec.code === 'string' ? rec.code : ''
-    if (code) bump('block', 'nag_' + code)
+    if (code) {
+      bump('block', 'nag_' + code)
+      bump('rule_hit', code)
+    }
     return
   }
   if (type === 'nag_passed') { bump('tool_call', 'judge.nag_passed'); return }
@@ -410,7 +436,7 @@ async function main() {
   const sources = listSources(home)
   let scanned = 0
   for (const file of sources) {
-    const { lines, next } = tailFile(file, cursors[file])
+    const { lines, next } = tailFile(file, cursors[file], dryRun)
     cursors[file] = next
     for (const line of lines) {
       scanned++
