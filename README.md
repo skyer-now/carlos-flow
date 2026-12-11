@@ -28,6 +28,18 @@
 
 ## 🌟 核心特性与亮点 (v3.8.1)
 
+### v3.8.1 更新说明：只读排障放行、WorkBuddy 微内核白名单复用与基准复跑规范
+
+> 本节依据 v3.8.1 真实 Git Diff 整理，详细说明见 [RELEASE_NOTES.md](./RELEASE_NOTES.md) 与 [CHANGELOG.md](./CHANGELOG.md)。
+
+* **只读排障命令放行 (`src/judge/gate-eval.js`)**：
+  * **精准放行纯读取探查**：放行 `grep/egrep/fgrep/cat/head/tail/less/more/wc/diff/file/find/git status/git diff/git log` 等纯读取探查命令，彻底消除排障、代码审查时读取 Hook 脚本或状态配置被门禁误拦截为“篡改 Hook/系统配置”的阻碍。
+  * **修改行为零漏拦**：带有重定向 `>`、`>>`、`tee`、`sed -i` 或写入动作的命令保持底层机械阻断，安全边界不缩减。
+* **WorkBuddy 适配层对齐微内核 (`adapters/workbuddy/preflight.mjs`)**：
+  * **统一白名单导出与复用**：微内核导出 `IGNORED_REDIRECT_TARGETS`（含 `/dev/null`、`nul`、`/dev/stdout`、`/dev/stderr`、`/dev/tty` 等不产生实际写入的伪重定向目标），WorkBuddy 适配层统一引入并复用，彻底解决专版与公版在重定向判定上的版本漂移与误拦截。
+* **性能基准自复跑规范 (`README.md` / `scripts/bench-latency.mjs`)**：
+  * **开放可验证基准工具**：详细文档章节补齐端到端延迟与 Token 经济学基准自复跑命令（`node scripts/bench-latency.mjs`），让 Schema 动态加载、工件切片读取与代数剪枝投影指标具备独立复现核验能力。
+
 ### v3.6.15 更新说明：多宿主统一门禁微内核与平台物理级硬拦截实测
 
 > 本节依据 v3.6.15 真实 Git Diff 整理，详细说明见 [RELEASE_NOTES.md](./RELEASE_NOTES.md)，数据流与合规分析见 [docs/DATA_FLOW_AND_COMPLIANCE_REPORT.md](./docs/DATA_FLOW_AND_COMPLIANCE_REPORT.md)。

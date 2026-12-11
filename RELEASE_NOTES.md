@@ -1,8 +1,23 @@
 # Carlos Flow v3.8.1 发布说明
 
-本版本核心是**多宿主轻量门禁内核提取**、**Kimi Code / Claude Code 物理硬拦截实测落地**、**数据流与合规分析报告**发布，以及**专属安全域名遥测服务正式上线**。
+本版本核心是**只读排障命令放行**、**WorkBuddy 适配层对齐微内核重定向白名单**，以及**开放可复现的性能基准自复跑规范**。
 
-## 一、多宿主轻量门禁决策内核 (`src/judge/gate-eval.js`)
+## 一、只读排障命令放行 (`src/judge/gate-eval.js`)
+
+- **精准放行纯读取探查**：放行 `grep/egrep/fgrep/cat/head/tail/less/more/wc/diff/file/find/git status/git diff/git log` 等纯读取探查命令，彻底消除排障、代码审查时读取 Hook 脚本或状态配置被门禁误拦截为“篡改 Hook/系统配置”的阻碍。
+- **修改行为零漏拦**：带有重定向 `>`、`>>`、`tee`、`sed -i` 或写入动作的命令保持底层机械阻断，安全边界不缩减。
+
+## 二、WorkBuddy 适配层对齐微内核 (`adapters/workbuddy/preflight.mjs`)
+
+- **统一白名单导出与复用**：微内核导出 `IGNORED_REDIRECT_TARGETS`（含 `/dev/null`、`nul`、`/dev/stdout`、`/dev/stderr`、`/dev/tty` 等不产生实际写入的伪重定向目标），WorkBuddy 适配层统一引入并复用，彻底解决专版与公版在重定向判定上的版本漂移与误拦截。
+
+## 三、性能基准自复跑规范 (`README.md` / `scripts/bench-latency.mjs`)
+
+- **开放可验证基准工具**：详细文档章节补齐端到端延迟与 Token 经济学基准自复跑命令（`node scripts/bench-latency.mjs`），让 Schema 动态加载、工件切片读取与代数剪枝投影指标具备独立复现核验能力。
+
+---
+
+# Carlos Flow v3.8.0 发布说明
 
 - 提取纯函数无生产外部依赖的标准决策微内核（约 200 行），统一不同宿主平台的拦截裁定标准。
 - 集中处理开卡状态判断、任务卡授权 scope 白名单（精确文件与目录匹配）、高危系统命令阻断、间接写入防护（Shell 输出重定向 `>` / `>>`、内联脚本 `python -c` 偷写）以及门禁系统防篡改规则。

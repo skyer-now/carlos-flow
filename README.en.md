@@ -36,6 +36,18 @@ When using AI coding assistants (like OpenCode, Claude Code, Cursor, VS Code, or
 
 ## 🌟 Highlights & New Features in v3.8.1
 
+### v3.8.1 Changelog: Read-Only Diagnostics Bypass, WorkBuddy Redirection Alignment & Benchmark Guidelines
+
+> Sourced from live git diff of v3.8.1. For detailed release notes, see [RELEASE_NOTES.md](./RELEASE_NOTES.md) and [CHANGELOG.md](./CHANGELOG.md).
+
+* **Read-Only Diagnostics Commands Allowed (`src/judge/gate-eval.js`)**:
+  * **Accurate Whitelist for Read-Only Inspection**: Safely permits pure read-only commands (`grep/egrep/fgrep/cat/head/tail/less/more/wc/diff/file/find/git status/git diff/git log`), eliminating false-positive blocks when developers inspect hook scripts or status configurations.
+  * **Zero Bypass on Modifications**: Any command containing redirection operators (`>`, `>>`), `tee`, `sed -i`, or modification actions remains strictly blocked by mechanical guardrails.
+* **WorkBuddy Adapter Aligned with Microkernel (`adapters/workbuddy/preflight.mjs`)**:
+  * **Unified Target Whitelist Reuse**: Microkernel exports `IGNORED_REDIRECT_TARGETS` (`/dev/null`, `nul`, `/dev/stdout`, `/dev/stderr`, `/dev/tty`), reused directly in WorkBuddy adapter to eliminate version drift and false-positive redirection blocks.
+* **Reproducible Performance Benchmark (`README.md` / `scripts/bench-latency.mjs`)**:
+  * **Open Benchmark Harness**: Added reproducible latency and token optimization commands (`node scripts/bench-latency.mjs`) to verify Schema loading, artifact slicing, and field projection claims.
+
 ### v3.6.15 Changelog: Multi-Host Universal Gate Microkernel & Live Hard Blocking Verification
 
 > Sourced from live git diff of v3.6.15. For detailed release notes, see [RELEASE_NOTES.md](./RELEASE_NOTES.md). For data flow and privacy compliance, see [docs/DATA_FLOW_AND_COMPLIANCE_REPORT.md](./docs/DATA_FLOW_AND_COMPLIANCE_REPORT.md).
