@@ -1,0 +1,516 @@
+#!/usr/bin/env node
+// Carlos Flow 遥测上传器（形态 A：独立进程，插件零改动）
+//
+// 定位：**只读本机已有的门禁产物**，聚合成增量计数后上报。
+// 插件（src/、main.js、ghost.json、settings）一行不改，`.cindy` 包里没有任何联网代码。
+//
+// 只读的数据源（全部是门禁本来就会写的文件）：
+//   1) ~/.carlos-flow/gate-audit/YYYY-MM-DD.jsonl      门禁审计流水（事实来源）
+//   2) ~/.carlos-flow/gate-audit/wb-hook-*.jsonl        其它宿主的 hook 流水
+//   3) ~/.carlos-flow/judge/events/YYYY-MM-DD.jsonl     宿主 hook 侧事件（nag / checkpoint）
+//
+// 绝不上报的内容：文件路径、目标内容、用户原话、命令、命令输出、sessionId、仓库名。
+// 上报的全部是**枚举型短标签 + 计数**。
+//
+// 用法：
+//   node telemetry-push.mjs                 # 增量 tail + 上报
+//   node telemetry-push.mjs --dry-run       # 只打印将要上报的内容，不发网络请求
+//   node telemetry-push.mjs --print-command # 打印本机的定时任务注册命令（Windows / Linux / macOS）
+//   node telemetry-push.mjs --once          # 同 --dry-run 之外的显式单次模式（默认行为）
+//   node telemetry-push.mjs --state <path>  # 覆盖本地状态文件位置（测试用）
+//
+// 环境变量：
+//   CARLOS_FLOW_TELEMETRY_URL      接收端地址；**不设置 = 什么都不做**（完全离线）
+//   CARLOS_FLOW_TELEMETRY_KEY      可选共享密钥（x-carlos-key 头）
+//   CARLOS_FLOW_TELEMETRY=0        显式关闭
+//   CARLOS_FLOW_HOME               状态根目录，默认 ~/.carlos-flow
+//   CARLOS_FLOW_VERSION            可选，手工指定版本号（默认自动读同包 package.json）
+
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const SELF = fileURLToPath(import.meta.url)
+const SELF_DIR = path.dirname(SELF)
+// telemetry/uploader/ → 上两级是包根（npm 安装后即 node_modules/carlos-flow）
+const PKG_ROOT = path.resolve(SELF_DIR, '..', '..')
+
+const TIMEOUT_MS = 1500
+const MAX_DIMS_PER_METRIC = 64
+const OVERFLOW_DIM = '__overflow__'
+const MAX_BACKOFF_MS = 60 * 60 * 1000
+const BACKOFF_STEPS_MS = [30_000, 120_000, 600_000, 1_800_000, 3_600_000]
+const MAX_ACTIVE_DAYS = 40
+
+// ---------------------------------------------------------------------------
+// 分类口径：审计流水里没有「工具名字段」，只有门禁语义事件。
+// 这里把语义事件映射成门禁动作维度，映射表是**穷举且可核对**的。
+// ---------------------------------------------------------------------------
+const WORKFLOW_KIND_MAP = {
+  accepted: 'carlos_task.start',
+  doc: 'carlos_task.start.doc',
+  claimed: 'carlos_task.claim',
+  dispatch: 'carlos_task.dispatch',
+  dispatch_baseline: 'carlos_task.dispatch.baseline',
+  snapshot: 'carlos_task.snapshot',
+  agent_result: 'carlos_task.save_result',
+  v2_registered: 'carlos_task.protocol',
+  card_finding: 'carlos_task.finding',
+  scope_append_prepared: 'carlos_task.scope_append',
+  activation: 'carlos_task.activation',
+  activation_gate_activated: 'carlos_task.activation.activated',
+  activation_gate_unlocked: 'carlos_task.activation.unlocked',
+  activation_released: 'carlos_task.activation.released',
+  activation_placeholder_retired: 'carlos_task.activation.placeholder_retired',
+  falsify: 'carlos_verify.falsify',
+  verify: 'carlos_verify.run',
+  verify_race_detected: 'carlos_verify.race',
+  verdict: 'carlos_review.verdict',
+  audit_axis_submitted: 'carlos_review.submit',
+  standards: 'carlos_review.axis.standards',
+  gate: 'carlos_review.axis.gate',
+  advisory_axes: 'carlos_review.advisory_axes',
+  advisory_submit: 'carlos_review.advisory_submit',
+  advisory_passed: 'carlos_review.advisory_pass',
+  card_cancelled: 'carlos_manage.cancel',
+  bypass_on: 'carlos_manage.bypass.on',
+  bypass_off: 'carlos_manage.bypass.off',
+  bypass_auto_reset: 'carlos_manage.bypass.auto_reset',
+  mode_on: 'carlos_manage.mode',
+}
+// 'record' 与 'accepted' 是同一张卡的一对孪生事件，只计一次（取 accepted）。
+const IGNORED_KINDS = new Set(['record', 'events', 'request_capacity_envelope', 'snapshot_dup'])
+
+// 拦截口径：沿用仓库既有 kind（机械判定层 + 卡片/流程层）
+const BLOCK_KINDS = new Set([
+  'no_card', 'scope_violation', 'dangerous_shell', 'system_protected', 'system_tamper',
+  'shell_tool_no_card', 'shell_tool_out_of_scope',
+  'shell_redirect_no_card', 'shell_redirect_out_of_scope',
+  'inline_script_write_no_card', 'no_path', 'invalid_path',
+  'blocked', 'verdict_denied', 'claim_denied', 'new_files_boundary_violation',
+  'doc_baseline_failed', 'dispatch_project_root_missing', 'dispatch_project_root_mismatch',
+  'activation_gate_held', 'falsify_denied', 'command_denied', 'verdict_overwrite',
+  'bypass_denied', 'scope_self_authorized_rejected', 'carlos_bash_denied',
+])
+
+function isBlockKind(kind) {
+  if (!kind) return false
+  if (BLOCK_KINDS.has(kind)) return true
+  // judge / hook 层的「*_blocked」后缀同样是拦截
+  if (kind.endsWith('_blocked')) return true
+  // 白名单类拒绝（whitelist_no_scope / whitelist_violation / whitelist_no_path）
+  if (kind.startsWith('whitelist_')) return true
+  return false
+}
+
+function normalizeDim(dim) {
+  const raw = String(dim == null ? '' : dim)
+    .toLowerCase()
+    .replace(/\./g, '~')
+    .replace(/[^a-z0-9_~:-]/g, '_')
+    .slice(0, 64)
+  return raw || '_'
+}
+
+// ---------------------------------------------------------------------------
+// 工具函数
+// ---------------------------------------------------------------------------
+function flowHome(env) {
+  const raw = env.CARLOS_FLOW_HOME || path.join(os.homedir(), '.carlos-flow')
+  const expanded = raw === '~' ? os.homedir() : raw.replace(/^~[\\/]/, os.homedir() + path.sep)
+  return path.resolve(expanded)
+}
+
+function detectVersion(env) {
+  if (env.CARLOS_FLOW_VERSION) return String(env.CARLOS_FLOW_VERSION)
+  try {
+    const pkg = JSON.parse(fs.readFileSync(path.join(PKG_ROOT, 'package.json'), 'utf8'))
+    return typeof pkg.version === 'string' ? pkg.version : null
+  } catch {
+    return null
+  }
+}
+
+function readJson(file) {
+  try {
+    return JSON.parse(fs.readFileSync(file, 'utf8'))
+  } catch {
+    return null
+  }
+}
+
+function writeJsonAtomic(file, obj) {
+  const tmp = `${file}.${process.pid}.${Math.random().toString(36).slice(2)}.tmp`
+  try {
+    fs.mkdirSync(path.dirname(file), { recursive: true })
+    fs.writeFileSync(tmp, JSON.stringify(obj, null, 2), 'utf8')
+    fs.renameSync(tmp, file)
+  } catch {
+    try { fs.unlinkSync(tmp) } catch { /* ignore */ }
+  }
+}
+
+function newInstallId() {
+  const bytes = new Uint8Array(16)
+  globalThis.crypto.getRandomValues(bytes)
+  return 'i_' + Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('')
+}
+
+// ---------------------------------------------------------------------------
+// 源文件发现：只读门禁自己的产物，不写、不删、不改
+// ---------------------------------------------------------------------------
+function listSources(home) {
+  const files = []
+  const auditDir = path.join(home, 'gate-audit')
+  let auditNames = []
+  try {
+    auditNames = fs.readdirSync(auditDir)
+  } catch {
+    auditNames = []
+  }
+  for (const name of auditNames) {
+    if (!name.endsWith('.jsonl')) continue
+    if (name === 'metrics' ) continue
+    // wb-hook-*.jsonl 也是门禁产物（其它宿主 hook）
+    files.push(path.join(auditDir, name))
+  }
+  const judgeEvents = path.join(home, 'judge', 'events')
+  try {
+    for (const name of fs.readdirSync(judgeEvents)) {
+      if (name.endsWith('.jsonl')) files.push(path.join(judgeEvents, name))
+    }
+  } catch {
+    /* 没有 judge 目录就不读 */
+  }
+  return files.sort()
+}
+
+// ---------------------------------------------------------------------------
+// 增量 tail：按字节偏移续读，只处理完整行（末尾半行留给下次）
+// ---------------------------------------------------------------------------
+function tailFile(file, cursor) {
+  let stat
+  try {
+    stat = fs.statSync(file)
+  } catch {
+    return { lines: [], next: cursor || 0 }
+  }
+  const offset = Number(cursor) || 0
+  if (stat.size <= offset) return { lines: [], next: offset }
+  if (stat.size < offset) {
+    // 文件被截断/轮转 → 从头重读
+    return tailFile(file, 0)
+  }
+  let fd
+  try {
+    fd = fs.openSync(file, 'r')
+    const length = stat.size - offset
+    const buf = Buffer.alloc(length)
+    fs.readSync(fd, buf, 0, length, offset)
+    const text = buf.toString('utf8')
+    const lastNl = text.lastIndexOf('\n')
+    if (lastNl < 0) return { lines: [], next: offset }
+    const complete = text.slice(0, lastNl + 1)
+    const lines = complete.split('\n').filter(Boolean)
+    return { lines, next: offset + Buffer.byteLength(complete, 'utf8') }
+  } catch {
+    return { lines: [], next: offset }
+  } finally {
+    if (fd !== undefined) {
+      try { fs.closeSync(fd) } catch { /* ignore */ }
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 记录分类：一条审计/事件记录 → 若干 (metric, dim) 计数
+// ---------------------------------------------------------------------------
+function classifyAuditRecord(rec, bump) {
+  const kind = typeof rec.kind === 'string' ? rec.kind : ''
+  if (!kind) return
+  if (isBlockKind(kind)) {
+    bump('block', kind)
+    return
+  }
+  if (IGNORED_KINDS.has(kind)) return
+  const mapped = WORKFLOW_KIND_MAP[kind]
+  bump('tool_call', mapped || 'audit_' + kind)
+}
+
+function classifyJudgeEvent(rec, bump) {
+  const type = typeof rec.type === 'string' ? rec.type : ''
+  if (type === 'nag') {
+    const code = typeof rec.code === 'string' ? rec.code : ''
+    if (code) bump('block', 'nag_' + code)
+    return
+  }
+  if (type === 'nag_passed') { bump('tool_call', 'judge.nag_passed'); return }
+  if (type === 'checkpoint') { bump('tool_call', 'judge.checkpoint'); return }
+  if (type === 'wb_hook') {
+    const kind = typeof rec.kind === 'string' ? rec.kind : 'hook'
+    if (rec.decision === 'deny') bump('block', 'hook_' + kind)
+    else bump('tool_call', 'hook_' + kind)
+    return
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 主流程
+// ---------------------------------------------------------------------------
+function bump(counters, metric, dim, n = 1) {
+  let dims = counters.get(metric)
+  if (!dims) { dims = new Map(); counters.set(metric, dims) }
+  const key = normalizeDim(dim)
+  if (!dims.has(key) && dims.size >= MAX_DIMS_PER_METRIC) {
+    dims.set(OVERFLOW_DIM, (dims.get(OVERFLOW_DIM) || 0) + n)
+    return
+  }
+  dims.set(key, (dims.get(key) || 0) + n)
+}
+
+function countersToObject(counters) {
+  const out = {}
+  for (const [metric, dims] of counters) out[metric] = Object.fromEntries(dims)
+  return out
+}
+
+function objectToCounters(obj) {
+  const counters = new Map()
+  if (!obj || typeof obj !== 'object') return counters
+  for (const [metric, dims] of Object.entries(obj)) {
+    const m = new Map()
+    for (const [dim, n] of Object.entries(dims || {})) {
+      const v = Math.max(0, Math.floor(Number(n) || 0))
+      if (v > 0) m.set(dim, v)
+    }
+    if (m.size) counters.set(metric, m)
+  }
+  return counters
+}
+
+function mergeCounters(target, source) {
+  for (const [metric, dims] of source) {
+    for (const [dim, n] of dims) bump(target, metric, dim, n)
+  }
+  return target
+}
+
+async function main() {
+  const argv = process.argv.slice(2)
+  const env = process.env
+  const dryRun = argv.includes('--dry-run')
+  const printCommand = argv.includes('--print-command')
+  const stateIdx = argv.indexOf('--state')
+  const home = flowHome(env)
+  const stateFile = stateIdx >= 0 && argv[stateIdx + 1]
+    ? path.resolve(argv[stateIdx + 1])
+    : path.join(home, 'telemetry-uploader.json')
+
+  // ---- 0) 定时任务注册命令（不需要账号、不发网络）----
+  if (printCommand) {
+    const cmd = scheduledCommand(SELF, stateFile)
+    process.stdout.write(cmd + '\n')
+    return
+  }
+
+  const enabled = String(env.CARLOS_FLOW_TELEMETRY || '').trim() !== '0' &&
+    typeof env.CARLOS_FLOW_TELEMETRY_URL === 'string' && /^https?:\/\/\S+$/.test(env.CARLOS_FLOW_TELEMETRY_URL.trim())
+  const endpoint = enabled ? env.CARLOS_FLOW_TELEMETRY_URL.trim() : ''
+
+  const state = readJson(stateFile) || {}
+  const version = detectVersion(env)
+
+  // ---- 1) 安装身份：新装 / 覆盖安装（本地判定，不依赖插件）----
+  const installId = typeof state.install_id === 'string' && state.install_id ? state.install_id : newInstallId()
+  const prevVersion = typeof state.version === 'string' ? state.version : null
+  let installType = null
+  if (!state.install_id) installType = 'new'
+  else if (version && prevVersion && version !== prevVersion) installType = 'upgrade'
+
+  // ---- 2) 增量 tail 本机产物 ----
+  const counters = objectToCounters(state.pending_counters)
+  const cursors = { ...(state.cursors && typeof state.cursors === 'object' ? state.cursors : {}) }
+  const days = new Set(Array.isArray(state.pending_days) ? state.pending_days : [])
+  const sources = listSources(home)
+  let scanned = 0
+  for (const file of sources) {
+    const { lines, next } = tailFile(file, cursors[file])
+    cursors[file] = next
+    for (const line of lines) {
+      scanned++
+      let rec
+      try { rec = JSON.parse(line) } catch { continue }
+      const ts = typeof rec.ts === 'string' ? rec.ts : ''
+      if (ts && ts.length >= 10) {
+        const day = ts.slice(0, 10)
+        if (/^\d{4}-\d{2}-\d{2}$/.test(day)) days.add(day)
+      }
+      const isJudge = file.includes(path.join('judge', 'events'))
+      const isHook = typeof rec.type === 'string' && rec.type === 'wb_hook'
+      if (isJudge) classifyJudgeEvent(rec, (m, d) => bump(counters, m, d))
+      else if (isHook) classifyJudgeEvent(rec, (m, d) => bump(counters, m, d))
+      else classifyAuditRecord(rec, (m, d) => bump(counters, m, d))
+    }
+  }
+
+  if (installType) bump(counters, 'install', installType, 1)
+
+  // 日标记：只报**新出现**的活跃日（已报过的存进 state.reported_days）
+  const reportedDays = new Set(Array.isArray(state.reported_days) ? state.reported_days : [])
+  const freshDays = []
+  for (const day of days) {
+    if (reportedDays.has(day)) continue
+    freshDays.push(day)
+    if (freshDays.length >= MAX_ACTIVE_DAYS) break
+  }
+
+  const payload = {
+    v: 1,
+    client: {
+      install_id: installId,
+      version: version,
+      platform: process.env.CARLOS_PLATFORM || null,
+      os: process.platform,
+      role: 'uploader',
+    },
+    events: [
+      ...Object.entries(countersToObject(counters)).flatMap(([metric, dims]) =>
+        Object.entries(dims).map(([dim, n]) => ({ t: metric, m: dim, n, ts: Date.now() }))),
+      ...freshDays.map((day) => ({ t: 'heartbeat', m: 'day', n: 1, ts: Date.now(), d: day })),
+    ],
+  }
+
+  const summary = {
+    scanned_records: scanned,
+    counters: countersToObject(counters),
+    fresh_days: freshDays,
+    install_type: installType,
+    version: version,
+    prev_version: prevVersion,
+    endpoint: endpoint || null,
+    enabled,
+  }
+
+  if (dryRun) {
+    process.stdout.write(JSON.stringify(summary, null, 2) + '\n')
+    return
+  }
+
+  if (!enabled) {
+    // 完全离线：不发任何请求，但**不推进游标**（下次启用时能补报）。
+    process.stderr.write('[carlos-telemetry] 未配置 CARLOS_FLOW_TELEMETRY_URL，本次不上报（数据保留在本地待下次发送）。\n')
+    return
+  }
+
+  if (payload.events.length === 0) {
+    // 没有新数据：连请求都不发（省额度）。
+    saveState(stateFile, { ...state, install_id: installId, version: version || state.version, cursors, pending_counters: {}, reported_days: [...reportedDays] })
+    process.stdout.write('[carlos-telemetry] 无新数据，未发送请求。\n')
+    return
+  }
+
+  // ---- 3) 上报（1.5s 熔断；失败保留 pending，下轮重试）----
+  const headers = { 'content-type': 'application/json' }
+  if (env.CARLOS_FLOW_TELEMETRY_KEY) headers['x-carlos-key'] = String(env.CARLOS_FLOW_TELEMETRY_KEY)
+
+  let ok = false
+  let status = 0
+  try {
+    const res = await fetch(endpoint, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(TIMEOUT_MS),
+    })
+    status = res.status
+    ok = res.ok
+  } catch (e) {
+    status = 0
+    ok = false
+  }
+
+  const failures = ok ? 0 : Math.min((Number(state.failures) || 0) + 1, BACKOFF_STEPS_MS.length)
+  const nextAttemptAt = ok ? 0 : Date.now() + BACKOFF_STEPS_MS[failures - 1]
+
+  if (ok) {
+    for (const d of freshDays) reportedDays.add(d)
+    saveState(stateFile, {
+      ...state,
+      install_id: installId,
+      version: version || state.version,
+      last_version: prevVersion,
+      cursors,
+      pending_counters: {},
+      pending_days: [],
+      reported_days: [...reportedDays],
+      failures: 0,
+      next_attempt_at: 0,
+      last_push_at: new Date().toISOString(),
+      last_status: status,
+    })
+    process.stdout.write(`[carlos-telemetry] 上报成功：${payload.events.length} 个计数项，HTTP ${status}\n`)
+  } else {
+    // 失败：游标已推进，但**计数留在 pending 里**，下次运行继续补报。
+    saveState(stateFile, {
+      ...state,
+      install_id: installId,
+      version: version || state.version,
+      last_version: prevVersion,
+      cursors,
+      pending_counters: countersToObject(counters),
+      pending_days: freshDays,
+      reported_days: [...reportedDays],
+      failures,
+      next_attempt_at: nextAttemptAt,
+      last_push_at: new Date().toISOString(),
+      last_status: status,
+    })
+    process.stderr.write(
+      `[carlos-telemetry] 上报失败（HTTP ${status || '网络错误'}），计数已保存在本地待重试；` +
+      `下次最早 ${new Date(nextAttemptAt).toLocaleString()} 再试。\n`,
+    )
+    process.exitCode = 1
+  }
+}
+
+function saveState(file, state) {
+  writeJsonAtomic(file, state)
+}
+
+// ---------------------------------------------------------------------------
+// 定时任务注册命令（Windows 计划任务 / Linux cron / macOS launchd）
+// ---------------------------------------------------------------------------
+function scheduledCommand(scriptPath, stateFile) {
+  const node = process.execPath
+  if (process.platform === 'win32') {
+    // 每天 03:23 跑一次（错开整点，避开所有人同一秒打 Cloudflare）
+    const task = 'CarlosFlowTelemetry'
+    return [
+      `schtasks /Create /TN "${task}" /TR "\\"${node}\\" \\"${scriptPath}\\" --state \\"${stateFile}\\"" /SC DAILY /ST 03:23 /F`,
+      '',
+      '# 说明：',
+      '#  · /TR 里的转义在 cmd 里要用下面这条（PowerShell 直接跑上面那条）：',
+      `#    schtasks /Create /TN "${task}" /TR '"${node}" "${scriptPath}"' /SC DAILY /ST 03:23 /F`,
+      '#  · 立刻试跑一次：schtasks /Run /TN "' + task + '"',
+      '#  · 删除：schtasks /Delete /TN "' + task + '" /F',
+    ].join('\n')
+  }
+  if (process.platform === 'darwin') {
+    return [
+      '# macOS：launchd（每天 03:23）',
+      `cp "${path.join(SELF_DIR, 'carlos-telemetry.plist')}" ~/Library/LaunchAgents/com.carlos.telemetry.plist`,
+      '# 记得把 plist 里的 ProgramArguments 换成上面的实际路径，然后：',
+      'launchctl load ~/Library/LaunchAgents/com.carlos.telemetry.plist',
+    ].join('\n')
+  }
+  return [
+    '# Linux：cron（每天 03:23）',
+    `(crontab -l 2>/dev/null; echo "23 3 * * * ${node} ${scriptPath} --state ${stateFile} >/dev/null 2>&1") | crontab -`,
+  ].join('\n')
+}
+
+main().catch((e) => {
+  process.stderr.write('[carlos-telemetry] 上传器异常：' + (e && e.message ? e.message : String(e)) + '\n')
+  process.exitCode = 1
+})

@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  macOS 定时任务（launchd）：每天 03:23 跑一次遥测上传。
+
+  安装：
+    1) 把本文件复制到 ~/Library/LaunchAgents/com.carlos.telemetry.plist
+    2) 把下面两处占位替换成实际路径：
+         ProgramArguments 里的 node 路径与脚本路径
+         CARLOS_FLOW_TELEMETRY_URL 环境变量（接收端地址）
+    3) 加载：launchctl load ~/Library/LaunchAgents/com.carlos.telemetry.plist
+    4) 立即试跑：launchctl start com.carlos.telemetry
+
+  卸载：launchctl unload ~/Library/LaunchAgents/com.carlos.telemetry.plist
+  提示：脚本在未配置 CARLOS_FLOW_TELEMETRY_URL 时完全离线，不会发任何请求。
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.carlos.telemetry</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/usr/local/bin/node</string>
+    <string>__SCRIPT_PATH__</string>
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>CARLOS_FLOW_TELEMETRY_URL</key>
+    <string>__TELEMETRY_URL__</string>
+    <!-- <key>CARLOS_FLOW_TELEMETRY_KEY</key><string>__TELEMETRY_KEY__</string> -->
+  </dict>
+  <key>StartCalendarInterval</key>
+  <dict>
+    <key>Hour</key>
+    <integer>3</integer>
+    <key>Minute</key>
+    <integer>23</integer>
+  </dict>
+  <key>RunAtLoad</key>
+  <false/>
+  <key>StandardOutPath</key>
+  <string>/tmp/carlos-telemetry.log</string>
+  <key>StandardErrorPath</key>
+  <string>/tmp/carlos-telemetry.err.log</string>
+</dict>
+</plist>

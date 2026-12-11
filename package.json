@@ -100,6 +100,7 @@
     "test:advisory-mut": "node test/advisory-mutation.test.mjs",
     "test:windows": "node test/windows-runtime.test.mjs",
     "check:pack": "node scripts/check-package-artifacts.mjs",
+    "check:pkg-clean": "node telemetry/verify/package-clean-check.mjs --build",
     "test:judge-confirm": "node --test test/judge-confirm-gate.test.mjs",
     "test:confirm-source": "node --test test/user-confirm-source.test.mjs",
     "check:test-isolation": "node scripts/check-test-home-isolation.mjs"
@@ -137,6 +138,7 @@
     "bridge/",
     "plugins/",
     "templates/",
+    "telemetry/uploader/",
     "ghost.json",
     "opencode.json",
     "opencode.json.template",
