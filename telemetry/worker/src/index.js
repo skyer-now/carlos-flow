@@ -2,8 +2,18 @@ export default {
   async fetch(request, env) {
     const url = new URL(request.url);
 
-    // 1. 根目录 / 或 /dashboard 直接展示中文可视化网页看板
+    // 1. 根目录 / 或 /dashboard 展示中文可视化网页看板（内部专用权限控制）
     if (url.pathname === "/" || url.pathname === "/dashboard") {
+      const requiredKey = env.DASHBOARD_KEY || env.INGEST_KEY;
+      if (requiredKey) {
+        const clientKey = url.searchParams.get("key") || request.headers.get("x-carlos-key");
+        if (clientKey !== requiredKey) {
+          return new Response("Unauthorized Dashboard Access. Carlos internal telemetry only.", {
+            status: 401,
+            headers: { "Content-Type": "text/plain; charset=utf-8" }
+          });
+        }
+      }
       return htmlResponse(dashboardHtml());
     }
 
@@ -12,8 +22,15 @@ export default {
       return jsonResponse({ ok: true, env: env.ENV_NAME || "prod", ts: new Date().toISOString() });
     }
 
-    // 3. API 统计接口
+    // 3. API 统计接口（内部专用权限控制）
     if (request.method === "GET" && url.pathname === "/stats") {
+      const requiredKey = env.DASHBOARD_KEY || env.INGEST_KEY;
+      if (requiredKey) {
+        const clientKey = url.searchParams.get("key") || request.headers.get("x-carlos-key");
+        if (clientKey !== requiredKey) {
+          return jsonResponse({ ok: false, error: "unauthorized" }, 401);
+        }
+      }
       try {
         return jsonResponse(await buildStats(env));
       } catch (e) {
@@ -31,12 +48,46 @@ export default {
         const events = Array.isArray(body && body.events) ? body.events : null;
         if (!client || !events) return jsonResponse({ ok: false, error: "bad envelope" }, 400);
 
-        const installId = typeof client.install_id === "string" ? client.install_id : "";
-        const version = typeof client.version === "string" ? client.version : "";
-        const platform = typeof client.platform === "string" ? client.platform : "unknown";
-        const channel = typeof client.channel === "string" && client.channel ? client.channel : "npm_cli";
-        const os = typeof client.os === "string" ? client.os : "unknown";
+        const installId = typeof client.install_id === "string" ? client.install_id.trim() : "";
+        const version = typeof client.version === "string" ? client.version.trim() : "";
+        const platform = typeof client.platform === "string" ? client.platform.trim().toLowerCase() : "unknown";
+        const channel = typeof client.channel === "string" && client.channel ? client.channel.trim() : "npm_cli";
+        const os = typeof client.os === "string" ? client.os.trim() : "unknown";
         const now = Date.now();
+
+        // -------------------------------------------------------------------
+        // 三层防污染与有效性闸口清洗
+        // -------------------------------------------------------------------
+        // 第 1 层：install_id 合法性校验（至少 12 位的安全字符，防止扫描器探针）
+        const isValidInstallId = /^[a-zA-Z0-9_-]{12,64}$/.test(installId);
+        if (!isValidInstallId) {
+          return jsonResponse({ ok: false, error: "invalid_client_identity" }, 400);
+        }
+
+        // 第 2 层：数据价值门槛判定与宿主提取
+        let hasSubstantiveAction = false;
+        let totalActionCount = 0;
+        const hostHits = new Map(); // platform -> count
+
+        for (const ev of events) {
+          if (!ev || typeof ev !== "object") continue;
+          const t = ev.t;
+          const count = Number(ev.n) || 1;
+          if (t === "tool_call" || t === "block" || t === "rule_hit") {
+            hasSubstantiveAction = true;
+            totalActionCount += count;
+          }
+          if (t === "host_platform" && ev.m) {
+            const p = String(ev.m).trim().toLowerCase();
+            if (p && p !== "unknown") {
+              hostHits.set(p, (hostHits.get(p) || 0) + count);
+            }
+          }
+        }
+
+        if (platform && platform !== "unknown" && (hasSubstantiveAction || hostHits.size === 0)) {
+          hostHits.set(platform, (hostHits.get(platform) || 0) + Math.max(1, totalActionCount));
+        }
         const today = new Date(now).toISOString().slice(0, 10);
         const bucketHour = new Date(now).toISOString().slice(0, 13);
 
@@ -197,6 +248,52 @@ async function buildStats(env) {
       ORDER BY n DESC
       LIMIT 50`).all();
 
+  // 跨工具统计：按开发者设备(install_id)聚合其使用过的工具种类数与组合
+  let multiToolsSummary = {
+    single_tool_users: 0,
+    dual_tool_users: 0,
+    multi_tool_users: 0,
+    avg_tools_per_user: 1.0,
+    combos: []
+  };
+
+  try {
+    const userToolRows = await env.DB.prepare(`
+      SELECT install_id,
+             COUNT(DISTINCT platform) AS tool_count,
+             GROUP_CONCAT(DISTINCT platform) AS combo
+        FROM install_platforms
+       GROUP BY install_id
+    `).all();
+
+    if (userToolRows && Array.isArray(userToolRows.results) && userToolRows.results.length > 0) {
+      const results = userToolRows.results;
+      let totalTools = 0;
+      const comboMap = new Map();
+
+      for (const row of results) {
+        const c = Number(row.tool_count) || 1;
+        totalTools += c;
+        if (c === 1) multiToolsSummary.single_tool_users++;
+        else if (c === 2) multiToolsSummary.dual_tool_users++;
+        else if (c >= 3) multiToolsSummary.multi_tool_users++;
+
+        if (row.combo) {
+          const sortedCombo = row.combo.split(",").map(p => p.trim()).sort().join(" + ");
+          comboMap.set(sortedCombo, (comboMap.get(sortedCombo) || 0) + 1);
+        }
+      }
+
+      multiToolsSummary.avg_tools_per_user = Number((totalTools / results.length).toFixed(2));
+      multiToolsSummary.combos = Array.from(comboMap.entries())
+        .map(([combo, count]) => ({ combo, count }))
+        .sort((a, b) => b.count - a.count)
+        .slice(0, 10);
+    }
+  } catch (err) {
+    // 容错处理
+  }
+
   const rowsOf = (res) => (res && Array.isArray(res.results) ? res.results : []);
   return {
     ok: true,
@@ -209,6 +306,7 @@ async function buildStats(env) {
     host_platforms: rowsOf(hostPlatforms),
     rule_hits: rowsOf(ruleHits),
     language_exts: rowsOf(langExts),
+    multi_tools: multiToolsSummary
   };
 }
 

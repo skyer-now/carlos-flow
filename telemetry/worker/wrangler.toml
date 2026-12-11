@@ -9,6 +9,7 @@ database_id = "f2f1facf-7cb1-4e65-befd-acd3d0449a8e"
 
 [vars]
 ENV_NAME = "prod"
+DASHBOARD_KEY = "carlos_admin_2026_telemetry"
 
 [triggers]
 crons = ["17 3 * * *"]
