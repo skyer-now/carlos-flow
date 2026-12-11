@@ -35,3 +35,14 @@ test('仓库文件中不含明文看板密钥与 wrangler 账户缓存', () => {
   assert.equal(fs.existsSync(path.join(root, 'telemetry/worker/.wrangler/cache/wrangler-account.json')), false)
   assert.match(fs.readFileSync(path.join(root, '.gitignore'), 'utf8'), /^\.wrangler\/$/m)
 })
+
+test('看板 HTML 适配手机端自适应与 /stats 查询参数透传', async () => {
+  const env = { DASHBOARD_KEY: 'test-key-responsive' }
+  const res = await call('/?key=test-key-responsive', env)
+  assert.equal(res.status, 200)
+  const html = await res.text()
+  assert.match(html, /@media\s*\(max-width:\s*640px\)/)
+  assert.match(html, /\.table-container\s*\{\s*width:\s*100%;\s*overflow-x:\s*auto/)
+  assert.match(html, /const\s+statsUrl\s*=\s*'\/stats'\s*\+\s*window\.location\.search/)
+})
+

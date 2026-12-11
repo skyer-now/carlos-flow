@@ -393,6 +393,18 @@ function dashboardHtml() {
     .channel-fork { background: rgba(192, 132, 252, 0.15); color: #c084fc; }
     .danger-tag { color: var(--danger); }
     .loading { text-align: center; color: var(--muted); padding: 20px; }
+    @media (max-width: 640px) {
+      body { padding: 12px; }
+      .header { flex-direction: column; align-items: flex-start; gap: 8px; margin-bottom: 16px; }
+      h1 { font-size: 18px; }
+      .grid-4 { grid-template-columns: 1fr; gap: 12px; margin-bottom: 16px; }
+      .stat-value { font-size: 26px; }
+      .card { padding: 12px; border-radius: 8px; margin-bottom: 12px; }
+      .tables-grid { grid-template-columns: 1fr; gap: 12px; }
+      .table-container { width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; }
+      table { font-size: 12px; min-width: 280px; }
+      th, td { padding: 8px 6px; }
+    }
   </style>
 </head>
 <body>
@@ -426,19 +438,21 @@ function dashboardHtml() {
 
   <div class="card">
     <h2 style="font-size: 16px; margin: 0 0 16px 0;">🌐 下载渠道与衍生版本分布 (公网 npm / Cindy / WorkBuddy / 第三方改版)</h2>
-    <table>
-      <thead>
-        <tr>
-          <th>渠道/版本标识</th>
-          <th>形态与来源分类</th>
-          <th>性质说明</th>
-          <th style="text-align: right;">累计活跃心跳</th>
-        </tr>
-      </thead>
-      <tbody id="channels-table">
-        <tr><td colspan="4" class="loading">正在加载渠道心跳...</td></tr>
-      </tbody>
-    </table>
+    <div class="table-container">
+      <table>
+        <thead>
+          <tr>
+            <th>渠道/版本标识</th>
+            <th>形态与来源分类</th>
+            <th>性质说明</th>
+            <th style="text-align: right;">累计活跃心跳</th>
+          </tr>
+        </thead>
+        <tbody id="channels-table">
+          <tr><td colspan="4" class="loading">正在加载渠道心跳...</td></tr>
+        </tbody>
+      </table>
+    </div>
   </div>
 
   <!-- 新增：核心优化维度（AI 宿主平台、命中规则 R1~R16、涉及编程语言） -->
@@ -471,52 +485,58 @@ function dashboardHtml() {
   <!-- 全球地区、中国省份与城市脱敏分布 -->
   <div class="card">
     <h2 style="font-size: 16px; margin: 0 0 16px 0;">🌍 全球地区与城市分布 (IP 边缘级物理脱敏，细化到省/市，绝不存真实 IP)</h2>
-    <table>
-      <thead>
-        <tr>
-          <th>地区代号</th>
-          <th>国家 / 省份 / 城市</th>
-          <th>脱敏合规说明</th>
-          <th style="text-align: right;">累计心跳活跃</th>
-        </tr>
-      </thead>
-      <tbody id="geos-table">
-        <tr><td colspan="4" class="loading">正在加载地区与城市分布...</td></tr>
-      </tbody>
-    </table>
+    <div class="table-container">
+      <table>
+        <thead>
+          <tr>
+            <th>地区代号</th>
+            <th>国家 / 省份 / 城市</th>
+            <th>脱敏合规说明</th>
+            <th style="text-align: right;">累计心跳活跃</th>
+          </tr>
+        </thead>
+        <tbody id="geos-table">
+          <tr><td colspan="4" class="loading">正在加载地区与城市分布...</td></tr>
+        </tbody>
+      </table>
+    </div>
   </div>
 
   <div class="tables-grid">
     <div class="card">
       <h2 style="font-size: 16px; margin: 0 0 16px 0;">🚫 拦截问题类型排名 (Top 拦截原因)</h2>
-      <table>
-        <thead>
-          <tr>
-            <th>拦截原因代号</th>
-            <th>中文通俗解释</th>
-            <th style="text-align: right;">拦截次数</th>
-          </tr>
-        </thead>
-        <tbody id="blocks-table">
-          <tr><td colspan="3" class="loading">正在加载数据...</td></tr>
-        </tbody>
-      </table>
+      <div class="table-container">
+        <table>
+          <thead>
+            <tr>
+              <th>拦截原因代号</th>
+              <th>中文通俗解释</th>
+              <th style="text-align: right;">拦截次数</th>
+            </tr>
+          </thead>
+          <tbody id="blocks-table">
+            <tr><td colspan="3" class="loading">正在加载数据...</td></tr>
+          </tbody>
+        </table>
+      </div>
     </div>
 
     <div class="card">
       <h2 style="font-size: 16px; margin: 0 0 16px 0;">⚙️ 门禁操作调用分布</h2>
-      <table>
-        <thead>
-          <tr>
-            <th>操作分类</th>
-            <th>功能说明</th>
-            <th style="text-align: right;">调用次数</th>
-          </tr>
-        </thead>
-        <tbody id="tools-table">
-          <tr><td colspan="3" class="loading">正在加载数据...</td></tr>
-        </tbody>
-      </table>
+      <div class="table-container">
+        <table>
+          <thead>
+            <tr>
+              <th>操作分类</th>
+              <th>功能说明</th>
+              <th style="text-align: right;">调用次数</th>
+            </tr>
+          </thead>
+          <tbody id="tools-table">
+            <tr><td colspan="3" class="loading">正在加载数据...</td></tr>
+          </tbody>
+        </table>
+      </div>
     </div>
   </div>
 
@@ -615,9 +635,13 @@ function dashboardHtml() {
 
     async function loadData() {
       try {
-        const res = await fetch('/stats');
+        const statsUrl = '/stats' + window.location.search;
+        const res = await fetch(statsUrl);
         const data = await res.json();
-        if (!data.ok) return;
+        if (!data.ok) {
+          document.getElementById('update-time').innerText = '鉴权未通过或接口错误';
+          return;
+        }
 
         document.getElementById('update-time').innerText = new Date(data.generated_at).toLocaleString();
         document.getElementById('total-installs').innerText = data.totals.installs_total || 0;
