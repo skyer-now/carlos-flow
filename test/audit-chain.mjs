@@ -191,12 +191,26 @@ async function retirementChecks(source) {
   if (fs.existsSync(secretPathsSource)) {
     fs.copyFileSync(secretPathsSource, path.join(process.env.CARLOS_FLOW_HOME, 'secret-paths.js'))
   }
+  const redactSource = path.join(path.dirname(source), 'redact.js')
+  if (fs.existsSync(redactSource)) {
+    fs.copyFileSync(redactSource, path.join(process.env.CARLOS_FLOW_HOME, 'redact.js'))
+  }
+  const readGuardSource = path.join(path.dirname(source), 'read-guard.js')
+  if (fs.existsSync(readGuardSource)) {
+    fs.copyFileSync(readGuardSource, path.join(process.env.CARLOS_FLOW_HOME, 'read-guard.js'))
+  }
   const isolatedModule = async (name, expose = false) => {
     const priorHome = process.env.CARLOS_FLOW_HOME
     const caseHome = path.join(priorHome, name)
     fs.mkdirSync(caseHome, { recursive: true })
     if (fs.existsSync(secretPathsSource)) {
       fs.copyFileSync(secretPathsSource, path.join(caseHome, 'secret-paths.js'))
+    }
+    if (fs.existsSync(redactSource)) {
+      fs.copyFileSync(redactSource, path.join(caseHome, 'redact.js'))
+    }
+    if (fs.existsSync(readGuardSource)) {
+      fs.copyFileSync(readGuardSource, path.join(caseHome, 'read-guard.js'))
     }
     const file = path.join(caseHome, 'state.mjs')
     let text = fs.readFileSync(source, 'utf8')
