@@ -1,0 +1,91 @@
+// read-guard.js — 「读取任何文件之前」的唯一校验入口。
+//
+// 快照、负对照、历史恢复、文档基线、工作区指纹、双轴审计都必须先过这里：
+//   凭据名单 → 解析真实路径 → 工作区边界 → 父目录别名 → 普通文件（非链接/非硬链接）。
+// 不通过就一律不读正文、不生成副本。
+import fs from 'node:fs'
+import path from 'node:path'
+import { isSecretBearingPath, hasSecretContent } from './secret-paths.js'
+
+const SEP = String.fromCharCode(92)
+
+export function normalizeKey(p) {
+  return String(p || '').split(SEP).join('/').toLowerCase().replace(/\/+$/, '')
+}
+
+/** 解析真实路径（用于边界与别名判定）。 */
+export function resolveReal(p) {
+  try {
+    return { path: fs.realpathSync.native(p) }
+  } catch (e) {
+    if (e && (e.code === 'ENOENT' || e.code === 'ENOTDIR')) {
+      // 文件不存在：把父目录解析掉再拼回来，用于 created:true 的判定。
+      const dir = path.dirname(p)
+      try {
+        return { path: path.join(fs.realpathSync.native(dir), path.basename(p)) }
+      } catch {
+        return { error: (e && e.message) || String(e) }
+      }
+    }
+    return { error: (e && e.message) || String(e) }
+  }
+}
+
+/**
+ * 读取前校验（唯一的读前总闸门）。
+ * 审核要求：
+ *   1. 从未解析的原始路径检查凭据、符号链接/junction、硬链接、普通文件类型及工作区边界；
+ *   2. 解析真实路径后再次核对凭据、真实边界与文件属性；
+ *   3. 确保任何环节不读正文、不放行链接与凭据。
+ * @returns {ok:true, realPath, missing?} 或 {ok:false, excluded, error?}
+ */
+export function inspectReadTarget(target, rootDir) {
+  const literal = path.resolve(String(target || ''))
+
+  // 1. 字面原始路径凭据名单检查
+  if (isSecretBearingPath(literal)) return { ok: false, excluded: 'secret' }
+
+  // 2. 先从字面未解析原始路径检查 lstat：符号链接、目录、硬链接立即拒绝
+  let literalSt = null
+  try {
+    literalSt = fs.lstatSync(literal)
+    if (literalSt.isSymbolicLink()) return { ok: false, excluded: 'path_link' }
+    if (!literalSt.isFile()) return { ok: false, excluded: 'not_regular_file' }
+    if (typeof literalSt.nlink === 'number' && literalSt.nlink > 1) return { ok: false, excluded: 'hard_link' }
+  } catch (e) {
+    if (e && (e.code === 'ENOENT' || e.code === 'ENOTDIR')) {
+      // 目标暂不存在，继续核验父目录真实路径边界
+    } else {
+      return { ok: false, excluded: 'unreadable', error: String((e && e.message) || e) }
+    }
+  }
+
+  // 3. 解析真实路径与父目录边界
+  const realInfo = resolveReal(literal)
+  if (realInfo.error) return { ok: false, excluded: 'unresolved_path', error: realInfo.error }
+  if (normalizeKey(realInfo.path) !== normalizeKey(literal)) {
+    return { ok: false, excluded: 'path_link' }
+  }
+  if (isSecretBearingPath(realInfo.path)) return { ok: false, excluded: 'secret' }
+
+  const rootInfo = resolveReal(path.resolve(rootDir || process.cwd()))
+  if (rootInfo.error) return { ok: false, excluded: 'unresolved_root', error: rootInfo.error }
+  const realKey = normalizeKey(realInfo.path)
+  const rootKey = normalizeKey(rootInfo.path)
+  if (realKey !== rootKey && !realKey.startsWith(rootKey + '/')) {
+    return { ok: false, excluded: 'outside_workspace' }
+  }
+
+  // 4. 对真实路径再次进行 lstat 校验（确保解析后仍为单链接普通文件）
+  let st = null
+  try {
+    st = fs.lstatSync(realInfo.path)
+  } catch (e) {
+    if (e && (e.code === 'ENOENT' || e.code === 'ENOTDIR')) return { ok: true, realPath: realInfo.path, missing: true }
+    return { ok: false, excluded: 'unreadable', error: String((e && e.message) || e) }
+  }
+  if (!st.isFile() || st.isSymbolicLink()) return { ok: false, excluded: 'not_regular_file' }
+  if (typeof st.nlink === 'number' && st.nlink > 1) return { ok: false, excluded: 'hard_link' }
+
+  return { ok: true, realPath: realInfo.path }
+}
