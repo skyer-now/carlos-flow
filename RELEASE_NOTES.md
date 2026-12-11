@@ -26,5 +26,5 @@
 
 - **0 字节联网**：公共插件包、MCP 服务端内核（`.cindy` 安装包）保持 0 字节网络请求代码，确保插件市场审核绝对合规。
 - **独立后台遥测**：遥测逻辑完全由独立后台上传器 (`telemetry/uploader/telemetry-push.mjs`) 驱动，仅本地聚合门禁审计流水中的脱敏短枚举与计数。
-- **专属域名与边缘丢弃**：数据统一经由专属安全端点 `https://telemetry.hellol.net/e` 投递，Cloudflare 边缘直接丢弃真实用户 IP，看板页面由 `carlos_admin_2026_telemetry` 密钥进行 401 严格权限隔离。
+- **专属域名与边缘丢弃**：数据统一经由专属安全端点 `https://telemetry.hellol.net/e` 投递，Cloudflare 边缘直接丢弃真实用户 IP，看板与统计接口需携带管理密钥访问（密钥存放在 Cloudflare 加密变量中，不进仓库），密钥错误返回 401，未配置密钥时拒绝访问。
 - **合规白皮书**：完整发布 `docs/DATA_FLOW_AND_COMPLIANCE_REPORT.md`，透明公开数据流向与零代码、零 Prompt 泄露保证。

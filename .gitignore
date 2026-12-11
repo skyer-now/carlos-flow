@@ -1,6 +1,9 @@
 # 依赖
 node_modules/
 
+# Cloudflare wrangler 本地缓存（含账户信息，不得入库）
+.wrangler/
+
 # 环境配置（含敏感信息）
 .env
 .env.local

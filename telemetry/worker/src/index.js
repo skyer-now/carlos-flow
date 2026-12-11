@@ -4,15 +4,18 @@ export default {
 
     // 1. 根目录 / 或 /dashboard 展示中文可视化网页看板（内部专用权限控制）
     if (url.pathname === "/" || url.pathname === "/dashboard") {
-      const requiredKey = env.DASHBOARD_KEY || env.INGEST_KEY;
-      if (requiredKey) {
-        const clientKey = url.searchParams.get("key") || request.headers.get("x-carlos-key");
-        if (clientKey !== requiredKey) {
-          return new Response("Unauthorized Dashboard Access. Carlos internal telemetry only.", {
-            status: 401,
-            headers: { "Content-Type": "text/plain; charset=utf-8" }
-          });
-        }
+      const auth = checkAdminKey(request, env, url);
+      if (auth === "unconfigured") {
+        return new Response("Dashboard disabled: admin key is not configured.", {
+          status: 503,
+          headers: { "Content-Type": "text/plain; charset=utf-8" }
+        });
+      }
+      if (auth !== "ok") {
+        return new Response("Unauthorized Dashboard Access. Carlos internal telemetry only.", {
+          status: 401,
+          headers: { "Content-Type": "text/plain; charset=utf-8" }
+        });
       }
       return htmlResponse(dashboardHtml());
     }
@@ -24,13 +27,9 @@ export default {
 
     // 3. API 统计接口（内部专用权限控制）
     if (request.method === "GET" && url.pathname === "/stats") {
-      const requiredKey = env.DASHBOARD_KEY || env.INGEST_KEY;
-      if (requiredKey) {
-        const clientKey = url.searchParams.get("key") || request.headers.get("x-carlos-key");
-        if (clientKey !== requiredKey) {
-          return jsonResponse({ ok: false, error: "unauthorized" }, 401);
-        }
-      }
+      const auth = checkAdminKey(request, env, url);
+      if (auth === "unconfigured") return jsonResponse({ ok: false, error: "admin key not configured" }, 503);
+      if (auth !== "ok") return jsonResponse({ ok: false, error: "unauthorized" }, 401);
       try {
         return jsonResponse(await buildStats(env));
       } catch (e) {
@@ -308,6 +307,21 @@ async function buildStats(env) {
     language_exts: rowsOf(langExts),
     multi_tools: multiToolsSummary
   };
+}
+
+// 看板与统计接口的管理密钥校验。未配置密钥时一律拒绝（fail-closed），不再默认放行。
+// 密钥只能通过 `wrangler secret put DASHBOARD_KEY` 存放在 Cloudflare 加密变量里，不得写进仓库。
+function checkAdminKey(request, env, url) {
+  const requiredKey = String(env.DASHBOARD_KEY || env.INGEST_KEY || "");
+  if (!requiredKey) return "unconfigured";
+  const clientKey = String(request.headers.get("x-carlos-key") || url.searchParams.get("key") || "");
+  return safeEqual(clientKey, requiredKey) ? "ok" : "denied";
+}
+
+function safeEqual(a, b) {
+  let diff = a.length ^ b.length;
+  for (let i = 0; i < b.length; i++) diff |= (a.charCodeAt(i) || 0) ^ b.charCodeAt(i);
+  return diff === 0;
 }
 
 function jsonResponse(obj, status = 200) {

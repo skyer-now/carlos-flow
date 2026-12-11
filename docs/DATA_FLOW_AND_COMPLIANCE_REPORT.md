@@ -20,25 +20,19 @@
 
 ### 2.1 鉴权代码实现（`telemetry/worker/src/index.js`）
 ```javascript
-// 静态监控看板与 API 接口对内鉴权
-const requiredKey = env.DASHBOARD_KEY || env.INGEST_KEY;
-if (requiredKey) {
-  const clientKey = url.searchParams.get("key") || request.headers.get("x-carlos-key");
-  if (clientKey !== requiredKey) {
-    return new Response("Unauthorized Dashboard Access. Carlos internal telemetry only.", {
-      status: 401,
-      headers: { "Content-Type": "text/plain; charset=utf-8" }
-    });
-  }
-}
+// 静态监控看板与 API 接口对内鉴权（未配置密钥时拒绝访问）
+const auth = checkAdminKey(request, env, url); // "unconfigured" | "denied" | "ok"
+if (auth === "unconfigured") return 503;       // 未配置 DASHBOARD_KEY：拒绝，不再默认放行
+if (auth !== "ok") return 401;                 // 密钥错误或缺失
 ```
 
-### 2.2 实测响应状态
-1. **线上当前状态（待配 Key）**：
-   - 线上未设置 `DASHBOARD_KEY` 时，页面正常加载；
-2. **代码鉴权测试**：
-   - 当配置了 Key 且请求未带 `?key=` 时：**返回 HTTP 401 Unauthorized**，输出 `Unauthorized Dashboard Access. Carlos internal telemetry only.`；
-   - 携带合法 `?key=<KEY>` 时：正常放行。
+### 2.2 鉴权口径
+1. `DASHBOARD_KEY` 只能通过 `npx wrangler secret put DASHBOARD_KEY` 存放在 Cloudflare 加密变量中，**不得写入 `wrangler.toml` 或任何仓库文件**。
+2. 未配置密钥：看板与 `/stats` 返回 **HTTP 503**（拒绝访问）。
+3. 密钥错误或未携带：返回 **HTTP 401 Unauthorized**。
+4. 携带正确密钥（推荐请求头 `x-carlos-key`，兼容 `?key=`）：正常放行。
+
+> 2026-12-11 更正：此前版本曾把看板密钥明文写入 `wrangler.toml` 与发布说明并公开，该密钥视为已泄露，必须在 Cloudflare 侧轮换。
 
 ---
 

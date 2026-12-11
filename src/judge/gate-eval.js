@@ -8,6 +8,83 @@ import { findCardScope, scopeCovers } from './card-scope.js';
 import { classifyShell } from './shell.js';
 import { flowHome } from './home.js';
 
+// 重定向到这些目标不产生文件写入
+const IGNORED_REDIRECT_TARGETS = new Set(['/dev/null', 'nul', '/dev/stdout', '/dev/stderr', '/dev/tty']);
+
+// 命令里出现这些成分时，引号内的内容可能被二次解释执行（bash -c "… > f"、$(…)、eval 等），
+// 此时不再信任引号，退回保守模式：命令里任何位置的 > 都当作重定向。
+const REEVAL_RE = /\$\(|`|[<>]\(|\b(?:bash|sh|zsh|dash|ksh|fish|eval|exec|cmd(?:\.exe)?|pwsh|powershell(?:\.exe)?|wsl|ssh|xargs|sudo|su|env|nohup|timeout|watch|script|busybox|parallel|find)\b/i;
+
+// 引号语义在不同 shell（bash / cmd / PowerShell）间有分歧的成分：转义引号、ANSI-C 引号 $'…'、
+// 注释 #、换行（heredoc / 多行脚本）。出现任意一种就不信任引号。
+const AMBIGUOUS_QUOTING_RE = /\\["']|\$'|#|[\r\n]/;
+
+// 读取重定向目标“整个词”：相邻的引号段与普通段拼接（""out.txt → out.txt，"a"b → ab），
+// 反斜杠原样保留（Windows 路径）；遇到未加引号的空白或 shell 元字符结束。
+function readRedirectWord(s, j) {
+  let word = '';
+  while (j < s.length) {
+    const c = s[j];
+    if (c === '"' || c === "'") {
+      const end = s.indexOf(c, j + 1);
+      if (end === -1) { word += s.slice(j + 1); return [word, s.length]; }
+      word += s.slice(j + 1, end);
+      j = end + 1;
+      continue;
+    }
+    if (/[\s;&|<>()]/.test(c)) break;
+    word += c;
+    j++;
+  }
+  return [word, j];
+}
+
+function scanRedirects(s, honorQuotes) {
+  const targets = [];
+  let quote = null;
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    if (honorQuotes) {
+      if (quote) {
+        if (ch === quote) quote = null;
+        continue;
+      }
+      if (ch === "'" || ch === '"') { quote = ch; continue; }
+    }
+    if (ch !== '>') continue;
+    let j = i + 1;
+    if (s[j] === '>' || s[j] === '|') j++;
+    if (s[j] === '&') {
+      if (/[0-9-]/.test(s[j + 1] || '')) { i = j + 1; continue; }
+      j++;
+    }
+    while (s[j] === ' ' || s[j] === '\t') j++;
+    const [word, next] = readRedirectWord(s, j);
+    targets.push(word); // 空目标也返回，由调用方按“无法解析”拦截
+    i = next - 1;
+  }
+  return { targets, unbalanced: honorQuotes && quote !== null };
+}
+
+/**
+ * 提取命令中全部输出重定向的目标文件（可能含空字符串，表示目标无法解析）。
+ * - 识别 >、>>、>|、&>、&>>、N>、>&file；跳过文件描述符复制（2>&1、>&2、>&-）。
+ * - 只在“简单命令”里信任引号：单/双引号内的 > 是字面字符（如 grep '^[<>]'）。
+ * - 命令含二次解释成分（REEVAL_RE）、引号语义有歧义的成分（AMBIGUOUS_QUOTING_RE）
+ *   或引号不配对时，不信任引号，命令里任何位置的 > 都当作重定向（保守模式）。
+ * @param {string} cmd
+ * @returns {string[]}
+ */
+export function extractRedirectTargets(cmd) {
+  const s = String(cmd || '');
+  const trustQuotes = !REEVAL_RE.test(s) && !AMBIGUOUS_QUOTING_RE.test(s);
+  if (trustQuotes) {
+    const r = scanRedirects(s, true);
+    if (!r.unbalanced) return r.targets;
+  }
+  return scanRedirects(s, false).targets;
+}
+
 // 系统保护资产：禁止通过任何任务篡改
 export function isProtectedPath(targetPath, env = process.env) {
   if (!targetPath) return null;
@@ -149,12 +226,17 @@ export function evaluateToolCall(req) {
       }
     }
 
-    // 2.4 间接重定向写入 (echo x > file)
-    const redirectMatch = cmd.match(/(?:>|>>)\s*([^\s;&|<>]+)/);
-    if (redirectMatch && redirectMatch[1]) {
-      const redirectedPath = redirectMatch[1].replace(/["']/g, '');
-      if (redirectedPath !== '/dev/null' && redirectedPath.toLowerCase() !== 'nul') {
-        const absPath = normalizePath(redirectedPath, cwd);
+    // 2.4 间接重定向写入 (echo x > file)：逐个检查全部重定向目标，不只看第一个
+    for (const redirectedPath of extractRedirectTargets(cmd)) {
+      if (!IGNORED_REDIRECT_TARGETS.has(redirectedPath.toLowerCase())) {
+        const absPath = redirectedPath ? normalizePath(redirectedPath, cwd) : null;
+        if (!absPath) {
+          return {
+            allow: false,
+            reason: `命令包含无法解析目标的重定向写入，按 fail-closed 拦截！\n命令：${cmd}`,
+            kind: 'shell_redirect_unresolved'
+          };
+        }
         if (absPath) {
           const prot = isProtectedPath(absPath, env);
           if (prot) return { allow: false, reason: prot, kind: 'system_protected' };

@@ -9,7 +9,9 @@ database_id = "f2f1facf-7cb1-4e65-befd-acd3d0449a8e"
 
 [vars]
 ENV_NAME = "prod"
-DASHBOARD_KEY = "carlos_admin_2026_telemetry"
+# DASHBOARD_KEY 不得写在此文件（会随仓库公开）。请用加密变量设置：
+#   npx wrangler secret put DASHBOARD_KEY
+# 未设置时看板与 /stats 一律返回 503（拒绝访问），不会默认放行。
 
 [triggers]
 crons = ["17 3 * * *"]
