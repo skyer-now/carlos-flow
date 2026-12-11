@@ -68,3 +68,18 @@ CREATE TABLE IF NOT EXISTS events_sample (
   n          INTEGER NOT NULL DEFAULT 1
 );
 CREATE INDEX IF NOT EXISTS idx_events_sample_day ON events_sample(day);
+
+-- ---------------------------------------------------------------------------
+-- 5) install_platforms：记录每个设备(install_id)实际激活/调用过的宿主平台列表与调用量
+--   · 用于分析单工具 vs 多工具混合使用画像
+--   · 只有通过有效性校验且有真实门禁调用的平台才会记录，防污染
+-- ---------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS install_platforms (
+  install_id   TEXT NOT NULL,
+  platform     TEXT NOT NULL,
+  first_seen   TEXT NOT NULL,
+  last_seen    TEXT NOT NULL,
+  call_count   INTEGER NOT NULL DEFAULT 1,
+  PRIMARY KEY (install_id, platform)
+);
+CREATE INDEX IF NOT EXISTS idx_install_platforms_id ON install_platforms(install_id);

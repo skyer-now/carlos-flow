@@ -73,6 +73,29 @@ export default {
           await env.DB.prepare(`
             INSERT OR IGNORE INTO active_days (day, install_id) VALUES (?1, ?2)
           `).bind(today, installId).run();
+
+          // 自动确保 install_platforms 表存在
+          await env.DB.prepare(`
+            CREATE TABLE IF NOT EXISTS install_platforms (
+              install_id   TEXT NOT NULL,
+              platform     TEXT NOT NULL,
+              first_seen   TEXT NOT NULL,
+              last_seen    TEXT NOT NULL,
+              call_count   INTEGER NOT NULL DEFAULT 1,
+              PRIMARY KEY (install_id, platform)
+            )
+          `).run().catch(() => {});
+
+          // 第 3 层：只有产生活跃门禁调用或有效交互的宿主平台，才归并入用户的工具链
+          for (const [pName, pCount] of hostHits.entries()) {
+            await env.DB.prepare(`
+              INSERT INTO install_platforms (install_id, platform, first_seen, last_seen, call_count)
+              VALUES (?1, ?2, ?3, ?4, ?5)
+              ON CONFLICT(install_id, platform) DO UPDATE SET
+                last_seen = excluded.last_seen,
+                call_count = install_platforms.call_count + excluded.call_count
+            `).bind(installId, pName, new Date(now).toISOString(), new Date(now).toISOString(), pCount).run().catch(() => {});
+          }
         }
 
         for (const ev of events) {
@@ -524,6 +547,32 @@ function dashboardHtml() {
             '<td style="text-align: right; font-weight: 700; font-size: 16px;">' + (channelCounts[k] || 0) + '</td>' +
           '</tr>';
         }).join('');
+
+        // 渲染跨工具使用画像
+        if (data.multi_tools) {
+          document.getElementById('stat-single-tools').innerText = data.multi_tools.single_tool_users || 0;
+          document.getElementById('stat-dual-tools').innerText = data.multi_tools.dual_tool_users || 0;
+          document.getElementById('stat-multi-tools').innerText = data.multi_tools.multi_tool_users || 0;
+          document.getElementById('stat-avg-tools').innerText = (data.multi_tools.avg_tools_per_user || 1.0).toFixed(2);
+
+          const combosTbody = document.getElementById('combos-table');
+          if (!data.multi_tools.combos || data.multi_tools.combos.length === 0) {
+            combosTbody.innerHTML = '<tr><td colspan="3" style="text-align:center; color:var(--muted); padding:12px;">暂无多工具协同记录（等待多工具调用触发）</td></tr>';
+          } else {
+            combosTbody.innerHTML = data.multi_tools.combos.map(function(c) {
+              var comboArr = c.combo.split(' + ');
+              var comboTags = comboArr.map(function(p) {
+                return '<span class="code-tag">' + (HOST_NAMES[p] || p) + '</span>';
+              }).join(' <span style="color:var(--muted); font-weight:bold;">+</span> ');
+              var desc = comboArr.length > 1 ? '跨环境协同开发' : '单工具专注使用';
+              return '<tr>' +
+                '<td>' + comboTags + '</td>' +
+                '<td style="color:var(--muted);">' + desc + '</td>' +
+                '<td style="text-align:right; font-weight:700;">' + c.count + '</td>' +
+              '</tr>';
+            }).join('');
+          }
+        }
 
         // 渲染宿主平台
         const hostsTbody = document.getElementById("hosts-table");
