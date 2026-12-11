@@ -40,11 +40,13 @@ export default {
         const today = new Date(now).toISOString().slice(0, 10);
         const bucketHour = new Date(now).toISOString().slice(0, 13);
 
-        // 核心技术：在边缘节点直接根据 IP 提取国家与地区，真实 IP 物理丢弃，不存库、不落盘
+        // 核心技术：在边缘节点直接解析国家与省份代码（ISO 3166-2），真实 IP 物理丢弃不存库
         const cf = request.cf || {};
         const country = typeof cf.country === "string" ? cf.country : "XX";
-        const region = typeof cf.region === "string" ? cf.region : "";
-        const geoTag = country + (region ? "-" + region : "");
+        // 优先取 regionCode (如 GD, BJ, SH)，回退取 region
+        const regionRaw = typeof cf.regionCode === "string" && cf.regionCode ? cf.regionCode : (typeof cf.region === "string" ? cf.region : "");
+        const regionClean = regionRaw.toUpperCase().replace(/^CN-/, "").trim();
+        const geoTag = country + (regionClean ? "-" + regionClean : "");
 
         let installType = null;
         for (const ev of events) {
@@ -86,7 +88,7 @@ export default {
           }
         }
 
-        // 自动累加地理位置心跳（按两字母国家/地区代码脱敏枚举）
+        // 自动累加地理位置心跳（按两字母国家/省份代码脱敏枚举）
         if (country && country !== "XX") {
           await env.DB.prepare(`
             INSERT INTO metrics_hourly (bucket_hour, metric, dim_json, n_total, updated_at)
@@ -278,14 +280,14 @@ function dashboardHtml() {
     </table>
   </div>
 
-  <!-- 新增：全球地区与国家脱敏分布 -->
+  <!-- 全球地区与中国省份脱敏分布 -->
   <div class="card">
-    <h2 style="font-size: 16px; margin: 0 0 16px 0;">🌍 全球地区与国家分布 (IP 边缘级物理脱敏，绝不存储真实 IP)</h2>
+    <h2 style="font-size: 16px; margin: 0 0 16px 0;">🌍 全球地区与中国省份分布 (IP 边缘级物理脱敏，细化到省/直辖市)</h2>
     <table>
       <thead>
         <tr>
-          <th>国家/区域代码</th>
-          <th>国家与地区名称</th>
+          <th>国家与省份代码</th>
+          <th>归属地区 / 省份名称</th>
           <th>脱敏合规说明</th>
           <th style="text-align: right;">累计心跳活跃</th>
         </tr>
@@ -331,8 +333,20 @@ function dashboardHtml() {
   </div>
 
   <script>
+    // 中国省份代码映射字典 (ISO 3166-2:CN)
+    const CN_PROVINCES = {
+      "BJ": "北京市", "TJ": "天津市", "HE": "河北省", "HB": "河北省", "SX": "山西省", "NM": "内蒙古自治区", "NMG": "内蒙古自治区",
+      "LN": "辽宁省", "JL": "吉林省", "HL": "黑龙江省", "HLJ": "黑龙江省",
+      "SH": "上海市", "JS": "江苏省", "ZJ": "浙江省", "AH": "安徽省", "FJ": "福建省", "JX": "江西省", "SD": "山东省",
+      "HA": "河南省", "HEN": "河南省", "HUB": "湖北省", "HUN": "湖南省", "HN": "湖南/河南",
+      "GD": "广东省", "GX": "广西壮族自治区", "HI": "海南省", "HAI": "海南省",
+      "CQ": "重庆市", "SC": "四川省", "GZ": "贵州省", "YN": "云南省", "XZ": "西藏自治区",
+      "SN": "陕西省", "SHA": "陕西省", "GS": "甘肃省", "QH": "青海省", "NX": "宁夏回族自治区", "XJ": "新疆维吾尔自治区",
+      "HK": "中国香港特别行政区", "MO": "中国澳门特别行政区", "TW": "中国台湾省"
+    };
+
     const GEO_NAMES = {
-      "CN": "中国大陆", "HK": "中国香港", "TW": "中国台湾", "MO": "中国澳门",
+      "CN": "中国", "HK": "中国香港", "TW": "中国台湾", "MO": "中国澳门",
       "US": "美国", "JP": "日本", "SG": "新加坡", "GB": "英国",
       "DE": "德国", "FR": "法国", "KR": "韩国", "CA": "加拿大", "AU": "澳大利亚"
     };
@@ -417,20 +431,29 @@ function dashboardHtml() {
           '</tr>';
         }).join('');
 
-        // 渲染国家地区分布
+        // 渲染国家与省份分布
         const geosTbody = document.getElementById('geos-table');
         if (!data.geos || data.geos.length === 0) {
           geosTbody.innerHTML = '<tr><td colspan="4" style="text-align:center; color:var(--muted); padding:20px;">暂无区域数据 (等待首次上报触发)</td></tr>';
         } else {
           geosTbody.innerHTML = data.geos.map(function(g) {
             var parts = g.dim.split('-');
-            var code = parts[0];
-            var name = GEO_NAMES[code] || code;
-            var reg = parts[1] ? ' (' + parts[1] + ')' : '';
+            var countryCode = parts[0];
+            var regCode = parts[1] || '';
+            var displayName = '';
+            
+            if (countryCode === 'CN') {
+              var provName = CN_PROVINCES[regCode] || regCode;
+              displayName = '中国 · ' + (provName ? provName : '其他地区');
+            } else {
+              var cName = GEO_NAMES[countryCode] || countryCode;
+              displayName = cName + (regCode ? ' (' + regCode + ')' : '');
+            }
+
             return '<tr>' +
               '<td><span class="code-tag">' + g.dim + '</span></td>' +
-              '<td><b>' + name + reg + '</b></td>' +
-              '<td style="color: var(--muted); font-size: 13px;">🛡️ 仅保留两字母国家代码，真实 IP 边缘抛弃不入库</td>' +
+              '<td><b>' + displayName + '</b></td>' +
+              '<td style="color: var(--muted); font-size: 13px;">🛡️ 仅解析国家与省份代号，物理丢弃真实 IP</td>' +
               '<td style="text-align: right; font-weight: 700; font-size: 16px;">' + g.n + '</td>' +
             '</tr>';
           }).join('');
