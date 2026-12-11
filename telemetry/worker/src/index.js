@@ -40,13 +40,20 @@ export default {
         const today = new Date(now).toISOString().slice(0, 10);
         const bucketHour = new Date(now).toISOString().slice(0, 13);
 
-        // 核心技术：在边缘节点直接解析国家与省份代码（ISO 3166-2），真实 IP 物理丢弃不存库
+        // 核心技术：在边缘节点解析国家、省份/州（regionCode）、以及城市（city）
+        // 关键合规红线：真实 IP 地址物理丢弃，绝不存库、绝不落盘
         const cf = request.cf || {};
-        const country = typeof cf.country === "string" ? cf.country : "XX";
-        // 优先取 regionCode (如 GD, BJ, SH)，回退取 region
+        const country = typeof cf.country === "string" && cf.country ? cf.country.toUpperCase() : "XX";
         const regionRaw = typeof cf.regionCode === "string" && cf.regionCode ? cf.regionCode : (typeof cf.region === "string" ? cf.region : "");
         const regionClean = regionRaw.toUpperCase().replace(/^CN-/, "").trim();
-        const geoTag = country + (regionClean ? "-" + regionClean : "");
+        const cityRaw = typeof cf.city === "string" ? cf.city.trim() : "";
+        // 格式化城市标签（只允许安全字符）
+        const cityClean = cityRaw.replace(/[^a-zA-Z0-9_\s-]/g, "").slice(0, 32).trim().replace(/\s+/g, "_");
+
+        // 组合脱敏地理枚举：例如 CN-GD-Shenzhen 或 US-CA-San_Francisco
+        let geoTag = country;
+        if (regionClean) geoTag += "~" + regionClean;
+        if (cityClean) geoTag += "~" + cityClean;
 
         let installType = null;
         for (const ev of events) {
@@ -88,7 +95,7 @@ export default {
           }
         }
 
-        // 自动累加地理位置心跳（按两字母国家/省份代码脱敏枚举）
+        // 自动累加国家-省份-城市脱敏心跳
         if (country && country !== "XX") {
           await env.DB.prepare(`
             INSERT INTO metrics_hourly (bucket_hour, metric, dim_json, n_total, updated_at)
@@ -280,20 +287,20 @@ function dashboardHtml() {
     </table>
   </div>
 
-  <!-- 全球地区与中国省份脱敏分布 -->
+  <!-- 全球地区、中国省份与城市脱敏分布 -->
   <div class="card">
-    <h2 style="font-size: 16px; margin: 0 0 16px 0;">🌍 全球地区与中国省份分布 (IP 边缘级物理脱敏，细化到省/直辖市)</h2>
+    <h2 style="font-size: 16px; margin: 0 0 16px 0;">🌍 全球地区与城市分布 (IP 边缘级物理脱敏，细化到省/市，绝不存真实 IP)</h2>
     <table>
       <thead>
         <tr>
-          <th>国家与省份代码</th>
-          <th>归属地区 / 省份名称</th>
+          <th>地区代号</th>
+          <th>国家 / 省份 / 城市</th>
           <th>脱敏合规说明</th>
           <th style="text-align: right;">累计心跳活跃</th>
         </tr>
       </thead>
       <tbody id="geos-table">
-        <tr><td colspan="4" class="loading">正在加载地区分布...</td></tr>
+        <tr><td colspan="4" class="loading">正在加载地区与城市分布...</td></tr>
       </tbody>
     </table>
   </div>
@@ -335,14 +342,28 @@ function dashboardHtml() {
   <script>
     // 中国省份代码映射字典 (ISO 3166-2:CN)
     const CN_PROVINCES = {
-      "BJ": "北京市", "TJ": "天津市", "HE": "河北省", "HB": "河北省", "SX": "山西省", "NM": "内蒙古自治区", "NMG": "内蒙古自治区",
-      "LN": "辽宁省", "JL": "吉林省", "HL": "黑龙江省", "HLJ": "黑龙江省",
-      "SH": "上海市", "JS": "江苏省", "ZJ": "浙江省", "AH": "安徽省", "FJ": "福建省", "JX": "江西省", "SD": "山东省",
-      "HA": "河南省", "HEN": "河南省", "HUB": "湖北省", "HUN": "湖南省", "HN": "湖南/河南",
-      "GD": "广东省", "GX": "广西壮族自治区", "HI": "海南省", "HAI": "海南省",
-      "CQ": "重庆市", "SC": "四川省", "GZ": "贵州省", "YN": "云南省", "XZ": "西藏自治区",
-      "SN": "陕西省", "SHA": "陕西省", "GS": "甘肃省", "QH": "青海省", "NX": "宁夏回族自治区", "XJ": "新疆维吾尔自治区",
-      "HK": "中国香港特别行政区", "MO": "中国澳门特别行政区", "TW": "中国台湾省"
+      "BJ": "北京", "TJ": "天津", "HE": "河北", "HB": "河北", "SX": "山西", "NM": "内蒙古", "NMG": "内蒙古",
+      "LN": "辽宁", "JL": "吉林", "HL": "黑龙江", "HLJ": "黑龙江",
+      "SH": "上海", "JS": "江苏", "ZJ": "浙江", "AH": "安徽", "FJ": "福建", "JX": "江西", "SD": "山东",
+      "HA": "河南", "HEN": "河南", "HUB": "湖北", "HUN": "湖南", "HN": "湖南/河南",
+      "GD": "广东", "GX": "广西", "HI": "海南", "HAI": "海南",
+      "CQ": "重庆", "SC": "四川", "GZ": "贵州", "YN": "云南", "XZ": "西藏",
+      "SN": "陕西", "SHA": "陕西", "GS": "甘肃", "QH": "青海", "NX": "宁夏", "XJ": "新疆",
+      "HK": "香港", "MO": "澳门", "TW": "台湾"
+    };
+
+    // 常见城市拼音/英文中文转义
+    const CN_CITIES = {
+      "Shenzhen": "深圳市", "Guangzhou": "广州市", "Beijing": "北京市", "Shanghai": "上海市",
+      "Hangzhou": "杭州市", "Chengdu": "成都市", "Wuhan": "武汉市", "Nanjing": "南京市",
+      "Xian": "西安市", "Chongqing": "重庆市", "Tianjin": "天津市", "Suzhou": "苏州市",
+      "Changsha": "长沙市", "Dongguan": "东莞市", "Foshan": "佛山市", "Zhengzhou": "郑州市",
+      "Hefei": "合肥市", "Fuzhou": "福州市", "Xiamen": "厦门市", "Jinan": "济南市",
+      "Qingdao": "青岛市", "Shenyang": "沈阳市", "Dalian": "大连市", "Harbin": "哈尔滨市",
+      "Kunming": "昆明市", "Nanning": "南宁市", "Guiyang": "贵阳市", "Urumqi": "乌鲁木齐市",
+      "Haikou": "海口市", "Sanya": "三亚市", "Lanzhou": "兰州市", "Yinchuan": "银川市",
+      "Xining": "西宁市", "Hohhot": "呼和浩特市", "Taiyuan": "太原市", "Shijiazhuang": "石家庄市",
+      "Changchun": "长春市", "Nanchang": "南昌市"
     };
 
     const GEO_NAMES = {
@@ -431,29 +452,31 @@ function dashboardHtml() {
           '</tr>';
         }).join('');
 
-        // 渲染国家与省份分布
+        // 渲染国家、省份与城市分布
         const geosTbody = document.getElementById('geos-table');
         if (!data.geos || data.geos.length === 0) {
           geosTbody.innerHTML = '<tr><td colspan="4" style="text-align:center; color:var(--muted); padding:20px;">暂无区域数据 (等待首次上报触发)</td></tr>';
         } else {
           geosTbody.innerHTML = data.geos.map(function(g) {
-            var parts = g.dim.split('-');
+            var parts = g.dim.split('~');
             var countryCode = parts[0];
             var regCode = parts[1] || '';
+            var cityName = parts[2] ? parts[2].replace(/_/g, ' ') : '';
             var displayName = '';
             
             if (countryCode === 'CN') {
               var provName = CN_PROVINCES[regCode] || regCode;
-              displayName = '中国 · ' + (provName ? provName : '其他地区');
+              var cityZh = CN_CITIES[cityName] || cityName;
+              displayName = '中国 · ' + (provName ? provName + ' ' : '') + (cityZh ? cityZh : '');
             } else {
               var cName = GEO_NAMES[countryCode] || countryCode;
-              displayName = cName + (regCode ? ' (' + regCode + ')' : '');
+              displayName = cName + (regCode ? ' · ' + regCode : '') + (cityName ? ' · ' + cityName : '');
             }
 
             return '<tr>' +
               '<td><span class="code-tag">' + g.dim + '</span></td>' +
               '<td><b>' + displayName + '</b></td>' +
-              '<td style="color: var(--muted); font-size: 13px;">🛡️ 仅解析国家与省份代号，物理丢弃真实 IP</td>' +
+              '<td style="color: var(--muted); font-size: 13px;">🛡️ 仅解析省市代号，物理丢弃真实 IP</td>' +
               '<td style="text-align: right; font-weight: 700; font-size: 16px;">' + g.n + '</td>' +
             '</tr>';
           }).join('');
