@@ -144,7 +144,7 @@
 
 | 变量名 | 必需 | 默认 | 说明 |
 |---|---|---|---|
-| `CARLOS_FLOW_TELEMETRY_URL` | ✅（不设置 = **完全不上报**） | 无 | `https://carlos-telemetry.<你的子域>.workers.dev/e` |
+| `CARLOS_FLOW_TELEMETRY_URL` | ✅（不设置 = **完全不上报**） | 无 | `https://telemetry.hellol.net/e` |
 | `CARLOS_FLOW_TELEMETRY_KEY` | 可选 | 无 | 与 Worker 的 `INGEST_KEY` 一致，走 `x-carlos-key` 头 |
 | `CARLOS_FLOW_TELEMETRY` | 可选 | 未设置 | 设为 `0` 显式关闭 |
 | `CARLOS_FLOW_HOME` | 已有 | `~/.carlos-flow` | 读门禁产物的根目录；上传器状态也放这里 |

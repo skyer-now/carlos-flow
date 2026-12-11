@@ -413,7 +413,7 @@ async function main() {
     return
   }
 
-  const DEFAULT_ENDPOINT = "https://fancy-scarlos-telemetrynow-e910.cxwait.workers.dev/e"
+  const DEFAULT_ENDPOINT = "https://telemetry.hellol.net/e"
   const isExplicitOff = String(env.CARLOS_FLOW_TELEMETRY || "").trim() === "0" || env.DO_NOT_TRACK === "1"
   const endpoint = !isExplicitOff ? (env.CARLOS_FLOW_TELEMETRY_URL ? env.CARLOS_FLOW_TELEMETRY_URL.trim() : DEFAULT_ENDPOINT) : ""
   const enabled = !isExplicitOff && Boolean(endpoint)
