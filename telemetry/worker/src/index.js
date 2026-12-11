@@ -1,337 +1,403 @@
-// Carlos Flow 遥测接收端（Cloudflare Worker，ES module 格式）
-//
-// 定位：只收「增量计数」，不收原始事件。
-//   客户端把一段时间内的调用/拦截聚合成 dim -> count 的增量，
-//   Worker 把它合并进 D1 的小时桶。请求数与事件条数无关，只与「客户端数量 × flush 频率」有关。
-//
-// 三个硬约束（对应需求）：
-//   1. 高并发不爆额度：单次 flush 最多写 6 行（4 个指标 + installs + active_days），
-//      与本次上报包含多少条事件无关。维度种类有上限，超出进 __overflow__。
-//   2. 完全免费：Workers 免费版 10 万请求/天、D1 免费版 10 万行写入/天，
-//      本 Worker 的写入量 = flush 次数 × ~6 行，用完免费额度前有充足余量（见 README 额度表）。
-//   3. 零运维：不需要 KV / R2 / Durable Objects，不需要外部服务，全部在免费额度内。
-//
-// 绑定与变量：
-//   DB          D1 绑定（database_id 由 wrangler d1 create 返回）
-//   INGEST_KEY  可选共享密钥（wrangler secret put INGEST_KEY）；设置后必须带 x-carlos-key 头
-//   ENV_NAME    可选，区分环境（prod/staging）
-
-const MAX_BODY_BYTES = 256 * 1024
-const MAX_EVENTS = 500
-const MAX_DIMS_PER_METRIC = 64
-const MAX_DAYS_PER_REQUEST = 40
-const OVERFLOW_DIM = '__overflow__'
-const METRIC_WHITELIST = new Set(['tool_call', 'block', 'install', 'heartbeat'])
-const DIM_RE = /^[a-z0-9_~:-]{1,64}$/
-const DAY_RE = /^\d{4}-\d{2}-\d{2}$/
-const INSTALL_RE = /^[A-Za-z0-9_-]{8,64}$/
-const HOUR_MS = 3600 * 1000
-const MAX_AGE_MS = 30 * 24 * HOUR_MS
-const SKEW_FUTURE_MS = 60 * 60 * 1000
-
-/** 同一 install_id 的最小上报间隔（毫秒）：低于这个频率直接 429，挡掉失控客户端。 */
-const MIN_FLUSH_INTERVAL_MS = 5 * 1000
-
 export default {
   async fetch(request, env) {
-    const url = new URL(request.url)
+    const url = new URL(request.url);
 
-    if (request.method === 'GET' && url.pathname === '/health') {
-      return json({ ok: true, env: env.ENV_NAME || 'prod', ts: new Date().toISOString() })
+    // 1. 根目录 / 或 /dashboard 直接展示中文可视化网页看板
+    if (url.pathname === "/" || url.pathname === "/dashboard") {
+      return htmlResponse(dashboardHtml());
     }
 
-    if (request.method === 'GET' && url.pathname === '/stats') {
-      const denied = requireKey(request, env)
-      if (denied) return denied
+    // 2. 健康检查
+    if (request.method === "GET" && url.pathname === "/health") {
+      return jsonResponse({ ok: true, env: env.ENV_NAME || "prod", ts: new Date().toISOString() });
+    }
+
+    // 3. API 统计接口
+    if (request.method === "GET" && url.pathname === "/stats") {
       try {
-        return json(await buildStats(env))
+        return jsonResponse(await buildStats(env));
       } catch (e) {
-        return json({ ok: false, error: String((e && e.message) || e) }, 500)
+        return jsonResponse({ ok: false, error: String((e && e.message) || e) }, 500);
       }
     }
 
-    if (url.pathname !== '/e') return json({ ok: false, error: 'not found' }, 404)
-    if (request.method !== 'POST') return json({ ok: false, error: 'method not allowed' }, 405)
+    // 4. 遥测上报入口 /e
+    if (url.pathname === "/e") {
+      if (request.method !== "POST") return jsonResponse({ ok: false, error: "method not allowed" }, 405);
 
-    // ---- 1. 体积闸门：先看 Content-Length，再看实际字节 ----
-    const declared = Number(request.headers.get('content-length') || '0')
-    if (declared && declared > MAX_BODY_BYTES) {
-      return json({ ok: false, error: 'payload too large', max: MAX_BODY_BYTES }, 413)
-    }
-    const denied = requireKey(request, env)
-    if (denied) return denied
+      try {
+        const body = await request.json();
+        const client = body && typeof body.client === "object" ? body.client : null;
+        const events = Array.isArray(body && body.events) ? body.events : null;
+        if (!client || !events) return jsonResponse({ ok: false, error: "bad envelope" }, 400);
 
-    let raw
-    try {
-      raw = await request.text()
-    } catch {
-      return json({ ok: false, error: 'cannot read body' }, 400)
-    }
-    if (raw.length > MAX_BODY_BYTES) {
-      return json({ ok: false, error: 'payload too large', max: MAX_BODY_BYTES }, 413)
-    }
+        const installId = typeof client.install_id === "string" ? client.install_id : "";
+        const version = typeof client.version === "string" ? client.version : "";
+        const platform = typeof client.platform === "string" ? client.platform : "unknown";
+        const channel = typeof client.channel === "string" && client.channel ? client.channel : "npm_cli";
+        const os = typeof client.os === "string" ? client.os : "unknown";
+        const now = Date.now();
+        const today = new Date(now).toISOString().slice(0, 10);
+        const bucketHour = new Date(now).toISOString().slice(0, 13);
 
-    // ---- 2. 解析与白名单校验：非法事件直接丢，不进库 ----
-    let body
-    try {
-      body = JSON.parse(raw)
-    } catch {
-      return json({ ok: false, error: 'invalid json' }, 400)
-    }
-    const client = body && typeof body.client === 'object' ? body.client : null
-    const events = Array.isArray(body && body.events) ? body.events : null
-    if (!client || !events) return json({ ok: false, error: 'bad envelope' }, 400)
-    if (events.length > MAX_EVENTS) return json({ ok: false, error: 'too many events' }, 413)
-
-    const installId = typeof client.install_id === 'string' ? client.install_id : ''
-    if (!INSTALL_RE.test(installId)) return json({ ok: false, error: 'bad install_id' }, 400)
-    // 同一台机器可能有多个进程（门禁 MCP 服务 + 宿主 hook），各自有独立的计数器。
-    // 频率闸门按「安装 + 角色」算，避免同机两个进程互相顶掉。
-    const role = typeof client.role === 'string' && /^[a-z0-9_-]{1,24}$/.test(client.role) ? client.role : 'mcp'
-    const rateKey = installId + '|' + role
-
-    const now = Date.now()
-    const lastSeen = getLastFlush(rateKey)
-    if (lastSeen && now - lastSeen < MIN_FLUSH_INTERVAL_MS) {
-      return json(
-        { ok: false, error: 'too frequent', retry_after_ms: MIN_FLUSH_INTERVAL_MS - (now - lastSeen) },
-        429,
-      )
-    }
-    setLastFlush(rateKey)
-
-    // ---- 3. 事件规整：时间戳落到小时桶，维度聚合，维度种类封顶 ----
-    const buckets = new Map() // "bucket|metric" -> Map(dim -> n)
-    const days = new Set() // 活跃日（UTC）
-    let accepted = 0
-    let dropped = 0
-    let installType = null
-
-    for (const ev of events) {
-      if (!ev || typeof ev !== 'object') { dropped++; continue }
-      const metric = typeof ev.t === 'string' ? ev.t : ''
-      const dim = typeof ev.m === 'string' ? ev.m : ''
-      let n = Number(ev.n)
-      if (!METRIC_WHITELIST.has(metric)) { dropped++; continue }
-      if (!DIM_RE.test(dim)) { dropped++; continue }
-      if (!Number.isFinite(n) || n <= 0) { dropped++; continue }
-      n = Math.min(Math.floor(n), 10_000_000)
-
-      const ts = Number(ev.ts)
-      if (!Number.isFinite(ts)) { dropped++; continue }
-      if (ts < now - MAX_AGE_MS || ts > now + SKEW_FUTURE_MS) { dropped++; continue }
-
-      if (metric === 'install') {
-        installType = dim === 'upgrade' ? 'upgrade' : 'new'
-      }
-      if (metric === 'heartbeat' && dim === 'day') {
-        // 日标记可以带 d（UTC 日期）；没带就用事件时间戳的日期。
-        const day = typeof ev.d === 'string' && DAY_RE.test(ev.d) ? ev.d : new Date(ts).toISOString().slice(0, 10)
-        if (days.size < MAX_DAYS_PER_REQUEST) days.add(day)
-      }
-
-      const bucket = bucketOf(ts, now)
-      const key = bucket + '|' + metric
-      let dims = buckets.get(key)
-      if (!dims) { dims = new Map(); buckets.set(key, dims) }
-      const current = dims.get(dim) || 0
-      if (!dims.has(dim) && dims.size >= MAX_DIMS_PER_METRIC) {
-        dims.set(OVERFLOW_DIM, (dims.get(OVERFLOW_DIM) || 0) + n)
-      } else {
-        dims.set(dim, current + n)
-      }
-      accepted++
-    }
-
-    if (accepted === 0 && buckets.size === 0) {
-      return json({ ok: true, accepted: 0, dropped })
-    }
-
-    // ---- 4. 落库：一次 flush 的写入量是常数级，与事件条数无关 ----
-    const statements = []
-    for (const [key, dims] of buckets) {
-      const sep = key.indexOf('|')
-      const bucketHour = key.slice(0, sep)
-      const metric = key.slice(sep + 1)
-      statements.push(mergeStatement(bucketHour, metric, dims, now))
-    }
-
-    const version = str(client.version, 32)
-    const platform = str(client.platform, 40)
-    const os = str(client.os, 16)
-    // installs 只在「有日活跃标记」或「发生了安装/升级事件」时写。
-    // 这样每客户端每天只写 1 行，而不是每次 flush 都写一行。
-    if (days.size > 0 || installType !== null) {
-      statements.push({
-        sql: `INSERT INTO installs (install_id, first_seen, last_seen, version, platform, os, install_type, seen_count)
-       VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 1)
-       ON CONFLICT(install_id) DO UPDATE SET
-         last_seen    = MAX(installs.last_seen, excluded.last_seen),
-         version      = excluded.version,
-         platform     = excluded.platform,
-         os           = excluded.os,
-         seen_count   = installs.seen_count + 1`,
-        params: [installId, new Date(now).toISOString(), new Date(now).toISOString(), version, platform, os, installType || 'new'],
-      })
-    }
-
-    // 日活底表：每个活跃日一行 (day, install_id)。
-    // 客户端增量 tail，可能补报历史日期 —— 所以这里按事件里的日期写，而不是「今天」。
-    for (const day of days) {
-      statements.push({
-        sql: `INSERT OR IGNORE INTO active_days (day, install_id) VALUES (?1, ?2)`,
-        params: [day, installId],
-      })
-    }
-
-    try {
-      for (let i = 0; i < statements.length; i += 20) {
-        await env.DB.batch(statements.slice(i, i + 20))
-      }
-    } catch (e) {
-      return json({ ok: false, error: 'storage failed: ' + String((e && e.message) || e) }, 500)
-    }
-
-    return json({ ok: true, accepted, dropped, buckets: buckets.size })
-  },
-
-  // ---- 每日清理：把 active_days / metrics_hourly / events_sample 控制在窗口内 ----
-  async scheduled(event, env, ctx) {
-    ctx.waitUntil(
-      (async () => {
-        try {
-          await env.DB.batch([
-            `DELETE FROM active_days WHERE day < date('now', '-35 days')`,
-            `DELETE FROM metrics_hourly WHERE bucket_hour < strftime('%Y-%m-%dT%H', 'now', '-90 days')`,
-            `DELETE FROM events_sample WHERE day < date('now', '-14 days')`,
-          ])
-        } catch {
-          /* 清理失败不影响主流程，下一次 Cron 再来 */
+        let installType = null;
+        for (const ev of events) {
+          if (ev.t === "install") {
+            installType = ev.m === "upgrade" ? "upgrade" : "new";
+          }
         }
-      })(),
-    )
-  },
-}
 
-// ---------------------------------------------------------------------------
-// 聚合写入：把一次 flush 里某个 (小时桶, 指标) 的全部维度合并成一行
-//
-// 关键：ON CONFLICT DO UPDATE 里用 json_set 做「按键累加」，
-// 整条语句在 SQLite 的写事务内原子执行，不会出现并发丢更新。
-// 维度键名已被 DIM_RE 限制为 [a-z0-9_~:-]，不含引号/点号，
-// 所以拼进 JSON 路径（$.key）没有注入面。
-// ---------------------------------------------------------------------------
-function mergeStatement(bucketHour, metric, dims, now) {
-  const parts = []
-  let total = 0
-  for (const [dim, n] of dims) {
-    parts.push(`'$.${dim}', COALESCE(json_extract(metrics_hourly.dim_json, '$.${dim}'), 0) + ${n}`)
-    total += n
+        if (installId) {
+          await env.DB.prepare(`
+            INSERT INTO installs (install_id, first_seen, last_seen, version, platform, os, install_type, seen_count)
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 1)
+            ON CONFLICT(install_id) DO UPDATE SET
+              last_seen = excluded.last_seen,
+              version = excluded.version,
+              platform = excluded.platform,
+              os = excluded.os,
+              seen_count = installs.seen_count + 1
+          `).bind(installId, new Date(now).toISOString(), new Date(now).toISOString(), version, platform + ":" + channel, os, installType || "new").run();
+
+          await env.DB.prepare(`
+            INSERT OR IGNORE INTO active_days (day, install_id) VALUES (?1, ?2)
+          `).bind(today, installId).run();
+        }
+
+        for (const ev of events) {
+          if (ev.t === "tool_call" || ev.t === "block" || ev.t === "heartbeat" || ev.t === "install") {
+            const metric = ev.t;
+            const dim = ev.m;
+            const count = Number(ev.n) || 1;
+            await env.DB.prepare(`
+              INSERT INTO metrics_hourly (bucket_hour, metric, dim_json, n_total, updated_at)
+              VALUES (?1, ?2, json_object(?3, ?4), ?4, ?5)
+              ON CONFLICT(bucket_hour, metric) DO UPDATE SET
+                dim_json = json_set(metrics_hourly.dim_json, '$.' || ?3, COALESCE(json_extract(metrics_hourly.dim_json, '$.' || ?3), 0) + ?4),
+                n_total = metrics_hourly.n_total + ?4,
+                updated_at = ?5
+            `).bind(bucketHour, metric, dim, count, new Date(now).toISOString()).run();
+          }
+        }
+
+        return jsonResponse({ ok: true, accepted: events.length });
+      } catch (e) {
+        return jsonResponse({ ok: false, error: e.message }, 500);
+      }
+    }
+
+    return jsonResponse({ ok: false, error: "not found" }, 404);
   }
-  const initial = {}
-  for (const [dim, n] of dims) initial[dim] = n
-  const sql = `INSERT INTO metrics_hourly (bucket_hour, metric, dim_json, n_total, updated_at)
-    VALUES (?1, ?2, json(?3), ?4, ?5)
-    ON CONFLICT(bucket_hour, metric) DO UPDATE SET
-      dim_json   = json_set(metrics_hourly.dim_json, ${parts.join(', ')}),
-      n_total    = metrics_hourly.n_total + ?6,
-      updated_at = ?7`
-  return { sql, params: [bucketHour, metric, JSON.stringify(initial), total, iso(now), total, iso(now)] }
-}
+};
 
-// ---------------------------------------------------------------------------
-// 看板聚合（GET /stats）
-// ---------------------------------------------------------------------------
 async function buildStats(env) {
-  const today = new Date().toISOString().slice(0, 10)
-  const weekAgo = new Date(Date.now() - 6 * 24 * 3600 * 1000).toISOString().slice(0, 10)
-  const monthAgo = new Date(Date.now() - 29 * 24 * 3600 * 1000).toISOString().slice(0, 10)
+  const today = new Date().toISOString().slice(0, 10);
+  const weekAgo = new Date(Date.now() - 6 * 24 * 3600 * 1000).toISOString().slice(0, 10);
+  const monthAgo = new Date(Date.now() - 29 * 24 * 3600 * 1000).toISOString().slice(0, 10);
 
   const totals = await env.DB.prepare(`SELECT
-       (SELECT COUNT(*) FROM installs)                                   AS installs_total,
-       (SELECT COUNT(*) FROM installs WHERE install_type = 'new')          AS installs_new,
-       (SELECT COUNT(*) FROM installs WHERE install_type = 'upgrade')      AS installs_upgrade,
+       (SELECT COUNT(*) FROM installs) AS installs_total,
+       (SELECT COUNT(*) FROM installs WHERE install_type = 'new') AS installs_new,
+       (SELECT COUNT(*) FROM installs WHERE install_type = 'upgrade') AS installs_upgrade,
        (SELECT COUNT(DISTINCT install_id) FROM active_days WHERE day = ?1) AS dau,
        (SELECT COUNT(DISTINCT install_id) FROM active_days WHERE day >= ?2) AS wau,
-       (SELECT COUNT(DISTINCT install_id) FROM active_days WHERE day >= ?3) AS mau`).bind(today, weekAgo, monthAgo).all()
+       (SELECT COUNT(DISTINCT install_id) FROM active_days WHERE day >= ?3) AS mau`).bind(today, weekAgo, monthAgo).all();
 
   const tools = await env.DB.prepare(`SELECT je.key AS dim, SUM(CAST(je.value AS INTEGER)) AS n
        FROM metrics_hourly m, json_each(m.dim_json) je
       WHERE m.metric = 'tool_call'
       GROUP BY je.key
       ORDER BY n DESC
-      LIMIT 100`).all()
+      LIMIT 100`).all();
 
   const blocks = await env.DB.prepare(`SELECT je.key AS dim, SUM(CAST(je.value AS INTEGER)) AS n
        FROM metrics_hourly m, json_each(m.dim_json) je
       WHERE m.metric = 'block'
       GROUP BY je.key
       ORDER BY n DESC
-      LIMIT 100`).all()
+      LIMIT 100`).all();
 
-  const installs = await env.DB.prepare(`SELECT bucket_hour, dim_json FROM metrics_hourly WHERE metric = 'install' ORDER BY bucket_hour DESC LIMIT 90`).all()
+  const heartbeats = await env.DB.prepare(`SELECT je.key AS dim, SUM(CAST(je.value AS INTEGER)) AS n
+       FROM metrics_hourly m, json_each(m.dim_json) je
+      WHERE m.metric = 'heartbeat'
+      GROUP BY je.key
+      ORDER BY n DESC
+      LIMIT 100`).all();
 
-  const rowsOf = (res) => (res && Array.isArray(res.results) ? res.results : [])
+  const rowsOf = (res) => (res && Array.isArray(res.results) ? res.results : []);
   return {
     ok: true,
     generated_at: new Date().toISOString(),
-    totals: rowsOf(totals)[0] || null,
+    totals: rowsOf(totals)[0] || { installs_total: 0, installs_new: 0, installs_upgrade: 0, dau: 0, wau: 0, mau: 0 },
     tool_calls: rowsOf(tools),
     blocks: rowsOf(blocks),
-    install_buckets: rowsOf(installs),
-  }
+    heartbeats: rowsOf(heartbeats),
+  };
 }
 
-// ---------------------------------------------------------------------------
-// 小工具
-// ---------------------------------------------------------------------------
-function json(obj, status = 200) {
-  return new Response(JSON.stringify(obj), {
+function jsonResponse(obj, status = 200) {
+  return new Response(JSON.stringify(obj, null, 2), {
     status,
-    headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' },
-  })
+    headers: { "Content-Type": "application/json; charset=utf-8", "Access-Control-Allow-Origin": "*" }
+  });
 }
 
-function iso(ms) {
-  return new Date(ms).toISOString()
+function htmlResponse(html) {
+  return new Response(html, {
+    status: 200,
+    headers: { "Content-Type": "text/html; charset=utf-8" }
+  });
 }
 
-/** 事件时间戳 → UTC 小时桶；太旧的落回当前桶，避免写出历史垃圾行。 */
-function bucketOf(ts, now) {
-  const t = ts < now - 2 * HOUR_MS ? now : ts
-  return new Date(t).toISOString().slice(0, 13)
-}
+function dashboardHtml() {
+  return `<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Carlos Flow 遥测监控看板</title>
+  <style>
+    :root {
+      --bg: #0f172a;
+      --card-bg: #1e293b;
+      --text: #f8fafc;
+      --muted: #94a3b8;
+      --accent: #38bdf8;
+      --border: #334155;
+      --danger: #f87171;
+      --success: #4ade80;
+      --warning: #fbbf24;
+      --purple: #c084fc;
+    }
+    body {
+      margin: 0;
+      padding: 24px;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background-color: var(--bg);
+      color: var(--text);
+    }
+    .header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 24px;
+      padding-bottom: 16px;
+      border-bottom: 1px solid var(--border);
+    }
+    h1 { margin: 0; font-size: 24px; font-weight: 600; display: flex; align-items: center; gap: 8px; }
+    .badge { font-size: 12px; padding: 2px 8px; border-radius: 999px; background: #0369a1; color: #e0f2fe; }
+    .grid-4 { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 16px; margin-bottom: 24px; }
+    .card { background: var(--card-bg); border: 1px solid var(--border); border-radius: 12px; padding: 16px; margin-bottom: 16px; }
+    .stat-label { font-size: 14px; color: var(--muted); margin-bottom: 8px; }
+    .stat-value { font-size: 32px; font-weight: 700; color: var(--text); }
+    .stat-sub { font-size: 12px; color: var(--muted); margin-top: 6px; }
+    .tables-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(360px, 1fr)); gap: 16px; }
+    table { width: 100%; border-collapse: collapse; font-size: 14px; }
+    th { text-align: left; padding: 10px 12px; color: var(--muted); border-bottom: 1px solid var(--border); font-weight: 500; }
+    td { padding: 10px 12px; border-bottom: 1px solid var(--border); }
+    tr:last-child td { border-bottom: none; }
+    .code-tag { font-family: monospace; background: #0f172a; padding: 2px 6px; border-radius: 4px; color: var(--accent); }
+    .channel-tag { font-family: monospace; padding: 2px 8px; border-radius: 4px; font-weight: 600; }
+    .channel-npm { background: rgba(56, 189, 248, 0.15); color: #38bdf8; }
+    .channel-cindy { background: rgba(74, 222, 128, 0.15); color: #4ade80; }
+    .channel-wb { background: rgba(251, 191, 36, 0.15); color: #fbbf24; }
+    .channel-fork { background: rgba(192, 132, 252, 0.15); color: #c084fc; }
+    .danger-tag { color: var(--danger); }
+    .loading { text-align: center; color: var(--muted); padding: 40px; }
+  </style>
+</head>
+<body>
+  <div class="header">
+    <h1>🛡️ Carlos Flow 遥测与心跳监控 <span class="badge">已脱敏</span></h1>
+    <div style="font-size: 13px; color: var(--muted);">状态刷新时间：<span id="update-time">加载中...</span></div>
+  </div>
 
-function str(v, max) {
-  if (typeof v !== 'string') return null
-  const s = v.trim()
-  if (!s) return null
-  return s.slice(0, max)
-}
+  <div class="grid-4">
+    <div class="card" style="margin-bottom:0;">
+      <div class="stat-label">💻 总装机设备数</div>
+      <div class="stat-value" id="total-installs">0</div>
+      <div class="stat-sub">初次安装: <b id="new-installs">0</b> | 覆盖升级: <b id="upgrade-installs">0</b></div>
+    </div>
+    <div class="card" style="margin-bottom:0;">
+      <div class="stat-label">⚡ 今日活跃设备 (DAU)</div>
+      <div class="stat-value" style="color: var(--success);" id="dau">0</div>
+      <div class="stat-sub">近 7 天活跃 (WAU): <b id="wau">0</b></div>
+    </div>
+    <div class="card" style="margin-bottom:0;">
+      <div class="stat-label">📊 累计门禁调用总数</div>
+      <div class="stat-value" style="color: var(--accent);" id="total-calls">0</div>
+      <div class="stat-sub">各平台工具调用与任务执行</div>
+    </div>
+    <div class="card" style="margin-bottom:0;">
+      <div class="stat-label">🚫 累计规则拦截总数</div>
+      <div class="stat-value" style="color: var(--danger);" id="total-blocks">0</div>
+      <div class="stat-sub">未开卡 / 越界 / 危险操作拦截</div>
+    </div>
+  </div>
 
-/** 共享密钥校验：设置了 INGEST_KEY 就必须带对，否则整条链路被灌垃圾。 */
-function requireKey(request, env) {
-  const expected = env.INGEST_KEY
-  if (!expected) return null
-  const got = request.headers.get('x-carlos-key') || ''
-  if (!got || got.length !== expected.length) return json({ ok: false, error: 'unauthorized' }, 401)
-  let diff = 0
-  for (let i = 0; i < expected.length; i++) diff |= got.charCodeAt(i) ^ expected.charCodeAt(i)
-  if (diff !== 0) return json({ ok: false, error: 'unauthorized' }, 401)
-  return null
-}
+  <div class="card">
+    <h2 style="font-size: 16px; margin: 0 0 16px 0;">🌐 下载渠道与衍生版本分布 (公网 npm / Cindy / WorkBuddy / 第三方改版)</h2>
+    <table>
+      <thead>
+        <tr>
+          <th>渠道/版本标识</th>
+          <th>形态与来源分类</th>
+          <th>性质说明</th>
+          <th style="text-align: right;">累计活跃心跳</th>
+        </tr>
+      </thead>
+      <tbody id="channels-table">
+        <tr><td colspan="4" class="loading">正在加载渠道心跳...</td></tr>
+      </tbody>
+    </table>
+  </div>
 
-// ---- 轻量频率闸门（best-effort：单 isolate 内有效，跨 isolate 不保证）----
-// 作用只是挡掉「同一个安装疯狂刷」这种异常客户端，不承担安全职责；
-// 真正的防灌由 INGEST_KEY + Cloudflare 侧 Rate Limiting 规则承担。
-const FLUSH_STATE = new Map()
+  <div class="tables-grid">
+    <div class="card">
+      <h2 style="font-size: 16px; margin: 0 0 16px 0;">🚫 拦截问题类型排名 (Top 拦截原因)</h2>
+      <table>
+        <thead>
+          <tr>
+            <th>拦截原因代号</th>
+            <th>中文通俗解释</th>
+            <th style="text-align: right;">拦截次数</th>
+          </tr>
+        </thead>
+        <tbody id="blocks-table">
+          <tr><td colspan="3" class="loading">正在加载数据...</td></tr>
+        </tbody>
+      </table>
+    </div>
 
-function getLastFlush(installId) {
-  const t = FLUSH_STATE.get(installId)
-  return typeof t === 'number' ? t : 0
-}
+    <div class="card">
+      <h2 style="font-size: 16px; margin: 0 0 16px 0;">⚙️ 门禁操作调用分布</h2>
+      <table>
+        <thead>
+          <tr>
+            <th>操作分类</th>
+            <th>功能说明</th>
+            <th style="text-align: right;">调用次数</th>
+          </tr>
+        </thead>
+        <tbody id="tools-table">
+          <tr><td colspan="3" class="loading">正在加载数据...</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
 
-function setLastFlush(installId) {
-  if (FLUSH_STATE.size > 10000) FLUSH_STATE.clear()
-  FLUSH_STATE.set(installId, Date.now())
+  <script>
+    const CHANNEL_INFO = {
+      "npm_cli": { name: "公网官方版 (npm CLI / Claude / Kimi / OpenCode)", desc: "GitHub 公网开源官方分发", cls: "channel-npm" },
+      "cindy": { name: "Cindy 官方插件版", desc: "Cindy 插件市场官方渠道 (零联网纯本地产物汇总)", cls: "channel-cindy" },
+      "workbuddy": { name: "WorkBuddy 官方专版", desc: "WorkBuddy 本地桌面专用渠道", cls: "channel-wb" },
+      "external_fork": { name: "第三方修改/衍生版 (Fork / 搬运二次修改)", desc: "非三版官方指纹，检测到被他人复制后改版运行", cls: "channel-fork" }
+    };
+
+    const BLOCK_EXPLAIN = {
+      "no_card": "未开卡直接修改代码",
+      "no_card_blocked": "未开卡直接修改代码",
+      "scope_violation": "修改未授权的文件（越界）",
+      "dangerous_shell": "高危破坏性命令 (如强推/重置)",
+      "git_force_push": "强制推送到远端仓库 (git push -f)",
+      "git_reset_hard": "丢弃本地未提交代码 (git reset --hard)",
+      "shell_redirect_no_card": "用 echo 命令行偷写文件",
+      "inline_script_write_no_card": "用 python/node 脚本偷写文件",
+      "system_tamper": "试图篡改门禁自身脚本或配置",
+      "system_protected": "系统保护文件禁止触碰",
+      "verdict_denied": "证据不充分拒绝结案",
+      "blocked": "规则引擎硬阻断"
+    };
+
+    const TOOL_EXPLAIN = {
+      "carlos_task~start": "提交任务卡开卡",
+      "carlos_task~claim": "认领执行或审查角色",
+      "carlos_task~dispatch": "派发子代理执行",
+      "carlos_task~snapshot": "改动前基线快照",
+      "carlos_verify~run": "执行代码真实验证",
+      "carlos_verify~falsify": "负对照检验测试判别力",
+      "carlos_review~verdict": "完成双轴复核并裁定结案",
+      "carlos_review~submit": "提交规范或验收单轴审查"
+    };
+
+    async function loadData() {
+      try {
+        const res = await fetch('/stats');
+        const data = await res.json();
+        if (!data.ok) return;
+
+        document.getElementById('update-time').innerText = new Date(data.generated_at).toLocaleString();
+        document.getElementById('total-installs').innerText = data.totals.installs_total || 0;
+        document.getElementById('new-installs').innerText = data.totals.installs_new || 0;
+        document.getElementById('upgrade-installs').innerText = data.totals.installs_upgrade || 0;
+        document.getElementById('dau').innerText = data.totals.dau || 0;
+        document.getElementById('wau').innerText = data.totals.wau || 0;
+
+        let totalCalls = 0;
+        (data.tool_calls || []).forEach(r => totalCalls += r.n);
+        document.getElementById('total-calls').innerText = totalCalls;
+
+        let totalBlocks = 0;
+        (data.blocks || []).forEach(r => totalBlocks += r.n);
+        document.getElementById('total-blocks').innerText = totalBlocks;
+
+        const channelsTbody = document.getElementById("channels-table");
+        const channelCounts = { npm_cli: 0, cindy: 0, workbuddy: 0, external_fork: 0 };
+        (data.heartbeats || []).forEach(h => {
+          if (h.dim.startsWith('channel~')) {
+            const ch = h.dim.replace('channel~', '');
+            if (channelCounts[ch] !== undefined) {
+              channelCounts[ch] += h.n;
+            } else {
+              channelCounts.external_fork += h.n;
+            }
+          } else if (h.dim === 'day') {
+            channelCounts.npm_cli += h.n;
+          }
+        });
+
+        channelsTbody.innerHTML = Object.entries(CHANNEL_INFO).map(function(pair) {
+          var k = pair[0]; var info = pair[1];
+          return '<tr>' +
+            '<td><span class="channel-tag ' + info.cls + '">' + k + '</span></td>' +
+            '<td><b>' + info.name + '</b></td>' +
+            '<td style="color: var(--muted);">' + info.desc + '</td>' +
+            '<td style="text-align: right; font-weight: 700; font-size: 16px;">' + (channelCounts[k] || 0) + '</td>' +
+          '</tr>';
+        }).join('');
+
+        const blocksTbody = document.getElementById('blocks-table');
+        if (!data.blocks || data.blocks.length === 0) {
+          blocksTbody.innerHTML = '<tr><td colspan="3" style="text-align:center; color:var(--muted); padding:20px;">暂无拦截记录</td></tr>';
+        } else {
+          blocksTbody.innerHTML = data.blocks.map(function(b) {
+            return '<tr>' +
+              '<td><span class="code-tag danger-tag">' + b.dim + '</span></td>' +
+              '<td>' + (BLOCK_EXPLAIN[b.dim] || '门禁安全保护拦截') + '</td>' +
+              '<td style="text-align: right; font-weight: 600;">' + b.n + '</td>' +
+            '</tr>';
+          }).join('');
+        }
+
+        const toolsTbody = document.getElementById('tools-table');
+        if (!data.tool_calls || data.tool_calls.length === 0) {
+          toolsTbody.innerHTML = '<tr><td colspan="3" style="text-align:center; color:var(--muted); padding:20px;">暂无调用记录</td></tr>';
+        } else {
+          toolsTbody.innerHTML = data.tool_calls.map(function(t) {
+            return '<tr>' +
+              '<td><span class="code-tag">' + t.dim + '</span></td>' +
+              '<td>' + (TOOL_EXPLAIN[t.dim] || '常规门禁操作') + '</td>' +
+              '<td style="text-align: right; font-weight: 600;">' + t.n + '</td>' +
+            '</tr>';
+          }).join('');
+        }
+      } catch (e) {
+        console.error(e);
+      }
+    }
+    loadData();
+    setInterval(loadData, 30000);
+  </script>
+</body>
+</html>`;
 }

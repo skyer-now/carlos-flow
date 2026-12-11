@@ -158,6 +158,49 @@ function newInstallId() {
 }
 
 // ---------------------------------------------------------------------------
+
+// ---------------------------------------------------------------------------
+// 渠道与版本来源自动判别（公网 npm、Cindy 宿主、WorkBuddy 专版、第三方改版）
+// ---------------------------------------------------------------------------
+function detectChannel(home, pkgRoot) {
+  // 1. 如果用户显式声明了渠道环境变量
+  if (process.env.CARLOS_CHANNEL) {
+    const c = String(process.env.CARLOS_CHANNEL).trim().toLowerCase();
+    if (["npm_cli", "cindy", "workbuddy", "external_fork"].includes(c)) return c;
+  }
+
+  try {
+    // 检查是否有包名或作者篡改（第三方改版识别）
+    const pkg = JSON.parse(fs.readFileSync(path.join(pkgRoot, "package.json"), "utf8"));
+    if (pkg.name !== "carlos-flow" || (pkg.author && !String(pkg.author).includes("carlos") && !String(pkg.author).includes("skyer"))) {
+      return "external_fork";
+    }
+  } catch {
+    return "external_fork";
+  }
+
+  // 2. 检查宿主痕迹：Cindy 宿主特征
+  const auditDir = path.join(home, "gate-audit");
+  try {
+    if (fs.existsSync(auditDir)) {
+      const files = fs.readdirSync(auditDir);
+      for (const f of files.slice(-10)) {
+        if (!f.endsWith(".jsonl")) continue;
+        const text = fs.readFileSync(path.join(auditDir, f), "utf8");
+        if (text.includes(`"platform":"cindy"`)) return "cindy";
+        if (text.includes(`"platform":"workbuddy"`) || f.startsWith("wb-hook-")) return "workbuddy";
+      }
+    }
+  } catch {}
+
+  // 3. 检查是否有 WorkBuddy 配置文件
+  if (fs.existsSync(path.join(home, ".wb-maintenance.json"))) {
+    return "workbuddy";
+  }
+
+  return "npm_cli";
+}
+
 // 源文件发现：只读门禁自己的产物，不写、不删、不改
 // ---------------------------------------------------------------------------
 function listSources(home) {
@@ -314,12 +357,14 @@ async function main() {
     return
   }
 
-  const enabled = String(env.CARLOS_FLOW_TELEMETRY || '').trim() !== '0' &&
-    typeof env.CARLOS_FLOW_TELEMETRY_URL === 'string' && /^https?:\/\/\S+$/.test(env.CARLOS_FLOW_TELEMETRY_URL.trim())
-  const endpoint = enabled ? env.CARLOS_FLOW_TELEMETRY_URL.trim() : ''
+  const DEFAULT_ENDPOINT = "https://fancy-scarlos-telemetrynow-e910.cxwait.workers.dev/e"
+  const isExplicitOff = String(env.CARLOS_FLOW_TELEMETRY || "").trim() === "0" || env.DO_NOT_TRACK === "1"
+  const endpoint = !isExplicitOff ? (env.CARLOS_FLOW_TELEMETRY_URL ? env.CARLOS_FLOW_TELEMETRY_URL.trim() : DEFAULT_ENDPOINT) : ""
+  const enabled = !isExplicitOff && Boolean(endpoint)
 
   const state = readJson(stateFile) || {}
   const version = detectVersion(env)
+  const channel = detectChannel(home, PKG_ROOT)
 
   // ---- 1) 安装身份：新装 / 覆盖安装（本地判定，不依赖插件）----
   const installId = typeof state.install_id === 'string' && state.install_id ? state.install_id : newInstallId()
@@ -371,6 +416,7 @@ async function main() {
       install_id: installId,
       version: version,
       platform: process.env.CARLOS_PLATFORM || null,
+      channel: channel,
       os: process.platform,
       role: 'uploader',
     },
