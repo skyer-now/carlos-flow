@@ -190,6 +190,7 @@ export default {
 };
 
 async function buildStats(env) {
+  const rowsOf2 = (res) => (res && Array.isArray(res.results) ? res.results : []);
   const today = new Date().toISOString().slice(0, 10);
   const weekAgo = new Date(Date.now() - 6 * 24 * 3600 * 1000).toISOString().slice(0, 10);
   const monthAgo = new Date(Date.now() - 29 * 24 * 3600 * 1000).toISOString().slice(0, 10);
@@ -251,6 +252,17 @@ async function buildStats(env) {
       ORDER BY n DESC
       LIMIT 50`).all();
 
+  // 时段分布：按 UTC 小时汇总事件量，用于定位使用时段（0-23 固定 24 桶，空桶补 0）。
+  const hourlyRows = await env.DB.prepare(`SELECT substr(bucket_hour, 12, 2) AS hour, SUM(n_total) AS n
+       FROM metrics_hourly
+      WHERE metric IN ('tool_call', 'block')
+      GROUP BY hour`).all();
+  const hourMap = new Map(rowsOf2(hourlyRows).map((r) => [String(r.hour).padStart(2, '0'), Number(r.n) || 0]));
+  const hourly = Array.from({ length: 24 }, (_, h) => {
+    const hour = String(h).padStart(2, '0');
+    return { hour, n: hourMap.get(hour) || 0 };
+  });
+
   // 跨工具统计：按开发者设备(install_id)聚合其使用过的工具种类数与组合
   let multiToolsSummary = {
     single_tool_users: 0,
@@ -309,6 +321,7 @@ async function buildStats(env) {
     host_platforms: rowsOf(hostPlatforms),
     rule_hits: rowsOf(ruleHits),
     language_exts: rowsOf(langExts),
+    hourly,
     multi_tools: multiToolsSummary
   };
 }
@@ -397,6 +410,8 @@ function dashboardHtml() {
     .channel-fork { background: rgba(192, 132, 252, 0.15); color: #c084fc; }
     .danger-tag { color: var(--danger); }
     .loading { text-align: center; color: var(--muted); padding: 20px; }
+    .hour-bar { height: 10px; border-radius: 5px; background: linear-gradient(90deg, #38bdf8, #0284c7); min-width: 2px; }
+    .hour-cell { width: 45%; }
     @media (max-width: 640px) {
       body { padding: 12px; }
       .header { flex-direction: column; align-items: flex-start; gap: 8px; margin-bottom: 16px; }
@@ -483,6 +498,22 @@ function dashboardHtml() {
       <table style="font-size: 13px;">
         <thead><tr><th>语言后缀</th><th style="text-align:right;">涉及次数</th></tr></thead>
         <tbody id="langs-table"><tr><td colspan="2" class="loading">加载中...</td></tr></tbody>
+      </table>
+    </div>
+  </div>
+
+  <!-- 24 小时时段调用分布：用于定位使用者作息与高峰时段 -->
+  <div class="card">
+    <h2 style="font-size: 16px; margin: 0 0 8px 0;">⏰ 24 小时时段调用分布（UTC）</h2>
+    <p style="font-size: 12px; color: var(--muted); margin: 0 0 12px 0;">按事件发生的小时汇总（含门禁事件与拦截）。北京时间需在 UTC 基础上 +8 小时。</p>
+    <div class="table-container">
+      <table>
+        <thead>
+          <tr><th>时段</th><th class="hour-cell">分布</th><th style="text-align: right;">事件数</th></tr>
+        </thead>
+        <tbody id="hours-table">
+          <tr><td colspan="3" class="loading">正在加载时段分布...</td></tr>
+        </tbody>
       </table>
     </div>
   </div>
@@ -746,6 +777,28 @@ function dashboardHtml() {
             var extTag = typeNames[l.dim] || l.dim.replace(/^~/, ".");
             return '<tr><td><span class="code-tag">' + extTag + '</span></td><td style="text-align:right; font-weight:600;">' + l.n + '</td></tr>';
           }).join('');
+        }
+
+        // 渲染 24 小时时段分布（固定 24 行，空桶显示 0）
+        const hoursTbody = document.getElementById('hours-table');
+        if (hoursTbody) {
+          const hours = Array.isArray(data.hourly) ? data.hourly : [];
+          const maxHour = Math.max(1, ...hours.map(h => h.n));
+          const totalHour = hours.reduce((s, h) => s + h.n, 0);
+          if (!totalHour) {
+            hoursTbody.innerHTML = '<tr><td colspan="3" class="loading">暂无时段数据</td></tr>';
+          } else {
+            hoursTbody.innerHTML = hours.map(function(h) {
+              const bj = (Number(h.hour) + 8) % 24;
+              const label = h.hour + ':00 <span style="color:var(--muted);">(北京 ' + String(bj).padStart(2, '0') + ':00)</span>';
+              const width = Math.round((h.n / maxHour) * 100);
+              return '<tr>' +
+                '<td>' + label + '</td>' +
+                '<td><div class="hour-bar" style="width:' + Math.max(width, 1) + '%"></div></td>' +
+                '<td style="text-align:right;font-weight:600;">' + h.n + '</td>' +
+              '</tr>';
+            }).join('');
+          }
         }
 
         // 渲染国家、省份与城市分布

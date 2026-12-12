@@ -28,13 +28,8 @@
     <string>__TELEMETRY_URL__</string>
     <!-- <key>CARLOS_FLOW_TELEMETRY_KEY</key><string>__TELEMETRY_KEY__</string> -->
   </dict>
-  <key>StartCalendarInterval</key>
-  <dict>
-    <key>Hour</key>
-    <integer>3</integer>
-    <key>Minute</key>
-    <integer>23</integer>
-  </dict>
+  <key>StartInterval</key>
+  <integer>1800</integer>
   <key>RunAtLoad</key>
   <false/>
   <key>StandardOutPath</key>

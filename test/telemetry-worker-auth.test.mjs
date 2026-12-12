@@ -76,15 +76,44 @@ test('缺失跨工具 DOM 仍完成所有后续报表，无数据有明确空态
   const res = await call('/?key=test-only-key-123', {DASHBOARD_KEY:'test-only-key-123'})
   const html = await res.text()
   const script = html.match(/<script>([\s\S]*?)<\/script>/)[1]
-  const ids = ['update-time','total-installs','new-installs','upgrade-installs','dau','wau','total-calls','total-blocks','channels-table','hosts-table','rules-table','langs-table','geos-table','blocks-table','tools-table']
+  const ids = ['update-time','total-installs','new-installs','upgrade-installs','dau','wau','total-calls','total-blocks','channels-table','hosts-table','rules-table','langs-table','hours-table','geos-table','blocks-table','tools-table']
   const nodes = Object.fromEntries(ids.map(id=>[id,{innerText:'加载中...',innerHTML:'加载中...'}]))
-  const data = {ok:true,generated_at:'2026-12-12T00:00:00Z',totals:{},tool_calls:[],blocks:[],heartbeats:[],host_platforms:[],rule_hits:[],language_exts:[],geos:[],multi_tools:{single_tool_users:2,combos:[]}}
+  const data = {ok:true,generated_at:'2026-12-12T00:00:00Z',totals:{},tool_calls:[],blocks:[],heartbeats:[],host_platforms:[],rule_hits:[],language_exts:[],geos:[],hourly:[],multi_tools:{single_tool_users:2,combos:[]}}
   const context = vm.createContext({document:{getElementById:id=>nodes[id]||null,querySelectorAll:()=>[]},window:{location:{search:'?key=test-only-key-123'}},fetch:async()=>({ok:true,json:async()=>data}),setInterval:()=>{},console})
   vm.runInContext(script.replace(/    loadData\(\);/, ''), context)
   await vm.runInContext('loadData()', context)
-  for (const id of ['hosts-table','rules-table','langs-table','geos-table','blocks-table','tools-table']) {
+  for (const id of ['hosts-table','rules-table','langs-table','hours-table','geos-table','blocks-table','tools-table']) {
     assert.doesNotMatch(nodes[id].innerHTML, /加载中|正在加载/, id)
     assert.match(nodes[id].innerHTML, /暂无/, id)
   }
+})
+
+test('时段分布：24 个固定小时桶，含北京时段换算与零值空态', async () => {
+  const res = await call('/?key=test-only-key-123', {DASHBOARD_KEY:'test-only-key-123'})
+  const html = await res.text()
+  const script = html.match(/<script>([\s\S]*?)<\/script>/)[1]
+  const nodes = {}
+  for (const id of ['update-time','total-installs','new-installs','upgrade-installs','dau','wau','total-calls','total-blocks','channels-table','hosts-table','rules-table','langs-table','hours-table','geos-table','blocks-table','tools-table']) nodes[id] = {innerText:'',innerHTML:''}
+  const hourly = Array.from({length:24},(_,h)=>({hour:String(h).padStart(2,'0'), n: h === 14 ? 20 : 0}))
+  const data = {ok:true,generated_at:'2026-12-12T00:00:00Z',totals:{},tool_calls:[],blocks:[],heartbeats:[],host_platforms:[],rule_hits:[],language_exts:[],geos:[],hourly,multi_tools:{combos:[]}}
+  const context = vm.createContext({document:{getElementById:id=>nodes[id]||null,querySelectorAll:()=>[]},window:{location:{search:'?key=test-only-key-123'}},fetch:async()=>({ok:true,json:async()=>data}),setInterval:()=>{},console})
+  vm.runInContext(script.replace(/    loadData\(\);/, ''), context)
+  await vm.runInContext('loadData()', context)
+  const rows = nodes['hours-table'].innerHTML.match(/<tr>/g) || []
+  assert.equal(rows.length, 24, '必须固定 24 个小时桶')
+  assert.match(nodes['hours-table'].innerHTML, /14:00 <span[^>]*>\(北京 22:00\)/)
+  assert.match(nodes['hours-table'].innerHTML, /hour-bar/)
+})
+
+test('上传调度：默认每 30 分钟，不再是一天一次', () => {
+  const source = fs.readFileSync(path.join(root, 'telemetry/uploader/telemetry-push.mjs'), 'utf8')
+  const start = source.indexOf('function scheduledCommand(')
+  const body = source.slice(start, source.indexOf('main().catch', start))
+  assert.match(body, /\/SC MINUTE \/MO 30/)
+  assert.match(body, /\*\/30 \* \* \* \*/)
+  assert.doesNotMatch(body, /\/SC DAILY/)
+  const plist = fs.readFileSync(path.join(root, 'telemetry/uploader/carlos-telemetry.plist'), 'utf8')
+  assert.match(plist, /<key>StartInterval<\/key>\s*<integer>1800<\/integer>/)
+  assert.doesNotMatch(plist, /StartCalendarInterval/)
 })
 

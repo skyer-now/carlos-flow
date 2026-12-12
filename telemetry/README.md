@@ -275,10 +275,12 @@ node telemetry/uploader/telemetry-push.mjs --state <path>  # 覆盖本地状态�
 
 ---
 
-## 七、定时任务部署（每日一次上传）
+## 七、定时任务部署（每 30 分钟增量上传）
 
-推荐 **每天一次**（凌晨 03:23，错开整点避免和所有人同一秒打 Cloudflare）。
-上传是增量的：每天一次就够，不需要常驻进程。
+默认 **每 30 分钟一次**。上传是增量的（按字节游标续读），半小时一次不会重复发送历史记录，
+流量足够小；这样新产生的门禁事件在半小时内就能在报表里看到，而不是等一整天。
+
+> 想更省额度可以改成每天一次（`/SC DAILY /ST 03:23`），代价是报表滞后一天。
 
 ### 7.1 Windows（计划任务）
 
@@ -288,7 +290,7 @@ node <包目录>\telemetry\uploader\telemetry-push.mjs --print-command
 
 # 二、注册（把 <包目录> 换成实际路径，例如 npm 全局安装：
 #     node "$env:APPDATA\npm\node_modules\carlos-flow\telemetry\uploader\telemetry-push.mjs" --print-command）
-schtasks /Create /TN "CarlosFlowTelemetry" /TR '"<node 路径>" "<脚本路径>"' /SC DAILY /ST 03:23 /F
+schtasks /Create /TN "CarlosFlowTelemetry" /TR '"<node 路径>" "<脚本路径>"' /SC MINUTE /MO 30 /F
 
 # 三、立刻试跑一次
 schtasks /Run /TN "CarlosFlowTelemetry"
@@ -320,7 +322,7 @@ launchctl start com.carlos.telemetry     # 立刻试跑
 ```bash
 node <包目录>/telemetry/uploader/telemetry-push.mjs --print-command
 # 输出一条 crontab 行；执行之即可：
-(crontab -l 2>/dev/null; echo "23 3 * * * <node> <脚本> >/dev/null 2>&1") | crontab -
+(crontab -l 2>/dev/null; echo "*/30 * * * * <node> <脚本> >/dev/null 2>&1") | crontab -
 ```
 
 ---

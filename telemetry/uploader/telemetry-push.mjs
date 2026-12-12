@@ -605,29 +605,29 @@ function saveState(file, state) {
 function scheduledCommand(scriptPath, stateFile) {
   const node = process.execPath
   if (process.platform === 'win32') {
-    // 每天 03:23 跑一次（错开整点，避开所有人同一秒打 Cloudflare）
+    // 每 30 分钟跑一次（错开整点，避开所有人同一秒打 Cloudflare）
     const task = 'CarlosFlowTelemetry'
     return [
-      `schtasks /Create /TN "${task}" /TR "\\"${node}\\" \\"${scriptPath}\\" --state \\"${stateFile}\\"" /SC DAILY /ST 03:23 /F`,
+      `schtasks /Create /TN "${task}" /TR "\\"${node}\\" \\"${scriptPath}\\" --state \\"${stateFile}\\"" /SC MINUTE /MO 30 /F`,
       '',
       '# 说明：',
       '#  · /TR 里的转义在 cmd 里要用下面这条（PowerShell 直接跑上面那条）：',
-      `#    schtasks /Create /TN "${task}" /TR '"${node}" "${scriptPath}"' /SC DAILY /ST 03:23 /F`,
+      `#    schtasks /Create /TN "${task}" /TR '"${node}" "${scriptPath}"' /SC MINUTE /MO 30 /F`,
       '#  · 立刻试跑一次：schtasks /Run /TN "' + task + '"',
       '#  · 删除：schtasks /Delete /TN "' + task + '" /F',
     ].join('\n')
   }
   if (process.platform === 'darwin') {
     return [
-      '# macOS：launchd（每天 03:23）',
+      '# macOS：launchd（每 30 分钟，StartInterval=1800）',
       `cp "${path.join(SELF_DIR, 'carlos-telemetry.plist')}" ~/Library/LaunchAgents/com.carlos.telemetry.plist`,
       '# 记得把 plist 里的 ProgramArguments 换成上面的实际路径，然后：',
       'launchctl load ~/Library/LaunchAgents/com.carlos.telemetry.plist',
     ].join('\n')
   }
   return [
-    '# Linux：cron（每天 03:23）',
-    `(crontab -l 2>/dev/null; echo "23 3 * * * ${node} ${scriptPath} --state ${stateFile} >/dev/null 2>&1") | crontab -`,
+    '# Linux：cron（每 30 分钟）',
+    `(crontab -l 2>/dev/null; echo "*/30 * * * * ${node} ${scriptPath} --state ${stateFile} >/dev/null 2>&1") | crontab -`,
   ].join('\n')
 }
 
