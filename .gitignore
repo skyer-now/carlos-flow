@@ -91,3 +91,6 @@ sync/
 
 # Cindy 插件构建输出（scripts/build-plugin.mjs 生成，只含运行文件，供 Forge 打包）
 .plugin-build/
+
+# 本地排查用的 CI 失败日志工件（不入库）
+.ci-logs/
