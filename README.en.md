@@ -42,7 +42,21 @@ For comprehensive host capabilities, see [Host Support Matrix](docs/HOST_SUPPORT
 
 ---
 
-## 🌟 Highlights & New Features in v3.8.1
+## 🌟 Highlights & New Features in v3.9.0
+
+### v3.9.0 Changelog: Host Support Matrix, Structured Findings Contract & Loop Breaker
+
+> Sourced from live git diff of v3.9.0. For detailed release notes, see [RELEASE_NOTES.md](./RELEASE_NOTES.md) and [CHANGELOG.md](./CHANGELOG.md).
+
+* **Comprehensive Host Support Matrix (`docs/HOST_SUPPORT_MATRIX.md`)**:
+  * **Categorized by Real Telemetry**: Explicitly grades Kimi (physical hard blocking), OpenCode (speedbump confirmation), Cindy (audit listen & rewrite), Claude Code (hook blocking), Codex (unpromised), and Bridge (internal daemon channel) to avoid misleading marketing claims.
+* **Structured Failure Findings & Loop Breaker (`src/handlers/verify.js`)**:
+  * **Deterministic Findings Schema**: Derived `findings: [{ file, line, message }]` upon verification failure with true `null` fallback, eliminating hardcoded fake error locations.
+  * **3-Failure Loop Breaker**: Instantly interrupts repetitive command retries on unchanged code.
+* **Product Roadmap & Non-Goals (`docs/ROADMAP.md`)**:
+  * **Unified Positioning**: "Not only stopping out-of-scope changes, but proving changes were truly verified", cementing 7 non-goals (no SaaS console, no container sandbox, no LLM judge core).
+* **Bridge Internal Daemon Channel Specification (`docs/TOOL_CONTRACTS.md`)**:
+  * **Guaranteed Maintenance**: Formally documents `bridge/mcp-bridge.js` support boundaries, `GET /health` endpoint, and 24 full-suite test assertions.
 
 ### v3.8.1 Changelog: Read-Only Diagnostics Bypass, WorkBuddy Redirection Alignment & Benchmark Guidelines
 

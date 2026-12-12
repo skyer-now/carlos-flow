@@ -1,3 +1,17 @@
+## [3.9.0] - 2026-12-12 — 全宿主支持矩阵、验证失败结构化 findings 契约与死循环熔断
+
+### ✨ 新增 | Added
+
+- **宿主支持矩阵与深度分级**（`docs/HOST_SUPPORT_MATRIX.md`）：基于真实门禁数据将 Kimi、OpenCode、Cindy、Claude Code、Codex 等平台划分为物理硬门禁、减速带、旁听改写与内部通道四级。
+- **验证失败结构化 findings 契约**（`src/handlers/verify.js` & `docs/TOOL_CONTRACTS.md`）：`flow_run_verify` 失败时统一派生下发 `findings: [{ file, line, message }]`，且未探测到位置时如实返回 `null`，不编造虚拟位置。
+- **相同改动连续 3 次失败死循环熔断**（`src/handlers/verify.js` & `src/state.js`）：阻断无改动重跑的空耗。
+- **演进路线图与不做清单**（`docs/ROADMAP.md`）：确立“不只拦住越界改动，还能证明改动真的被验证过”核心定位，白纸黑字固化 7 项不做清单。
+- **Bridge 内部通道规范**（`docs/TOOL_CONTRACTS.md`）：补齐 `bridge/mcp-bridge.js` 维护说明与 `GET /health` 探活入口。
+
+### 🚀 改进 | Changed
+
+- **首页叙事收拢**（`README.md` / `README.zh.md` / `README.en.md`）：突出任务卡状态机、真实验证与负对照核心壁垒，命令拦截降为底座。
+
 ## [3.8.1] - 2026-12-11 — 只读排障放行、WorkBuddy 微内核白名单复用与基准复跑规范
 
 ### 🚀 改进 | Changed

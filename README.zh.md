@@ -1,7 +1,7 @@
 # Carlos 工作流 (Carlos-Flow)
 
 [![Build Status](https://img.shields.io/badge/build-passing-brightgreen)](https://github.com/skyer-now/carlos-flow)
-[![Version](https://img.shields.io/badge/version-3.8.1-blue)](https://www.npmjs.com/package/carlos-flow)
+[![Version](https://img.shields.io/badge/version-3.9.0-blue)](https://www.npmjs.com/package/carlos-flow)
 [![Glama](https://glama.ai/mcp/servers/skyer-now/carlos-flow/badge)](https://glama.ai/mcp/servers/skyer-now/carlos-flow)
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
@@ -34,7 +34,21 @@ Carlos 工作流为使用 AI 的个人开发者提供**带证据链和负对照�
 
 ---
 
-## 🌟 核心特性与亮点 (v3.8.1)
+## 🌟 核心特性与亮点 (v3.9.0)
+
+### v3.9.0 更新说明：全宿主支持矩阵、结构化 findings 契约与叙事定位收拢
+
+> 本节依据 v3.9.0 真实 Git Diff 整理，详细说明见 [RELEASE_NOTES.md](./RELEASE_NOTES.md) 与 [CHANGELOG.md](./CHANGELOG.md)。
+
+* **全宿主支持矩阵与深度分级 (`docs/HOST_SUPPORT_MATRIX.md`)**：
+  * **真实数据定性**：依据 2500+ 条门禁流水明确 Kimi（物理硬门禁）、OpenCode（减速带）、Cindy（旁听改写）、Claude Code（进程内阻断）、Codex（不承诺硬门禁）、Cursor/VS Code（待充分实测）以及 Bridge（内部守护通道）深度分级，不将模板对接冒充验收。
+* **验证失败结构化 findings 契约与死循环熔断 (`src/handlers/verify.js`)**：
+  * **结构化契约下发**：测试失败时统一派生 `findings: [{ file, line, message }]`，且未探测到位置时如实返回 `null`，彻底清除硬编码回退虚拟位置逻辑。
+  * **3 次失败熔断拦截**：同一卡片同一命令无改动连续 3 次失败自动阻断，防止模型盲目消耗 Token。
+* **产品定位与不做清单固化 (`docs/ROADMAP.md`)**：
+  * **一句话定位**：“不只拦住越界改动，还能证明改动真的被验证过”，白纸黑字固化 7 项不做清单（不做 SaaS 控制面、不做容器沙箱、不做模型网关、不用 LLM 做判定核心）。
+* **Bridge 内部守护通道规范 (`docs/TOOL_CONTRACTS.md`)**：
+  * **官方通道保障**：明确 `bridge/mcp-bridge.js` 维护范围，提供 `GET /health` 探活与 `npm run test:bridge` 24 项全量验证保障。
 
 ### v3.8.1 更新说明：只读排障放行、WorkBuddy 微内核白名单复用与基准复跑规范
 
