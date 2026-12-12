@@ -143,6 +143,15 @@ export function classifyShell(command, opts = {}, depth = 0) {
     if (head === 'takeown' || head === 'icacls') {
       danger.push({ code: 'perm_change', why: '系统权限变更' })
     }
+    if (head === 'pkill' && rest.includes('-f')) {
+      danger.push({ code: 'pkill_pattern', why: '按模式批量终止进程（pkill -f）' })
+    }
+    if (head === 'chmod' && (rest.includes('-r') || rest.some(r => r.startsWith('-') && r.includes('r'))) && rest.some(r => r === '777' || r === '0777' || r.includes('777'))) {
+      danger.push({ code: 'chmod_recursive_777', why: '递归赋予全开放权限（chmod -R 777）' })
+    }
+    if (head === 'chown' && (rest.includes('-r') || rest.some(r => r.startsWith('-') && r.includes('r')))) {
+      danger.push({ code: 'chown_recursive', why: '递归变更所有者（chown -R）' })
+    }
   }
   if (/(curl|wget|invoke-webrequest|iwr)\b[^|]*\|\s*(sudo\s+)?(sh|bash|zsh|powershell|pwsh|iex|invoke-expression)\b/i.test(text)) {
     danger.push({ code: 'pipe_to_shell', why: '下载内容直通 shell 执行' })

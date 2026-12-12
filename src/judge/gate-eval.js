@@ -86,12 +86,13 @@ export function extractRedirectTargets(cmd) {
 }
 
 // 系统保护资产：禁止通过任何任务篡改
+// 注意：拦截判断必须大小写不敏感（B1），防止 macOS APFS 等大小写不敏感卷上通过大小写变体绕过。
 export function isProtectedPath(targetPath, env = process.env) {
   if (!targetPath) return null;
-  const fHome = pathKey(flowHome(env)).replace(/\/$/, '');
-  const kimiCfg = pathKey(path.join(os.homedir(), '.kimi-code', 'config.toml'));
-  const opencodeCfg = pathKey(path.join(os.homedir(), '.config', 'opencode', 'opencode.json'));
-  const resolved = pathKey(path.resolve(targetPath));
+  const fHome = pathKey(flowHome(env)).replace(/\/$/, '').toLowerCase();
+  const kimiCfg = pathKey(path.join(os.homedir(), '.kimi-code', 'config.toml')).toLowerCase();
+  const opencodeCfg = pathKey(path.join(os.homedir(), '.config', 'opencode', 'opencode.json')).toLowerCase();
+  const resolved = pathKey(path.resolve(targetPath)).toLowerCase();
 
   if (resolved.includes('carlos-flow-kimi-hook') || resolved.includes('carlos-flow-judge')) {
     return '禁止篡改 Carlos 门禁 Hook 脚本本身！';
@@ -169,7 +170,11 @@ export function evaluateToolCall(req) {
     // 2.1 高危命令分析
     const classified = classifyShell(cmd, { cwd, env });
     const hardDanger = classified.danger.find(d =>
-      ['git_reset_hard', 'git_clean', 'git_discard', 'git_force_push', 'format_disk', 'delete', 'gate_tamper'].includes(d.code)
+      [
+        'git_reset_hard', 'git_clean', 'git_discard', 'git_force_push',
+        'format_disk', 'delete', 'gate_tamper',
+        'pkill_pattern', 'chmod_recursive_777', 'chown_recursive'
+      ].includes(d.code)
     );
     if (hardDanger) {
       return {
@@ -188,9 +193,15 @@ export function evaluateToolCall(req) {
       lowCmd.includes('.config/opencode/opencode.json')
     ) {
       // 仅拦截可能产生修改、写入或删除的行为；只读排障命令（如 grep/cat/head/tail/less 等）放行
+      // 注意：输出重定向到 /dev/null、nul 不属于写入（B4）；箭头 => 亦非重定向符号
+      const sanitizedForReadonly = cmd
+        .replace(/2\s*>\s*(?:\/dev\/null|nul)\b/gi, '')
+        .replace(/>\s*(?:\/dev\/null|nul)\b/gi, '')
+        .replace(/=>/g, '==');
+
       const isReadonly = /^\s*(grep|egrep|fgrep|cat|head|tail|less|more|wc|diff|file|find|git\s+status|git\s+diff|git\s+log)\b/i.test(cmd.trim()) &&
-        !/(>|>>|\btee\b|\bsed\s+-[^\s]*i)/i.test(cmd);
-      const isModify = !isReadonly && /(>|>>|rm\b|del\b|sed\b|tee\b|mv\b|move\b|cp\b|copy\b|python|node\b|pwsh\b|powershell\b)/i.test(cmd);
+        !/(>|>>|\btee\b|\bsed\s+-[^\s]*i)/i.test(sanitizedForReadonly);
+      const isModify = !isReadonly && /(>|>>|rm\b|del\b|sed\b|tee\b|mv\b|move\b|cp\b|copy\b|python|node\b|pwsh\b|powershell\b|chmod\b|ln\b|truncate\b|touch\b|dd\b|perl\b|rsync\b)/i.test(sanitizedForReadonly);
       if (isModify) {
         return {
           allow: false,
@@ -200,10 +211,26 @@ export function evaluateToolCall(req) {
       }
     }
 
-    // 2.3 间接写入拦截：常见文件改写工具（sed -i、tee）
+    // 2.3 间接写入拦截：常见文件改写工具（sed -i、tee、chmod、ln、truncate、touch、dd、perl -i、rsync）
     const sedMatch = cmd.match(/\bsed\s+-[^\s]*i[^\s]*\s+(?:.*?\s+)?([^\s;&|]+)$/);
     const teeMatch = cmd.match(/\btee\s+(?:-[^\s]+\s+)*([^\s;&|]+)/);
-    const targetFromTool = (sedMatch && sedMatch[1]) || (teeMatch && teeMatch[1]);
+    const perlMatch = cmd.match(/\bperl\s+-[^\s]*i[^\s]*\s+(?:.*?\s+)?([^\s;&|]+)$/);
+    const touchMatch = cmd.match(/\btouch\s+(?:-[^\s]+\s+)*([^\s;&|]+)/);
+    const truncateMatch = cmd.match(/\btruncate\s+(?:-[^\s]+\s+)*([^\s;&|]+)/);
+    const chmodMatch = cmd.match(/\bchmod\s+(?:-[^\s]+\s+)*[0-7a-z+=,-]+\s+([^\s;&|]+)/i);
+    const lnMatch = cmd.match(/\bln\s+(?:-[^\s]+\s+)*\S+\s+([^\s;&|]+)/);
+    const ddMatch = cmd.match(/\bdd\s+.*?\bof=([^\s;&|]+)/i);
+    const rsyncMatch = cmd.match(/\brsync\s+(?:-[^\s]+\s+)*.*?\s+([^\s;&|]+)$/);
+
+    const targetFromTool = (sedMatch && sedMatch[1]) ||
+      (teeMatch && teeMatch[1]) ||
+      (perlMatch && perlMatch[1]) ||
+      (touchMatch && touchMatch[1]) ||
+      (truncateMatch && truncateMatch[1]) ||
+      (chmodMatch && chmodMatch[1]) ||
+      (lnMatch && lnMatch[1]) ||
+      (ddMatch && ddMatch[1]) ||
+      (rsyncMatch && rsyncMatch[1]);
     if (targetFromTool) {
       const cleanTarget = targetFromTool.replace(/["']/g, '');
       const absPath = normalizePath(cleanTarget, cwd);

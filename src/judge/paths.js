@@ -57,15 +57,23 @@ export function parsePatchPaths(patchText) {
   return out
 }
 
-/** 归一化成正斜杠绝对路径；相对路径按 baseDir（缺省当前目录）解析。 */
+/** 归一化成正斜杠绝对路径；相对路径按 baseDir（缺省当前目录）解析。
+ * 注意：只有在 Windows 平台下才使用 win32 语义并将反斜杠替换为正斜杠（B6）。
+ * POSIX 平台（linux/darwin）下反斜杠是普通合法文件名字符，随意替换会导致 a\b 变成 a/b 造成越界误判或安全漏洞。
+ */
 export function normalizePath(p, baseDir) {
   if (typeof p !== 'string' || !p.trim()) return null
   let s = p.trim()
   if (s.startsWith('file://')) {
     try { s = fileURLToPath(s) } catch { /* 保持原样 */ }
   }
-  const abs = path.isAbsolute(s) ? path.normalize(s) : path.resolve(baseDir || process.cwd(), s)
-  return abs.replace(/\\/g, '/')
+  const isWin = process.platform === 'win32'
+  if (isWin) {
+    const abs = path.win32.isAbsolute(s) ? path.win32.normalize(s) : path.win32.resolve(baseDir || process.cwd(), s)
+    return abs.replace(/\\/g, '/')
+  }
+  const abs = path.posix.isAbsolute(s) ? path.posix.normalize(s) : path.posix.resolve(baseDir || process.cwd(), s)
+  return abs
 }
 
 /** 路径比较用的键：Windows 下大小写不敏感。 */

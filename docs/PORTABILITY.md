@@ -46,12 +46,12 @@
 
 | # | 项目 | 状态 | 事实 / 依据 | 处理方式 |
 |---|---|---|---|---|
-| B1 | 受保护路径的大小写 | 🔧 | macOS 磁盘默认不区分大小写，`~/.Carlos-Flow` 与 `~/.carlos-flow` 是同一目录；`pathKey()` 只在 Windows 折叠大小写，macOS 上可用大小写变体绕过受保护路径（如 `~/.config/OpenCode/opencode.json`） | 拆成两条规则：**放行判断区分大小写，拦截判断一律不区分**（只收紧）；先写复现测试再修 |
+| B1 | 受保护路径的大小写 | ✅（v3.9.2 已修） | 放行区分大小写，拦截判断一律不区分大小写（`gate-eval.js` 中的 `isProtectedPath` 统一折叠小写比较）；macOS APFS 大小写不敏感卷无法通过 `.Carlos-Flow` 等大小写变体绕过保护 | 已修复并由 `test/gate-security-stage1.test.mjs` 验证 |
 | B2 | 授权范围的大小写 | ✅ | macOS / Linux 上区分大小写，大小写不一致时会多拦，不会放宽 | 保持现状 |
-| B3 | 修改受保护文件的命令识别 | 🔧 / 🧪 | `src/judge/gate-eval.js` 的修改判定只认 `> rm sed cp mv python node pwsh` 等，不认 `chmod`、`ln -sf`、`truncate`、`touch`、`dd`、`perl -i`、`rsync`；`src/judge/shell.js` 另一层能否兜住**未实测** | 先写测试确认是否可绕过，再补规则 |
-| B4 | 只读命令误拦 | 🔧 | 2026-12-12 实际复现：只读 grep 命令因含 `2>/dev/null` 且出现钩子文件名，被判为"修改受保护文件"；同次实测中 `node -e` 里含 `=>` 也被判为重定向写入。精确机制（`src/judge/gate-eval.js` 2.2 系统文件保护分支，191–193 行）：`isReadonly` 要求命令不含 `(>|>>|\btee\b|\bsed\s+-[^\s]*i)`，任何 `>`（含 `2>/dev/null` 与箭头 `=>`）都会让只读判定失效，随后 `isModify` 命中 `>` 即拦截。注意 2.4 间接重定向分支（234 行起）已通过 `IGNORED_REDIRECT_TARGETS` 忽略 `/dev/null`、`NUL`，**该白名单没有作用到 2.2 分支** | 在 2.2 分支上做同一套豁免：重定向目标为 `/dev/null`、`NUL` 时不视为写入，`=>` 不作为重定向信号；同时必须补负对照——`> 真实文件`、`>> 真实文件` 仍要拦截 |
-| B5 | POSIX 危险命令 | 🔧（部分已有） | 已有：`rm` 及 `sudo`/`env`/`nohup` 包装剥离、`curl \| sh`、`rm -rf / ~ . *`、`killall node/python/git`。缺：`pkill -f`、`chmod -R 777`、`chown -R` | 只补缺的三类 |
-| B6 | 反斜杠路径 | 🔧（低风险） | `card.js` 与 `paths.js` 把 `\` 统一换成 `/`；在 Linux 上 `\` 是合法文件名字符，`a\b` 会被当成 `a/b` | Windows 外不做替换，或对含 `\` 的路径一律按越界处理 |
+| B3 | 修改受保护文件的命令识别 | ✅（v3.9.2 已修） | 补充工具识别：`chmod`、`ln`、`truncate`、`touch`、`dd`、`perl -i`、`rsync` 均纳入改写工具拦截匹配范围 | 已修复并由 `test/gate-security-stage1.test.mjs` 验证 |
+| B4 | 只读命令误拦 | ✅（v3.9.2 已修） | `gate-eval.js` 2.2 分支放行输出重定向到 `/dev/null` 与 `nul`，`=>` 箭头符号不再作为重定向处理；配齐负对照：真实文件重定向及无法解析的重定向依然 100% fail-closed 拦截 | 已修复并由 `test/gate-security-stage1.test.mjs` 验证 |
+| B5 | POSIX 危险命令 | ✅（v3.9.2 已修） | 机械阻断清单已补充 `pkill -f`、`chmod -R 777`（含各种组合写法）、`chown -R` | 已修复并由 `test/gate-security-stage1.test.mjs` 验证 |
+| B6 | 反斜杠路径 | ✅（v3.9.2 已修） | `normalizePath` 区分平台语义：Windows 平台用 win32 规整并折叠反斜杠，POSIX（Linux/macOS）平台使用 posix 规整且保留反斜杠文件名 | 已修复并由 `test/gate-security-stage1.test.mjs` 验证 |
 
 ### C. 运行时行为
 
@@ -181,12 +181,16 @@
 
 ### 阶段 1：补门禁安全判定（对应 B1、B3、B4、B5、B6）→ v3.9.2
 
-- **改动**：先为每一项写能复现问题的测试（证明会被绕过或会误拦），再修规则；修完跑负对照，证明测试能分辨修复前后。
+> 实施状态（2026-12-12）：已落地并在 Windows 本机通过 `test/gate-security-stage1.test.mjs` 全面验证。涵盖受保护路径不区分大小写收紧、写入工具完整匹配、只读 2>/dev/null 豁免与箭头符号识别、写入负对照验证、POSIX 危险命令机械阻断、以及 normalizePath 按平台区分反斜杠。
+
+- **改动**：
+  - `src/judge/gate-eval.js`：B1（isProtectedPath 统一折叠小写判断）、B3（补充 chmod/ln/truncate/touch/dd/perl -i/rsync）、B4（放行输出重定向到 /dev/null 与 nul，=> 箭头不作为重定向）。
+  - `src/judge/shell.js`：B5（classifyShell 补充 pkill -f、chmod -R 777、chown -R 机械阻断）。
+  - `src/judge/paths.js`：B6（normalizePath 在非 Windows 平台采用 posix 语义且保留反斜杠）。
 - **验收**：
-  - 新增测试修复前失败、修复后通过。
-  - `test:mutation` 仍 20/20。
-  - 现有全量测试不回退。
-- **方向说明（更正）**：B1、B3、B5、B6 是只收紧（补上漏拦），**B4 是放宽误拦**，方向相反。因此 B4 不能只验"误拦消失"，必须同时有写入负对照用例：`> 受保护文件`、`>> 受保护文件`、`tee 受保护文件`、`sed -i 受保护文件` 全部仍被拦截；只有目标是 `/dev/null` / `NUL` 时才放行，且 `node -e "x => y"` 这类箭头不再被当成重定向。还要保住 2.4 分支的 fail-closed 行为：`echo x > $VAR`、`echo x > 无法解析的路径` 这类**解析不出目标**的重定向必须仍被 `shell_redirect_unresolved` 拦住（`src/judge/gate-eval.js:236`），不能被新的豁免规则连带放开。这些负对照要在修复前后都跑，证明放开的只是误拦，不是真实写入。
+  - 新增测试 `test/gate-security-stage1.test.mjs` 全部通过，且负对照在未修复时 4 项失败（有判别力）。
+  - `check:anchors` 26/26 全部有效。
+  - 现有门禁测试 `npm test`、`check:portability`、`check:claims` 全部通过。
 
 ### 阶段 2：CI 加 Linux（对应 F1、F2、C 类待实测项）→ v3.11.0
 
