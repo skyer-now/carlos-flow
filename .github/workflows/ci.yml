@@ -58,6 +58,8 @@ jobs:
           CONCURRENCY_RETRY: 1
       - name: 门禁加固回归（敏感规则 / 状态锁 / 负对照还原 / MCP 协议 / 两段式分发）
         run: |
+          mkdir -p "$RUNNER_TEMP/logs"
+          exec > >(tee -a "$RUNNER_TEMP/logs/hardening.log") 2>&1
           npm run test:sensitive
           npm run test:lock
           npm run test:falsify
@@ -106,6 +108,15 @@ jobs:
       - name: 失败诊断（原始失败行公开注解）
         if: failure()
         run: node scripts/ci-annotate-logs.mjs
+      # 所有者没有 admin 权限，拿不到 Actions 原始日志（403）；
+      # 失败时把本次运行的全部输出作为工件上传，供本人下载定位。
+      - name: 失败输出工件（可直接下载）
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-failure-logs-${{ matrix.os }}
+          path: ${{ runner.temp }}/logs/
+          if-no-files-found: warn
       - name: Security audit
         run: npm audit --audit-level=high || true
       - name: Build check (no build step for ESM)
@@ -154,6 +165,13 @@ jobs:
       - name: 失败诊断（原始失败行公开注解）
         if: failure()
         run: node scripts/ci-annotate-logs.mjs
+      - name: 失败输出工件（可直接下载）
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: identity-failure-logs-${{ matrix.os }}
+          path: ${{ runner.temp }}/logs/
+          if-no-files-found: warn
       - name: 产物语言体检（提交信息 / 注释必须中文）
         run: npm run check:lang
       - name: 语言体检自检（故意放英文必须被抓出）
@@ -206,9 +224,18 @@ jobs:
         run: |
           node -e "const fs=require('fs');const l=fs.readFileSync('client/carlos.js','utf8').split('\n')[0];if(l.includes('\r')){console.error('client/carlos.js 首行含回车符');process.exit(1)}console.log('入口首行无回车符')"
       - name: 真实 tarball 装包与 MCP 握手（含入口首行断言）
-        run: npm run test:package
+        run: |
+          mkdir -p "$RUNNER_TEMP/logs"
+          npm run test:package 2>&1 | tee "$RUNNER_TEMP/logs/package.log"
         env:
           CARLOS_FLOW_HOME: ${{ runner.temp }}/carlos-flow-package-home
+      - name: 失败输出工件（可直接下载）
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: package-failure-logs-${{ matrix.os }}
+          path: ${{ runner.temp }}/logs/
+          if-no-files-found: warn
 
   mutation:
     if: github.event_name == 'workflow_dispatch'
