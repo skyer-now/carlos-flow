@@ -36,10 +36,10 @@ Carlos Flow 是一个跑在本地、以 MCP stdio 服务端为核心的「AI 编
 - [x] 明确 Bridge 通道与快速客户端的维护范围；
 - [x] 统一物料版本口径与 README 叙事主次。
 
-### 跨平台修复（v3.9.1，2026-12-12 已确定）
-> 详见 [`docs/PORTABILITY.md`](./PORTABILITY.md) 第二部分；本版本对外仍只声明 Windows 支持。
-- [ ] 修复发布包入口首行换行符（npm 3.8.1 中为 CRLF，macOS / Linux 上命令无法启动），CI 在 Linux / macOS 上实跑装包测试；
-- [ ] macOS / Linux 遥测定时上传自动注册，使统计能按系统区分真实用户；
+### 跨平台修复（v3.9.2，2026-12-12 已确定）
+> 详见 [`docs/PORTABILITY.md`](./PORTABILITY.md) 第二部分；本版本对外仍只声明 Windows 支持。原定 v3.9.1，因 3.9.1 已被“调度自愈”占用（`package.json` 与 tag `v3.9.1` 均已存在、npm latest 仍为 3.9.0），修复版顺延为 3.9.2。
+- [ ] 修复发布包入口首行换行符（npm 3.9.0 中仍为 CRLF，macOS / Linux 上命令无法启动），CI 新增 Linux / macOS 装包测试；
+- [ ] 三系统遥测定时上传自动注册（现状三系统都不自动新建任务，只纠正已有任务或打印手动步骤），使统计能按系统区分真实用户；
 - [ ] 门禁安全判定补齐：受保护路径大小写绕过、POSIX 写入命令识别、`2>/dev/null` 误拦、`pkill -f` / `chmod -R 777` / `chown -R`。
 
 ### 阶段二：信任度与可见性加固（v3.10.0）
@@ -57,5 +57,5 @@ Carlos Flow 是一个跑在本地、以 MCP stdio 服务端为核心的「AI 编
 
 ### 阶段三：生态做深（远期规划）
 - [ ] 集中保障已充分实测的核心渠道（Cindy、Kimi CLI、OpenCode、Claude Code）端到端 5 分钟上手演示路径；
-- [ ] macOS 桌面软件真机验收：依据 v3.9.1 上线后的分系统统计决定是否投入；
+- [ ] macOS 桌面软件真机验收：依据 v3.9.2 上线后的分系统统计决定是否投入；
 - [ ] 渐进式拆分 handlers 超长文件（改动时顺手拆分，单文件保持在 800 行内）。

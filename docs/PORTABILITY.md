@@ -22,7 +22,7 @@
 
 ---
 
-## 一、跨平台覆盖清单（2026-12-12 核实，基于 v3.9.0；遥测提交 `035e05a` 后复核 E2 仍成立）
+## 一、跨平台覆盖清单（2026-12-12 核实，基于 v3.9.0；遥测提交 `035e05a` 后复核，E2 原描述已按代码更正）
 
 状态说明：
 
@@ -37,7 +37,7 @@
 
 | # | 项目 | 状态 | 事实 / 依据 | 处理方式 |
 |---|---|---|---|---|
-| A1 | CLI 入口首行换行符 | 🔧 | npm 当前可下载的 `carlos-flow@3.8.1` 中 `client/carlos.js` 首行为 `#!/usr/bin/env node\r\n`；在 macOS / Linux 上会报 `env: node\r: No such file or directory`，命令无法启动。根因：仓库无 `.gitattributes`，Windows 下 `core.autocrlf=true`，发布在 `windows-latest` 上打包。仓库内部存的是 LF。v3.9.0 未改动这一设置 | 新增 `.gitattributes`（`* text=auto eol=lf`）；打包检查增加"入口首行不得含 `\r`"断言 |
+| A1 | CLI 入口首行换行符 | 🔧 | npm `dist-tags.latest` = `3.9.0`；`npm pack carlos-flow@3.9.0` 后 `head -1 client/carlos.js \| od -c` 得到 `#!/usr/bin/env node\r\n`，在 macOS / Linux 上会报 `env: node\r: No such file or directory`，命令无法启动。根因：仓库无 `.gitattributes`（`git ls-files --eol client/carlos.js` 为 `i/lf w/crlf attr/`，即索引 LF、工作区 CRLF、无属性规则），发布在 `windows-latest` 上打包，CRLF 被原样装进 tarball。3.9.0 与已提交的 3.9.1 都未改动这一设置 | 新增 `.gitattributes`（`* text=auto eol=lf`）；打包检查增加"入口首行不得含 `\r`"断言 |
 | A2 | CLI 可执行位 | ✅ | `client/carlos.js` 在 git 中为 `100755`；npm 安装时会给 `bin` 入口设置可执行位 | 无需处理 |
 | A3 | 装包后实际运行 | 🔧 | `test:package`（真实 tarball + 干净安装 + MCP 握手）已存在，但只在 Windows 上跑，所以 A1 没被发现 | CI 在 Linux、macOS 上也跑一次 `test:package` |
 | A4 | 发布打包环境 | 🔧 | `release.yml` 在 `windows-latest` 上执行 `npm publish` | A1 修好后可保留 Windows；也可改为在 Linux 上打包，二选一，由 A3 兜底验证 |
@@ -49,7 +49,7 @@
 | B1 | 受保护路径的大小写 | 🔧 | macOS 磁盘默认不区分大小写，`~/.Carlos-Flow` 与 `~/.carlos-flow` 是同一目录；`pathKey()` 只在 Windows 折叠大小写，macOS 上可用大小写变体绕过受保护路径（如 `~/.config/OpenCode/opencode.json`） | 拆成两条规则：**放行判断区分大小写，拦截判断一律不区分**（只收紧）；先写复现测试再修 |
 | B2 | 授权范围的大小写 | ✅ | macOS / Linux 上区分大小写，大小写不一致时会多拦，不会放宽 | 保持现状 |
 | B3 | 修改受保护文件的命令识别 | 🔧 / 🧪 | `src/judge/gate-eval.js` 的修改判定只认 `> rm sed cp mv python node pwsh` 等，不认 `chmod`、`ln -sf`、`truncate`、`touch`、`dd`、`perl -i`、`rsync`；`src/judge/shell.js` 另一层能否兜住**未实测** | 先写测试确认是否可绕过，再补规则 |
-| B4 | 只读命令误拦 | 🔧 | 2026-12-12 实际复现：只读 grep 命令因含 `2>/dev/null` 且出现钩子文件名，被判为"修改受保护文件"。原因是任何 `>` 都被算作写入 | 输出重定向到 `/dev/null` 或 `NUL` 不算写入受保护文件；与 B3 一起修，避免一边漏拦一边误拦 |
+| B4 | 只读命令误拦 | 🔧 | 2026-12-12 实际复现：只读 grep 命令因含 `2>/dev/null` 且出现钩子文件名，被判为"修改受保护文件"；同次实测中 `node -e` 里含 `=>` 也被判为重定向写入。精确机制（`src/judge/gate-eval.js` 2.2 系统文件保护分支，191–193 行）：`isReadonly` 要求命令不含 `(>|>>|\btee\b|\bsed\s+-[^\s]*i)`，任何 `>`（含 `2>/dev/null` 与箭头 `=>`）都会让只读判定失效，随后 `isModify` 命中 `>` 即拦截。注意 2.4 间接重定向分支（234 行起）已通过 `IGNORED_REDIRECT_TARGETS` 忽略 `/dev/null`、`NUL`，**该白名单没有作用到 2.2 分支** | 在 2.2 分支上做同一套豁免：重定向目标为 `/dev/null`、`NUL` 时不视为写入，`=>` 不作为重定向信号；同时必须补负对照——`> 真实文件`、`>> 真实文件` 仍要拦截 |
 | B5 | POSIX 危险命令 | 🔧（部分已有） | 已有：`rm` 及 `sudo`/`env`/`nohup` 包装剥离、`curl \| sh`、`rm -rf / ~ . *`、`killall node/python/git`。缺：`pkill -f`、`chmod -R 777`、`chown -R` | 只补缺的三类 |
 | B6 | 反斜杠路径 | 🔧（低风险） | `card.js` 与 `paths.js` 把 `\` 统一换成 `/`；在 Linux 上 `\` 是合法文件名字符，`a\b` 会被当成 `a/b` | Windows 外不做替换，或对含 `\` 的路径一律按越界处理 |
 
@@ -84,7 +84,7 @@
 | # | 项目 | 状态 | 事实 / 依据 | 处理方式 |
 |---|---|---|---|---|
 | E1 | 系统字段上报 | ✅ | 上传器已带 `os: process.platform`，服务端已入库 | 无 |
-| E2 | macOS / Linux 定时上传 | 🔧（提前到阶段 0） | Windows 自动注册 `schtasks`（`035e05a` 起每 30 分钟）；macOS / Linux 只打印手动步骤，需用户自行修改 plist；plist 默认 node 路径 `/usr/local/bin/node` 在 Apple 芯片 Homebrew 下实际为 `/opt/homebrew/bin/node` | 自动注册 launchd / cron，使用实际 node 路径（`process.execPath`）；否则统计里几乎看不到 macOS / Linux 用户，会误导覆盖判断 |
+| E2 | 三系统定时上传 | 🔧（提前到阶段 0） | 三系统目前**都不自动新建**定时任务：`telemetry/uploader/telemetry-push.mjs` 的 `ensureSchedule`（670 行起）只纠正**已存在**任务的频率——Windows 查询不到 `CarlosFlowTelemetry` 时返回 `absent`（675 行），macOS 找不到 plist 时返回 `absent`，Linux crontab 无对应行时返回 `absent`；`scheduledCommand`（730 行起）对三系统都只**打印**手动注册步骤。因此 `035e05a` 的"每 30 分钟"只对用户曾手动建过任务的 Windows 机器生效。另外 plist 模板里的 `/usr/local/bin/node` 在 Apple 芯片 Homebrew 下实际是 `/opt/homebrew/bin/node` | 三系统都改为自动注册（Windows `schtasks /Create`、macOS launchd、Linux cron），一律使用 `process.execPath`；否则统计里几乎看不到 macOS / Linux 用户，会误导覆盖判断 |
 | E3 | 现有统计的代表性 | — | 2026-12 宿主调用统计（见 `HOST_SUPPORT_MATRIX.md` 第三节）几乎全部来自 Windows，因为 macOS / Linux 一方面 CLI 无法启动（A1），一方面不会自动上传（E2） | 现有数据不能用来判断 macOS / Linux 需求；以阶段 0 上线后的分系统数据为准 |
 
 ### F. CI 与测试
@@ -130,6 +130,21 @@
 | 3 | 第一批支持组合 | 见下表 | 优先能真正拦截、能由 CI 覆盖的命令行工具 |
 | 4 | 版本节奏 | **v3.9.1** 修复版：阶段 0 + 阶段 1，对外仍只声明 Windows；**v3.11.0** 跨平台次版本：阶段 2–5 全部完成后一次发布并更新支持声明；阶段 6 不单独发版 | `ROADMAP.md` 已把 v3.10.0 分配给"信任度与可见性加固"，跨平台顺延为 v3.11.0；中间不零碎发版 |
 
+| 4 | 版本节奏 | **v3.9.2** 修复版：阶段 0 + 阶段 1，对外仍只声明 Windows；**v3.11.0** 跨平台次版本：阶段 2–5 全部完成后一次发布并更新支持声明；阶段 6 不单独发版 | 原定 v3.9.1，但 `package.json` 已为 3.9.1（提交 `658d75f` 调度自愈）且 tag `v3.9.1` 已存在，而 npm `dist-tags.latest` 仍为 3.9.0（3.9.1 未上 npm），故修复版顺延为 3.9.2。`ROADMAP.md` 已把 v3.10.0 分配给"信任度与可见性加固"，跨平台顺延为 v3.11.0；中间不零碎发版 |
+
+### 明确不做 / 维持现状（与上表对照）
+
+| 项目 | 现状 | 不做 / 维持的理由 |
+|---|---|---|
+| 单独开分支或单独发跨平台包 | 一个仓库、一个主线、一个 npm 包 | 分包会分裂状态目录、审计链与身份，成本远高于收益 |
+| 引入跨系统 shell / 路径抽象层 | 只在底层按 `process.platform` 分流 | 抽象层本身没经过真机验证，反而把"已修"与"未验证"混在一起 |
+| 为迁就系统差异修改门禁语义 | 拦截规则不改，只补缺失类别 | 放宽规则会降低所有平台的安全性 |
+| 支持声明随修复提前扩大 | v3.9.2 对外仍只声明 Windows | 没有 macOS / Linux CI 与真机记录，写了就是虚假声明 |
+| WorkBuddy 适配 | 不动，`adapters/workbuddy/` 保持原样 | 已归档，除明确要求外不触碰 |
+| WSL 专属适配 | 不做，按已知限制记录（chmod 不生效属假失败） | WSL 不是目标环境，只保证不误报为代码缺陷 |
+| 桌面软件在 macOS 上的真机验收 | 延后，看 v3.9.2 上线后的分系统统计 | 无真机、无数据，先投入等于盲赌 |
+| 系统判断收拢（H1） | 维持分散，延后 | 与 handlers 拆分一起做，避免一次改动面过大 |
+
 第一批支持组合（v3.11.0 目标，当前**均未验证**）：
 
 | 编程工具 | Linux | macOS | 说明 |
@@ -142,27 +157,32 @@
 
 "支持"的口径：该系统 CI 全量测试通过，且该工具有一键接入入口。真机未验证的部分不写"已验证"。
 
-### 阶段 0：修发布链路 + 接通分系统统计（对应 A1、A3、A4、E2）→ v3.9.1
+### 阶段 0：修发布链路 + 接通分系统统计（对应 A1、A3、A4、E2）→ v3.9.2
 
 - **改动**：
-  - 新增 `.gitattributes`（`* text=auto eol=lf`）；打包检查增加入口首行不含 `\r` 的断言。
-  - CI 增加在 Linux、macOS 上执行 `test:package` 的任务。
-  - 遥测在 macOS / Linux 上自动注册定时上传（launchd / cron），使用实际 node 路径。
+  - 新增 `.gitattributes`（`* text=auto eol=lf`），对全仓库执行一次 renormalize；打包检查增加入口首行不含 `\r` 的断言。
+  - CI 增加在 `ubuntu-latest`、`macos-latest` 上执行 `test:package` 的任务（现状 `ci.yml` 的 test / bridge / mutation 与 `release.yml` 均为 `windows-latest`，`release-order-guard.yml` 跑 ubuntu 但与发布包无关，所以这三个任务必须在本阶段新增，否则下面的验收无处执行）。
+  - 遥测三系统都自动注册定时上传（Windows `schtasks /Create`、macOS launchd、Linux cron），一律使用 `process.execPath`；现状见清单 E2，三系统都只纠正已有任务或打印手动步骤。
 - **验收**：
-  - 三系统上 `test:package` 通过，`carlos-flow` 命令能启动并完成 MCP 握手。
+  - 新增的 `ubuntu-latest` / `macos-latest` `test:package` 任务通过（不用 `continue-on-error`），`carlos-flow` 命令能启动并完成 MCP 握手。
   - 用新打出的 tarball 检查入口首行不含 `\r`。
-  - CI 中 Linux / macOS 定时任务注册成功并能列出；上报数据带正确 `os`。
+  - 定时任务注册后能被列出：Windows `schtasks /Query`、macOS `launchctl list`、Linux `crontab -l` 均能看到条目，且上报数据带正确 `os`。
+- **换行符统一的回滚与验证**：
+  - 先单独提交 `.gitattributes`，再单独提交 renormalize 结果，两次提交都不混入业务改动，便于单独回滚。
+  - renormalize 后 `git diff --stat` 只应出现换行变化；用 `git diff --ignore-all-space` 确认无实际内容改动，若出现内容改动立即回滚该文件。
+  - 验证三步：`git ls-files --eol` 显示目标文件为 `i/lf w/lf`（或 `w/crlf` 但属性生效）、重新打包后入口首行无 `\r`、`test:package` 在新打 tarball 上通过。
+  - 回滚方式：`git revert` 对应的两次提交，并确认工作区换行恢复、`git ls-files --eol` 回到变更前状态。
 - **注意**：加 `.gitattributes` 后需要统一换行符，会触及大量文件的工作区换行；必须在没有其它会话同时改动同一工作区时进行，并单独提交，避免与其它改动混在一起。
 - **为什么 E2 提前**：A1 只让命令能跑，E2 才让数据传得回来；两者一起上线，才能看到真实的 macOS / Linux 用户，据此决定真机投入。
 
-### 阶段 1：补门禁安全判定（对应 B1、B3、B4、B5、B6）→ v3.9.1
+### 阶段 1：补门禁安全判定（对应 B1、B3、B4、B5、B6）→ v3.9.2
 
 - **改动**：先为每一项写能复现问题的测试（证明会被绕过或会误拦），再修规则；修完跑负对照，证明测试能分辨修复前后。
 - **验收**：
   - 新增测试修复前失败、修复后通过。
   - `test:mutation` 仍 20/20。
   - 现有全量测试不回退。
-- **影响**：只收紧拦截；修 B4 误拦时必须证明没有放宽任何真实写入。
+- **方向说明（更正）**：B1、B3、B5、B6 是只收紧（补上漏拦），**B4 是放宽误拦**，方向相反。因此 B4 不能只验"误拦消失"，必须同时有写入负对照用例：`> 受保护文件`、`>> 受保护文件`、`tee 受保护文件`、`sed -i 受保护文件` 全部仍被拦截；只有目标是 `/dev/null` / `NUL` 时才放行，且 `node -e "x => y"` 这类箭头不再被当成重定向。这些负对照要在修复前后都跑，证明放开的只是误拦，不是真实写入。
 
 ### 阶段 2：CI 加 Linux（对应 F1、F2、C 类待实测项）→ v3.11.0
 
