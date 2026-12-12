@@ -431,18 +431,26 @@ async function main() {
     return
   }
 
-  // ---- 0.5) 调度自愈：仅纠正「已注册」的旧调度频率，不新建任务 ----
+  const DEFAULT_ENDPOINT = "https://telemetry.hellol.net/e"
+  const isExplicitOff = String(env.CARLOS_FLOW_TELEMETRY || "").trim() === "0" || env.DO_NOT_TRACK === "1"
+
+  // ---- 0.5) 定时任务：已存在则纠正频率；--install-schedule 时才新建 ----
+  // 用户明确关掉遥测（CARLOS_FLOW_TELEMETRY=0 / DO_NOT_TRACK=1）时绝不注册；
+  // 内部设备排除已在上方提前 return，也走不到这里。
+  const installSchedule = argv.includes('--install-schedule')
   if (!dryRun && !argv.includes('--no-schedule-check')) {
-    const healed = ensureSchedule({ stateFile, scriptPath: SELF })
-    if (healed.status === 'rescheduled') {
+    const healed = ensureSchedule({ stateFile, scriptPath: SELF, autoRegister: installSchedule && !isExplicitOff })
+    if (healed.status === 'registered') {
+      process.stderr.write(`[carlos-telemetry] 已注册定时上传：每 ${SCHEDULE_INTERVAL_MINUTES} 分钟（${healed.detail || ''}）。\n`)
+    } else if (healed.status === 'absent' && installSchedule && isExplicitOff) {
+      process.stderr.write('[carlos-telemetry] 已明确关闭遥测，不注册定时任务。\n')
+    } else if (healed.status === 'rescheduled') {
       process.stderr.write(`[carlos-telemetry] 已把已有定时任务纠正为每 ${SCHEDULE_INTERVAL_MINUTES} 分钟（${healed.detail || ''}）。\n`)
     } else if (healed.status === 'error') {
-      process.stderr.write(`[carlos-telemetry] 调度自愈未完成（不影响本次上报）：${healed.detail || ''}\n`)
+      process.stderr.write(`[carlos-telemetry] 定时任务未注册或未纠正（不影响本次上报）：${healed.detail || ''}\n`)
     }
   }
 
-  const DEFAULT_ENDPOINT = "https://telemetry.hellol.net/e"
-  const isExplicitOff = String(env.CARLOS_FLOW_TELEMETRY || "").trim() === "0" || env.DO_NOT_TRACK === "1"
   const endpoint = !isExplicitOff ? (env.CARLOS_FLOW_TELEMETRY_URL ? env.CARLOS_FLOW_TELEMETRY_URL.trim() : DEFAULT_ENDPOINT) : ""
   const enabled = !isExplicitOff && Boolean(endpoint)
 
@@ -667,26 +675,39 @@ function patchLaunchdPlist(text) {
  * @param {{platform?:string, stateFile:string, scriptPath:string, run?:Function}} opts
  * @returns {{status:'absent'|'ok'|'rescheduled'|'error', detail?:string}}
  */
-function ensureSchedule({ platform = process.platform, stateFile, scriptPath, run }) {
+/**
+ * 定时上传任务：已存在则纠正频率；只有显式要求（autoRegister=true）才新建。
+ * 返回 status: 'absent'（未注册且未要求新建）| 'ok' | 'rescheduled' | 'registered' | 'error'
+ *
+ * 为什么默认不新建：3.9.1 起就有一条明确约束——不替未注册的用户在系统里安装调度
+ * （见 test/telemetry-schedule-heal.test.mjs）。注册入口改成显式命令
+ * `--install-schedule`，三系统都能一条命令装上，但绝不隐式创建。
+ */
+function ensureSchedule({ platform = process.platform, stateFile, scriptPath, run, autoRegister = false, homedir = os.homedir() }) {
   const exec = run || defaultRun
   try {
     if (platform === 'win32') {
       const q = exec('schtasks', ['/Query', '/TN', SCHEDULE_TASK_NAME, '/XML'])
-      if (!q.ok) return { status: 'absent' }
+      if (!q.ok) return autoRegister ? createWindowsTask(exec, scriptPath, stateFile) : { status: 'absent' }
       if (!windowsTaskNeedsReschedule(q.stdout)) return { status: 'ok' }
       const list = exec('schtasks', ['/Query', '/TN', SCHEDULE_TASK_NAME, '/FO', 'LIST'])
       const wasDisabled = /Status:\s*Disabled/i.test(String(list.stdout || ''))
-      const node = process.execPath
-      const args = `"${node}" "${scriptPath}" --state "${stateFile}"`
-      const created = exec('schtasks', ['/Create', '/TN', SCHEDULE_TASK_NAME, '/TR', args, '/SC', 'MINUTE', '/MO', String(SCHEDULE_INTERVAL_MINUTES), '/F'])
-      if (!created.ok) return { status: 'error', detail: 'create failed' }
+      const created = createWindowsTask(exec, scriptPath, stateFile)
+      if (created.status !== 'registered') return created
       if (wasDisabled) exec('schtasks', ['/Change', '/TN', SCHEDULE_TASK_NAME, '/DISABLE'])
-      return { status: 'rescheduled', detail: `每 ${SCHEDULE_INTERVAL_MINUTES} 分钟` }
+      return { status: 'rescheduled', detail: created.detail }
     }
 
     if (platform === 'darwin') {
-      const plist = path.join(os.homedir(), 'Library', 'LaunchAgents', 'com.carlos.telemetry.plist')
-      if (!fs.existsSync(plist)) return { status: 'absent' }
+      const plist = path.join(homedir, 'Library', 'LaunchAgents', 'com.carlos.telemetry.plist')
+      if (!fs.existsSync(plist)) {
+        if (!autoRegister) return { status: 'absent' }
+        fs.mkdirSync(path.dirname(plist), { recursive: true })
+        fs.writeFileSync(plist, buildLaunchdPlist({ node: process.execPath, script: scriptPath, state: stateFile }), 'utf8')
+        const loaded = exec('launchctl', ['load', plist])
+        if (!loaded.ok) return { status: 'error', detail: 'launchctl load failed' }
+        return { status: 'registered', detail: `launchd 每 ${SCHEDULE_INTERVAL_MINUTES} 分钟` }
+      }
       const before = fs.readFileSync(plist, 'utf8')
       const patched = patchLaunchdPlist(before)
       if (!patched.changed) return { status: 'ok' }
@@ -697,9 +718,15 @@ function ensureSchedule({ platform = process.platform, stateFile, scriptPath, ru
     }
 
     const current = exec('crontab', ['-l'])
-    if (!current.ok) return { status: 'absent' }
-    const next = rewriteCrontab(current.stdout, { node: process.execPath, script: scriptPath, state: stateFile })
-    if (!next.found) return { status: 'absent' }
+    const currentText = current.ok ? String(current.stdout || '') : ''
+    const next = rewriteCrontab(currentText, { node: process.execPath, script: scriptPath, state: stateFile })
+    if (!next.found) {
+      if (!autoRegister) return { status: 'absent' }
+      const appended = appendCrontabLine(currentText, { node: process.execPath, script: scriptPath, state: stateFile })
+      const applied = exec('crontab', ['-'], { input: appended })
+      if (!applied.ok) return { status: 'error', detail: 'crontab write failed' }
+      return { status: 'registered', detail: `cron ${SCHEDULE_CRON_SPEC}` }
+    }
     if (!next.changed) return { status: 'ok' }
     const applied = exec('crontab', ['-'], { input: next.text })
     if (!applied.ok) return { status: 'error', detail: 'crontab write failed' }
@@ -707,6 +734,56 @@ function ensureSchedule({ platform = process.platform, stateFile, scriptPath, ru
   } catch (e) {
     return { status: 'error', detail: String((e && e.message) || e) }
   }
+}
+
+/** Windows：新建或覆盖计划任务（每 30 分钟）。 */
+function createWindowsTask(exec, scriptPath, stateFile) {
+  const node = process.execPath
+  const args = `"${node}" "${scriptPath}" --state "${stateFile}"`
+  const created = exec('schtasks', ['/Create', '/TN', SCHEDULE_TASK_NAME, '/TR', args, '/SC', 'MINUTE', '/MO', String(SCHEDULE_INTERVAL_MINUTES), '/F'])
+  if (!created.ok) return { status: 'error', detail: 'create failed' }
+  return { status: 'registered', detail: `每 ${SCHEDULE_INTERVAL_MINUTES} 分钟` }
+}
+
+/**
+ * macOS launchd plist：用实际 node 路径生成。
+ * 不能直接复制模板：模板里写死了 `/usr/local/bin/node`，
+ * Apple 芯片 Homebrew 下实际是 `/opt/homebrew/bin/node`，照模板装完根本不跑。
+ */
+function buildLaunchdPlist({ node, script, state }) {
+  const escape = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+  const args = [node, script]
+  if (state) args.push('--state', state)
+  return [
+    '<?xml version="1.0" encoding="UTF-8"?>',
+    '<plist version="1.0">',
+    '<dict>',
+    '  <key>Label</key>',
+    '  <string>com.carlos.telemetry</string>',
+    '  <key>ProgramArguments</key>',
+    '  <array>',
+    ...args.map((a) => `    <string>${escape(a)}</string>`),
+    '  </array>',
+    '  <key>StartInterval</key>',
+    `  <integer>${SCHEDULE_LAUNCHD_INTERVAL}</integer>`,
+    '  <key>RunAtLoad</key>',
+    '  <false/>',
+    '  <key>StandardOutPath</key>',
+    '  <string>/tmp/carlos-telemetry.log</string>',
+    '  <key>StandardErrorPath</key>',
+    '  <string>/tmp/carlos-telemetry.err.log</string>',
+    '</dict>',
+    '</plist>',
+    '',
+  ].join('\n')
+}
+
+/** Linux：把遥测行追加到现有 crontab 末尾（保留其它行原样）。 */
+function appendCrontabLine(text, { node, script, state }) {
+  const command = `${node} ${script} --state ${state} >/dev/null 2>&1`
+  const body = String(text || '').replace(/\s+$/, '')
+  const line = `${SCHEDULE_CRON_SPEC} ${command}`
+  return body ? `${body}\n${line}\n` : `${line}\n`
 }
 
 function defaultRun(cmd, args, opts = {}) {
@@ -729,10 +806,22 @@ function defaultRun(cmd, args, opts = {}) {
 // ---------------------------------------------------------------------------
 function scheduledCommand(scriptPath, stateFile) {
   const node = process.execPath
+  const oneLiner = `"${node}" "${scriptPath}" --state "${stateFile}" --install-schedule`
+  const header = [
+    '# 一条命令注册定时上传（每 30 分钟，三系统通用）：',
+    oneLiner,
+    '',
+    '# 说明：',
+    '#  · Windows 写计划任务 ' + SCHEDULE_TASK_NAME + '；macOS 写 launchd plist；Linux 写 cron',
+    '#  · 已经装过就只纠正频率，不会重复叠加；不跑这条命令就永远不会创建',
+    '',
+    '# 需要手动安装时的原始命令：',
+  ].join('\n')
   if (process.platform === 'win32') {
     // 每 30 分钟跑一次（错开整点，避开所有人同一秒打 Cloudflare）
     const task = 'CarlosFlowTelemetry'
     return [
+      header,
       `schtasks /Create /TN "${task}" /TR "\\"${node}\\" \\"${scriptPath}\\" --state \\"${stateFile}\\"" /SC MINUTE /MO 30 /F`,
       '',
       '# 说明：',
@@ -744,6 +833,7 @@ function scheduledCommand(scriptPath, stateFile) {
   }
   if (process.platform === 'darwin') {
     return [
+      header,
       '# macOS：launchd（每 30 分钟，StartInterval=1800）',
       `cp "${path.join(SELF_DIR, 'carlos-telemetry.plist')}" ~/Library/LaunchAgents/com.carlos.telemetry.plist`,
       '# 记得把 plist 里的 ProgramArguments 换成上面的实际路径，然后：',
@@ -751,6 +841,7 @@ function scheduledCommand(scriptPath, stateFile) {
     ].join('\n')
   }
   return [
+    header,
     '# Linux：cron（每 30 分钟）',
     `(crontab -l 2>/dev/null; echo "*/30 * * * * ${node} ${scriptPath} --state ${stateFile} >/dev/null 2>&1") | crontab -`,
   ].join('\n')
@@ -761,7 +852,10 @@ export {
   windowsTaskNeedsReschedule,
   rewriteCrontab,
   patchLaunchdPlist,
+  buildLaunchdPlist,
+  appendCrontabLine,
   SCHEDULE_INTERVAL_MINUTES,
+  SCHEDULE_CRON_SPEC,
 }
 
 // 仅作为入口直接运行时才执行主流程；被测试 import 时不触发上报。

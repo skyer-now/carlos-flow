@@ -1,0 +1,21 @@
+# 换行符统一：仓库内存 LF，checkout 与打包输出也用 LF。
+#
+# 为什么必须有这一条：
+#   Windows 下 core.autocrlf=true 会把 client/carlos.js 变成 CRLF，
+#   而发布包在 windows-latest 上打包，于是 npm 包里入口首行是 `#!/usr/bin/env node\r`，
+#   macOS / Linux 上直接报 `env: node\r: No such file or directory`，命令装完就用不了。
+#   （3.8.1 与 3.9.0 都带这个缺陷，3.9.2 修；见 docs/PORTABILITY.md A1）
+#
+# 二进制文件不做换行转换，避免被当成文本改写而损坏。
+* text=auto eol=lf
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.ico binary
+*.webp binary
+*.zip binary
+*.cindy binary
+*.tgz binary
+*.woff binary
+*.woff2 binary

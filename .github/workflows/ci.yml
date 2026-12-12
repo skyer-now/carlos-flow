@@ -161,6 +161,34 @@ jobs:
           CARLOS_BRIDGE_TOKEN: ci-gatekeeper-token
           CARLOS_FLOW_HOME: ${{ runner.temp }}/carlos-flow-ci-home
 
+  package:
+    # 发布包入口必须能在三个系统上直接启动：A1（入口首行为 CRLF）只有在真实装包路径上才暴露，
+    # 而这条路径此前完全没有 CI 覆盖——`test:package` 从未被任何 workflow 执行过。
+    # 这里不加 continue-on-error：任何一个系统装完跑不起来，就是发布阻塞项。
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest, macos-latest]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Check Node.js version
+        run: node --version && npm --version
+      - run: npm ci
+      - name: 入口换行符（仓库内 LF，不得被 autocrlf 改成 CRLF）
+        run: |
+          node -e "const fs=require('fs');const l=fs.readFileSync('client/carlos.js','utf8').split('\n')[0];if(l.includes('\r')){console.error('client/carlos.js 首行含回车符');process.exit(1)}console.log('入口首行无回车符')"
+      - name: 真实 tarball 装包与 MCP 握手（含入口首行断言）
+        run: npm run test:package
+        env:
+          CARLOS_FLOW_HOME: ${{ runner.temp }}/carlos-flow-package-home
+
   mutation:
     if: github.event_name == 'workflow_dispatch'
     runs-on: windows-latest

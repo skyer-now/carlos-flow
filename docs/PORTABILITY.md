@@ -37,10 +37,10 @@
 
 | # | 项目 | 状态 | 事实 / 依据 | 处理方式 |
 |---|---|---|---|---|
-| A1 | CLI 入口首行换行符 | 🔧 | 2026-12-12 实测 `npm view carlos-flow dist-tags.latest` = `3.9.0`；`npm pack carlos-flow@3.9.0` 后 `head -1 client/carlos.js \| od -c` 得到 `#!/usr/bin/env node\r\n`，在 macOS / Linux 上会报 `env: node\r: No such file or directory`，命令无法启动。根因：仓库无 `.gitattributes`（`git ls-files --eol client/carlos.js` 为 `i/lf w/crlf attr/`，即索引 LF、工作区 CRLF、无属性规则），发布在 `windows-latest` 上打包，CRLF 被原样装进 tarball。3.9.0 与已提交的 3.9.1 都未改动这一设置 | 新增 `.gitattributes`（`* text=auto eol=lf`）；打包检查增加"入口首行不得含 `\r`"断言 |
+| A1 | CLI 入口首行换行符 | ✅（v3.9.2 已修，等三系统 CI 跑过才对外声明） | 2026-12-12 实测 `npm view carlos-flow dist-tags.latest` = `3.9.0`；`npm pack carlos-flow@3.9.0` 后 `head -1 client/carlos.js \| od -c` 得到 `#!/usr/bin/env node\r\n`，在 macOS / Linux 上会报 `env: node\r: No such file or directory`，命令无法启动。根因：仓库无 `.gitattributes`（`git ls-files --eol client/carlos.js` 为 `i/lf w/crlf attr/`，即索引 LF、工作区 CRLF、无属性规则），发布在 `windows-latest` 上打包，CRLF 被原样装进 tarball。3.9.0 与已提交的 3.9.1 都未改动这一设置 | 已加 `.gitattributes`（`* text=auto eol=lf`），本地 `npm pack` 后入口首行为 LF；断言已进 `test/package-e2e.mjs` |
 | A2 | CLI 可执行位 | ✅ | `client/carlos.js` 在 git 中为 `100755`；npm 安装时会给 `bin` 入口设置可执行位 | 无需处理 |
-| A3 | 装包后实际运行 | 🔧 | `test:package`（真实 tarball + 干净安装 + MCP 握手）已存在，但**CI 与 release 都没有执行它**（`.github/` 内 `grep -rn "test:package"` 零匹配），所以 A1 从未被任何自动化发现，也不是“只在 Windows 上跑过” | CI 三系统（含 `windows-latest`）都跑 `test:package` |
-| A4 | 发布打包环境 | 🔧 | `release.yml` 在 `windows-latest` 上执行 `npm publish` | A1 修好后可保留 Windows；也可改为在 Linux 上打包，二选一，由 A3 兜底验证 |
+| A3 | 装包后实际运行 | ✅（v3.9.2 已接入 CI，等首次运行） | `test:package`（真实 tarball + 干净安装 + MCP 握手）已存在，但**CI 与 release 都没有执行它**（`.github/` 内 `grep -rn "test:package"` 零匹配），所以 A1 从未被任何自动化发现，也不是“只在 Windows 上跑过” | 已新增 `package` 任务：`windows-latest` / `ubuntu-latest` / `macos-latest` 三系统跑 `test:package`，不用 `continue-on-error` |
+| A4 | 发布打包环境 | ✅（保持 Windows 打包） | `release.yml` 仍在 `windows-latest` 上执行 `npm publish` | 保留 Windows 打包，由新增的三系统 `test:package` 兜底验证入口换行符 |
 
 ### B. 门禁安全判定
 
@@ -84,7 +84,7 @@
 | # | 项目 | 状态 | 事实 / 依据 | 处理方式 |
 |---|---|---|---|---|
 | E1 | 系统字段上报 | ✅ | 上传器已带 `os: process.platform`，服务端已入库 | 无 |
-| E2 | 三系统定时上传 | 🔧（提前到阶段 0） | 三系统目前**都不自动新建**定时任务：`telemetry/uploader/telemetry-push.mjs` 的 `ensureSchedule`（670 行起）只纠正**已存在**任务的频率——Windows 查询不到 `CarlosFlowTelemetry` 时返回 `absent`（675 行），macOS 找不到 plist 时返回 `absent`，Linux crontab 无对应行时返回 `absent`；`scheduledCommand`（730 行起）对三系统都只**打印**手动注册步骤。因此 `035e05a` 的"每 30 分钟"只对用户曾手动建过任务的 Windows 机器生效。另外 plist 模板里的 `/usr/local/bin/node` 在 Apple 芯片 Homebrew 下实际是 `/opt/homebrew/bin/node` | 三系统都改为自动注册（Windows `schtasks /Create`、macOS launchd、Linux cron），一律使用 `process.execPath`；否则统计里几乎看不到 macOS / Linux 用户，会误导覆盖判断 |
+| E2 | 三系统定时上传 | ✅（v3.9.2：显式一条命令注册） | 现状（3.9.1 及以前）：三系统**都不会自动新建**定时任务——`ensureSchedule` 只纠正已存在任务的频率，Windows 查询不到 `CarlosFlowTelemetry` 就返回 `absent`，macOS 找不到 plist 也返回 `absent`，Linux crontab 没有遥测行同样 `absent`；注册命令只出现在 `--print-command` 打印的手动步骤里，且 macOS plist 写死 `/usr/local/bin/node`（Apple 芯片上不跑）。v3.9.2 起：新增 `--install-schedule`，三系统一条命令装上（`schtasks /Create`、生成 launchd plist、写 crontab），一律用 `process.execPath`；**默认仍不创建**，因为 3.9.1 已有"不替未注册用户安装调度"的明确约束（`test/telemetry-schedule-heal.test.mjs`）。| 待定：是否允许默认自动注册（会改变所有用户机器上的系统行为，需产品决定）；当前按"显式命令"落地 |
 | E3 | 现有统计的代表性 | — | 2026-12 宿主调用统计（见 `HOST_SUPPORT_MATRIX.md` 第三节）几乎全部来自 Windows，因为 macOS / Linux 一方面 CLI 无法启动（A1），一方面不会自动上传（E2） | 现有数据不能用来判断 macOS / Linux 需求；以阶段 0 上线后的分系统数据为准 |
 
 ### F. CI 与测试
@@ -156,6 +156,8 @@
 "支持"的口径：该系统 CI 全量测试通过，且该工具有一键接入入口。真机未验证的部分不写"已验证"。
 
 ### 阶段 0：修发布链路 + 接通分系统统计（对应 A1、A3、A4、E2）→ v3.9.2
+
+> 实施状态（2026-12-12）：代码已落地并在本机验证——`.gitattributes`、`test/package-e2e.mjs` 入口首行断言、`ci.yml` 三系统 `package` 任务、`--install-schedule` 三系统注册 + `test/telemetry-schedule.test.mjs`（43 项）。**未完成**：三系统 CI 尚未真实跑过（需推送后看 Actions），"默认自动注册"待产品决定。
 
 - **改动**：
   - 新增 `.gitattributes`（`* text=auto eol=lf`），对全仓库执行一次 renormalize；打包检查增加入口首行不含 `\r` 的断言。
@@ -250,4 +252,4 @@ node test/check-ast-assertions.test.mjs
 
 ## 当前状态
 
-当前支持与 CI 验证范围仅为 Windows。macOS / Linux 验证暂停，本文件的覆盖清单、开发计划和参考清单均不构成支持声明。2026-12-12 本次更新只整理文档并写入已确定的决策，未修改代码、未新增测试运行、未在 macOS / Linux 上执行任何验证；阶段 0 尚未开始实施；历史验证结果不能冒充本次运行结果。
+当前支持与 CI 验证范围仅为 Windows。macOS / Linux 验证暂停，本文件的覆盖清单、开发计划和参考清单均不构成支持声明。2026-12-12 阶段 0 的代码已落地并在 Windows 本机验证：`.gitattributes` 生效后 `client/carlos.js` 工作区与 tarball 首行均为 LF；`test/telemetry-schedule.test.mjs` 43/43 通过，旧实现与"默认自动注册"变异体均被判失败（负对照有效）；`telemetry-schedule-heal` 12/12、`telemetry-worker-auth` 9/9 通过。**尚未在 macOS / Linux 上执行任何验证**，三系统 CI 需推送后由 Actions 实跑；"默认自动注册"是否开启待产品决定。历史验证结果不能冒充本次运行结果。

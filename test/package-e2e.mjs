@@ -168,6 +168,11 @@ try {
   console.log("▶ ④ bin 入口");
   const binSrc = readFileSync(join(pkgRoot, "client", "carlos.js"), "utf8");
   check("client/carlos.js 有 node shebang", binSrc.startsWith("#!") && /node/.test(binSrc.split("\n")[0]));
+  // 入口首行不得带回车符：Windows 上打包时 core.autocrlf 会把行尾变成 CRLF，
+  // macOS / Linux 的 env 会把 \r 当成文件名的一部分，直接报 `env: node\r: No such file or directory`。
+  // 这条断言必须看**真实 tarball**，看源码目录没用（源码目录永远是对的）。
+  const binFirstLine = binSrc.split("\n")[0];
+  check("client/carlos.js 首行不含回车符（否则 macOS / Linux 上命令无法启动）", !binFirstLine.includes("\r"));
 
   // ---- 5. ghost.json 工具清单 == 服务端实际工具 ----
   console.log("▶ ⑤ 工具清单一致性");
