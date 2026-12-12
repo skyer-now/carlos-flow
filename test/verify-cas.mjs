@@ -277,8 +277,22 @@ await commitState(${JSON.stringify(sid)}, s => {
     let presented
     try { presented = await run(bindHash(), { force: true }) } finally { fs.openSync = realOpen }
     const presentation = JSON.parse(presented.content[0].text)
-    check('展示保存失败不改变已确认业务成功', presentationInjected && !presented.isError && presentation.ok === true &&
-      presentation.output_metadata.presentation_ok === false && state.loadState(sid).last_verify.ok === true)
+    const presentationOk = presentationInjected && !presented.isError && presentation.ok === true &&
+      presentation.output_metadata.presentation_ok === false && state.loadState(sid).last_verify.ok === true
+    if (!presentationOk) {
+      // 失败时把关键分支打出来：只报 false 无法区分「没走到落盘」「落盘成功」「业务被反改」
+      console.log('诊断=' + JSON.stringify({
+        presentationInjected,
+        isError: !!presented.isError,
+        ok: presentation.ok,
+        exitCode: presentation.exitCode,
+        meta: presentation.output_metadata,
+        stdout: String(presentation.stdout || '').slice(0, 40),
+        stdoutLen: String(presentation.stdout || '').length,
+        lastOk: state.loadState(sid).last_verify.ok,
+      }).slice(0, 1200))
+    }
+    check('展示保存失败不改变已确认业务成功', presentationOk)
     console.log(`验证证据专项：${checks} 条真实断言通过`)
   } finally {
     if (savedHost === undefined) delete globalThis.__CINDY_NODE__
