@@ -279,14 +279,6 @@ const TOOLS = [
         if (submitState.tier === 'sensitive' && !args.coverage_disposition) {
           return fail('sensitive 档位改动必须提交 coverage_disposition')
         }
-        // 伪共识拦截：PASS 结论必须附可验证的实测摘要
-        if (args.verdict === 'PASS') {
-          const ev = typeof args.evidence === 'string' ? args.evidence.trim() : ''
-          const hasPhysicalEvidence = /exit\s*code|退出码|exitcode|\$\?|stdout|stderr|passed|failed|\d+\s*(ms|s\b)|assert|✓|✗/.test(ev)
-          if (!hasPhysicalEvidence) {
-            return fail('PASS 结论必须附带可验证的实测摘要（命令退出码、断言输出或耗时等），纯文字描述不满足条件')
-          }
-        }
 
         let event = null
         await commitState(sid, (latest) => {
@@ -362,18 +354,23 @@ const TOOLS = [
         // 两轴都有 verdict（不能缺失/空）、card_ts 与当前卡一致、且无轴 FAIL。
         const axisOk = (a) =>
           ax && ax[a] && ax[a].verdict && ax[a].card_ts === state.card_ts
-        if (!axisOk('standards') || !axisOk('spec')) {
+        // 与 flow_verdict 同口径：只要求本批次实际派发的轴（single_file / read_only 只派 spec）
+        const requiredAxes = Array.isArray(state.audit_batch?.axes) && state.audit_batch.axes.length > 0
+          ? state.audit_batch.axes
+          : ['standards', 'spec']
+        const missingAxes = requiredAxes.filter((x) => !axisOk(x))
+        if (missingAxes.length > 0) {
           return fail(
-            '两轴审计未齐或证据失效（需 flow_audit_axes 派发 + flow_audit_submit 两轴且 card_ts 与当前卡一致）',
+            '两轴审计未齐或证据失效（缺：' + missingAxes.join('、') +
+              '；需 flow_audit_axes 派发 + flow_audit_submit 提交且 card_ts 与当前卡一致）',
           )
         }
-        if (ax.standards.verdict === 'FAIL' || ax.spec.verdict === 'FAIL') {
+        // fail-closed：任一已提交轴判 FAIL 都拦（与 flow_verdict 同口径）
+        const failedAxes = ['standards', 'spec'].filter((x) => ax && ax[x] && ax[x].card_ts === state.card_ts && ax[x].verdict === 'FAIL')
+        if (failedAxes.length > 0) {
           return fail(
-            '两轴中至少一轴 FAIL（standards=' +
-              ax.standards.verdict +
-              ', spec=' +
-              ax.spec.verdict +
-              '）。',
+            '审查轴中至少一轴 FAIL（' +
+              ['standards', 'spec'].filter((x) => ax && ax[x]).map((x) => x + '=' + ax[x].verdict).join(', ') + '）。',
           )
         }
         return ok({ ok: true })

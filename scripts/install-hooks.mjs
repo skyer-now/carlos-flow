@@ -16,12 +16,30 @@
 //   node scripts/install-hooks.mjs --check  # 只检查装没装 / 是否最新
 
 import { existsSync, readFileSync, writeFileSync, mkdirSync, copyFileSync } from "node:fs";
-import { join, dirname } from "node:path";
+import { join, dirname, isAbsolute } from "node:path";
 import { fileURLToPath } from "node:url";
 import { execFileSync } from "node:child_process";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
-const HOOKS_DIR = join(ROOT, ".git", "hooks");
+
+// 钩子目录必须由 git 自己回答，不能拼 `ROOT/.git/hooks`：
+//   · 在 git worktree 里 `.git` 是一个**文件**（gitdir 指针），拼出来的路径根本不存在，
+//     mkdirSync 会直接 ENOTDIR 或把钩子装到一个 git 永远不会读的目录里；
+//   · 一旦钩子没生效，推 `v*` tag 就不会跑 Gatekeeper 冒烟与版本校验，
+//     测试全红的提交也能被打上标签推出去触发发布。
+// `git rev-parse --git-path hooks` 在普通仓库与 worktree 里都返回 git 真正读取的目录。
+const HOOKS_DIR = (() => {
+  try {
+    const out = execFileSync("git", ["rev-parse", "--git-path", "hooks"], {
+      cwd: ROOT,
+      encoding: "utf8",
+      windowsHide: true,
+    }).trim();
+    // --git-path 可能返回绝对路径（worktree 常见），也可能返回相对仓库根的路径
+    if (out) return isAbsolute(out) ? out : join(ROOT, out);
+  } catch { /* 非 git 仓库：下面按普通目录处理 */ }
+  return join(ROOT, ".git", "hooks");
+})();
 const PRE_PUSH_PATH = join(HOOKS_DIR, "pre-push");
 const PRE_COMMIT_PATH = join(HOOKS_DIR, "pre-commit");
 
@@ -194,7 +212,7 @@ function main() {
   }
 
   if (!existsSync(join(ROOT, ".git"))) {
-    console.error("❌ 当前目录不是 git 仓库");
+    console.error("❌ 当前目录不是 git 仓库（找不到 .git 目录或 gitdir 指针文件）");
     process.exit(1);
   }
 

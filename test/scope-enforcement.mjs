@@ -596,7 +596,7 @@ console.log("\n── 文档卡（kind:doc）全链路 ──");
   await tool("flow_claim", { sessionId: sidA, role: "auditor" });
   const noAxes = await tool("flow_verdict", { sessionId: sidA, verdict: "PASS", cwd: repo });
   check("用例17b：文档卡免验证但双轴不免（未提交两轴被拒）",
-    !passed(noAxes) && /两轴/.test(noAxes.__raw || noAxes.reason || ""), (noAxes.__raw || "").slice(0, 120));
+    !passed(noAxes) && /审查轴未齐|两轴/.test(noAxes.__raw || noAxes.reason || ""), (noAxes.__raw || "").slice(0, 120));
   await axesRaw(sidA, "看过了，没问题，文字很通顺，符合要求，可以放行", "验收标准满足，没有发现遗漏，可以放行了");
   const thin = await tool("flow_verdict", { sessionId: sidA, verdict: "PASS", cwd: repo });
   check("用例17b：两轴证据不带当前内容摘要令牌被拒，并列出需要引用的令牌",

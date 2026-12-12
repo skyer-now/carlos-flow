@@ -246,11 +246,15 @@ try {
   }, 10000)
   const axesData = JSON.parse(axesRes.result.content[0].text)
   assert.equal(axesData.ok, true)
-  assert.ok(axesData.standards.prompt.includes('objective:'))
-  assert.ok(axesData.spec.prompt.includes('objective:'))
-  assert.ok(axesData.standards.file !== axesData.spec.file, '两轴 Prompt 文件名必须相互独立防重叠')
-  assert.ok(fs.existsSync(axesData.standards.file), 'standards prompt 文件必须成功持久化')
-  assert.ok(fs.existsSync(axesData.spec.file), 'spec prompt 文件必须成功持久化')
+  // 派发哪些轴由任务卡档位决定（read_only / single_file 只派 spec，跨模块/敏感才派双轴）
+  const dispatchedAxes = Array.isArray(axesData.axes) ? axesData.axes : ['standards', 'spec']
+  assert.ok(dispatchedAxes.length > 0, '至少要派发一个审查轴')
+  for (const axis of dispatchedAxes) {
+    assert.ok(axesData[axis]?.prompt?.includes('objective:'), `${axis} 轴 prompt 必须包含 objective`)
+    assert.ok(fs.existsSync(axesData[axis].file), `${axis} prompt 文件必须成功持久化`)
+  }
+  const files = dispatchedAxes.map((a) => axesData[a].file)
+  assert.equal(new Set(files).size, files.length, '各轴 Prompt 文件名必须相互独立防重叠')
 
   // 8. T14/T15 声明不存在的任务工作区派发审计时必须拒绝
   const sidWorktreeFail = 'sid-worktree-audit-fail'

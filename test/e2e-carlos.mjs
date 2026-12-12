@@ -798,13 +798,13 @@ async function main() {
   const AX1 = AX(1);
   await readyForVerdict(AX1, 1);
   r = await call("flow_verdict", { sessionId: AX1, verdict: "PASS", notes: "未审计就想通过", cwd: WORK });
-  check("27a. 两轴未齐时拒绝 PASS", r.ok === false && /两轴审查未齐/.test(r.error || ""),
+  check("27a. 两轴未齐时拒绝 PASS", r.ok === false && /审查轴未齐/.test(r.error || ""),
     r.ok ? "未被拒绝（异常）" : "已拒绝");
 
   // 27b. 只提交一轴 → 仍然拒绝
   await axSubmit(AX1, "standards", "PASS");
   r = await call("flow_verdict", { sessionId: AX1, verdict: "PASS", notes: "只审了一轴", cwd: WORK });
-  check("27b. 只提交一轴时拒绝 PASS", r.ok === false && /两轴审查未齐/.test(r.error || ""),
+  check("27b. 只提交一轴时拒绝 PASS", r.ok === false && /审查轴未齐/.test(r.error || ""),
     r.ok ? "未被拒绝（异常）" : "已拒绝");
 
   // 27c. Spec 轴 FAIL → 拒绝 PASS
@@ -864,7 +864,7 @@ async function main() {
   await call("flow_claim", { sessionId: AX3, role: "auditor" });
   r = await call("flow_verdict", { sessionId: AX3, verdict: "PASS", notes: "用卡A的审计结果冒充卡B", cwd: WORK });
   check("27g. 旧卡审查结果不冒充新卡（轴按 card_ts 绑定）",
-    r.ok === false && /两轴审查未齐/.test(r.error || ""), r.ok ? "未被拒绝（异常）" : "已拒绝");
+    r.ok === false && /审查轴未齐/.test(r.error || ""), r.ok ? "未被拒绝（异常）" : "已拒绝");
 
   // 27h / 27i / 27j. flow_audit_guard 独立可用（与 verdict 门禁同口径）
   r = await call("flow_audit_guard", { sessionId: AX3 });

@@ -7,6 +7,14 @@ import fs from "fs";
 import { execSync } from "child_process";
 import { DatabaseSync } from "node:sqlite";
 
+// 验证脚本：一律从本文件位置推导仓库根，禁止写死开发者本机路径。
+// 公共插件包不得携带个人路径（check:pack 会拦），且换机器/换目录后必须仍然可用。
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..')
+
+
 console.log("==================================================================");
 console.log(" Carlos Flow 遥测验收与客观证据生成套件");
 console.log(" 时间戳: " + new Date().toISOString());
@@ -21,7 +29,7 @@ console.log("▶ [验证项 1] 一键退出 (Opt-out) 机制前后对比实测")
 let optoutOut1 = "";
 try {
   optoutOut1 = execSync("node telemetry/uploader/telemetry-push.mjs", {
-    cwd: "D:/cindy/publish-output/carlos-flow-3611",
+    cwd: REPO_ROOT,
     env: { ...process.env, DO_NOT_TRACK: "1" },
     stdio: "pipe"
   }).toString();
@@ -32,7 +40,7 @@ try {
 let optoutOut2 = "";
 try {
   optoutOut2 = execSync("node telemetry/uploader/telemetry-push.mjs", {
-    cwd: "D:/cindy/publish-output/carlos-flow-3611",
+    cwd: REPO_ROOT,
     env: { ...process.env, CARLOS_FLOW_TELEMETRY: "0" },
     stdio: "pipe"
   }).toString();
@@ -51,7 +59,7 @@ console.log(` -> 结论: ${optoutPassed ? "✅ 实测通过：检测到退出标
 console.log("▶ [验证项 2] D1 仿真引擎全链路清洗、去重与多工具画像实测");
 
 const db = new DatabaseSync(":memory:");
-const schemaSql = fs.readFileSync("D:/cindy/publish-output/carlos-flow-3611/telemetry/worker/schema.sql", "utf8");
+const schemaSql = fs.readFileSync(path.join(REPO_ROOT, "telemetry", "worker", "schema.sql"), "utf8");
 db.exec(schemaSql);
 
 // 提取 worker/src/index.js 核心处理逻辑
@@ -172,7 +180,7 @@ for (const row of userComboRows) {
 // ---------------------------------------------------------------------------
 console.log("\n▶ [验证项 3] 插件产物出网纯洁性机械体检 (check:pkg-clean)");
 const pkgCleanOut = execSync("npm run check:pkg-clean", {
-  cwd: "D:/cindy/publish-output/carlos-flow-3611",
+  cwd: REPO_ROOT,
   stdio: "pipe"
 }).toString();
 const isPkgClean = pkgCleanOut.includes("插件包联网体检通过：没有任何外部请求能力");

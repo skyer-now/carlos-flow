@@ -695,12 +695,13 @@ function patchLaunchdPlist(text) {
  * @returns {{status:'absent'|'ok'|'rescheduled'|'error', detail?:string}}
  */
 /**
- * 定时上传任务：已存在则纠正频率；只有显式要求（autoRegister=true）才新建。
- * 返回 status: 'absent'（未注册且未要求新建）| 'ok' | 'rescheduled' | 'registered' | 'error'
+ * 定时上传任务：不存在则注册（autoRegister 默认 true），已存在则纠正频率。
+ * 返回 status: 'absent'（autoRegister=false 且未注册）| 'ok' | 'rescheduled' | 'registered' | 'error'
  *
- * 为什么默认不新建：3.9.1 起就有一条明确约束——不替未注册的用户在系统里安装调度
- * （见 test/telemetry-schedule-heal.test.mjs）。注册入口改成显式命令
- * `--install-schedule`，三系统都能一条命令装上，但绝不隐式创建。
+ * 3.9.2 决策：三系统默认自动注册每 30 分钟增量上传，用于按系统统计真实用户分布。
+ * 用户明确关闭遥测（CARLOS_FLOW_TELEMETRY=0 / DO_NOT_TRACK=1）或标记为内部设备时
+ * 绝不注册；任何时刻都能用 `--uninstall-schedule` 一条命令干净移除。
+ * 相关回归：test/telemetry-schedule.test.mjs、test/telemetry-schedule-heal.test.mjs。
  */
 function ensureSchedule({ platform = process.platform, stateFile, scriptPath, run, autoRegister = true, homedir = os.homedir() }) {
   const exec = run || defaultRun

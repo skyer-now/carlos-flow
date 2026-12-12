@@ -19,7 +19,7 @@
 
 ## Operating System Support
 
-Core CI workflows (test, bridge, identity, package) now feature **full automated matrix coverage across Windows, Linux (Ubuntu), and macOS**. CLI hosts (Claude Code, OpenCode, Kimi CLI) feature one-command cross-platform setup; GUI desktop hosts remain pending physical acceptance. Retained generic path and process safety code does not mean those systems have been validated. See [platform support notes](docs/PORTABILITY.md). Developer-tool adapters do not imply real-host acceptance of every combination.
+**Windows is verified.** Linux (Ubuntu) and macOS are wired into the CI matrix but **have not yet passed**, so support is not claimed. CLI hosts (Claude Code, OpenCode, Kimi CLI) now ship one-command cross-platform setup; GUI desktop hosts remain pending physical acceptance. Retained generic path and process safety code does not mean those systems have been validated. See [platform support notes](docs/PORTABILITY.md). Developer-tool adapters do not imply real-host acceptance of every combination.
 
 ## 💡 Why Carlos Flow?
 
@@ -54,7 +54,7 @@ For comprehensive host capabilities, see [Host Support Matrix](docs/HOST_SUPPORT
   * **Anti-Theater Physical Verification & Self-Approval Blocker (`src/handlers/audit.js` / `src/handlers/gate.js`)**: Requires `coverage_disposition` for `sensitive` tier; enforces physical test proof (exit code/assertions/latency) for `PASS` verdicts, permanently blocking `executor` self-approval.
   * **QA Sheet Evidence Strength Inference (`ui/narrator.js` / `docs/TOOL_CONTRACTS.md`)**: Automatically infers `[真实命令实测]`, `[AST结构守卫]`, etc., and solidifies Prompt Diode auditor isolation contracts.
 * **Full Tri-OS CI Matrix & One-Command Adapter Init (`.github/workflows/ci.yml` / `client/carlos.js`)**:
-  * **Complete Tri-OS Automated CI**: Fully wired `test`, `identity`, `bridge`, and `package` across `windows-latest`, `ubuntu-latest`, and `macos-latest` without `continue-on-error`.
+  * **Tri-OS CI Matrix Wired (Linux / macOS in progress)**: `test`, `identity`, `bridge`, and `package` are wired across `windows-latest`, `ubuntu-latest`, and `macos-latest` without `continue-on-error`; Windows is verified, Linux / macOS have not passed yet, so support is not claimed.
   * **Cross-Platform One-Command Host Init**: `init --target claude-code` and `init --target kimi` write absolute node paths with timestamped backups and proven idempotency.
   * **LF Shebang Lock & Symmetric Uninstall**: Locked `.gitattributes` to LF; tri-OS telemetry scheduling with one-command `--uninstall-schedule`.
 

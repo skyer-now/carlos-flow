@@ -84,6 +84,22 @@ jobs:
           npm run test:advisory-int
           npm run test:advisory-mut
           npm run test:windows
+          # 以下套件此前只在本机跑过、没有进任何 workflow，等于没被日常守护：
+          #   · 遥测调度注册/卸载（三系统分支）
+          #   · 门禁重定向精度与 auditor 只读拦截
+          #   · 结构侵蚀度量
+          #   · 审查轴分档派发
+          #   · 角色隔离与审查轴齐备
+          #   · B1/B3/B4/B5/B6 安全判定
+          #   · 审计轴 prompt 与批次校验
+          node test/telemetry-schedule.test.mjs
+          node test/telemetry-schedule-heal.test.mjs
+          node --test test/gate-redirection-and-role.test.mjs
+          node --test test/structure-metrics.test.mjs
+          node test/audit-tier-depth.test.mjs
+          node test/role-separation.test.mjs
+          node test/gate-security-stage1.test.mjs
+          node test/audit-input-verify.mjs
         env:
           CARLOS_FLOW_MCP_ROOT: ${{ github.workspace }}
           CARLOS_FLOW_HOME: ${{ runner.temp }}/carlos-flow-home

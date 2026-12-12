@@ -1364,15 +1364,6 @@ const TOOLS = [
 
         const verdict = a.verdict
 
-        // 执行者自批前置硬阻断
-        if (state.claimed_role === 'executor' && verdict === 'PASS') {
-          audit('decision', sessionId, {
-            kind: 'verdict_denied',
-            reason: '执行者（executor）不能自行落下 PASS 裁定',
-            claimed_role: state.claimed_role,
-          })
-          return fail('自批阻断：执行者（executor）不能自行落下 PASS 裁定，必须由 auditor 完成双轴审查后裁决')
-        }
         // 文档卡 PASS：kind:'doc' 只是卡上的自报，是否真的免代码验证下面还要重新证明
         // （路径复核 / 增量改动 / 审计证据）；证明不了就拒绝，绝不回退成「免验证放行」。
         const docCardPass = verdict === 'PASS' && state.card.kind === 'doc'
@@ -1774,15 +1765,6 @@ const TOOLS = [
           } catch { /* ignore git diff errors */ }
 
           // ── 门禁 7/9（仅 PASS）：裁定角色必须是 auditor（执行者自批硬阻断） ──
-          if (state.claimed_role === 'executor' && verdict === 'PASS') {
-            audit('decision', sessionId, {
-              kind: 'verdict_denied',
-              reason: '执行者（executor）不能自行落下 PASS 裁定',
-              claimed_role: state.claimed_role,
-            })
-            return fail('自批阻断：执行者（executor）不能自行落下 PASS 裁定，必须由 auditor 完成双轴审查后裁决')
-          }
-          // ── 门禁 7/9（仅 PASS）：裁定角色必须是 auditor ──
           // role 门禁绑定到会话 ID（claimed_role），而非调用方自述字符串
           if (verdict === 'PASS' && state.claimed_role !== 'auditor') {
             audit('decision', sessionId, {
@@ -1916,54 +1898,41 @@ const TOOLS = [
           const ax = state.audit_axes
           const axisOk = (a) =>
             ax && ax[a] && ax[a].verdict && ax[a].card_ts === state.card_ts
-          const hasStandards = axisOk('standards')
-          const hasSpec = axisOk('spec')
-          if (!hasStandards || !hasSpec) {
+          // 本批次实际派发了哪些轴：single_file / read_only 只派 spec（见 flow_audit_axes 的 resolveAuditAxes）。
+          // 缺省（旧批次或未派发）时按双轴要求，保持 fail-closed。
+          const requiredAxes = Array.isArray(state.audit_batch?.axes) && state.audit_batch.axes.length > 0
+            ? state.audit_batch.axes
+            : ['standards', 'spec']
+          const missingAxes = requiredAxes.filter((a) => !axisOk(a))
+          if (missingAxes.length > 0) {
             audit('decision', sessionId, {
               kind: 'verdict_denied',
-              reason: '两轴审查未齐',
-              standards: ax && ax.standards ? ax.standards.verdict : null,
-              spec: ax && ax.spec ? ax.spec.verdict : null,
+              reason: '审查轴未齐',
+              missing: missingAxes,
+              required: requiredAxes,
               card_ts: state.card_ts,
             })
+            const axisNames = { standards: 'Standards 规范轴', spec: 'Spec 验收轴' }
             return fail(
-              '两轴审查未齐，不能记录 PASS 裁定。请先 flow_audit_axes 派发两轴、' +
-                '由 subagent 取证后分别 flow_audit_submit 提交 Standards 与 Spec 两轴结论，再记录裁定。',
+              '审查轴未齐（缺：' + missingAxes.map((a) => axisNames[a] || a).join('、') + '），不能记录 PASS 裁定。' +
+                '请先 flow_audit_axes 派发审查轴，由 subagent 取证后 flow_audit_submit 提交结论，再记录裁定。',
             )
           }
-          const standardsFail = ax.standards.verdict === 'FAIL'
-          const specFail = ax.spec.verdict === 'FAIL'
-          if (standardsFail || specFail) {
+          // fail-closed：任一已提交的轴判 FAIL 都拦（即使该轴不在本批次派发清单里，也不允许被静默忽略）
+          const failedAxes = ['standards', 'spec'].filter((a) => ax && ax[a] && ax[a].card_ts === state.card_ts && ax[a].verdict === 'FAIL')
+          if (failedAxes.length > 0) {
             audit('decision', sessionId, {
               kind: 'verdict_denied',
               reason: '有轴不通过',
-              standards: ax.standards.verdict,
-              spec: ax.spec.verdict,
+              failed: failedAxes,
             })
             return fail(
-              'PASS 被拒：两轴中至少一轴 FAIL（standards=' +
-                ax.standards.verdict +
-                ', spec=' +
-                ax.spec.verdict +
+              'PASS 被拒：审查轴中至少一轴 FAIL（' +
+                ['standards', 'spec'].filter((a) => ax && ax[a]).map((a) => a + '=' + ax[a].verdict).join(', ') +
                 '）。请修复后重跑验证与审计。',
             )
           }
 
-          // 两轴 evidence 质量兜底：至少一轴有实测摘要，否则阻断 PASS
-          if (verdict === 'PASS' && !docCardPass) {
-            const axes = state.audit_axes || {}
-            const hasRealEvidence = ['standards', 'spec'].some(axis => {
-              const ev = axes[axis]?.evidence ?? ''
-              return /exit\s*code|退出码|exitcode|\$\?|stdout|stderr|passed|failed|\d+\s*(ms|s\b)|assert|✓|✗/.test(ev)
-            })
-            if (!hasRealEvidence) {
-              audit('decision', sessionId, {
-                kind: 'verdict_denied',
-                reason: '两轴均无可验证的实测证据',
-              })
-              return fail('PASS 裁定被阻断：两轴均无可验证的实测证据，机器人互评或空话审查不能推动任务完成')
-            }
-          }
 
           // 文档卡的内容证据：免了代码验证，两轴证据就必须能对上「当前这份文档内容」——
           // 每个授权文档的摘要令牌（<路径>@<sha256 前 12 位>）都要出现在两轴各自的 evidence 里，

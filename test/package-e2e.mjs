@@ -148,6 +148,14 @@ try {
   }
   check('真实运行包内 settings 页面脚本引用完整', pageClosure);
   const visited = new Set(); let moduleClosure = true;
+  // 已知的「开发期专用、故意不随包分发」的相对引用。
+  // 为什么需要这张表：`client/carlos.js` 的 `--target workbuddy` 分支会动态 import
+  // `../scripts/build-workbuddy.mjs`，而 `scripts/` 被 files 白名单**故意排除**
+  // （公共产物不得携带构建/发布脚本，这是既有的打包红线）。
+  // 这不是漏打包，所以不能让它把整条 closure 断言拖红；但也不能无限放宽：
+  // 下面另有一条断言，确认这些路径确实**不在** tarball 里——一旦有人把它们塞进包，
+  // 这条豁免就会过期并当场报错，逼着回来重新判断。
+  const OPTIONAL_DEV_ONLY_IMPORTS = new Set(['scripts/build-workbuddy.mjs']);
   function verifyRuntimeClosure(file) {
     if (visited.has(file)) return;
     visited.add(file);
@@ -157,12 +165,18 @@ try {
     for (const ref of readFileSync(join(pkgRoot, file), 'utf8').matchAll(/(?:\bfrom\s*|\bimport\s*\(|\brequire\s*\(|\bimport\s+)["'](\.[^"']+)["']/g)) {
       const target = resolve(dirname(join(pkgRoot, file)), ref[1]);
       if (!target.startsWith(resolve(pkgRoot) + pathSeparator)) { moduleClosure = false; continue; }
-      verifyRuntimeClosure(target.slice(resolve(pkgRoot).length + 1).replace(/\\/g, '/'));
+      const rel = target.slice(resolve(pkgRoot).length + 1).replace(/\\/g, '/');
+      if (OPTIONAL_DEV_ONLY_IMPORTS.has(rel)) continue;
+      verifyRuntimeClosure(rel);
     }
   }
   const pathSeparator = process.platform === 'win32' ? '\\' : '/';
   for (const entry of ['src/index.js', 'client/carlos.js', 'bridge/mcp-bridge.js', 'plugins/carlos-flow-trigger.js', 'settings.js', 'ui/narrator.js']) verifyRuntimeClosure(entry);
   check(`真实运行包本地依赖 closure 完整（${visited.size} 文件）`, moduleClosure);
+  // 豁免不能过期：开发期专用模块必须**确实**不在包里，否则豁免应被删除而不是默默生效。
+  for (const devOnly of OPTIONAL_DEV_ONLY_IMPORTS) {
+    check(`开发期专用模块未随包分发（${devOnly}）`, !tarEntries.has('package/' + devOnly));
+  }
 
   // ---- 4. bin 入口有 shebang（否则全局命令不可用） ----
   console.log("▶ ④ bin 入口");
