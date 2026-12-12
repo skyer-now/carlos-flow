@@ -183,13 +183,25 @@ function summary(text = '', persisted = true) {
 
 function guard(dir) {
   const absolute = path.resolve(dir)
+  const realAbsolute = fs.realpathSync(absolute)
   let current = path.parse(absolute).root
   for (const part of absolute.slice(current.length).split(path.sep).filter(Boolean)) {
     current = path.join(current, part)
     const st = fs.lstatSync(current)
-    if (!st.isDirectory() || st.isSymbolicLink()) throw new Error('工件目录路径不安全或包含符号链接')
+    if (!st.isDirectory()) throw new Error('工件目录路径不安全或包含符号链接')
+    if (st.isSymbolicLink()) {
+      // 系统级祖先别名（macOS /var → /private/var）是正常环境，不是越界：
+      // 只有「解析后仍指向本目录真实祖先」的别名才放行，指向别处一律拒绝。
+      const realCurrent = fs.realpathSync(current)
+      if (realAbsolute !== realCurrent && !realAbsolute.startsWith(realCurrent + path.sep)) {
+        throw new Error('工件目录路径不安全或包含符号链接')
+      }
+    }
   }
-  if (path.relative(absolute, fs.realpathSync(absolute)) !== '') throw new Error('工件路径发生越界')
+  // 目录自身不是链接，且真实路径必须由真实父目录 + 自身名字解释（防止隐藏改道）
+  if (path.join(fs.realpathSync(path.dirname(absolute)), path.basename(absolute)) !== realAbsolute) {
+    throw new Error('工件路径发生越界')
+  }
 }
 
 async function privateDirectory(dir) {
