@@ -406,6 +406,8 @@ export function defaultState() {
     // 两轴结论（evidence / feasibility，初始为空）、以及交付方声明清单（文本、状态、证据引用）。
     // 未创建互审时为 null。
     advisory: null,
+    // 连续验证失败死循环跟踪器：结构 { cmd, card_ts, diff_sha256, fail_count } | null
+    verify_loop_tracker: null,
     // 判定日志（有界，最多保留 50 条）：用于冷却与预算，不参与门禁。
     advisory_log: [],
   }

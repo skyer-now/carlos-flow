@@ -26,6 +26,75 @@ import {
 import { presentVerifyOutput, resolveArtifactForRead } from '../verify-output.js'
 import { collectVerifyFailure } from '../failure-memory.js'
 import { resolveTaskWorkdir, markTaskRunning, clearTaskRunning } from '../worktree.js'
+
+/**
+ * 从测试失败日志中提取结构化 findings: [{ file, line, message }]
+ * 针对 Node.js / TAP / Jest / Pytest / Go / Cargo / 典型堆栈进行提取
+ */
+export function extractVerifyFindings(stdout = '', stderr = '') {
+  const combined = `${stderr}\n${stdout}`
+  const lines = combined.split(/\r?\n/)
+  const findings = []
+  const seen = new Set()
+
+  const add = (file, line, msg) => {
+    if (!file) return
+    const cleanFile = String(file).replace(/^file:\/\/\/?/, '').replace(/\\/g, '/')
+    const lineNum = Number(line) || 1
+    const cleanMsg = String(msg || '').trim().slice(0, 300)
+    const key = `${cleanFile}:${lineNum}:${cleanMsg}`
+    if (seen.has(key)) return
+    seen.add(key)
+    findings.push({ file: cleanFile, line: lineNum, message: cleanMsg })
+  }
+
+  for (let i = 0; i < lines.length && findings.length < 20; i++) {
+    const l = lines[i]
+
+    // 1. 匹配 Node 堆栈：括号内路径或裸路径
+    const stackMatch = l.match(/\bat\s+(?:[^(]+?\(([^)]+?):(\d+):(\d+)\)|([^(\s]+?):(\d+):(\d+))\s*$/)
+    if (stackMatch) {
+      const file = stackMatch[1] || stackMatch[4]
+      const line = stackMatch[2] || stackMatch[5]
+      // 避免把 node 内部代码当成主要源码问题，但仍记录普通源码
+      if (file && !file.startsWith('node:')) {
+        const prev = lines[i - 1] && !/^\s*at\b/.test(lines[i - 1]) ? lines[i - 1].trim() : ''
+        add(file, line, prev || l.trim())
+      }
+      continue
+    }
+
+    // 2. 匹配 TAP 或 Mocha 失败用例标题
+    const tapMatch = l.match(/^(?:not ok\s+\d+\s+-\s+|[✗✕×]\s+)(.+)$/)
+    if (tapMatch) {
+      const desc = tapMatch[1].trim()
+      let foundLoc = false
+      // 向下探测 5 行看是否有位置信息
+      for (let j = i + 1; j < Math.min(lines.length, i + 6); j++) {
+        const locMatch = lines[j].match(/(?:at:?\s+|location:?\s+['"]?)([A-Za-z0-9_./\\-]+\.[a-zA-Z0-9]+):(\d+)/)
+        if (locMatch) {
+          add(locMatch[1], locMatch[2], desc)
+          foundLoc = true
+          break
+        }
+      }
+      if (!foundLoc) {
+        add('test', 1, desc)
+      }
+      continue
+    }
+
+    // 3. 匹配编译器或静态检查诊断输出
+    const diagMatch = l.match(/^([a-zA-Z0-9_./\\-]+\.[a-zA-Z0-9]+)[:(](\d+)(?:[:,\s]\d+)?\)?[:\s]+(.*)$/)
+    if (diagMatch) {
+      add(diagMatch[1], diagMatch[2], diagMatch[3])
+      continue
+    }
+  }
+
+  return findings
+}
+
 const TOOLS = [
 {
     name: 'flow_run_verify',
@@ -147,6 +216,31 @@ const TOOLS = [
         // 此类跨运行期改动必须被判为证据失效（STALE），绝不能把绿灯绑定给跑完后的新代码。
         const preFingerprint = await workspaceFingerprintAsync(workdir || process.cwd(), runtime)
         if (fingerprintFailed(preFingerprint)) return fail(fingerprintError(preFingerprint))
+
+        // 连续相同失败死循环熔断检测（防无效重试空耗）：
+        // 若在当前任务卡下，命令一致、工作区代码无变动（diff_sha256 相同），
+        // 且此前已经连续 3 次验证失败，直接熔断拦截并提示调整思路。
+        const currentDiffSha = preFingerprint?.diff_sha256 || ''
+        const loopState = state.verify_loop_tracker
+        if (!isForce && loopState &&
+            loopState.cmd === verifiedCmd &&
+            loopState.card_ts === verifiedCardTs &&
+            loopState.diff_sha256 === currentDiffSha &&
+            typeof loopState.fail_count === 'number' &&
+            loopState.fail_count >= 3) {
+          audit('decision', sessionId, {
+            kind: 'verify_loop_blocked',
+            cmd: verifiedCmd,
+            fail_count: loopState.fail_count,
+            diff_sha256: currentDiffSha,
+            reason: '工作区代码无任何变动且验证已连续失败 3 次，触发死循环熔断拦截',
+          })
+          return fail(
+            `[Carlos 熔断] 检测到工作区代码没有任何修改且已连续 ${loopState.fail_count} 次运行同一验证失败。` +
+            '为避免死循环空耗 Token，当前验证已被熔断拦截。请先检查错误日志并调整代码后再重新执行验证（如确需强制重跑请传 force: true）。'
+          )
+        }
+
         // 缓存未命中与普通验证也须核命令前身份；换卡不能沿旧命令继续执行。
         let executionCurrent = false
         await withStateLock(sessionId, () => {
@@ -276,6 +370,28 @@ const TOOLS = [
             state2.verdict = null
             state2.verdict_role = null
             state2.verdict_ts = 0
+
+            // 维护连续验证失败死循环计数器
+            const prevLoop = state2.verify_loop_tracker
+            const currentDiff = fingerprint?.diff_sha256 || ''
+            if (prevLoop && prevLoop.cmd === verifiedCmd && prevLoop.card_ts === verifiedCardTs && prevLoop.diff_sha256 === currentDiff) {
+              state2.verify_loop_tracker = {
+                cmd: verifiedCmd,
+                card_ts: verifiedCardTs,
+                diff_sha256: currentDiff,
+                fail_count: (prevLoop.fail_count || 0) + 1,
+              }
+            } else {
+              state2.verify_loop_tracker = {
+                cmd: verifiedCmd,
+                card_ts: verifiedCardTs,
+                diff_sha256: currentDiff,
+                fail_count: 1,
+              }
+            }
+          } else {
+            // 验证通过时重置死循环计数器
+            state2.verify_loop_tracker = null
           }
         })
 
@@ -298,8 +414,11 @@ const TOOLS = [
             )
           } catch {}
         }
+        const presented = await presentVerifyOutput(result, { flowHome: FLOW_HOME, sessionId, outputHash })
+        const findings = !result.ok ? extractVerifyFindings(result.stdout, result.stderr) : []
         return ok({
-          ...await presentVerifyOutput(result, { flowHome: FLOW_HOME, sessionId, outputHash }),
+          ...presented,
+          findings,
           cwd: workdir || process.cwd(),
         })
       } catch (e) {
