@@ -1,15 +1,19 @@
-## [3.9.2] - 2026-12-12 — 阶段 0：发布链路换行符修复与遥测三系统自动调度
+## [3.9.2] - 2026-12-12 — 跨平台全矩阵覆盖、一键接入与融合方案安全加固
 
 ### ✨ 新增 | Added
 
-- **三系统定时调度自动注册**：上传器默认在 Windows、macOS 与 Linux 上自动注册每 30 分钟增量上传调度，支持按系统分类统计真实活跃情况。
-- **对称卸载指令**：新增 `--uninstall-schedule`，支持在 Windows（schtasks /Delete）、macOS（launchctl unload 并清理 plist）及 Linux（过滤 crontab 遥测行）下一键干净移除定时任务。
-- **三系统装包与握手验证 CI**：新增 `package` 工作流矩阵，跨 windows-latest、ubuntu-latest、macos-latest 跑 `test:package`。
+- **底层空洞重定向过滤与 Auditor 只读硬拦截**（`src/judge/gate-eval.js`）：剥离 `2>/dev/null`、`2>&1`、`2>nul` 等无目标重定向，放行只读排障；会话处于 `auditor` 角色时全局硬拦截所有写文件操作。
+- **结构侵蚀度量与分档派发**（`src/judge/structure.js` / `src/handlers/audit.js`）：纯函数计算新增圈复杂度与重复行；单文件改动派发 `spec` 单轴，跨模块/敏感配置派发双轴。
+- **敏感档位强处置与防假绿实测校验**（`src/handlers/audit.js` / `src/handlers/gate.js`）：`sensitive` 档位强制要求 `coverage_disposition` 回执；`PASS` 结论与裁定强制校验物理实测证据（命令退出码/断言/耗时），硬阻断 `executor` 自批与无证据伪共识。
+- **交付单证据硬度自动推断**（`ui/narrator.js`）：依据证据特征自动标注 `[真实命令实测]`、`[AST结构守卫]`、`[静态核查]` 或 `[逻辑推演]`。
+- **命令行工具跨平台一键接入**（`client/carlos.js`）：新增 `init --target claude-code` 与 `init --target kimi`，写入当前 node 绝对路径并备份。
+- **三系统 CI 全矩阵覆盖**（`.github/workflows/ci.yml`）：`test`、`identity`、`bridge`、`package` 全面接入 `windows-latest`、`ubuntu-latest`、`macos-latest`。
+- **三系统定时调度自动注册与对称卸载**（`telemetry/uploader/telemetry-push.mjs`）：三系统默认自动注册增量上传，新增 `--uninstall-schedule` 对称卸载。
 
 ### 🚀 改进 | Changed
 
-- **CLI 入口换行符强制为 LF**：引入 `.gitattributes`（`* text=auto eol=lf`），解决 Windows 打包 CRLF 导致 macOS / Linux 报错 `env: node\r: No such file or directory` 的问题（A1）。
-- **调度策略演进**：调整 v3.9.1「从未注册用户不安装」策略为「三系统默认自动注册，关遥测绝不注册」，并在发布说明与文档中明确声明。
+- **CLI 入口换行符强制为 LF**（`.gitattributes` / `test/package-e2e.mjs`）：解决 Windows 打包 CRLF 导致 macOS / Linux 启动报错问题。
+- **宿主支持矩阵与红线契约对齐**（`docs/HOST_SUPPORT_MATRIX.md` / `AGENTS.md` / `docs/TOOL_CONTRACTS.md`）：核心 CLI 对齐三系统 CI 状态，桌面 GUI 标注待实测。
 
 ## [3.9.1] - 2026-12-12 — 调度自愈：升级后自动把已有定时任务纠正为每 30 分钟
 

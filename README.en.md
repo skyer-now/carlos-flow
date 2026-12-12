@@ -19,7 +19,7 @@
 
 ## Operating System Support
 
-Currently, only **Windows** is supported. CI and release workflows use only `windows-latest`; macOS / Linux validation is paused and support is not claimed. Retained generic path and process safety code does not mean those systems have been validated. See [platform support notes](docs/PORTABILITY.md). Developer-tool adapters do not imply real-host acceptance of every combination.
+Core CI workflows (test, bridge, identity, package) now feature **full automated matrix coverage across Windows, Linux (Ubuntu), and macOS**. CLI hosts (Claude Code, OpenCode, Kimi CLI) feature one-command cross-platform setup; GUI desktop hosts remain pending physical acceptance. Retained generic path and process safety code does not mean those systems have been validated. See [platform support notes](docs/PORTABILITY.md). Developer-tool adapters do not imply real-host acceptance of every combination.
 
 ## 💡 Why Carlos Flow?
 
@@ -44,17 +44,19 @@ For comprehensive host capabilities, see [Host Support Matrix](docs/HOST_SUPPORT
 
 ## 🌟 Highlights & New Features in v3.9.2
 
-### v3.9.2 Changelog: Stage 0 Cross-Platform Release Packaging & Tri-OS Telemetry Scheduling
+### v3.9.2 Changelog: Tri-OS CI Matrix, Unified Host Init & Fused Security Guardrails
 
 > Sourced from live git diff of v3.9.2. For detailed release notes, see [RELEASE_NOTES.md](./RELEASE_NOTES.md) and [CHANGELOG.md](./CHANGELOG.md).
 
-* **CLI Shebang Linebreak Fix (`client/carlos.js` / `.gitattributes`)**:
-  * **Locked LF Line Endings**: Added `.gitattributes` (`* text=auto eol=lf`) to permanently resolve the issue where Windows builds with CRLF failed on macOS / Linux with `env: node\r: No such file or directory`.
-  * **Real Tarball Assertions & Multi-OS CI**: Added shebang LF assertions in `test/package-e2e.mjs`; introduced a new `package` CI workflow matrix running real packaging and MCP handshake tests on `windows-latest`, `ubuntu-latest`, and `macos-latest`.
-* **Tri-OS Telemetry Scheduling & Symmetric Uninstall (`telemetry/uploader/telemetry-push.mjs`)**:
-  * **Default 30-Minute Schedule**: Automatically registers an incremental 30-minute upload job across Windows (schtasks), macOS (launchd plist), and Linux (crontab) to measure authentic platform activity.
-  * **One-Command Clean Uninstall**: Added `--uninstall-schedule` to completely wipe scheduled jobs across all three operating systems on demand.
-  * **Strict Opt-Out Honored**: Automatically suppressed if `CARLOS_FLOW_TELEMETRY=0`, `DO_NOT_TRACK=1`, or the device is marked internal.
+* **Fused Security Guardrails: Redirection Precision, Structure Metrics & Self-Approval Breaker**:
+  * **Hollow Redirection Stripping & Auditor Read-Only Enforcement (`src/judge/gate-eval.js`)**: Safely strips `2>/dev/null`, `2>&1`, and `2>nul` to unblock read-only diagnostics while mechanically blocking any file write when `claimed_role === 'auditor'`.
+  * **Structure Erosion Metrics & Tiered Dispatch (`src/judge/structure.js` / `src/handlers/audit.js`)**: Measures added cyclomatic complexity (`cc_added`) and duplicate lines (`dup_lines`) with zero added dependencies; dispatches `spec` for single-file changes and dual axes for cross-module/sensitive changes.
+  * **Anti-Theater Physical Verification & Self-Approval Blocker (`src/handlers/audit.js` / `src/handlers/gate.js`)**: Requires `coverage_disposition` for `sensitive` tier; enforces physical test proof (exit code/assertions/latency) for `PASS` verdicts, permanently blocking `executor` self-approval.
+  * **QA Sheet Evidence Strength Inference (`ui/narrator.js` / `docs/TOOL_CONTRACTS.md`)**: Automatically infers `[真实命令实测]`, `[AST结构守卫]`, etc., and solidifies Prompt Diode auditor isolation contracts.
+* **Full Tri-OS CI Matrix & One-Command Adapter Init (`.github/workflows/ci.yml` / `client/carlos.js`)**:
+  * **Complete Tri-OS Automated CI**: Fully wired `test`, `identity`, `bridge`, and `package` across `windows-latest`, `ubuntu-latest`, and `macos-latest` without `continue-on-error`.
+  * **Cross-Platform One-Command Host Init**: `init --target claude-code` and `init --target kimi` write absolute node paths with timestamped backups and proven idempotency.
+  * **LF Shebang Lock & Symmetric Uninstall**: Locked `.gitattributes` to LF; tri-OS telemetry scheduling with one-command `--uninstall-schedule`.
 
 ### v3.9.1 Changelog: Self-healing schedule, upgraded installs switch to every 30 minutes
 

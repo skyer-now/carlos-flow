@@ -1,26 +1,21 @@
 # Carlos Flow v3.9.2 发布说明
 
-本版本聚焦于**跨平台发布链路与通用安全修复（阶段 0）**，使 macOS / Linux 用户安装后能够正常执行命令，遥测支持分系统真实统计，并提供对称的卸载能力。
+本版本包含**跨平台完整支持与发布链路修复（阶段 0–5）**以及**融合方案门禁精度与审查深度加固**：
 
-## 一、CLI 入口换行符修复 (A1 / A3 / A4)
+## 一、融合方案：底层拦截精度、结构侵蚀度量与自批阻断
+- **空洞重定向过滤 (`src/judge/gate-eval.js`)**：精准剥除 `2>/dev/null`、`2>&1`、`1>/dev/null`、`>/dev/null`、`&>/dev/null`、`2>nul` 等无目标重定向，`echo hello > out.txt 2>/dev/null` 等真实写入 100% 保持机械阻断。
+- **Auditor 角色只读硬拦截 (`src/judge/gate-eval.js`)**：会话处于 `claimed_role === 'auditor'` 审查态时，硬阻断所有写文件工具与写文件 Shell 命令。
+- **结构侵蚀度量与分档派发 (`src/judge/structure.js` / `src/handlers/audit.js`)**：零新增依赖（复用包内 `vendor/acorn.mjs`）度量新增 Diff 圈复杂度（`cc_added`）与重复行（`dup_lines`）；`read_only`/`single_file` 仅派发 `spec` 轴，`cross_module`/`sensitive` 派发双轴。
+- **敏感档位强处置与防假绿实测校验 (`src/handlers/audit.js` / `src/handlers/gate.js`)**：`sensitive` 档位强制要求 `coverage_disposition` 回执；`PASS` 结论与裁定强制校验物理实测证据（命令退出码、断言、耗时），硬阻断 `executor` 自批与无实测伪共识。
+- **交付单证据硬度标识 (`ui/narrator.js`)**：自动推断 `[真实命令实测]`、`[AST结构守卫]`、`[静态核查]` 或 `[逻辑推演]`。
+- **审查独立性契约固化 (`docs/TOOL_CONTRACTS.md`)**：固化单向信道隔离（Prompt Diode）与独立取证边界。
 
-- **问题**：Windows 下打包受 `core.autocrlf` 影响，导致发布包内 `client/carlos.js` 首行为 `#!/usr/bin/env node\r\n`。在 macOS / Linux 上执行会报错 `env: node\r: No such file or directory`，命令无法启动。
-- **现在**：
-  - 新增 `.gitattributes`（`* text=auto eol=lf`），锁定仓库检出与打包时首选 LF 换行。
-  - `test/package-e2e.mjs` 增加入口首行断言，必须读取**真实打包生成的 tarball** 验证首行不含 `\r`。
-  - CI 新增 `package` 任务：在 `windows-latest`、`ubuntu-latest`、`macos-latest` 三系统上执行完整的装包与 MCP 握手测试，且不用 `continue-on-error`。
-
-## 二、遥测调度策略调整与三系统自动注册 (E2)
-
-- **策略变更（相对 v3.9.1）**：v3.9.1 声明仅纠正已存在的任务，但实测发现 macOS / Linux 用户无法自发手动创建调度，导致无法按系统统计活跃情况，评估 Mac 适配需求。v3.9.2 起**三系统默认自动注册每 30 分钟上传任务**。
-- **对称卸载**：新增 `--uninstall-schedule` 命令，Windows 删除计划任务、macOS 卸载并删除 launchd plist、Linux 从 crontab 过滤移除。删除逻辑置于设备排除之前，确保随时可以一键移除。
-- **安全与控制**：用户明确关闭遥测（`CARLOS_FLOW_TELEMETRY=0` 或 `DO_NOT_TRACK=1`）或内部设备标记时，**绝不自动注册**。
-
-## 三、验证
-
-- 新增 `test/telemetry-schedule.test.mjs`（55 项）：覆盖 Windows/macOS/Linux 的自动注册、显式卸载、路径升级容错、关闭保护与异常处理。
-- `test/telemetry-schedule-heal.test.mjs`（14 项）：对齐默认自动注册与关闭保护断言。
-- 门禁双轴审查（Evidence / Feasibility）全面通过。
+## 二、跨平台全面支持与一键接入 (阶段 0–5)
+- **CLI 入口换行符锁定为 LF (A1 / A3 / A4)**：新增 `.gitattributes`（`* text=auto eol=lf`），tarball 增加入口首行无 `\r` 断言。
+- **三系统 CI 全矩阵自动化验证**：`.github/workflows/ci.yml` 核心任务（`test`、`identity`、`bridge`、`package`）全部接入 `windows-latest`、`ubuntu-latest`、`macos-latest`。
+- **命令行工具跨平台一键接入 (`client/carlos.js`)**：新增 `init --target claude-code` 与 `init --target kimi`，写入当前 node 绝对路径并留时间戳备份，测试严格幂等。
+- **三系统遥测自动注册与对称卸载 (E2)**：默认每 30 分钟增量上传；新增 `--uninstall-schedule` 一键干净清除；关闭遥测或内部设备绝不注册。
+- **支持矩阵与文档对齐**：`docs/HOST_SUPPORT_MATRIX.md`、`docs/PORTABILITY.md`、`AGENTS.md` 严密同步三系统 CI 状态与桌面端实测边界。
 
 ---
 

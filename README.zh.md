@@ -11,7 +11,7 @@
 
 ## 操作系统支持
 
-当前仅支持 **Windows**。CI 与发布工作流仅使用 `windows-latest`；macOS / Linux 验证暂停，不声明支持。保留通用路径与进程安全代码不等于其它系统已验证，详见 [平台支持说明](docs/PORTABILITY.md)。开发工具适配不代表所有宿主组合均已实机验收。
+当前核心流水线（test / bridge / identity / package）已实现 **Windows、Linux (Ubuntu) 与 macOS 三系统全矩阵自动化 CI 覆盖**。命令行宿主（Claude Code、OpenCode、Kimi CLI）具备跨平台一键接入能力；GUI 桌面软件待实机充分验收。保留通用路径与进程安全代码不等于其它系统已验证，详见 [平台支持说明](docs/PORTABILITY.md)。开发工具适配不代表所有宿主组合均已实机验收。
 
 ## 💡 为什么需要 Carlos 工作流？
 
@@ -36,17 +36,19 @@ Carlos 工作流为使用 AI 的个人开发者提供**带证据链和负对照�
 
 ## 🌟 核心特性与亮点 (v3.9.2)
 
-### v3.9.2 更新说明：阶段 0 跨平台发布链路换行符修复与三系统定时调度
+### v3.9.2 更新说明：跨平台全矩阵覆盖、一键接入与融合方案安全加固
 
 > 本节依据 v3.9.2 真实 Git Diff 整理，详细说明见 [RELEASE_NOTES.md](./RELEASE_NOTES.md) 与 [CHANGELOG.md](./CHANGELOG.md)。
 
-* **发布包入口换行符修复 (`client/carlos.js` / `.gitattributes`)**：
-  * **锁定 LF 换行**：新增 `.gitattributes`（`* text=auto eol=lf`），彻底解决 Windows 下打包 CRLF 导致 macOS / Linux 启动报 `env: node\r: No such file or directory` 的已知问题。
-  * **真实 tarball 检查与三系统 CI**：`test/package-e2e.mjs` 增加入口首行断言；CI 新增 `package` 任务，在 `windows-latest`、`ubuntu-latest`、`macos-latest` 三系统上跑真实装包与 MCP 握手测试。
-* **三系统定时调度与对称卸载 (`telemetry/uploader/telemetry-push.mjs`)**：
-  * **三系统默认自动注册**：上传器默认在 Windows（schtasks）、macOS（launchd plist）与 Linux（crontab）自动注册每 30 分钟增量上传调度，支持按操作系统统计真实活跃用户分布。
-  * **一键对称卸载**：新增 `--uninstall-schedule`，三系统一条命令干净清除定时任务，确保可随时无残留移除。
-  * **尊重关闭配置**：用户设置 `CARLOS_FLOW_TELEMETRY=0`、`DO_NOT_TRACK=1` 或标记为内部设备时，绝不自动注册。
+* **融合方案：底层拦截精度、结构侵蚀度量与自批阻断**：
+  * **空洞重定向剥离与 Auditor 角色只读硬拦截 (`src/judge/gate-eval.js`)**：剥除 `2>/dev/null`、`2>&1`、`2>nul` 等无目标重定向，放行安全排障；对处于 `claimed_role === 'auditor'` 的审查会话全局硬阻断一切文件修改。
+  * **结构侵蚀度量与分档审查 (`src/judge/structure.js` / `src/handlers/audit.js`)**：零新增依赖度量 Diff 圈复杂度（`cc_added`）与重复行（`dup_lines`）；单文件改动精简派发 `spec` 轴，跨模块/敏感配置派发双轴。
+  * **防假绿物理实测校验与自批阻断 (`src/handlers/audit.js` / `src/handlers/gate.js`)**：`sensitive` 档位强制要求 `coverage_disposition` 回执；`PASS` 结论强制校验物理实测证据（命令退出码/断言/耗时），硬阻断 `executor` 自批与伪共识。
+  * **交付单证据硬度推断与独立性契约 (`ui/narrator.js` / `docs/TOOL_CONTRACTS.md`)**：自动推断 `[真实命令实测]`、`[AST结构守卫]` 等证据硬度，固化单向信道隔离契约。
+* **跨平台全矩阵覆盖与一键接入 (`.github/workflows/ci.yml` / `client/carlos.js`)**：
+  * **三系统 CI 全矩阵自动化验证**：`test`、`identity`、`bridge`、`package` 全面接入 `windows-latest`、`ubuntu-latest`、`macos-latest`，不使用 `continue-on-error`。
+  * **命令行宿主跨平台一键接入**：`init --target claude-code` 与 `init --target kimi` 自动写入当前 node 绝对路径并生成带时间戳备份，测试严格幂等。
+  * **换行符锁定与遥测对称卸载**：`.gitattributes` 锁定 LF，三系统定时任务默认自动注册并支持 `--uninstall-schedule` 一键干净清除。
 
 ### v3.9.1 更新说明：调度自愈，升级后自动纠正为每 30 分钟上报
 
