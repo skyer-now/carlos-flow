@@ -1,14 +1,17 @@
 ## [3.8.1] - 2026-12-11 — 只读排障放行、WorkBuddy 微内核白名单复用与基准复跑规范
 
-### ✨ 新增 | Added
+### 🚀 改进 | Changed
 
-- （待补充）
+- **只读排障命令放行**（`src/judge/gate-eval.js`）：放行 `grep/egrep/fgrep/cat/head/tail/less/more/wc/diff/file/find/git status/git diff/git log` 等纯读取探查命令，彻底消除排障、代码审查时读取 Hook 脚本或状态配置被门禁误拦截为“篡改 Hook/系统配置”的阻碍。
+- **WorkBuddy 适配层对齐微内核**（`adapters/workbuddy/preflight.mjs`）：复用微内核导出的 `IGNORED_REDIRECT_TARGETS` 白名单，过滤 `/dev/null`、`nul`、`/dev/stdout` 等不产生实际写入的伪重定向目标，消除版本漂移与误拦截。
+- **性能基准自复跑规范**（`README.md` / `scripts/bench-latency.mjs`）：详细文档章节补齐端到端延迟与 Token 经济学基准自复跑命令（`node scripts/bench-latency.mjs`），让 Schema 动态加载、工件切片读取与代数剪枝投影指标具备独立复现核验能力。
 
 ## [3.8.0] - 2026-12-11 — 全宿主架构统一、WorkBuddy专版纳回主仓与单仓多通道打包支持
 
 ### ✨ 新增 | Added
 
-- （待补充）
+- **多宿主统一架构**：将 WorkBuddy 专版适配逻辑完整归入主仓 `adapters/workbuddy/`，实现单仓构建、跨平台统一内核与多通道打包分发。
+- **轻量化微内核集成**：微内核统一为 OpenCode、Kimi、Claude Code、Cursor 及 WorkBuddy 提供一致的未开卡拦截、任务卡作用域校验与间接偷写防护。
 
 ## [3.6.15] - 2026-12-11 — 多宿主统一门禁内核、Kimi/Claude 物理硬门禁实测与合规分析报告
 

@@ -117,6 +117,14 @@ if (pkg) {
       } else {
         fail(`${filename} 特性大纲标题版本 = ${headerVer || "(未指定/不符)"}，期望 v${ver}`);
       }
+      // 强门禁：首页核心特性大纲首段必须包含当前版本的更新说明标题（### vX.Y.Z 更新说明），严禁只升版本号不写新特性
+      const updateSectionMatch = content.match(/###\s+v(\d+\.\d+\.\d+)\s+更新说明/);
+      const updateVer = updateSectionMatch ? updateSectionMatch[1] : null;
+      if (updateVer === ver) {
+        pass(`${filename} 首屏更新说明已包含当前版本 v${ver}`);
+      } else {
+        fail(`${filename} 首屏更新说明为 v${updateVer || "(缺失)"}，未同步当前版本 v${ver} 的更新说明正文！`);
+      }
     }
     if (filename === "README.en.md") {
       const headerMatch = content.match(/## 🌟 Highlights & New Features in v(\d+\.\d+\.\d+)/);
@@ -125,6 +133,14 @@ if (pkg) {
         pass(`${filename} 特性大纲标题版本 = ${headerVer}`);
       } else {
         fail(`${filename} 特性大纲标题版本 = ${headerVer || "(未指定/不符)"}，期望 v${ver}`);
+      }
+      // 强门禁：英文版首屏更新说明也必须包含当前版本
+      const updateSectionMatch = content.match(/###\s+v(\d+\.\d+\.\d+)\s+Changelog/i);
+      const updateVer = updateSectionMatch ? updateSectionMatch[1] : null;
+      if (updateVer === ver) {
+        pass(`${filename} 首屏更新说明已包含当前版本 v${ver}`);
+      } else {
+        fail(`${filename} 首屏更新说明为 v${updateVer || "(缺失)"}，未同步当前版本 v${ver} 的更新说明正文！`);
       }
     }
   };

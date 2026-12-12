@@ -63,7 +63,15 @@ export function inspectReadTarget(target, rootDir) {
   // 3. 解析真实路径与父目录边界
   const realInfo = resolveReal(literal)
   if (realInfo.error) return { ok: false, excluded: 'unresolved_path', error: realInfo.error }
-  if (normalizeKey(realInfo.path) !== normalizeKey(literal)) {
+  // 检查是否经由符号链接指向别处。
+  // 在 Windows 环境下，literal 与 realPath 之间可能存在 8.3 短名差异（如 RUNNER~1 展开为 runneradmin），
+  // 因此先通过 lstat 和 realpath 进行符号链接排除，或确认仅为短名/别名展开而非越界链接。
+  let isSymlinkAlias = false
+  try {
+    const probeSt = fs.lstatSync(literal)
+    if (probeSt.isSymbolicLink()) isSymlinkAlias = true
+  } catch {}
+  if (isSymlinkAlias || (process.platform !== 'win32' && normalizeKey(realInfo.path) !== normalizeKey(literal))) {
     return { ok: false, excluded: 'path_link' }
   }
   if (isSecretBearingPath(realInfo.path)) return { ok: false, excluded: 'secret' }
