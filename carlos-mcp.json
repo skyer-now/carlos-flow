@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "carlos-flow": {
+      "command": "D:\\dev-env\\node-v22.23.4-win-x64\\node.exe",
+      "args": [
+        "D:\\cindy\\publish-output\\carlos-flow-3611\\src\\index.js"
+      ]
+    }
+  }
+}

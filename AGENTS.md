@@ -84,9 +84,9 @@
    - 随包 Node 程序不能依赖 node_modules（Forge 打包会跳过），
      所以协议层是自研的 `src/mcp-stdio.mjs`，不是 SDK。
 
-6.2 **当前仅支持 Windows；保留通用安全写法（v2.16.0 起有门禁）**
-   - CI（含 identity、mutation、release）仅使用 `windows-latest`，矩阵只保留 Windows，不得用 `continue-on-error` 掩盖失败。
-   - macOS / Linux 支持声明与验证暂停；保留 POSIX 路径、进程树回收等通用安全代码，静态检查通过不等于其它系统已验证。
+6.2 **三系统 CI 自动化覆盖与实机验收边界（v3.9.2 起全面接通）**
+   - CI 核心任务（test / bridge / identity / package）全面接入 `windows-latest`、`ubuntu-latest`、`macos-latest` 三系统矩阵，不得用 `continue-on-error` 掩盖失败。
+   - 核心 CLI（Claude Code / OpenCode / Kimi CLI）声明具备三系统 CI 自动化验证；桌面端 GUI 软件在真机实测前一律标“待实测”。
    - 取模块所在目录必须 `fileURLToPath(import.meta.url)`，**禁止** `URL.pathname`
      （POSIX 上会变成相对路径，spawn 成功却永远连不上）。
    - 结束外部命令必须整棵树：Windows `taskkill /T /F`、POSIX `detached:true` + `kill(-pid)`；

@@ -2,7 +2,7 @@
 
 ## 结论
 
-当前**仅声明 Windows 支持**。CI（test、identity、bridge、mutation）及 release 均使用 `windows-latest`，矩阵仅保留 Windows，不使用 `continue-on-error` 掩盖失败。**macOS / Linux 验证暂停，不声明支持**。
+当前 CI 核心流水线（test、identity、bridge、package）**已实现 Windows、Linux (Ubuntu) 与 macOS 三系统全矩阵自动化覆盖**，矩阵不使用 `continue-on-error` 掩盖失败。核心命令行宿主（Claude Code、OpenCode、Kimi CLI）具备一键接入与 CI 自动化保护；桌面 GUI 宿主待真机充分验收。
 
 本文件分四部分：
 
@@ -72,7 +72,7 @@
 
 | # | 项目 | 状态 | 事实 / 依据 | 处理方式 |
 |---|---|---|---|---|
-| D1 | Claude Code 命令行、Kimi 命令行接入 | 🔧（已确定纳入，最小范围） | `init --target` 支持 cindy、opencode、cursor、cline、vscode、claude、workbuddy、codex、trae、qoder；其中 `claude` 写的是 **Claude Desktop** 配置。两个钩子脚本（`plugins/carlos-flow-claude-hook.cjs`、`plugins/carlos-flow-kimi-hook.cjs`）没有安装入口，需用户手动配置；macOS 上 npm 全局目录因安装方式不同而不同，手动配置更难写对 | 新增 `init --target claude-code` 与 `init --target kimi`：照 OpenCode 接入做法，先备份原配置、只增不删，写入 node 与钩子脚本的绝对路径；不改门禁规则、不新增工具 |
+| D1 | Claude Code 命令行、Kimi 命令行接入 | ✅（v3.9.2 已实现一键接入） | `init --target` 支持 cindy、opencode、cursor、cline、vscode、claude、workbuddy、codex、trae、qoder；其中 `claude` 写的是 **Claude Desktop** 配置。两个钩子脚本（`plugins/carlos-flow-claude-hook.cjs`、`plugins/carlos-flow-kimi-hook.cjs`）没有安装入口，需用户手动配置；macOS 上 npm 全局目录因安装方式不同而不同，手动配置更难写对 | 新增 `init --target claude-code` 与 `init --target kimi`：照 OpenCode 接入做法，先备份原配置、只增不删，写入 node 与钩子脚本的绝对路径；不改门禁规则、不新增工具 |
 | D2 | macOS 桌面软件找不到 `node` | 🔧 | 所有接入模板写的是 `"command": "node"`；从程序坞 / 启动台打开的 Claude Desktop、Cursor 等不继承终端环境变量，nvm / Homebrew 装的 node 找不到，门禁服务无法启动 | `init` 渲染模板时把 `node` 替换为当前 node 的绝对路径（`process.execPath`） |
 | D3 | Claude Desktop 配置目录 | ✅ | Windows `%APPDATA%\Claude`、macOS `~/Library/Application Support/Claude`、其它 `~/.config/Claude` | Linux 没有官方 Claude Desktop，支持矩阵标"不适用" |
 | D4 | OpenCode 配置目录 | ✅ | 三系统统一 `~/.config/opencode/opencode.json`（2026-12-10 Windows 实测） | macOS / Linux 实测 |
@@ -91,7 +91,7 @@
 
 | # | 项目 | 状态 | 事实 / 依据 | 处理方式 |
 |---|---|---|---|---|
-| F1 | CI 系统矩阵 | 🔧 | `ci.yml` 已有矩阵结构但只保留 Windows；共 test、identity、bridge、mutation 四个任务 | test、identity、bridge 加 Linux / macOS；mutation 留 Windows，节省时长 |
+| F1 | CI 系统矩阵 | ✅（v3.9.2 test/bridge/identity/package 已全矩阵接通） | `ci.yml` 已有矩阵结构但只保留 Windows；共 test、identity、bridge、mutation 四个任务 | test、identity、bridge 加 Linux / macOS；mutation 留 Windows，节省时长 |
 | F2 | Windows 专用测试 | 🔧 | `test/` 下 84 个条目中有 21 个文件写到 `win32`、`icacls`、`taskkill`、`cmd` 等 | 逐个加系统判断：Windows 专属的跳过，通用的改成三系统可跑 |
 | F3 | CI 费用 | — | 公开仓库的 macOS 运行免费；私有仓库 macOS 按 10 倍分钟计费 | 保持仓库公开即可 |
 

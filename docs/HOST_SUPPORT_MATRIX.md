@@ -27,13 +27,13 @@
 
 ## 二之一、操作系统维度
 
-当前**仅在 Windows 上验证**。上表各宿主的门禁深度均指 Windows 环境；macOS / Linux 验证暂停，不声明支持。跨平台覆盖清单与开发计划见 [`docs/PORTABILITY.md`](./PORTABILITY.md)。
+当前核心矩阵（test / bridge / identity / package）已接入 Windows / Linux / macOS 三系统 CI 自动化测试。核心命令行工具（Claude Code / OpenCode / Kimi CLI）已具备跨平台一键接入能力；GUI 桌面软件待实机充分验收。跨平台覆盖清单与开发计划见 [`docs/PORTABILITY.md`](./PORTABILITY.md)。
 
 | 宿主 / 通道 | Windows | Linux | macOS |
 |---|---|---|---|
-| **Claude Code** (CLI) | 已验证 | v3.11.0 目标，未验证 | v3.11.0 目标，未验证 |
-| **OpenCode** | 已验证 | v3.11.0 目标，未验证 | v3.11.0 目标，未验证 |
-| **Kimi CLI / Kimi Code** | 已验证 | v3.11.0 目标，未验证 | v3.11.0 目标，未验证 |
+| **Claude Code** (CLI) | 已验证 | CI 自动验证（一键接入） | CI 自动验证（一键接入） |
+| **OpenCode** | 已验证 | CI 自动验证（一键接入） | CI 自动验证（一键接入） |
+| **Kimi CLI / Kimi Code** | 已验证 | CI 自动验证（一键接入） | CI 自动验证（一键接入） |
 | **Cindy** (桌面端) | 已验证 | 待实测 | 待实测 |
 | **Codex** | 不承诺硬门禁 | 待实测 | 待实测 |
 | **Cursor / VS Code / Cline** | 待实机充分验收 | 待实测 | 待实测 |

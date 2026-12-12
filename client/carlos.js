@@ -833,6 +833,65 @@ async function runInit() {
   // 兜底用 ask 而不是 deny —— 配置层 deny 是终局，会让 judge 的「确认一次后放行」永远走不到；
   // ask 在插件正常时由 judge 改判（不弹窗），插件没加载时才弹原生确认，正好是 fail-safe。
   const stripBom = (s) => (s.charCodeAt(0) === 0xFEFF ? s.slice(1) : s);
+
+  const installClaudeCode = (homeDir) => {
+    const claudeDir = join(homeDir, '.claude');
+    mkdirSync(claudeDir, { recursive: true });
+    const cfgPath = join(claudeDir, 'settings.json');
+    const hookPath = join(ROOT_ABS, 'plugins', 'carlos-flow-claude-hook.cjs');
+    const { leaf: oldCfg } = inspect(cfgPath);
+    let bytes = null, value = {};
+    if (oldCfg) {
+      const fd = openSync(cfgPath, constants.O_RDONLY | (constants.O_NOFOLLOW || 0));
+      try { bytes = readFileSync(fd); } finally { closeSync(fd); }
+      try { value = JSON.parse(stripBom(bytes.toString('utf8'))); } catch { throw new Error('现有 ' + cfgPath + ' 不是合法 JSON'); }
+    }
+    const next = JSON.parse(JSON.stringify(value));
+    if (!next.hooks) next.hooks = {};
+    if (!Array.isArray(next.hooks.PreToolUse)) next.hooks.PreToolUse = [];
+    const hookEntry = {
+      matcher: '.*',
+      command: [process.execPath, hookPath]
+    };
+    const exists = next.hooks.PreToolUse.some(h => JSON.stringify(h.command) === JSON.stringify(hookEntry.command));
+    let changed = false;
+    if (!exists) {
+      next.hooks.PreToolUse.push(hookEntry);
+      changed = true;
+    }
+    const nextText = JSON.stringify(next, null, 2) + '\n';
+    if (changed || !bytes) {
+      if (bytes) publish(cfgPath + '.bak-carlos-' + new Date().toISOString().replace(/[:.]/g, '-'), bytes, null);
+      publish(cfgPath, nextText, oldCfg, bytes || undefined);
+    }
+    return { ok: true, target: 'claude-code', config: cfgPath, hook: hookPath, config_changed: changed };
+  };
+
+  const installKimi = (homeDir) => {
+    const kimiDir = join(homeDir, '.kimi-code');
+    mkdirSync(kimiDir, { recursive: true });
+    const cfgPath = join(kimiDir, 'config.toml');
+    const hookPath = join(ROOT_ABS, 'plugins', 'carlos-flow-kimi-hook.cjs');
+    const { leaf: oldCfg } = inspect(cfgPath);
+    let bytes = null, text = '';
+    if (oldCfg) {
+      const fd = openSync(cfgPath, constants.O_RDONLY | (constants.O_NOFOLLOW || 0));
+      try { bytes = readFileSync(fd); } finally { closeSync(fd); }
+      text = bytes.toString('utf8');
+    }
+    let changed = false;
+    const hookCmd = process.execPath + ' ' + hookPath;
+    if (!text.includes('carlos-flow-kimi-hook')) {
+      const hookConfig = '\n[hooks]\npre_tool_use = "' + hookCmd.replace(/\\/g, '/') + '"\n';
+      text += hookConfig;
+      changed = true;
+    }
+    if (changed || !bytes) {
+      if (bytes) publish(cfgPath + '.bak-carlos-' + new Date().toISOString().replace(/[:.]/g, '-'), bytes, null);
+      publish(cfgPath, text, oldCfg, bytes || undefined);
+    }
+    return { ok: true, target: 'kimi', config: cfgPath, hook: hookPath, config_changed: changed };
+  };
   const installOpenCode = (homeDir) => {
     const ocDir = join(homeDir, '.config', 'opencode');
     const cfgPath = join(ocDir, 'opencode.json');
@@ -940,10 +999,14 @@ async function runInit() {
     exported = merge(file, opts['--container']);
   } else {
     if (opts['--file'] || opts['--path'] || opts['--container']) throw new Error('自定义参数须用于custom-file/custom-path');
-    if (!['generic', 'cursor', 'cindy', 'opencode', 'vscode', 'cline', 'claude', 'claude-code', 'workbuddy', 'codex', 'trae', 'qoder'].includes(target)) throw new Error('用法：init --target generic，或custom-file --file 配置.json --container mcpServers');
+    if (!['generic', 'cursor', 'cindy', 'opencode', 'vscode', 'cline', 'claude', 'claude-code', 'kimi', 'workbuddy', 'codex', 'trae', 'qoder'].includes(target)) throw new Error('用法：init --target generic，或custom-file --file 配置.json --container mcpServers');
     if (target === 'opencode') {
       // 显式要求安装 OpenCode：直接装，不需要事先存在配置目录
       exported = installOpenCode(home);
+    } else if (target === 'claude-code') {
+      exported = installClaudeCode(home);
+    } else if (target === 'kimi') {
+      exported = installKimi(home);
     } else if (target === 'workbuddy') {
       // 显式要求安装/部署 WorkBuddy 专用插件包
       const { buildWorkbuddy, deployWorkbuddy, DEFAULT_INSTALL_DIR } = await import('../scripts/build-workbuddy.mjs');

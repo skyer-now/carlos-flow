@@ -88,7 +88,7 @@ test('已有Cursor标记才合并，其余宿主与两份规则不覆盖', () =>
   writeFileSync(join(f.root, 'AI-DEV-CONSTRAINTS.md'), '用户约束');
   const r = f.run('--all'); assert.equal(r.status, 0, r.stderr);
   assert.ok(JSON.parse(readFileSync(join(f.root, '.cursor', 'mcp.json'))).mcpServers['carlos-flow']);
-  for (const target of ['qoder', 'claude', 'claude-code']) assert.equal(f.run('--target', target).status, 0);
+  for (const target of ['qoder', 'claude']) assert.equal(f.run('--target', target).status, 0);
   for (const dir of ['.qoder', '.claude', '.vscode', '.cline']) assert.equal(existsSync(join(f.root, dir)), false);
   assert.equal(readFileSync(join(f.root, 'AI-DEV-CONSTRAINTS.md'), 'utf8'), '用户约束');
   // --all 不替没装的宿主创建 OpenCode 目录；只有显式 --target opencode 才装
@@ -451,4 +451,31 @@ test('all只处理已存在标记，无标记仅通用导出；未知平台不�
   assert.equal(existsSync(join(f.home, '.config', 'opencode')), false);
   assert.equal(f.run('--target', 'cindy').status, 0);
   assert.equal(existsSync(join(f.home, '.cindy')), false);
+});
+
+test('claude-code 安装：写入 hooks 配置、绝对路径指向 node 与 hook 脚本且幂等', () => {
+  const f = fixture();
+  const r = f.run('--target', 'claude-code');
+  assert.equal(r.status, 0, r.stderr);
+  const out = JSON.parse(r.stdout);
+  assert.equal(out.target, 'claude-code');
+  const cfg = JSON.parse(readFileSync(join(f.home, '.claude', 'settings.json'), 'utf8'));
+  assert.ok(Array.isArray(cfg.hooks.PreToolUse));
+  assert.equal(cfg.hooks.PreToolUse[0].command[0], process.execPath);
+  assert.ok(cfg.hooks.PreToolUse[0].command[1].includes('carlos-flow-claude-hook.cjs'));
+  // 幂等
+  assert.equal(f.run('--target', 'claude-code').status, 0);
+});
+
+test('kimi 安装：写入 toml 配置、绝对路径且幂等', () => {
+  const f = fixture();
+  const r = f.run('--target', 'kimi');
+  assert.equal(r.status, 0, r.stderr);
+  const out = JSON.parse(r.stdout);
+  assert.equal(out.target, 'kimi');
+  const cfg = readFileSync(join(f.home, '.kimi-code', 'config.toml'), 'utf8');
+  assert.ok(cfg.includes('pre_tool_use'));
+  assert.ok(cfg.includes('carlos-flow-kimi-hook.cjs'));
+  // 幂等
+  assert.equal(f.run('--target', 'kimi').status, 0);
 });
