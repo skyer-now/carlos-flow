@@ -42,7 +42,19 @@ For comprehensive host capabilities, see [Host Support Matrix](docs/HOST_SUPPORT
 
 ---
 
-## 🌟 Highlights & New Features in v3.9.1
+## 🌟 Highlights & New Features in v3.9.2
+
+### v3.9.2 Changelog: Stage 0 Cross-Platform Release Packaging & Tri-OS Telemetry Scheduling
+
+> Sourced from live git diff of v3.9.2. For detailed release notes, see [RELEASE_NOTES.md](./RELEASE_NOTES.md) and [CHANGELOG.md](./CHANGELOG.md).
+
+* **CLI Shebang Linebreak Fix (`client/carlos.js` / `.gitattributes`)**:
+  * **Locked LF Line Endings**: Added `.gitattributes` (`* text=auto eol=lf`) to permanently resolve the issue where Windows builds with CRLF failed on macOS / Linux with `env: node\r: No such file or directory`.
+  * **Real Tarball Assertions & Multi-OS CI**: Added shebang LF assertions in `test/package-e2e.mjs`; introduced a new `package` CI workflow matrix running real packaging and MCP handshake tests on `windows-latest`, `ubuntu-latest`, and `macos-latest`.
+* **Tri-OS Telemetry Scheduling & Symmetric Uninstall (`telemetry/uploader/telemetry-push.mjs`)**:
+  * **Default 30-Minute Schedule**: Automatically registers an incremental 30-minute upload job across Windows (schtasks), macOS (launchd plist), and Linux (crontab) to measure authentic platform activity.
+  * **One-Command Clean Uninstall**: Added `--uninstall-schedule` to completely wipe scheduled jobs across all three operating systems on demand.
+  * **Strict Opt-Out Honored**: Automatically suppressed if `CARLOS_FLOW_TELEMETRY=0`, `DO_NOT_TRACK=1`, or the device is marked internal.
 
 ### v3.9.1 Changelog: Self-healing schedule, upgraded installs switch to every 30 minutes
 

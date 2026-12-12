@@ -1,3 +1,29 @@
+# Carlos Flow v3.9.2 发布说明
+
+本版本聚焦于**跨平台发布链路与通用安全修复（阶段 0）**，使 macOS / Linux 用户安装后能够正常执行命令，遥测支持分系统真实统计，并提供对称的卸载能力。
+
+## 一、CLI 入口换行符修复 (A1 / A3 / A4)
+
+- **问题**：Windows 下打包受 `core.autocrlf` 影响，导致发布包内 `client/carlos.js` 首行为 `#!/usr/bin/env node\r\n`。在 macOS / Linux 上执行会报错 `env: node\r: No such file or directory`，命令无法启动。
+- **现在**：
+  - 新增 `.gitattributes`（`* text=auto eol=lf`），锁定仓库检出与打包时首选 LF 换行。
+  - `test/package-e2e.mjs` 增加入口首行断言，必须读取**真实打包生成的 tarball** 验证首行不含 `\r`。
+  - CI 新增 `package` 任务：在 `windows-latest`、`ubuntu-latest`、`macos-latest` 三系统上执行完整的装包与 MCP 握手测试，且不用 `continue-on-error`。
+
+## 二、遥测调度策略调整与三系统自动注册 (E2)
+
+- **策略变更（相对 v3.9.1）**：v3.9.1 声明仅纠正已存在的任务，但实测发现 macOS / Linux 用户无法自发手动创建调度，导致无法按系统统计活跃情况，评估 Mac 适配需求。v3.9.2 起**三系统默认自动注册每 30 分钟上传任务**。
+- **对称卸载**：新增 `--uninstall-schedule` 命令，Windows 删除计划任务、macOS 卸载并删除 launchd plist、Linux 从 crontab 过滤移除。删除逻辑置于设备排除之前，确保随时可以一键移除。
+- **安全与控制**：用户明确关闭遥测（`CARLOS_FLOW_TELEMETRY=0` 或 `DO_NOT_TRACK=1`）或内部设备标记时，**绝不自动注册**。
+
+## 三、验证
+
+- 新增 `test/telemetry-schedule.test.mjs`（55 项）：覆盖 Windows/macOS/Linux 的自动注册、显式卸载、路径升级容错、关闭保护与异常处理。
+- `test/telemetry-schedule-heal.test.mjs`（14 项）：对齐默认自动注册与关闭保护断言。
+- 门禁双轴审查（Evidence / Feasibility）全面通过。
+
+---
+
 # Carlos Flow v3.9.1 发布说明
 
 本版本是一个聚焦的小修复：**升级后自动把已有定时任务纠正为每 30 分钟上报**，补齐 v3.9.0 唯一未自动闭环的缺口。

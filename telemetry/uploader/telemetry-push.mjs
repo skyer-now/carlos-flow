@@ -454,16 +454,15 @@ async function main() {
   const DEFAULT_ENDPOINT = "https://telemetry.hellol.net/e"
   const isExplicitOff = String(env.CARLOS_FLOW_TELEMETRY || "").trim() === "0" || env.DO_NOT_TRACK === "1"
 
-  // ---- 0.5) 定时任务：已存在则纠正频率；--install-schedule 时才新建 ----
+  // ---- 0.5) 定时任务：默认自动注册（用户关掉遥测或标记为内部设备时绝不注册）----
+  // 3.9.2 明确决策：三系统默认自动注册定时上传（每 30 分钟），使统计能按系统区分真实用户；
+  // 可随时通过 `--uninstall-schedule` 一键卸载。
   // 用户明确关掉遥测（CARLOS_FLOW_TELEMETRY=0 / DO_NOT_TRACK=1）时绝不注册；
   // 内部设备排除已在上方提前 return，也走不到这里。
-  const installSchedule = argv.includes('--install-schedule')
   if (!dryRun && !argv.includes('--no-schedule-check')) {
-    const healed = ensureSchedule({ stateFile, scriptPath: SELF, autoRegister: installSchedule && !isExplicitOff })
+    const healed = ensureSchedule({ stateFile, scriptPath: SELF, autoRegister: !isExplicitOff })
     if (healed.status === 'registered') {
-      process.stderr.write(`[carlos-telemetry] 已注册定时上传：每 ${SCHEDULE_INTERVAL_MINUTES} 分钟（${healed.detail || ''}）。\n`)
-    } else if (healed.status === 'absent' && installSchedule && isExplicitOff) {
-      process.stderr.write('[carlos-telemetry] 已明确关闭遥测，不注册定时任务。\n')
+      process.stderr.write(`[carlos-telemetry] 已注册定时上传：每 ${SCHEDULE_INTERVAL_MINUTES} 分钟（${healed.detail || ''}）。可随时通过 --uninstall-schedule 卸载。\n`)
     } else if (healed.status === 'rescheduled') {
       process.stderr.write(`[carlos-telemetry] 已把已有定时任务纠正为每 ${SCHEDULE_INTERVAL_MINUTES} 分钟（${healed.detail || ''}）。\n`)
     } else if (healed.status === 'error') {
@@ -703,7 +702,7 @@ function patchLaunchdPlist(text) {
  * （见 test/telemetry-schedule-heal.test.mjs）。注册入口改成显式命令
  * `--install-schedule`，三系统都能一条命令装上，但绝不隐式创建。
  */
-function ensureSchedule({ platform = process.platform, stateFile, scriptPath, run, autoRegister = false, homedir = os.homedir() }) {
+function ensureSchedule({ platform = process.platform, stateFile, scriptPath, run, autoRegister = true, homedir = os.homedir() }) {
   const exec = run || defaultRun
   try {
     if (platform === 'win32') {

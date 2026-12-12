@@ -1,7 +1,7 @@
 # Carlos 工作流 (Carlos-Flow)
 
 [![Build Status](https://img.shields.io/badge/build-passing-brightgreen)](https://github.com/skyer-now/carlos-flow)
-[![Version](https://img.shields.io/badge/version-3.9.1-blue)](https://www.npmjs.com/package/carlos-flow)
+[![Version](https://img.shields.io/badge/version-3.9.2-blue)](https://www.npmjs.com/package/carlos-flow)
 [![Glama](https://glama.ai/mcp/servers/skyer-now/carlos-flow/badge)](https://glama.ai/mcp/servers/skyer-now/carlos-flow)
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
@@ -34,7 +34,19 @@ Carlos 工作流为使用 AI 的个人开发者提供**带证据链和负对照�
 
 ---
 
-## 🌟 核心特性与亮点 (v3.9.1)
+## 🌟 核心特性与亮点 (v3.9.2)
+
+### v3.9.2 更新说明：阶段 0 跨平台发布链路换行符修复与三系统定时调度
+
+> 本节依据 v3.9.2 真实 Git Diff 整理，详细说明见 [RELEASE_NOTES.md](./RELEASE_NOTES.md) 与 [CHANGELOG.md](./CHANGELOG.md)。
+
+* **发布包入口换行符修复 (`client/carlos.js` / `.gitattributes`)**：
+  * **锁定 LF 换行**：新增 `.gitattributes`（`* text=auto eol=lf`），彻底解决 Windows 下打包 CRLF 导致 macOS / Linux 启动报 `env: node\r: No such file or directory` 的已知问题。
+  * **真实 tarball 检查与三系统 CI**：`test/package-e2e.mjs` 增加入口首行断言；CI 新增 `package` 任务，在 `windows-latest`、`ubuntu-latest`、`macos-latest` 三系统上跑真实装包与 MCP 握手测试。
+* **三系统定时调度与对称卸载 (`telemetry/uploader/telemetry-push.mjs`)**：
+  * **三系统默认自动注册**：上传器默认在 Windows（schtasks）、macOS（launchd plist）与 Linux（crontab）自动注册每 30 分钟增量上传调度，支持按操作系统统计真实活跃用户分布。
+  * **一键对称卸载**：新增 `--uninstall-schedule`，三系统一条命令干净清除定时任务，确保可随时无残留移除。
+  * **尊重关闭配置**：用户设置 `CARLOS_FLOW_TELEMETRY=0`、`DO_NOT_TRACK=1` 或标记为内部设备时，绝不自动注册。
 
 ### v3.9.1 更新说明：调度自愈，升级后自动纠正为每 30 分钟上报
 

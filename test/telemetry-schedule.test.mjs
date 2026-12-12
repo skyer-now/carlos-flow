@@ -67,10 +67,14 @@ const STATE = path.join('C:', 'home', 'telemetry-uploader.json')
 console.log('\n▶ Windows：计划任务')
 
 {
-  // 默认行为：不替未注册用户安装调度（与 test/telemetry-schedule-heal.test.mjs 一致）
-  const { run, called } = recorder({ 'schtasks /Query': { ok: false, stdout: '' } })
+  // 3.9.2 默认行为：任务不存在时自动注册为每 30 分钟（尊重关闭遥测）
+  const { run, called, find } = recorder({
+    'schtasks /Query': { ok: false, stdout: '' },
+    'schtasks /Create': { ok: true },
+  })
   const r = ensureSchedule({ platform: 'win32', stateFile: STATE, scriptPath: SCRIPT, run })
-  check('默认不注册：Windows 任务不存在时保持 absent', r.status === 'absent' && !called('schtasks', '/Create'), JSON.stringify(r))
+  check('默认自动注册：Windows 任务不存在时自动创建（status=registered）', r.status === 'registered', JSON.stringify(r))
+  check('默认注册前先查询过任务', called('schtasks', '/Query'))
 }
 
 {
@@ -146,7 +150,7 @@ const plistPath = path.join(macHome, 'Library', 'LaunchAgents', 'com.carlos.tele
   const { run, called } = recorder({ 'launchctl load': { ok: true } })
   const r = ensureSchedule({ platform: 'darwin', stateFile: STATE, scriptPath: SCRIPT, run, homedir: defaultHome })
   const defaultPlist = path.join(defaultHome, 'Library', 'LaunchAgents', 'com.carlos.telemetry.plist')
-  check('默认不注册：macOS 不创建 plist', r.status === 'absent' && !fs.existsSync(defaultPlist) && !called('launchctl'), JSON.stringify(r))
+  check('默认自动注册：macOS 自动创建 plist 并加载', r.status === 'registered' && fs.existsSync(defaultPlist) && called('launchctl', 'load'), JSON.stringify(r))
   try { fs.rmSync(defaultHome, { recursive: true, force: true }) } catch { /* 清理失败不影响结论 */ }
 }
 
@@ -196,9 +200,13 @@ const plistPath = path.join(macHome, 'Library', 'LaunchAgents', 'com.carlos.tele
 console.log('\n▶ Linux：cron')
 
 {
-  const { run, called } = recorder({ 'crontab -l': { ok: true, stdout: '0 1 * * * other-job' } })
+  const { run, called, find } = recorder({
+    'crontab -l': { ok: true, stdout: '0 1 * * * other-job' },
+    'crontab -': { ok: true },
+  })
   const r = ensureSchedule({ platform: 'linux', stateFile: STATE, scriptPath: SCRIPT, run })
-  check('默认不注册：Linux 不写 crontab', r.status === 'absent' && !called('crontab', '-'), JSON.stringify(r))
+  const written = String(find('crontab', '-').opts.input)
+  check('默认自动注册：Linux 自动写 crontab 并保留原任务', r.status === 'registered' && written.includes('other-job') && written.includes(SCHEDULE_CRON_SPEC), written)
 }
 
 {

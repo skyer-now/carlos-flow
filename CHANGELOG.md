@@ -1,3 +1,16 @@
+## [3.9.2] - 2026-12-12 — 阶段 0：发布链路换行符修复与遥测三系统自动调度
+
+### ✨ 新增 | Added
+
+- **三系统定时调度自动注册**：上传器默认在 Windows、macOS 与 Linux 上自动注册每 30 分钟增量上传调度，支持按系统分类统计真实活跃情况。
+- **对称卸载指令**：新增 `--uninstall-schedule`，支持在 Windows（schtasks /Delete）、macOS（launchctl unload 并清理 plist）及 Linux（过滤 crontab 遥测行）下一键干净移除定时任务。
+- **三系统装包与握手验证 CI**：新增 `package` 工作流矩阵，跨 windows-latest、ubuntu-latest、macos-latest 跑 `test:package`。
+
+### 🚀 改进 | Changed
+
+- **CLI 入口换行符强制为 LF**：引入 `.gitattributes`（`* text=auto eol=lf`），解决 Windows 打包 CRLF 导致 macOS / Linux 报错 `env: node\r: No such file or directory` 的问题（A1）。
+- **调度策略演进**：调整 v3.9.1「从未注册用户不安装」策略为「三系统默认自动注册，关遥测绝不注册」，并在发布说明与文档中明确声明。
+
 ## [3.9.1] - 2026-12-12 — 调度自愈：升级后自动把已有定时任务纠正为每 30 分钟
 
 ### ✨ 新增 | Added

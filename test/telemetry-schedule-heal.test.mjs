@@ -41,11 +41,23 @@ test('Windows 判定：每日型与其它频率都要纠正，已是 30 分钟�
   assert.equal(windowsTaskNeedsReschedule(''), false)
 })
 
-test('Windows：任务不存在时绝不新建（尊重未注册用户）', () => {
+test('Windows：autoRegister 为 false 或显式关闭时不新建任务', () => {
   const { run, calls } = fakeRun([['/Query', { ok: false, stdout: '' }]])
-  const r = ensureSchedule({ platform: 'win32', stateFile: state, scriptPath: script, run })
+  const r = ensureSchedule({ platform: 'win32', stateFile: state, scriptPath: script, run, autoRegister: false })
   assert.equal(r.status, 'absent')
   assert.equal(calls.some((c) => c.args.includes('/Create')), false, '不得调用 /Create')
+})
+
+test('Windows：默认（autoRegister=true）任务不存在时自动注册为每 30 分钟', () => {
+  const { run, calls } = fakeRun([
+    ['/Query', { ok: false, stdout: '' }],
+    ['/Create', { ok: true, stdout: 'SUCCESS' }],
+  ])
+  const r = ensureSchedule({ platform: 'win32', stateFile: state, scriptPath: script, run })
+  assert.equal(r.status, 'registered')
+  const create = calls.find((c) => c.args.includes('/Create'))
+  assert.ok(create, '必须调用 /Create')
+  assert.equal(create.args[create.args.indexOf('/MO') + 1], String(SCHEDULE_INTERVAL_MINUTES))
 })
 
 test('Windows：已是 30 分钟时不重复写入', () => {
@@ -93,11 +105,24 @@ test('Windows：创建失败如实返回 error，不假装成功', () => {
   assert.equal(r.status, 'error')
 })
 
-test('Linux：crontab 没有遥测行时不写回（不新建调度）', () => {
+test('Linux：autoRegister 为 false 时 crontab 没有遥测行时不写回', () => {
   const { run, calls } = fakeRun([['crontab -l', { ok: true, stdout: '0 1 * * * other-job\n' }]])
-  const r = ensureSchedule({ platform: 'linux', stateFile: state, scriptPath: script, run })
+  const r = ensureSchedule({ platform: 'linux', stateFile: state, scriptPath: script, run, autoRegister: false })
   assert.equal(r.status, 'absent')
   assert.equal(calls.some((c) => c.args[0] === '-' && c.cmd === 'crontab'), false, '不得写回 crontab')
+})
+
+test('Linux：默认（autoRegister=true）无遥测行时追加注册并写回', () => {
+  const { run, calls } = fakeRun([
+    ['crontab -l', { ok: true, stdout: '0 1 * * * other-job\n' }],
+    ['crontab -', { ok: true, stdout: '' }],
+  ])
+  const r = ensureSchedule({ platform: 'linux', stateFile: state, scriptPath: script, run })
+  assert.equal(r.status, 'registered')
+  const write = calls.find((c) => c.cmd === 'crontab' && c.args[0] === '-')
+  assert.ok(write, '必须写回 crontab')
+  assert.match(write.opts.input, /^\*\/30 \* \* \* \*/m)
+  assert.match(write.opts.input, /other-job/)
 })
 
 test('Linux：每日型遥测行被改成每 30 分钟并写回', () => {
