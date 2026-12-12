@@ -4,7 +4,7 @@ import path from 'node:path';
 import fs from 'node:fs';
 import os from 'node:os';
 import { normalizePath, pathKey } from './paths.js';
-import { findCardScope, scopeCovers } from './card-scope.js';
+import { findCardScope, scopeCovers, runsDir } from './card-scope.js';
 import { classifyShell } from './shell.js';
 import { flowHome } from './home.js';
 
@@ -115,6 +115,28 @@ export function isProtectedPath(targetPath, env = process.env) {
  * @param {Object} [req.env] - 环境变量
  * @returns {{ allow: boolean, reason?: string, kind?: string }}
  */
+
+function getSessionClaimedRole(req) {
+  try {
+    const rDir = runsDir(req.env || process.env);
+    if (req.sessionId) {
+      const f = path.join(rDir, req.sessionId, 'state.json');
+      if (fs.existsSync(f)) {
+        const st = JSON.parse(fs.readFileSync(f, 'utf8'));
+        if (st && st.claimed_role) return st.claimed_role;
+      }
+    }
+    for (const name of fs.readdirSync(rDir)) {
+      const file = path.join(rDir, name, 'state.json');
+      try {
+        const st = JSON.parse(fs.readFileSync(file, 'utf8'));
+        if (st && st.claimed_role && !st.stale) return st.claimed_role;
+      } catch {}
+    }
+  } catch {}
+  return null;
+}
+
 export function evaluateToolCall(req) {
   const { tool, input = {}, cwd = process.cwd(), env = process.env } = req;
   const tName = String(tool || '').toLowerCase();
@@ -128,6 +150,15 @@ export function evaluateToolCall(req) {
     tName === 'notebookedit' ||
     tName === 'apply_patch'
   ) {
+    const claimedRole = getSessionClaimedRole(req);
+    if (claimedRole === 'auditor') {
+      return {
+        allow: false,
+        reason: '审查者（auditor）处于只读审查模式，严禁修改或写入任何工作区文件。',
+        kind: 'auditor_write_blocked'
+      };
+    }
+
     const rawPath = input.path || input.filePath || input.file_path || (Array.isArray(input.files) ? input.files[0] : '');
     if (!rawPath) {
       return { allow: false, reason: '未指定目标文件路径，阻断写入。', kind: 'no_path' };
@@ -232,6 +263,14 @@ export function evaluateToolCall(req) {
       (ddMatch && ddMatch[1]) ||
       (rsyncMatch && rsyncMatch[1]);
     if (targetFromTool) {
+        const claimedRole = getSessionClaimedRole(req);
+        if (claimedRole === 'auditor') {
+          return {
+            allow: false,
+            reason: '审查者（auditor）处于只读审查模式，严禁修改或写入任何工作区文件。',
+            kind: 'auditor_write_blocked'
+          };
+        }
       const cleanTarget = targetFromTool.replace(/["']/g, '');
       const absPath = normalizePath(cleanTarget, cwd);
       if (absPath) {
@@ -257,7 +296,9 @@ export function evaluateToolCall(req) {
     }
 
     // 2.4 间接重定向写入 (echo x > file)：逐个检查全部重定向目标，不只看第一个
-    for (const redirectedPath of extractRedirectTargets(cmd)) {
+    const strippedHollowCmd = String(cmd || '')
+      .replace(/(?:2>&1|2>\s*nul|&>\s*(?:\/dev\/null|nul)|(?:[0-2]|&)?>(?:>)?\s*(?:\/dev\/null|nul))\b/gi, '');
+    for (const redirectedPath of extractRedirectTargets(strippedHollowCmd)) {
       if (!IGNORED_REDIRECT_TARGETS.has(redirectedPath.toLowerCase())) {
         const absPath = redirectedPath ? normalizePath(redirectedPath, cwd) : null;
         if (!absPath) {
@@ -268,6 +309,14 @@ export function evaluateToolCall(req) {
           };
         }
         if (absPath) {
+        const claimedRole = getSessionClaimedRole(req);
+        if (claimedRole === 'auditor') {
+          return {
+            allow: false,
+            reason: '审查者（auditor）处于只读审查模式，严禁修改或写入任何工作区文件。',
+            kind: 'auditor_write_blocked'
+          };
+        }
           const prot = isProtectedPath(absPath, env);
           if (prot) return { allow: false, reason: prot, kind: 'system_protected' };
 
@@ -295,6 +344,15 @@ export function evaluateToolCall(req) {
       /\b(node|bun)\s+.*-e\s+.*(writeFileSync|appendFileSync|createWriteStream)/.test(cmd) ||
       /\bpython[3]?\s+.*-c\s+.*open\(.*,\s*['"][wa\+]/.test(cmd)
     ) {
+        const claimedRole = getSessionClaimedRole(req);
+        if (claimedRole === 'auditor') {
+          return {
+            allow: false,
+            reason: '审查者（auditor）处于只读审查模式，严禁修改或写入任何工作区文件。',
+            kind: 'auditor_write_blocked'
+          };
+        }
+
       // 传入当前工作区中的探针路径，确保按当前项目严格匹配卡片
       const probePath = path.join(cwd, '.carlos-write-probe');
       const card = findCardScope(probePath, env);

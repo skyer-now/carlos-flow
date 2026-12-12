@@ -1226,3 +1226,12 @@ npm run test:all            # 全量测试（含 sensitive / lock / falsify）
 3. **维护状态**：
    - 官方受支持的本地内部通道，随 npm 包常态分发（白名单 `bridge/` 目录），不废弃。
 
+
+### E. 审查独立性契约 (Auditor Independence & Verification Contract)
+
+1. **单向信道隔离 (Prompt Diode)**：`flow_audit_axes` 在派发 Standards 与 Spec 审查轴时，仅透传任务目标、允许范围、验收标准与脱敏后的纯 Diff 补丁，物理隔离 executor 的推理思维链与对话历史，杜绝审查偏见。
+2. **审查者只读限制**：会话处于 `claimed_role === 'auditor'` 审查态时，`gate-eval` 硬拦截所有写类工具与改写 Shell 命令，确保审查者仅能执行只读探查，无法直接修改工作区代码。
+3. **自批阻断与实测证据硬约束**：
+   - 执行者（`executor`）绝对禁止自行落下 `PASS` 裁定；
+   - `flow_audit_submit` 与 `flow_verdict` 强制校验实测摘要（命令退出码、测试耗时、断言输出等），拒绝空话文字或机器人伪共识；
+   - `sensitive` 高敏感档位强制提交覆盖处置回执（`coverage_disposition`）。

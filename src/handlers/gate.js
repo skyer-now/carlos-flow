@@ -1363,6 +1363,16 @@ const TOOLS = [
           return fail(guideError(state, '没有留痕，无法记录裁定。'))
 
         const verdict = a.verdict
+
+        // 执行者自批前置硬阻断
+        if (state.claimed_role === 'executor' && verdict === 'PASS') {
+          audit('decision', sessionId, {
+            kind: 'verdict_denied',
+            reason: '执行者（executor）不能自行落下 PASS 裁定',
+            claimed_role: state.claimed_role,
+          })
+          return fail('自批阻断：执行者（executor）不能自行落下 PASS 裁定，必须由 auditor 完成双轴审查后裁决')
+        }
         // 文档卡 PASS：kind:'doc' 只是卡上的自报，是否真的免代码验证下面还要重新证明
         // （路径复核 / 增量改动 / 审计证据）；证明不了就拒绝，绝不回退成「免验证放行」。
         const docCardPass = verdict === 'PASS' && state.card.kind === 'doc'
@@ -1763,6 +1773,15 @@ const TOOLS = [
             }
           } catch { /* ignore git diff errors */ }
 
+          // ── 门禁 7/9（仅 PASS）：裁定角色必须是 auditor（执行者自批硬阻断） ──
+          if (state.claimed_role === 'executor' && verdict === 'PASS') {
+            audit('decision', sessionId, {
+              kind: 'verdict_denied',
+              reason: '执行者（executor）不能自行落下 PASS 裁定',
+              claimed_role: state.claimed_role,
+            })
+            return fail('自批阻断：执行者（executor）不能自行落下 PASS 裁定，必须由 auditor 完成双轴审查后裁决')
+          }
           // ── 门禁 7/9（仅 PASS）：裁定角色必须是 auditor ──
           // role 门禁绑定到会话 ID（claimed_role），而非调用方自述字符串
           if (verdict === 'PASS' && state.claimed_role !== 'auditor') {
@@ -1928,6 +1947,22 @@ const TOOLS = [
                 ax.spec.verdict +
                 '）。请修复后重跑验证与审计。',
             )
+          }
+
+          // 两轴 evidence 质量兜底：至少一轴有实测摘要，否则阻断 PASS
+          if (verdict === 'PASS' && !docCardPass) {
+            const axes = state.audit_axes || {}
+            const hasRealEvidence = ['standards', 'spec'].some(axis => {
+              const ev = axes[axis]?.evidence ?? ''
+              return /exit\s*code|退出码|exitcode|\$\?|stdout|stderr|passed|failed|\d+\s*(ms|s\b)|assert|✓|✗/.test(ev)
+            })
+            if (!hasRealEvidence) {
+              audit('decision', sessionId, {
+                kind: 'verdict_denied',
+                reason: '两轴均无可验证的实测证据',
+              })
+              return fail('PASS 裁定被阻断：两轴均无可验证的实测证据，机器人互评或空话审查不能推动任务完成')
+            }
           }
 
           // 文档卡的内容证据：免了代码验证，两轴证据就必须能对上「当前这份文档内容」——

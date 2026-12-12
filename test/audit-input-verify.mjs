@@ -54,12 +54,13 @@ try {
   const axesData = JSON.parse(axesRes.result.content[0].text)
   assert.equal(axesData.ok, true)
 
-  // 核心断言：两轴 prompt 必须生成不同文件，且文件真实存在
-  assert.ok(axesData.standards.file !== axesData.spec.file, '两轴 prompt 必须写入不同文件名')
-  assert.ok(axesData.standards.file.includes('_standards_'), 'standards 文件名必须包含轴标识')
-  assert.ok(axesData.spec.file.includes('_spec_'), 'spec 文件名必须包含轴标识')
-  assert.ok(fs.existsSync(axesData.standards.file), 'standards prompt 文件必须存在')
-  assert.ok(fs.existsSync(axesData.spec.file), 'spec prompt 文件必须存在')
+  // 核心断言：派发的各轴 prompt 文件必须真实存在
+  const dispatched = Array.isArray(axesData.axes) ? axesData.axes : ['standards', 'spec']
+  for (const axis of dispatched) {
+    assert.ok(axesData[axis]?.file, `${axis} 轴必须生成 prompt 文件`)
+    assert.ok(axesData[axis].file.includes(`_${axis}_`), `${axis} 文件名必须包含轴标识`)
+    assert.ok(fs.existsSync(axesData[axis].file), `${axis} prompt 文件必须存在`)
+  }
 
   // 3. 校验声明不存在的 worktree 必须被拦截
   const { loadState, saveState } = await import('../src/state.js')
@@ -98,7 +99,7 @@ try {
       batch_id: 'batch-mismatched-fake',
       verdict: 'PASS',
       findings: ['ok'],
-      evidence: 'ok',
+      evidence: 'exit code 0 passed in 12ms',
     },
   }, 10000)
   const badBatchText = submitBadBatch.result?.content?.[0]?.text || ''
@@ -115,7 +116,7 @@ try {
       coverage_disposition: { files: { f1: 'reviewed' } },
       verdict: 'PASS',
       findings: ['ok'],
-      evidence: 'ok',
+      evidence: 'exit code 0 passed in 12ms',
     },
   }, 10000)
   const goodBatchData = JSON.parse(submitGoodBatch.result.content[0].text)

@@ -21,6 +21,7 @@ import {
 } from './shared.js'
 import { presentVerifyOutput } from '../verify-output.js'
 import { redact } from '../redact.js'
+import { analyzeStructure } from '../judge/structure.js'
 
 /**
  * 受限异步执行 Git 命令，带超时与输出截断保护（T14）
@@ -142,6 +143,17 @@ const TOOLS = [
           }
         }
 
+        // 结构侵蚀度量（非阻塞）
+        const structureMetrics = analyzeStructure(pureDiff, allTargets)
+
+        // 按任务卡档位决定派出轴
+        // read_only / single_file → 只派 spec；cross_module / sensitive → 双轴
+        function resolveAuditAxes(tier) {
+          if (tier === 'read_only' || tier === 'single_file') return ['spec']
+          return ['standards', 'spec']
+        }
+        const resolvedAxes = resolveAuditAxes(state.tier)
+
         // T16/T17: 生成批次身份并自动生成材料条目与验收条目
         const batchId = `batch-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
 
@@ -161,6 +173,8 @@ const TOOLS = [
           card_ts: state.card_ts,
           files: coverageItems,
           acceptance: acceptanceMap,
+          structure: structureMetrics,
+          axes: resolvedAxes,
           artifact_sha256: artifactInfo?.sha256 || null,
           issued_at: Date.now(),
         }
@@ -177,7 +191,7 @@ const TOOLS = [
         })
 
         const res = { standards: null, spec: null }
-        for (const axis of ['standards', 'spec']) {
+        for (const axis of resolvedAxes) {
           const prompt = buildContractPrompt(
             'auditor',
             state.card,
@@ -195,6 +209,12 @@ const TOOLS = [
             acceptance: acceptanceMap,
           },
           ...res,
+          structure: structureMetrics,
+          axes: resolvedAxes,
+          ...((!structureMetrics.unanalyzable) &&
+              (structureMetrics.cc_added > 20 || structureMetrics.dup_lines > 30)
+            ? { structure_warn: `本轮新增圈复杂度 ${structureMetrics.cc_added}，重复行 ${structureMetrics.dup_lines}` }
+            : {}),
           ...(artifactInfo ? { artifact: artifactInfo } : {}),
         })
       } catch (e) {
@@ -253,6 +273,20 @@ const TOOLS = [
 
         // evidence 不写入事件全文，仍按实际保存的脱敏表示限制容量；不得静默截断。
         preflightAuditInput({ findings: args.findings, evidence: args.evidence, coverage_disposition: args.coverage_disposition })
+
+        // sensitive 档位强制 coverage_disposition
+        const submitState = loadState(sid)
+        if (submitState.tier === 'sensitive' && !args.coverage_disposition) {
+          return fail('sensitive 档位改动必须提交 coverage_disposition')
+        }
+        // 伪共识拦截：PASS 结论必须附可验证的实测摘要
+        if (args.verdict === 'PASS') {
+          const ev = typeof args.evidence === 'string' ? args.evidence.trim() : ''
+          const hasPhysicalEvidence = /exit\s*code|退出码|exitcode|\$\?|stdout|stderr|passed|failed|\d+\s*(ms|s\b)|assert|✓|✗/.test(ev)
+          if (!hasPhysicalEvidence) {
+            return fail('PASS 结论必须附带可验证的实测摘要（命令退出码、断言输出或耗时等），纯文字描述不满足条件')
+          }
+        }
 
         let event = null
         await commitState(sid, (latest) => {

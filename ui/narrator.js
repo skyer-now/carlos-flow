@@ -21,12 +21,27 @@ function redactSheet(text) {
   return redact(text)
 }
 
+function inferEvidenceStrength(evidenceText) {
+  const ev = String(evidenceText || '').toLowerCase()
+  if (/exit\s*code|退出码|exitcode|\$\?|stdout|stderr|passed|failed|assert|✓|✗/.test(ev)) {
+    return '[真实命令实测]'
+  }
+  if (/ast|cc_added|dup_lines|圈复杂度|坏味道/.test(ev)) {
+    return '[AST结构守卫]'
+  }
+  if (/[a-f0-9]{32,64}|sha-?256|sha-?1|md5|git\s+diff/.test(ev)) {
+    return '[静态核查]'
+  }
+  return '[逻辑推演]'
+}
+
 function axisLine(name, axis, cardTs) {
   if (!axis || typeof axis !== 'object') return `- **${name}**：未提交（未验证）`
   const verdict = typeof axis.verdict === 'string' ? axis.verdict : '未给出'
   const bound = axis.card_ts === cardTs ? '与当前卡一致' : '不属于当前卡（证据失效）'
+  const strength = axis.evidence ? inferEvidenceStrength(axis.evidence) : '[未验证]'
   const evidence = typeof axis.evidence === 'string' && axis.evidence.trim() ? clipText(axis.evidence, 200) : '无证据文本'
-  return `- **${name}**：${verdict}（${bound}）；证据：${evidence}`
+  return `- **${name}**：${strength} ${verdict}（${bound}）；证据：${evidence}`
 }
 
 export function generateQASheet(state = {}, notes = '', options = {}) {
