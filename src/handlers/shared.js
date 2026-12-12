@@ -73,9 +73,21 @@ import {
 const auditRequests = new AsyncLocalStorage()
 
 // 身份只保存摘要；补记载荷使用 state.audit 已脱敏的回执，不保存原始入参/卡片。
+// 身份里的路径必须折成真实路径再参与摘要。
+// macOS 上 process.cwd() 会把 /var 解析成 /private/var，而调用方传的是字面路径；
+// 两边直接摘要就对不上，「同一请求重试补记」永远匹配不到，巨欠账会绕过容量闸门。
+const identityPath = (p) => {
+  if (typeof p !== 'string' || !p) return p
+  try {
+    return realpathSync.native ? realpathSync.native(p) : realpathSync(p)
+  } catch {
+    return p
+  }
+}
 const auditIdentity = (value) => {
-  const canonical = (v) => Array.isArray(v) ? v.map(canonical) :
-    v && typeof v === 'object' ? Object.fromEntries(Object.keys(v).sort().map(k => [k, canonical(v[k])])) : v
+  const canonical = (v, key) => Array.isArray(v) ? v.map((item) => canonical(item)) :
+    v && typeof v === 'object' ? Object.fromEntries(Object.keys(v).sort().map(k => [k, canonical(v[k], k)])) :
+    (key === 'cwd' || key === 'project') ? identityPath(v) : v
   return createHash('sha256').update(JSON.stringify(canonical(value))).digest('hex')
 }
 const pendingAuditEntries = (state) => {
