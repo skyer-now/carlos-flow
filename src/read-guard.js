@@ -52,7 +52,10 @@ function literalUnderRootLinkFree(rootLiteral, literal) {
     cur = path.join(cur, seg)
     try {
       if (fs.lstatSync(cur).isSymbolicLink()) return false
-    } catch {
+    } catch (e) {
+      // 该段尚不存在（新建文件 / created:true）→ 之后不会再有链接，停止检查。
+      // 其他错误一律按拒绝处理。
+      if (e && (e.code === 'ENOENT' || e.code === 'ENOTDIR')) return true
       return false
     }
   }
@@ -74,7 +77,10 @@ function realUnderRootLinkFree(rootReal, absReal) {
     cur = path.join(cur, seg)
     try {
       if (fs.lstatSync(cur).isSymbolicLink()) return false
-    } catch {
+    } catch (e) {
+      // 该段尚不存在（新建文件 / created:true）→ 之后不会再有链接，停止检查。
+      // 其他错误一律按拒绝处理。
+      if (e && (e.code === 'ENOENT' || e.code === 'ENOTDIR')) return true
       return false
     }
   }
