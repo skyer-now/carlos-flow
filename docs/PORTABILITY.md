@@ -37,9 +37,9 @@
 
 | # | 项目 | 状态 | 事实 / 依据 | 处理方式 |
 |---|---|---|---|---|
-| A1 | CLI 入口首行换行符 | 🔧 | npm `dist-tags.latest` = `3.9.0`；`npm pack carlos-flow@3.9.0` 后 `head -1 client/carlos.js \| od -c` 得到 `#!/usr/bin/env node\r\n`，在 macOS / Linux 上会报 `env: node\r: No such file or directory`，命令无法启动。根因：仓库无 `.gitattributes`（`git ls-files --eol client/carlos.js` 为 `i/lf w/crlf attr/`，即索引 LF、工作区 CRLF、无属性规则），发布在 `windows-latest` 上打包，CRLF 被原样装进 tarball。3.9.0 与已提交的 3.9.1 都未改动这一设置 | 新增 `.gitattributes`（`* text=auto eol=lf`）；打包检查增加"入口首行不得含 `\r`"断言 |
+| A1 | CLI 入口首行换行符 | 🔧 | 2026-12-12 实测 `npm view carlos-flow dist-tags.latest` = `3.9.0`；`npm pack carlos-flow@3.9.0` 后 `head -1 client/carlos.js \| od -c` 得到 `#!/usr/bin/env node\r\n`，在 macOS / Linux 上会报 `env: node\r: No such file or directory`，命令无法启动。根因：仓库无 `.gitattributes`（`git ls-files --eol client/carlos.js` 为 `i/lf w/crlf attr/`，即索引 LF、工作区 CRLF、无属性规则），发布在 `windows-latest` 上打包，CRLF 被原样装进 tarball。3.9.0 与已提交的 3.9.1 都未改动这一设置 | 新增 `.gitattributes`（`* text=auto eol=lf`）；打包检查增加"入口首行不得含 `\r`"断言 |
 | A2 | CLI 可执行位 | ✅ | `client/carlos.js` 在 git 中为 `100755`；npm 安装时会给 `bin` 入口设置可执行位 | 无需处理 |
-| A3 | 装包后实际运行 | 🔧 | `test:package`（真实 tarball + 干净安装 + MCP 握手）已存在，但只在 Windows 上跑，所以 A1 没被发现 | CI 在 Linux、macOS 上也跑一次 `test:package` |
+| A3 | 装包后实际运行 | 🔧 | `test:package`（真实 tarball + 干净安装 + MCP 握手）已存在，但**CI 与 release 都没有执行它**（`.github/` 内 `grep -rn "test:package"` 零匹配），所以 A1 从未被任何自动化发现，也不是“只在 Windows 上跑过” | CI 三系统（含 `windows-latest`）都跑 `test:package` |
 | A4 | 发布打包环境 | 🔧 | `release.yml` 在 `windows-latest` 上执行 `npm publish` | A1 修好后可保留 Windows；也可改为在 Linux 上打包，二选一，由 A3 兜底验证 |
 
 ### B. 门禁安全判定
@@ -128,8 +128,6 @@
 | 1 | 启动时间 | **阶段 0 现在就可以开始**（前置条件"遥测改动先提交"已于 `035e05a` 满足）；阶段 1 紧随其后；阶段 2–5 等 v3.9.x 收尾后排期 | A1 是已发布版本的缺陷，macOS / Linux 用户装上即无法运行；主线同一时间只推进一件大事 |
 | 2 | Claude Code 命令行、Kimi 命令行一键接入（D1） | **纳入，最小范围**：只新增 `init --target claude-code` / `init --target kimi` | 两者本身跨三系统、钩子机制一致，是第一批最合适的工具；Windows 用户同样受益；不改门禁规则、不加新工具，不属于功能扩张 |
 | 3 | 第一批支持组合 | 见下表 | 优先能真正拦截、能由 CI 覆盖的命令行工具 |
-| 4 | 版本节奏 | **v3.9.1** 修复版：阶段 0 + 阶段 1，对外仍只声明 Windows；**v3.11.0** 跨平台次版本：阶段 2–5 全部完成后一次发布并更新支持声明；阶段 6 不单独发版 | `ROADMAP.md` 已把 v3.10.0 分配给"信任度与可见性加固"，跨平台顺延为 v3.11.0；中间不零碎发版 |
-
 | 4 | 版本节奏 | **v3.9.2** 修复版：阶段 0 + 阶段 1，对外仍只声明 Windows；**v3.11.0** 跨平台次版本：阶段 2–5 全部完成后一次发布并更新支持声明；阶段 6 不单独发版 | 原定 v3.9.1，但 `package.json` 已为 3.9.1（提交 `658d75f` 调度自愈）且 tag `v3.9.1` 已存在，而 npm `dist-tags.latest` 仍为 3.9.0（3.9.1 未上 npm），故修复版顺延为 3.9.2。`ROADMAP.md` 已把 v3.10.0 分配给"信任度与可见性加固"，跨平台顺延为 v3.11.0；中间不零碎发版 |
 
 ### 明确不做 / 维持现状（与上表对照）
@@ -166,13 +164,16 @@
 - **验收**：
   - 新增的 `ubuntu-latest` / `macos-latest` `test:package` 任务通过（不用 `continue-on-error`），`carlos-flow` 命令能启动并完成 MCP 握手。
   - 用新打出的 tarball 检查入口首行不含 `\r`。
-  - 定时任务注册后能被列出：Windows `schtasks /Query`、macOS `launchctl list`、Linux `crontab -l` 均能看到条目，且上报数据带正确 `os`。
-- **换行符统一的回滚与验证**：
-  - 先单独提交 `.gitattributes`，再单独提交 renormalize 结果，两次提交都不混入业务改动，便于单独回滚。
-  - renormalize 后 `git diff --stat` 只应出现换行变化；用 `git diff --ignore-all-space` 确认无实际内容改动，若出现内容改动立即回滚该文件。
-  - 验证三步：`git ls-files --eol` 显示目标文件为 `i/lf w/lf`（或 `w/crlf` 但属性生效）、重新打包后入口首行无 `\r`、`test:package` 在新打 tarball 上通过。
-  - 回滚方式：`git revert` 对应的两次提交，并确认工作区换行恢复、`git ls-files --eol` 回到变更前状态。
-- **注意**：加 `.gitattributes` 后需要统一换行符，会触及大量文件的工作区换行；必须在没有其它会话同时改动同一工作区时进行，并单独提交，避免与其它改动混在一起。
+  - 定时任务注册分两层验收：
+    - **CI 可执行部分**：`crontab -l` 能看到条目；macOS runner 无 Aqua 会话，`launchctl load` 不可用，因此 CI 只验证 plist 内容与 `launchctl` 命令拼接正确（用 `run` 注入器断言调用的参数），不验证服务真的被加载。
+    - **真机部分**（无 macOS 机器则标【未验证】）：`launchctl list | grep carlos` 能看到条目、`schtasks /Query /TN CarlosFlowTelemetry` 能看到条目。
+  - 上报带正确 `os`：用本地 mock 接收端回读上报内容断言 `os` 字段，不依赖服务端。
+- **换行符与属性规则的回滚与验证**：
+  - 分两次提交：先只提交 `.gitattributes`，再提交因属性生效而产生的工作区变化（如有）。
+  - 现状是索引已是 LF（`git ls-files --eol` 为 `i/lf w/crlf`），因此 renormalize **可能产生空提交**；若 `git status` 无变化，就只保留 `.gitattributes` 一次提交，不伪造第二次提交，并在提交信息里写明。
+  - 真正生效点在打包：`.gitattributes` 的 `eol=lf` 使发布环境的 checkout / 打包输出为 LF。验证以 tarball 为准：`npm pack` 后 `head -1 client/carlos.js | od -c` 不得出现 `\r`。
+  - 回滚：`git revert` `.gitattributes` 提交即可；注意 revert 不会把工作区文件改成 CRLF（索引本来就是 LF，工作区换行由 `core.autocrlf` 决定），回滚后应确认的是“tarball 重新变回带 `\r`”与“仓库内容未变”，不要以 `git ls-files --eol` 回到某个字符串为回滚判据。
+- **注意**：加 `.gitattributes` 会改变工作区换行表现，必须在没有其它会话同时改动同一工作区时进行，并单独提交，避免与其它改动混在一起。
 - **为什么 E2 提前**：A1 只让命令能跑，E2 才让数据传得回来；两者一起上线，才能看到真实的 macOS / Linux 用户，据此决定真机投入。
 
 ### 阶段 1：补门禁安全判定（对应 B1、B3、B4、B5、B6）→ v3.9.2
@@ -182,7 +183,7 @@
   - 新增测试修复前失败、修复后通过。
   - `test:mutation` 仍 20/20。
   - 现有全量测试不回退。
-- **方向说明（更正）**：B1、B3、B5、B6 是只收紧（补上漏拦），**B4 是放宽误拦**，方向相反。因此 B4 不能只验"误拦消失"，必须同时有写入负对照用例：`> 受保护文件`、`>> 受保护文件`、`tee 受保护文件`、`sed -i 受保护文件` 全部仍被拦截；只有目标是 `/dev/null` / `NUL` 时才放行，且 `node -e "x => y"` 这类箭头不再被当成重定向。这些负对照要在修复前后都跑，证明放开的只是误拦，不是真实写入。
+- **方向说明（更正）**：B1、B3、B5、B6 是只收紧（补上漏拦），**B4 是放宽误拦**，方向相反。因此 B4 不能只验"误拦消失"，必须同时有写入负对照用例：`> 受保护文件`、`>> 受保护文件`、`tee 受保护文件`、`sed -i 受保护文件` 全部仍被拦截；只有目标是 `/dev/null` / `NUL` 时才放行，且 `node -e "x => y"` 这类箭头不再被当成重定向。还要保住 2.4 分支的 fail-closed 行为：`echo x > $VAR`、`echo x > 无法解析的路径` 这类**解析不出目标**的重定向必须仍被 `shell_redirect_unresolved` 拦住（`src/judge/gate-eval.js:236`），不能被新的豁免规则连带放开。这些负对照要在修复前后都跑，证明放开的只是误拦，不是真实写入。
 
 ### 阶段 2：CI 加 Linux（对应 F1、F2、C 类待实测项）→ v3.11.0
 

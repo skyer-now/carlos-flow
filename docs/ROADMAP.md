@@ -38,7 +38,7 @@ Carlos Flow 是一个跑在本地、以 MCP stdio 服务端为核心的「AI 编
 
 ### 跨平台修复（v3.9.2，2026-12-12 已确定）
 > 详见 [`docs/PORTABILITY.md`](./PORTABILITY.md) 第二部分；本版本对外仍只声明 Windows 支持。原定 v3.9.1，因 3.9.1 已被“调度自愈”占用（`package.json` 与 tag `v3.9.1` 均已存在、npm latest 仍为 3.9.0），修复版顺延为 3.9.2。
-- [ ] 修复发布包入口首行换行符（npm 3.9.0 中仍为 CRLF，macOS / Linux 上命令无法启动），CI 新增 Linux / macOS 装包测试；
+- [ ] 修复发布包入口首行换行符（npm 3.9.0 中仍为 CRLF，macOS / Linux 上命令无法启动），CI 三系统（含 Windows）新增装包测试（现状 `test:package` 未被 CI 与 release 执行）；
 - [ ] 三系统遥测定时上传自动注册（现状三系统都不自动新建任务，只纠正已有任务或打印手动步骤），使统计能按系统区分真实用户；
 - [ ] 门禁安全判定补齐：受保护路径大小写绕过、POSIX 写入命令识别、`2>/dev/null` 误拦、`pkill -f` / `chmod -R 777` / `chown -R`。
 
