@@ -49,6 +49,19 @@ src/index.ts:108:5: error: Type 'string' is not assignable to type 'number'.
   assert.ok(findings[0].message.includes("Type 'string' is not assignable"))
 })
 
+test('extractVerifyFindings: 未探测到具体文件行号时如实返回 null 位置，不编造虚拟位置', () => {
+  const stdout = `
+TAP version 13
+not ok 2 - some global test failure without location trace
+`
+  const findings = extractVerifyFindings(stdout, '')
+  assert.ok(Array.isArray(findings))
+  assert.equal(findings.length, 1)
+  assert.equal(findings[0].file, null)
+  assert.equal(findings[0].line, null)
+  assert.ok(findings[0].message.includes('some global test failure'))
+})
+
 test('验证死循环熔断集成逻辑: 状态机中连续记录 3 次失败能够触发死循环计数', async () => {
   const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'carlos-loop-test-'))
   const sid = 'test-verify-loop-' + Date.now()

@@ -30,7 +30,15 @@ When using AI coding assistants (like OpenCode, Claude Code, Cursor, VS Code, or
 * **Hanging Long-Running Tasks**: Silent channels during lengthy tests lead clients to kill execution prematurely.
 * **Complex Errors & Hard Rollbacks**: Mysterious error dumps with no plain explanation on how to revert.
 
-**Carlos Flow is a workflow gate and smart guide for AI coding on Windows**, providing mechanical guardrails, communication optimizations, and plain-language guidance for existing developer tools.
+**One-line Mission**: **Not only stopping out-of-scope changes, but proving changes were truly verified.**
+
+Carlos Flow provides **an evidence-based coding workflow gate with falsification testing** for individual developers using AI:
+1. **Task Cards & State Machine Isolation (`carlos_task`)**: Enforces strict `card_ts` file boundaries, instantly rejecting out-of-scope modifications.
+2. **True Verification & Falsification (`carlos_verify`)**: Spawns real test commands; constructs counterexamples to prove tests are non-vacuous; automatically breaks loops after 3 consecutive failures on unchanged code.
+3. **Output Governance & Artifact Handles (`flow_read_artifact`)**: Folds gigantic test outputs into sliced local artifacts, preventing context blowouts.
+4. **Command Guardrails & Credential Defense**: Acts as the baseline defense against destructive shell commands and credential leaks.
+
+For comprehensive host capabilities, see [Host Support Matrix](docs/HOST_SUPPORT_MATRIX.md) and [Product Roadmap](docs/ROADMAP.md).
 
 ---
 

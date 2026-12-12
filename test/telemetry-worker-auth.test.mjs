@@ -4,6 +4,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
+import vm from 'node:vm'
 import { fileURLToPath } from 'node:url'
 import worker from '../telemetry/worker/src/index.js'
 
@@ -44,5 +45,46 @@ test('看板 HTML 适配手机端自适应与 /stats 查询参数透传', async 
   assert.match(html, /@media\s*\(max-width:\s*640px\)/)
   assert.match(html, /\.table-container\s*\{\s*width:\s*100%;\s*overflow-x:\s*auto/)
   assert.match(html, /const\s+statsUrl\s*=\s*'\/stats'\s*\+\s*window\.location\.search/)
+})
+
+ test('内部设备与测试身份写入前排除，普通设备不被误排除', async () => {
+  let writes = 0
+  const env = { EXCLUDED_INSTALL_IDS: 'author_device_123456', DB: { prepare() { writes++; throw new Error('普通设备确实进入数据库路径') } } }
+  for (const [id, internal] of [['author_device_123456', false], ['test_fixture_123456', false], ['verify_fixture_123456', false], ['internal_device_123456', true]]) {
+    const res = await worker.fetch(new Request('https://t.example/e', { method: 'POST', body: JSON.stringify({client:{install_id:id, internal}, events:[{t:'tool_call',m:'probe',n:1}]}) }), env)
+    assert.equal(res.status, 200)
+    assert.deepEqual(await res.json(), {ok:true,accepted:0,excluded:true})
+  }
+  assert.equal(writes, 0)
+  const ordinary = await worker.fetch(new Request('https://t.example/e', {method:'POST',body:JSON.stringify({client:{install_id:'ordinary_device_123456'},events:[]})}), env)
+  assert.equal(ordinary.status, 500)
+  assert.equal(writes, 1)
+})
+
+test('文件后缀拆细：无后缀、隐藏配置、容器构建、扩展白名单与未知后缀', () => {
+  const source = fs.readFileSync(path.join(root, 'telemetry/uploader/telemetry-push.mjs'), 'utf8')
+  const start = source.indexOf('function extractCleanExt(')
+  const end = source.indexOf('\nfunction classifyRulesMetric', start)
+  const classify = vm.runInNewContext(source.slice(start, end) + '\nextractCleanExt', {path})
+  for (const [file, expected] of [['src/main.ts','.ts'], ['C:\\project\\report.jsonc','.jsonc'], ['photo.webp','.webp'], ['Dockerfile','.dockerfile'], ['Makefile','.makefile'], ['LICENSE','.extensionless'], ['.gitignore','.dotfile'], ['.env.local','.env'], ['archive.unlisted','.unknown_extension']]) {
+    assert.equal(classify(file), expected, file)
+  }
+  assert.equal(classify(null), null)
+})
+
+test('缺失跨工具 DOM 仍完成所有后续报表，无数据有明确空态', async () => {
+  const res = await call('/?key=test-only-key-123', {DASHBOARD_KEY:'test-only-key-123'})
+  const html = await res.text()
+  const script = html.match(/<script>([\s\S]*?)<\/script>/)[1]
+  const ids = ['update-time','total-installs','new-installs','upgrade-installs','dau','wau','total-calls','total-blocks','channels-table','hosts-table','rules-table','langs-table','geos-table','blocks-table','tools-table']
+  const nodes = Object.fromEntries(ids.map(id=>[id,{innerText:'加载中...',innerHTML:'加载中...'}]))
+  const data = {ok:true,generated_at:'2026-12-12T00:00:00Z',totals:{},tool_calls:[],blocks:[],heartbeats:[],host_platforms:[],rule_hits:[],language_exts:[],geos:[],multi_tools:{single_tool_users:2,combos:[]}}
+  const context = vm.createContext({document:{getElementById:id=>nodes[id]||null,querySelectorAll:()=>[]},window:{location:{search:'?key=test-only-key-123'}},fetch:async()=>({ok:true,json:async()=>data}),setInterval:()=>{},console})
+  vm.runInContext(script.replace(/    loadData\(\);/, ''), context)
+  await vm.runInContext('loadData()', context)
+  for (const id of ['hosts-table','rules-table','langs-table','geos-table','blocks-table','tools-table']) {
+    assert.doesNotMatch(nodes[id].innerHTML, /加载中|正在加载/, id)
+    assert.match(nodes[id].innerHTML, /暂无/, id)
+  }
 })
 

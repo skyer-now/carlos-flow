@@ -615,6 +615,13 @@ v2.15.0 在 ubuntu CI 上挂的两处（`URL.pathname` 取路径、超时只杀�
 
 **关键约束**
 - 工作目录优先级：**显式 cwd > 卡片提交时的 `card.env.project` > `process.cwd()`**
+- **失败结构化反馈契约 (`findings[]`)**：
+  当 `flow_run_verify` 验证失败（`!result.ok`）时，除了原有 `exitCode`、`stdout`、`stderr` 及工件句柄外，统一派生下发结构化 `findings: [{ file, line, message }]`。
+  - `file`: 出错源码相对路径（无法准确定位时为 `null`，严禁编造虚拟位置）；
+  - `line`: 出错行号（正整数；无法定位时为 `null`）；
+  - `message`: 出错信息摘要（截短至 300 字符内）。
+- **相同改动连续 3 次失败死循环熔断**：
+  同一张任务卡内、同一条验证命令、工作区无改动（Git Diff 摘要相同）的连续失败会记录在 `verify_loop_tracker` 中；当连续失败达到 3 次且未显式指定 `force: true` 时，直接 fail-closed 拦截，阻断模型盲目空转。
 - Git 指纹的 HEAD / diff / 未跟踪列表命令均限时 5 秒、缓冲上限 8 MiB；必须无 error、status 为 0 且无 signal 才能消费全文。超时、超限、非零或 null status 返回 `git_command_failed`（含 phase），不生成 hash，不把错误当空输出或非 Git。
 - 只有 Git 明确确认 `not_a_git_repo`，且 cwd 祖先发现路径没有 `.git` 元数据或未知 IO/链接时，才保留非 Git 项目兼容。损坏 `.git`、明确 Git 环境路径、未知故障（包括缺失 Git、损坏仓库、无有效 HEAD）一律 fail-closed。`flow_run_verify` / `flow_falsify` 的命令即使成功，指纹失败也不形成有效验证证据：保存 `last_verify.ok=false` 及失败指纹并返回错误，命令原始 exitCode 与还原回执仍保留。
 - `flow_status` 不将旧或当前失败指纹标成 pass；`flow_verdict(PASS)` 拒绝未知失败。Git 指纹必须有合法 HEAD 与 64 位 SHA256；双方完整指纹的 HEAD 或 diff hash 真的变化才产生 `VERIFY_STALE` 与向导入口。旧字段缺失/畸形不产生向导，缺失旧指纹仅在当前明确非 Git 时保留旧项目兼容。
@@ -1202,3 +1209,20 @@ npm run test:all            # 全量测试（含 sensitive / lock / falsify）
 - 经宿主调用时，调用方自报的 `sessionId` 必须与宿主会话一致，否则拒绝（`SESSION_MISMATCH`）。
 - 直连模式没有可验证入口；只有用户启动 MCP 服务时设置 `CARLOS_FLOW_TRUST_AGENT_CONFIRM=1`，才沿用 Agent 自述 `confirmed=true`。
 - 回归测试：`test/user-confirm-source.test.mjs`（含 Agent 伪造绕过词仍被拦截、直连无私有方法、handlers 不引用可验证入口，并做过负对照）。
+
+---
+
+## 内部组件维护范围：Bridge (`bridge/mcp-bridge.js`)
+
+`bridge/mcp-bridge.js` 是 Carlos Flow 的本地多进程快速连接通道与守护组件：
+
+1. **功能与职责**：
+   - 为本地快速客户端（`client/carlos.js` 及 CLI 命令 `carlos-flow` / `carlos_manage`）提供低延迟 TCP 桥接服务（默认 `127.0.0.1:19099`）；
+   - 执行跨进程身份挑战握手（基于随机 Token），实现客户端与服务端 ROOT / FLOW_HOME 强绑定与身份隔离；
+   - 支持多客户端并发连接、速率限制与空闲 30 分钟自动退出，定时清理已失效的僵尸 PID 工牌。
+2. **直观可见与排障指令**：
+   - **健康检查与状态探活**：`curl -s http://127.0.0.1:19099/health` 或向该端口发送 `GET /health`，返回包含 `root`、`flow_home`、`active_sockets`、`pending_count` 的 JSON。
+   - **全量独立测试**：运行 `npm run test:bridge`（验证身份隔离、挑战握手、空闲退出与工牌清理，共 24 项全量断言）。
+3. **维护状态**：
+   - 官方受支持的本地内部通道，随 npm 包常态分发（白名单 `bridge/` 目录），不废弃。
+

@@ -52,6 +52,10 @@ export default {
         const platform = typeof client.platform === "string" ? client.platform.trim().toLowerCase() : "unknown";
         const channel = typeof client.channel === "string" && client.channel ? client.channel.trim() : "npm_cli";
         const os = typeof client.os === "string" ? client.os.trim() : "unknown";
+        const excludedIds = String(env.EXCLUDED_INSTALL_IDS || '').split(',').map(s => s.trim()).filter(Boolean);
+        if (client.internal === true || /^(?:test_|verify_)/i.test(installId) || excludedIds.includes(installId)) {
+          return jsonResponse({ ok: true, accepted: 0, excluded: true });
+        }
         const now = Date.now();
 
         // -------------------------------------------------------------------
@@ -408,6 +412,7 @@ function dashboardHtml() {
   </style>
 </head>
 <body>
+  <p style="font-size:13px;line-height:1.7;">统计说明：本页统计外部设备已上传的历史门禁事件，不是实时调用量；网页每 30 秒刷新不代表设备每 30 秒上报。作者设备与测试身份已排除；旧开发测试数据已归档移出统计，暂无外部数据时显示 0。地区表示上报网络出口，不代表使用者物理位置。</p>
   <div class="header">
     <h1>🛡️ Carlos Flow 遥测与心跳监控 <span class="badge">已脱敏</span></h1>
     <div style="font-size: 13px; color: var(--muted);">状态刷新时间：<span id="update-time">加载中...</span></div>
@@ -425,9 +430,9 @@ function dashboardHtml() {
       <div class="stat-sub">近 7 天活跃 (WAU): <b id="wau">0</b></div>
     </div>
     <div class="card" style="margin-bottom:0;">
-      <div class="stat-label">📊 累计门禁调用总数</div>
+      <div class="stat-label">📊 已上传门禁事件总数</div>
       <div class="stat-value" style="color: var(--accent);" id="total-calls">0</div>
-      <div class="stat-sub">各平台工具调用与任务执行</div>
+      <div class="stat-sub">审计事件累计（非实时调用次数）</div>
     </div>
     <div class="card" style="margin-bottom:0;">
       <div class="stat-label">🚫 累计规则拦截总数</div>
@@ -484,7 +489,7 @@ function dashboardHtml() {
 
   <!-- 全球地区、中国省份与城市脱敏分布 -->
   <div class="card">
-    <h2 style="font-size: 16px; margin: 0 0 16px 0;">🌍 全球地区与城市分布 (IP 边缘级物理脱敏，细化到省/市，绝不存真实 IP)</h2>
+    <h2 style="font-size: 16px; margin: 0 0 16px 0;">🌍 上报网络出口地区（非使用者物理位置，不存真实 IP）</h2>
     <div class="table-container">
       <table>
         <thead>
@@ -522,7 +527,7 @@ function dashboardHtml() {
     </div>
 
     <div class="card">
-      <h2 style="font-size: 16px; margin: 0 0 16px 0;">⚙️ 门禁操作调用分布</h2>
+      <h2 style="font-size: 16px; margin: 0 0 16px 0;">⚙️ 已上传门禁事件分布</h2>
       <div class="table-container">
         <table>
           <thead>
@@ -669,11 +674,11 @@ function dashboardHtml() {
             } else {
               channelCounts.external_fork += h.n;
             }
-          } else if (h.dim === 'day') {
-            channelCounts.npm_cli += h.n;
           }
+          // 旧 day 心跳没有渠道信息，不得默认算作 npm 官方版。
         });
 
+        const legacyHeartbeatCount = (data.heartbeats || []).filter(h => h.dim === 'day').reduce((sum, h) => sum + h.n, 0);
         channelsTbody.innerHTML = Object.entries(CHANNEL_INFO).map(function(pair) {
           var k = pair[0]; var info = pair[1];
           return '<tr>' +
@@ -682,10 +687,10 @@ function dashboardHtml() {
             '<td style="color: var(--muted);">' + info.desc + '</td>' +
             '<td style="text-align: right; font-weight: 700; font-size: 16px;">' + (channelCounts[k] || 0) + '</td>' +
           '</tr>';
-        }).join('');
+        }).join('') + (legacyHeartbeatCount ? '<tr><td>unknown</td><td>历史未分渠道</td><td>旧记录未提供渠道，不能推断来源</td><td>' + legacyHeartbeatCount + '</td></tr>' : '');
 
         // 渲染跨工具使用画像
-        if (data.multi_tools) {
+        if (data.multi_tools && ['stat-single-tools', 'stat-dual-tools', 'stat-multi-tools', 'stat-avg-tools', 'combos-table'].every(id => document.getElementById(id))) {
           document.getElementById('stat-single-tools').innerText = data.multi_tools.single_tool_users || 0;
           document.getElementById('stat-dual-tools').innerText = data.multi_tools.dual_tool_users || 0;
           document.getElementById('stat-multi-tools').innerText = data.multi_tools.multi_tool_users || 0;
@@ -737,7 +742,8 @@ function dashboardHtml() {
           langsTbody.innerHTML = '<tr><td colspan="2" class="loading">暂无语言数据</td></tr>';
         } else {
           langsTbody.innerHTML = data.language_exts.map(function(l) {
-            var extTag = l.dim.replace(/^~/, ".");
+            const typeNames = { '~other': '历史未分类（旧分类规则）', '~unknown_extension': '其他后缀（白名单外）', '~extensionless': '无后缀文件', '~dotfile': '隐藏配置文件', '~dockerfile': '容器构建文件', '~makefile': '构建规则', '~env': '环境配置（仅计类型）' };
+            var extTag = typeNames[l.dim] || l.dim.replace(/^~/, ".");
             return '<tr><td><span class="code-tag">' + extTag + '</span></td><td style="text-align:right; font-weight:600;">' + l.n + '</td></tr>';
           }).join('');
         }
@@ -801,6 +807,8 @@ function dashboardHtml() {
         }
       } catch (e) {
         console.error(e);
+        document.getElementById('update-time').innerText = '数据加载失败，请刷新重试';
+        document.querySelectorAll('tbody').forEach(t => { if (t.innerText.includes('加载')) t.innerText = '数据加载失败，请刷新重试'; });
       }
     }
     loadData();

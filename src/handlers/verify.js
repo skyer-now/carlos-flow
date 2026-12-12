@@ -38,11 +38,11 @@ export function extractVerifyFindings(stdout = '', stderr = '') {
   const seen = new Set()
 
   const add = (file, line, msg) => {
-    if (!file) return
-    const cleanFile = String(file).replace(/^file:\/\/\/?/, '').replace(/\\/g, '/')
-    const lineNum = Number(line) || 1
+    const cleanFile = file ? String(file).replace(/^file:\/\/\/?/, '').replace(/\\/g, '/') : null
+    const lineNum = Number(line) > 0 ? Number(line) : null
     const cleanMsg = String(msg || '').trim().slice(0, 300)
-    const key = `${cleanFile}:${lineNum}:${cleanMsg}`
+    if (!cleanMsg) return
+    const key = `${cleanFile || ''}:${lineNum || ''}:${cleanMsg}`
     if (seen.has(key)) return
     seen.add(key)
     findings.push({ file: cleanFile, line: lineNum, message: cleanMsg })
@@ -79,7 +79,8 @@ export function extractVerifyFindings(stdout = '', stderr = '') {
         }
       }
       if (!foundLoc) {
-        add('test', 1, desc)
+        // 未探测到准确文件位置时如实置空，绝不编造虚拟位置
+        add(null, null, desc)
       }
       continue
     }

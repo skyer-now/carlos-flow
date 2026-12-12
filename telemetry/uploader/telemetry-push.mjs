@@ -274,9 +274,13 @@ function tailFile(file, cursor, isDryRun = false) {
 
 function extractCleanExt(filePath) {
   if (!filePath || typeof filePath !== "string") return null;
-  const base = path.basename(filePath);
-  const m = base.match(/.([a-zA-Z0-9_-]{1,10})$/);
-  if (!m) return null;
+  const base = path.basename(filePath.replace(/\\/g, '/'));
+  if (/^(?:Dockerfile|Containerfile)(?:\..+)?$/i.test(base)) return '.dockerfile';
+  if (/^(?:Makefile|GNUmakefile)$/i.test(base)) return '.makefile';
+  if (/^\.env(?:\..+)?$/i.test(base)) return '.env';
+  if (/^\.[^.]+$/.test(base)) return '.dotfile';
+  const m = base.match(/\.([a-zA-Z0-9_-]{1,10})$/);
+  if (!m) return '.extensionless';
   const ext = "." + m[1].toLowerCase();
   const SAFE_EXTS = new Set([
     ".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx",
@@ -284,9 +288,14 @@ function extractCleanExt(filePath) {
     ".cs", ".php", ".rb", ".swift", ".kt", ".dart",
     ".html", ".css", ".scss", ".less", ".vue", ".svelte",
     ".json", ".yaml", ".yml", ".toml", ".xml", ".sql",
-    ".sh", ".bash", ".ps1", ".cmd", ".bat", ".md", ".txt"
+    ".sh", ".bash", ".ps1", ".cmd", ".bat", ".md", ".txt",
+    ".mts", ".cts", ".ipynb", ".r", ".rmd", ".scala", ".lua", ".ex", ".exs",
+    ".jsonc", ".jsonl", ".ini", ".cfg", ".conf", ".properties", ".lock",
+    ".csv", ".tsv", ".log", ".rst", ".adoc", ".pdf",
+    ".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".ico",
+    ".zip", ".gz", ".tgz", ".db", ".sqlite", ".sqlite3"
   ]);
-  return SAFE_EXTS.has(ext) ? ext : ".other";
+  return SAFE_EXTS.has(ext) ? ext : '.unknown_extension';
 }
 
 function classifyRulesMetric(rec, bump) {
@@ -405,6 +414,14 @@ async function main() {
   const stateFile = stateIdx >= 0 && argv[stateIdx + 1]
     ? path.resolve(argv[stateIdx + 1])
     : path.join(home, 'telemetry-uploader.json')
+
+  // 作者设备标识放在用户目录而非包内，跨版本与不同状态目录均不参与生产统计。
+  const exclusionFile = path.join(os.homedir(), '.carlos-flow', 'telemetry-exclusion.json')
+  const exclusion = readJson(exclusionFile)
+  if (exclusion?.exclude === true || env.CARLOS_FLOW_TELEMETRY_EXCLUDE === '1') {
+    process.stdout.write('[carlos-telemetry] 本机已标记为内部设备，不读取审计、不发送数据。\n')
+    return
+  }
 
   // ---- 0) 定时任务注册命令（不需要账号、不发网络）----
   if (printCommand) {
