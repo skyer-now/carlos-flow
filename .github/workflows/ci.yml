@@ -43,7 +43,9 @@ jobs:
       - name: End-to-end acceptance (npm-package path)
         run: npm run test:acceptance
       - name: A1 验证-代码状态绑定（STALE 必须阻断 PASS）
-        run: npm run test:stale
+        run: |
+          mkdir -p "$RUNNER_TEMP/logs"
+          npm run test:stale 2>&1 | tee "$RUNNER_TEMP/logs/stale.log"
         env:
           CARLOS_FLOW_HOME: ${{ runner.temp }}/carlos-flow-acceptance
       - name: Trigger engine E2E

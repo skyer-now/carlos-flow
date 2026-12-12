@@ -107,8 +107,10 @@ async function round(name, { mutate, expectPass, expectFalsify, verify }) {
   // 负对照：改动前必须失败、改动后必须通过（空测试在这里被判定为 vacuous）
   const f = await tool("flow_falsify", { sessionId: sid, cwd: repo });
   if (expectFalsify) {
+    // 失败时把完整回执打出来：只写 undefined 无法定位（是没跑起来、还是被拒、还是超时）
+    const raw = f.verdict ? "" : ` 回执=${String(f.__raw || JSON.stringify(f)).slice(0, 400)}`;
     check(`${name}：负对照结论 = ${expectFalsify}`, f.verdict === expectFalsify,
-      `实际 ${f.verdict}${f.reason ? "（" + f.reason + "）" : ""}`);
+      `实际 ${f.verdict}${f.reason ? "（" + f.reason + "）" : ""}${raw}`);
   }
   // auditor claim 后 verdict
   await tool("flow_claim", { sessionId: sid, role: "auditor" });

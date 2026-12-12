@@ -10,7 +10,7 @@
 import os from 'node:os'
 import path from 'node:path'
 import { isSecretForWrite } from '../secret-write.js'
-import { gateStateRoots, normalizePath, pathKey } from './paths.js'
+import { gateStateRoots, isUnderGateState, normalizePath, pathKey } from './paths.js'
 import { resolveRepoRoot } from './repo-root.js'
 import { realTargetPath, checkNewFilesBoundary } from '../card.js'
 
@@ -91,15 +91,10 @@ export function autoRuleDecision({ paths = [], newFiles = [], root, projectSensi
     }
 
     // 3. 门禁状态目录（只有明确落在 .carlos-flow/ 内部或 gateStateRoots 内部时才拦截）
-    const low = norm.toLowerCase()
-    const isState = low.includes('/.carlos-flow/') || gateStateRoots().some((r) => {
-      if (!r) return false
-      // 若当前仓库恰好建在 FLOW_HOME 临时目录下（如测试中的子目录），不能把仓库自身的根或子文件误判为状态目录
-      if (pathKey(normRepo).startsWith(pathKey(r) + '/') || pathKey(normRepo) === pathKey(r)) {
-        return false
-      }
-      return low === r || low.startsWith(r + '/')
-    })
+    // 若当前仓库恰好建在 FLOW_HOME 临时目录下（如测试中的子目录），不能把仓库自身的根或子文件误判为状态目录
+    const repoInsideStateRoot = gateStateRoots().some((r) =>
+      r && (pathKey(normRepo) === r || pathKey(normRepo).startsWith(r + '/')))
+    const isState = !repoInsideStateRoot && isUnderGateState(norm)
     if (isState) {
       return { ok: false, reason: `目标路径属于门禁状态目录（${p}），禁止通过任务卡直接修改。` }
     }
@@ -203,7 +198,7 @@ export function ruleVerdict(event = {}) {
         return { allow: false, reason: `目标路径属于受保护的宿主配置或 Git 目录（${p}），门禁已自动阻断写入。` }
       }
       const low = (norm || '').toLowerCase()
-      if (low.includes('/.carlos-flow/') || gateStateRoots().some(r => r && (low === r || low.startsWith(r + '/')))) {
+      if (isUnderGateState(norm)) {
         return { allow: false, reason: `目标路径属于门禁状态目录（${p}），禁止直接写入。` }
       }
     }

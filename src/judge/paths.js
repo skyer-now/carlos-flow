@@ -147,12 +147,25 @@ export function isCredential(segs, base) {
 export function gateStateRoots(env = process.env) {
   const roots = [flowHome(env)]
   if (env.CARLOS_FLOW_STATE_DIR) roots.push(path.resolve(String(env.CARLOS_FLOW_STATE_DIR)))
-  return roots.map((r) => r.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase())
+  // 用 pathKey 而不是无条件 toLowerCase：POSIX 上路径区分大小写，
+  // 把根一律转小写后再与真实路径比较，会导致「永远匹配不上」——
+  // 结果是仓库恰好建在状态根下时（测试里的临时目录就是），
+  // 普通项目文件被误判成门禁状态目录，或者反过来漏判。
+  return roots.map((r) => pathKey(r).replace(/\/+$/, ''))
 }
 
-function isGateState(low, env) {
-  if (low.includes('/.carlos-flow/')) return true
-  return gateStateRoots(env).some((r) => r && (low === r || low.startsWith(r + '/')))
+/**
+ * 目标路径是否落在门禁状态目录内（比较口径统一走 pathKey）。
+ * 只认两种形态：路径里含 `/.carlos-flow/` 段，或落在 gateStateRoots 之内。
+ */
+export function isUnderGateState(absPath, env = process.env) {
+  const key = pathKey(String(absPath || ''))
+  if (key.toLowerCase().includes('/.carlos-flow/')) return true
+  return gateStateRoots(env).some((r) => r && (key === r || key.startsWith(r + '/')))
+}
+
+function isGateState(p, env) {
+  return isUnderGateState(p, env)
 }
 
 function isConfig(low, base, abs) {
@@ -171,7 +184,7 @@ export function classifyPath(abs, env = process.env) {
   const segs = low.split('/').filter(Boolean)
   const base = segs.length ? segs[segs.length - 1] : ''
   if (isCredential(segs, base)) return 'credential'
-  if (isGateState(low, env)) return 'gate_state'
+  if (isGateState(p, env)) return 'gate_state'
   if (low.includes('/.git/')) return 'config'
   if (isSystemTemp(low) || SCRATCH_MARKS.some((m) => low.includes(m))) return 'scratch'
   if (isConfig(low, base, p)) return 'config'

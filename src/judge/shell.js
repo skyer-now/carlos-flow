@@ -169,7 +169,9 @@ export function classifyShell(command, opts = {}, depth = 0) {
   if (depth === 0) {
     const lowText = text.replace(/\\/g, '/').toLowerCase()
     const touchesGate = lowText.includes('.carlos-flow') || lowText.includes('user-grants') ||
-      gateStateRoots(opts.env || process.env).some((r) => r && lowText.includes(r))
+      // 这里比对的是整条命令文本（不是规范化路径），两边都降为小写再查，
+      // 否则 POSIX 上根保留原大小写会漏判「命令里写到了状态目录」。
+      gateStateRoots(opts.env || process.env).some((r) => r && lowText.includes(r.toLowerCase()))
     const scripted = /\b(node|bun|deno|python3?|py|pwsh|powershell|perl|ruby)\b/i.test(text)
     const internals = /\b(recordVerifiedTurn|recordGrant|activateBypass|redeemFromUserText)\b/.test(text)
     const deletes = /(^|[\s;&|(])(rm|del|erase|rd|rmdir|remove-item|ri)(\s|$)/i.test(text)
