@@ -273,7 +273,7 @@ export function migrateSessionBackups(sid, { dryRun = true } = {}) {
   )
 }
 function migrateBackupsLocked(sid, dir, dryRun) {
-  const lines = backupManifestEntries(dir).map((e) => JSON.stringify(e))
+  const lines = backupManifestEntries(dir, { allowMissingSha: true, strict: true }).map((e) => JSON.stringify(e))
   const garbage = new Set()
   let converted = 0
   let deduped = 0
