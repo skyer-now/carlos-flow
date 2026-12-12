@@ -1,7 +1,7 @@
 # Carlos 工作流 (Carlos-Flow)
 
 [![Build Status](https://img.shields.io/badge/build-passing-brightgreen)](https://github.com/skyer-now/carlos-flow)
-[![Version](https://img.shields.io/badge/version-3.9.0-blue)](https://www.npmjs.com/package/carlos-flow)
+[![Version](https://img.shields.io/badge/version-3.9.1-blue)](https://www.npmjs.com/package/carlos-flow)
 [![Glama](https://glama.ai/mcp/servers/skyer-now/carlos-flow/badge)](https://glama.ai/mcp/servers/skyer-now/carlos-flow)
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
@@ -34,7 +34,15 @@ Carlos 工作流为使用 AI 的个人开发者提供**带证据链和负对照�
 
 ---
 
-## 🌟 核心特性与亮点 (v3.9.0)
+## 🌟 核心特性与亮点 (v3.9.1)
+
+### v3.9.1 更新说明：调度自愈，升级后自动纠正为每 30 分钟上报
+
+> 本节依据 v3.9.1 真实 Git Diff 整理，详细说明见 [RELEASE_NOTES.md](./RELEASE_NOTES.md) 与 [CHANGELOG.md](./CHANGELOG.md)。
+
+* **调度自愈 (`telemetry/uploader/telemetry-push.mjs`)**：
+  * **升级即生效**：定时任务注册在操作系统里，`npm update` 不会改写已有调度；上传器每次运行先检查频率，不是每 30 分钟就就地纠正（Windows `schtasks` / macOS launchd / Linux crontab）。
+  * **不越权不误改**：只在用户已注册过任务时纠正，从未注册的用户不会被自动安装定时任务；原本手动禁用的任务纠正后仍保持禁用；纠正失败如实写 stderr 且不影响本次上报。
 
 ### v3.9.0 更新说明：全宿主支持矩阵、结构化 findings 契约与叙事定位收拢
 

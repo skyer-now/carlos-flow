@@ -42,7 +42,15 @@ For comprehensive host capabilities, see [Host Support Matrix](docs/HOST_SUPPORT
 
 ---
 
-## 🌟 Highlights & New Features in v3.9.0
+## 🌟 Highlights & New Features in v3.9.1
+
+### v3.9.1 Changelog: Self-healing schedule, upgraded installs switch to every 30 minutes
+
+> Sourced from live git diff of v3.9.1. For detailed release notes, see [RELEASE_NOTES.md](./RELEASE_NOTES.md) and [CHANGELOG.md](./CHANGELOG.md).
+
+* **Self-healing schedule (`telemetry/uploader/telemetry-push.mjs`)**:
+  * **Takes effect on upgrade**: scheduled tasks live in the OS, so `npm update` never rewrites them. The uploader now checks the registered interval on every run and corrects anything other than 30 minutes in place (Windows `schtasks` / macOS launchd / Linux crontab).
+  * **No overreach, no false changes**: only installs that already registered a task get corrected — users who never registered one are never given a scheduler. Manually disabled tasks stay disabled after correction. Failures are reported on stderr and never affect the upload itself.
 
 ### v3.9.0 Changelog: Host Support Matrix, Structured Findings Contract & Loop Breaker
 

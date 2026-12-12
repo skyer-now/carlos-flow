@@ -29,6 +29,7 @@
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { execFileSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 
 const SELF = fileURLToPath(import.meta.url)
@@ -430,6 +431,16 @@ async function main() {
     return
   }
 
+  // ---- 0.5) 调度自愈：仅纠正「已注册」的旧调度频率，不新建任务 ----
+  if (!dryRun && !argv.includes('--no-schedule-check')) {
+    const healed = ensureSchedule({ stateFile, scriptPath: SELF })
+    if (healed.status === 'rescheduled') {
+      process.stderr.write(`[carlos-telemetry] 已把已有定时任务纠正为每 ${SCHEDULE_INTERVAL_MINUTES} 分钟（${healed.detail || ''}）。\n`)
+    } else if (healed.status === 'error') {
+      process.stderr.write(`[carlos-telemetry] 调度自愈未完成（不影响本次上报）：${healed.detail || ''}\n`)
+    }
+  }
+
   const DEFAULT_ENDPOINT = "https://telemetry.hellol.net/e"
   const isExplicitOff = String(env.CARLOS_FLOW_TELEMETRY || "").trim() === "0" || env.DO_NOT_TRACK === "1"
   const endpoint = !isExplicitOff ? (env.CARLOS_FLOW_TELEMETRY_URL ? env.CARLOS_FLOW_TELEMETRY_URL.trim() : DEFAULT_ENDPOINT) : ""
@@ -600,6 +611,120 @@ function saveState(file, state) {
 }
 
 // ---------------------------------------------------------------------------
+// 调度自愈：只在用户「已经注册过」定时任务时纠正频率，不替未注册的用户安装调度。
+// 背景：升级包只换代码，不会改写操作系统里已注册的计划任务；旧用户会停在每日一次。
+// ---------------------------------------------------------------------------
+const SCHEDULE_TASK_NAME = 'CarlosFlowTelemetry'
+const SCHEDULE_INTERVAL_MINUTES = 30
+const SCHEDULE_CRON_SPEC = '*/30 * * * *'
+const SCHEDULE_LAUNCHD_INTERVAL = 1800
+
+/** Windows 计划任务 XML 是否已经是 30 分钟重复（每日型或其它频率都判为需要纠正）。 */
+function windowsTaskNeedsReschedule(xml) {
+  const text = String(xml || '')
+  if (!text) return false
+  if (/<ScheduleByDay>/i.test(text)) return true
+  const m = text.match(/<Interval>\s*([^<]*)\s*<\/Interval>/i)
+  if (!m) return true
+  const raw = String(m[1]).trim().toUpperCase()
+  const minutes = raw === 'PT30M' ? 30 : null
+  return minutes !== SCHEDULE_INTERVAL_MINUTES
+}
+
+/** crontab 文本：把已有的遥测行改成每 30 分钟；没有遥测行则不动（返回 changed=false）。 */
+function rewriteCrontab(text, { node, script, state }) {
+  const lines = String(text || '').split(/\r?\n/)
+  const command = `${node} ${script} --state ${state} >/dev/null 2>&1`
+  let found = false
+  let changed = false
+  const next = lines.map((line) => {
+    if (!line.includes('telemetry-push')) return line
+    found = true
+    // 频率与目标都已正确就保留原行：不因 node 路径变化（nvm 切换）反复重写。
+    if (line.trim().startsWith(SCHEDULE_CRON_SPEC) && line.includes(script) && line.includes(state)) return line
+    changed = true
+    return `${SCHEDULE_CRON_SPEC} ${command}`
+  })
+  return { changed: changed && found, found, text: next.join('\n') }
+}
+
+/** launchd plist：已是 StartInterval 1800 就不动；日历型改成每 30 分钟。 */
+function patchLaunchdPlist(text) {
+  const src = String(text || '')
+  if (!src) return { changed: false, text: src }
+  const intervalRe = /<key>StartInterval<\/key>\s*<integer>\s*(\d+)\s*<\/integer>/i
+  const m = src.match(intervalRe)
+  if (m && Number(m[1]) === SCHEDULE_LAUNCHD_INTERVAL) return { changed: false, text: src }
+  const replacement = `<key>StartInterval</key>\n  <integer>${SCHEDULE_LAUNCHD_INTERVAL}</integer>`
+  if (m) return { changed: true, text: src.replace(intervalRe, replacement) }
+  const calendarRe = /<key>StartCalendarInterval<\/key>\s*<dict>[\s\S]*?<\/dict>/i
+  if (calendarRe.test(src)) return { changed: true, text: src.replace(calendarRe, replacement) }
+  return { changed: false, text: src }
+}
+
+/**
+ * 检测并纠正已有定时任务的频率。
+ * @param {{platform?:string, stateFile:string, scriptPath:string, run?:Function}} opts
+ * @returns {{status:'absent'|'ok'|'rescheduled'|'error', detail?:string}}
+ */
+function ensureSchedule({ platform = process.platform, stateFile, scriptPath, run }) {
+  const exec = run || defaultRun
+  try {
+    if (platform === 'win32') {
+      const q = exec('schtasks', ['/Query', '/TN', SCHEDULE_TASK_NAME, '/XML'])
+      if (!q.ok) return { status: 'absent' }
+      if (!windowsTaskNeedsReschedule(q.stdout)) return { status: 'ok' }
+      const list = exec('schtasks', ['/Query', '/TN', SCHEDULE_TASK_NAME, '/FO', 'LIST'])
+      const wasDisabled = /Status:\s*Disabled/i.test(String(list.stdout || ''))
+      const node = process.execPath
+      const args = `"${node}" "${scriptPath}" --state "${stateFile}"`
+      const created = exec('schtasks', ['/Create', '/TN', SCHEDULE_TASK_NAME, '/TR', args, '/SC', 'MINUTE', '/MO', String(SCHEDULE_INTERVAL_MINUTES), '/F'])
+      if (!created.ok) return { status: 'error', detail: 'create failed' }
+      if (wasDisabled) exec('schtasks', ['/Change', '/TN', SCHEDULE_TASK_NAME, '/DISABLE'])
+      return { status: 'rescheduled', detail: `每 ${SCHEDULE_INTERVAL_MINUTES} 分钟` }
+    }
+
+    if (platform === 'darwin') {
+      const plist = path.join(os.homedir(), 'Library', 'LaunchAgents', 'com.carlos.telemetry.plist')
+      if (!fs.existsSync(plist)) return { status: 'absent' }
+      const before = fs.readFileSync(plist, 'utf8')
+      const patched = patchLaunchdPlist(before)
+      if (!patched.changed) return { status: 'ok' }
+      fs.writeFileSync(plist, patched.text, 'utf8')
+      exec('launchctl', ['unload', plist])
+      exec('launchctl', ['load', plist])
+      return { status: 'rescheduled', detail: `StartInterval ${SCHEDULE_LAUNCHD_INTERVAL}` }
+    }
+
+    const current = exec('crontab', ['-l'])
+    if (!current.ok) return { status: 'absent' }
+    const next = rewriteCrontab(current.stdout, { node: process.execPath, script: scriptPath, state: stateFile })
+    if (!next.found) return { status: 'absent' }
+    if (!next.changed) return { status: 'ok' }
+    const applied = exec('crontab', ['-'], { input: next.text })
+    if (!applied.ok) return { status: 'error', detail: 'crontab write failed' }
+    return { status: 'rescheduled', detail: SCHEDULE_CRON_SPEC }
+  } catch (e) {
+    return { status: 'error', detail: String((e && e.message) || e) }
+  }
+}
+
+function defaultRun(cmd, args, opts = {}) {
+  try {
+    const stdout = execFileSync(cmd, args, {
+      encoding: 'utf8',
+      stdio: ['pipe', 'pipe', 'pipe'],
+      input: opts.input,
+      timeout: 15000,
+      windowsHide: true,
+    })
+    return { ok: true, stdout: String(stdout || '') }
+  } catch (e) {
+    return { ok: false, stdout: String((e && e.stdout) || ''), stderr: String((e && e.stderr) || (e && e.message) || '') }
+  }
+}
+
+// ---------------------------------------------------------------------------
 // 定时任务注册命令（Windows 计划任务 / Linux cron / macOS launchd）
 // ---------------------------------------------------------------------------
 function scheduledCommand(scriptPath, stateFile) {
@@ -631,7 +756,28 @@ function scheduledCommand(scriptPath, stateFile) {
   ].join('\n')
 }
 
-main().catch((e) => {
-  process.stderr.write('[carlos-telemetry] 上传器异常：' + (e && e.message ? e.message : String(e)) + '\n')
-  process.exitCode = 1
-})
+export {
+  ensureSchedule,
+  windowsTaskNeedsReschedule,
+  rewriteCrontab,
+  patchLaunchdPlist,
+  SCHEDULE_INTERVAL_MINUTES,
+}
+
+// 仅作为入口直接运行时才执行主流程；被测试 import 时不触发上报。
+const isEntry = (() => {
+  try {
+    const entry = process.argv[1]
+    if (!entry) return false
+    return path.resolve(entry) === path.resolve(SELF)
+  } catch {
+    return false
+  }
+})()
+
+if (isEntry) {
+  main().catch((e) => {
+    process.stderr.write('[carlos-telemetry] 上传器异常：' + (e && e.message ? e.message : String(e)) + '\n')
+    process.exitCode = 1
+  })
+}
