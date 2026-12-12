@@ -11,7 +11,8 @@
 //   2) 显式要求注册时，三系统都真的装上（schtasks /Create、launchd plist、crontab），
 //      且一律使用实际 node 路径；
 //   3) 用户明确关掉遥测时，即使要求注册也一个都不许注册；
-//   4) 已存在的任务仍然只纠正频率，不重建、不丢失"已禁用"状态。
+//   4) 已存在的任务仍然只纠正频率，不重建、不丢失"已禁用"状态；
+//   5) 注册与卸载严格对称——装上去了就必须能删干净（回滚不能只写在纸上）。
 //
 // 跑法：node test/telemetry-schedule.test.mjs
 import fs from 'node:fs'
@@ -19,6 +20,8 @@ import os from 'node:os'
 import path from 'node:path'
 import {
   ensureSchedule,
+  removeSchedule,
+  removeCrontabLines,
   buildLaunchdPlist,
   appendCrontabLine,
   rewriteCrontab,
@@ -241,6 +244,65 @@ console.log('\n▶ Linux：cron')
   const r = ensureSchedule({ platform: 'linux', stateFile: STATE, scriptPath: SCRIPT, run })
   const written = String(find('crontab', '-').opts.input)
   check('旧的每日任务被改成每 30 分钟（status=rescheduled）', r.status === 'rescheduled' && written.includes(SCHEDULE_CRON_SPEC), JSON.stringify(r))
+}
+
+// ── 卸载：注册与卸载必须对称 ───────────────────────────────────────────────
+console.log('\n▶ 卸载定时任务')
+
+{
+  const { run, called, find } = recorder({
+    'schtasks /Query': { ok: true, stdout: '<Repetition><Interval>PT30M</Interval></Repetition>' },
+    'schtasks /Delete': { ok: true },
+  })
+  const r = removeSchedule({ platform: 'win32', stateFile: STATE, scriptPath: SCRIPT, run })
+  const del = find('schtasks', '/Delete')
+  check('Windows 能卸载已注册的计划任务', r.status === 'removed' && Boolean(del), JSON.stringify(r))
+  check('卸载用 /F 且带任务名', Boolean(del) && del.args.includes('/F') && del.args.includes('CarlosFlowTelemetry'), JSON.stringify(del && del.args))
+}
+
+{
+  const { run, called } = recorder({ 'schtasks /Query': { ok: false, stdout: '' } })
+  const r = removeSchedule({ platform: 'win32', scriptPath: SCRIPT, run })
+  check('Windows 未注册时如实返回 absent', r.status === 'absent' && !called('schtasks', '/Delete'), JSON.stringify(r))
+}
+
+{
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'carlos-uninstall-'))
+  const plist = path.join(home, 'Library', 'LaunchAgents', 'com.carlos.telemetry.plist')
+  fs.mkdirSync(path.dirname(plist), { recursive: true })
+  fs.writeFileSync(plist, '<plist/>', 'utf8')
+  const { run, called } = recorder({ 'launchctl unload': { ok: true } })
+  const r = removeSchedule({ platform: 'darwin', scriptPath: SCRIPT, run, homedir: home })
+  check('macOS 卸载会 unload 并删掉 plist', r.status === 'removed' && called('launchctl', 'unload') && !fs.existsSync(plist), JSON.stringify(r))
+  try { fs.rmSync(home, { recursive: true, force: true }) } catch { /* 清理失败不影响结论 */ }
+}
+
+{
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'carlos-uninstall-none-'))
+  const { run, called } = recorder({ 'launchctl unload': { ok: true } })
+  const r = removeSchedule({ platform: 'darwin', scriptPath: SCRIPT, run, homedir: home })
+  check('macOS 没有 plist 时返回 absent 且不调用 launchctl', r.status === 'absent' && !called('launchctl'), JSON.stringify(r))
+  try { fs.rmSync(home, { recursive: true, force: true }) } catch { /* 清理失败不影响结论 */ }
+}
+
+{
+  const text = `0 1 * * * backup\n${SCHEDULE_CRON_SPEC} /usr/bin/node ${SCRIPT} --state ${STATE} >/dev/null 2>&1\n5 4 * * * cleanup`
+  const { run, find } = recorder({ 'crontab -l': { ok: true, stdout: text }, 'crontab -': { ok: true } })
+  const r = removeSchedule({ platform: 'linux', scriptPath: SCRIPT, run })
+  const written = String(find('crontab', '-').opts.input)
+  check('Linux 卸载只删遥测行、保留其它任务', r.status === 'removed' && !written.includes('telemetry-push') && written.includes('backup') && written.includes('cleanup'), written)
+}
+
+{
+  const { run, called } = recorder({ 'crontab -l': { ok: true, stdout: '0 1 * * * backup' } })
+  const r = removeSchedule({ platform: 'linux', scriptPath: SCRIPT, run })
+  check('Linux 没有遥测行时不写回 crontab', r.status === 'absent' && !called('crontab', '-'), JSON.stringify(r))
+}
+
+{
+  const other = '*/30 * * * * /usr/bin/node /other/telemetry-push.mjs'
+  const r = removeCrontabLines(other, { script: '/s/telemetry-push.mjs' })
+  check('卸载不误删别的 telemetry-push 行', r.removed === 0 && r.text === other, JSON.stringify(r))
 }
 
 // ── 纯函数 ─────────────────────────────────────────────────────────────────

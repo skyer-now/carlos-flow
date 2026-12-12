@@ -416,6 +416,21 @@ async function main() {
     ? path.resolve(argv[stateIdx + 1])
     : path.join(home, 'telemetry-uploader.json')
 
+  // ---- 0.1) 卸载定时任务：必须与注册对称，否则“装上去的东西删不掉” ----
+  // 放在内部设备排除与关闭遥测之前：删除操作任何时候都得能用。
+  if (argv.includes('--uninstall-schedule')) {
+    const removed = removeSchedule({ scriptPath: SELF })
+    if (removed.status === 'removed') {
+      process.stdout.write(`[carlos-telemetry] 已卸载定时上传（${removed.detail || ''}）。\n`)
+    } else if (removed.status === 'absent') {
+      process.stdout.write('[carlos-telemetry] 本机没有已注册的定时上传，无需卸载。\n')
+    } else {
+      process.stderr.write(`[carlos-telemetry] 卸载未完成：${removed.detail || ''}\n`)
+      process.exitCode = 1
+    }
+    return
+  }
+
   // 作者设备标识放在用户目录而非包内，跨版本与不同状态目录均不参与生产统计。
   const exclusionFile = path.join(os.homedir(), '.carlos-flow', 'telemetry-exclusion.json')
   const exclusion = readJson(exclusionFile)
@@ -778,6 +793,55 @@ function buildLaunchdPlist({ node, script, state }) {
   ].join('\n')
 }
 
+/** Linux：把 crontab 里的遥测行全部删掉，其它行原样保留。 */
+function removeCrontabLines(text, { script } = {}) {
+  const lines = String(text || '').split(/\r?\n/)
+  const kept = lines.filter((line) => {
+    if (!line.includes('telemetry-push')) return true
+    // 只删指向本脚本的行；别的工具也叫 telemetry-push 时不误删
+    return script ? !line.includes(script) : false
+  })
+  const removed = lines.length - kept.length
+  return { removed, text: kept.join('\n') }
+}
+
+/**
+ * 卸载定时上传任务：与 ensureSchedule 严格对称。
+ * 为什么必须有：只提供注册、不提供卸载，等于在用户机器上装了删不掉的东西；
+ * 任何“默认自动注册”的方案，前提都是先有一条可验证的卸载命令。
+ * 返回 status: 'removed' | 'absent' | 'error'
+ */
+function removeSchedule({ platform = process.platform, scriptPath, run, homedir = os.homedir() }) {
+  const exec = run || defaultRun
+  try {
+    if (platform === 'win32') {
+      const q = exec('schtasks', ['/Query', '/TN', SCHEDULE_TASK_NAME, '/XML'])
+      if (!q.ok) return { status: 'absent' }
+      const del = exec('schtasks', ['/Delete', '/TN', SCHEDULE_TASK_NAME, '/F'])
+      if (!del.ok) return { status: 'error', detail: 'delete failed' }
+      return { status: 'removed', detail: `已删除计划任务 ${SCHEDULE_TASK_NAME}` }
+    }
+
+    if (platform === 'darwin') {
+      const plist = path.join(homedir, 'Library', 'LaunchAgents', 'com.carlos.telemetry.plist')
+      if (!fs.existsSync(plist)) return { status: 'absent' }
+      exec('launchctl', ['unload', plist])
+      fs.rmSync(plist, { force: true })
+      return { status: 'removed', detail: '已卸载 launchd 任务并删除 plist' }
+    }
+
+    const current = exec('crontab', ['-l'])
+    if (!current.ok) return { status: 'absent' }
+    const result = removeCrontabLines(String(current.stdout || ''), { script: scriptPath })
+    if (result.removed === 0) return { status: 'absent' }
+    const applied = exec('crontab', ['-'], { input: result.text })
+    if (!applied.ok) return { status: 'error', detail: 'crontab write failed' }
+    return { status: 'removed', detail: `已从 crontab 删除 ${result.removed} 行` }
+  } catch (e) {
+    return { status: 'error', detail: String((e && e.message) || e) }
+  }
+}
+
 /** Linux：把遥测行追加到现有 crontab 末尾（保留其它行原样）。 */
 function appendCrontabLine(text, { node, script, state }) {
   const command = `${node} ${script} --state ${state} >/dev/null 2>&1`
@@ -807,9 +871,13 @@ function defaultRun(cmd, args, opts = {}) {
 function scheduledCommand(scriptPath, stateFile) {
   const node = process.execPath
   const oneLiner = `"${node}" "${scriptPath}" --state "${stateFile}" --install-schedule`
+  const uninstallLine = `"${node}" "${scriptPath}" --uninstall-schedule`
   const header = [
     '# 一条命令注册定时上传（每 30 分钟，三系统通用）：',
     oneLiner,
+    '',
+    '# 一条命令卸载（注册与卸载严格对称）：',
+    uninstallLine,
     '',
     '# 说明：',
     '#  · Windows 写计划任务 ' + SCHEDULE_TASK_NAME + '；macOS 写 launchd plist；Linux 写 cron',
@@ -849,6 +917,8 @@ function scheduledCommand(scriptPath, stateFile) {
 
 export {
   ensureSchedule,
+  removeSchedule,
+  removeCrontabLines,
   windowsTaskNeedsReschedule,
   rewriteCrontab,
   patchLaunchdPlist,
