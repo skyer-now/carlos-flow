@@ -157,15 +157,16 @@
 
 ### 阶段 0：修发布链路 + 接通分系统统计（对应 A1、A3、A4、E2）→ v3.9.2
 
-> 实施状态（2026-12-12）：代码已落地并在本机验证——`.gitattributes`、`test/package-e2e.mjs` 入口首行断言、`ci.yml` 三系统 `package` 任务、`--install-schedule` 三系统注册 + `test/telemetry-schedule.test.mjs`（43 项）。**未完成**：三系统 CI 尚未真实跑过（需推送后看 Actions），"默认自动注册"待产品决定。
+> 实施状态（2026-12-12）：代码已落地并在本机验证——`.gitattributes`、`test/package-e2e.mjs` 入口首行断言、`ci.yml` 三系统 `package` 任务、`--install-schedule` / `--uninstall-schedule` 三系统注册与卸载 + `test/telemetry-schedule.test.mjs`（54 项）。**未完成**：三系统 CI 尚未真实跑过（需推送后看 Actions），"默认自动注册"待产品决定。
 
 - **改动**：
   - 新增 `.gitattributes`（`* text=auto eol=lf`），对全仓库执行一次 renormalize；打包检查增加入口首行不含 `\r` 的断言。
   - CI 增加在 `ubuntu-latest`、`macos-latest` 上执行 `test:package` 的任务（现状 `ci.yml` 的 test / bridge / mutation 与 `release.yml` 均为 `windows-latest`，`release-order-guard.yml` 跑 ubuntu 但与发布包无关，所以这三个任务必须在本阶段新增，否则下面的验收无处执行）。
-  - 遥测三系统都自动注册定时上传（Windows `schtasks /Create`、macOS launchd、Linux cron），一律使用 `process.execPath`；现状见清单 E2，三系统都只纠正已有任务或打印手动步骤。
+  - 遥测定时任务：注册与卸载都要可用（`--install-schedule` / `--uninstall-schedule`，Windows `schtasks`、macOS launchd、Linux cron），一律使用 `process.execPath`；**默认是否自动注册尚未定**（见清单 E2 的处理方式列），已实现的是显式命令。
 - **验收**：
   - 新增的 `ubuntu-latest` / `macos-latest` `test:package` 任务通过（不用 `continue-on-error`），`carlos-flow` 命令能启动并完成 MCP 握手。
   - 用新打出的 tarball 检查入口首行不含 `\r`。
+  - 卸载验收：`--uninstall-schedule` 之后 `schtasks /Query`、launchd plist、`crontab -l` 三者均无残留；`launchctl unload` 失败时必须保留 plist 并报错，不得出现“文件没了、服务还在”。
   - 定时任务注册分两层验收：
     - **CI 可执行部分**：`crontab -l` 能看到条目；macOS runner 无 Aqua 会话，`launchctl load` 不可用，因此 CI 只验证 plist 内容与 `launchctl` 命令拼接正确（用 `run` 注入器断言调用的参数），不验证服务真的被加载。
     - **真机部分**（无 macOS 机器则标【未验证】）：`launchctl list | grep carlos` 能看到条目、`schtasks /Query /TN CarlosFlowTelemetry` 能看到条目。
@@ -252,4 +253,4 @@ node test/check-ast-assertions.test.mjs
 
 ## 当前状态
 
-当前支持与 CI 验证范围仅为 Windows。macOS / Linux 验证暂停，本文件的覆盖清单、开发计划和参考清单均不构成支持声明。2026-12-12 阶段 0 的代码已落地并在 Windows 本机验证：`.gitattributes` 生效后 `client/carlos.js` 工作区与 tarball 首行均为 LF；`test/telemetry-schedule.test.mjs` 43/43 通过，旧实现与"默认自动注册"变异体均被判失败（负对照有效）；`telemetry-schedule-heal` 12/12、`telemetry-worker-auth` 9/9 通过。**尚未在 macOS / Linux 上执行任何验证**，三系统 CI 需推送后由 Actions 实跑；"默认自动注册"是否开启待产品决定。历史验证结果不能冒充本次运行结果。
+当前支持与 CI 验证范围仅为 Windows。macOS / Linux 验证暂停，本文件的覆盖清单、开发计划和参考清单均不构成支持声明。2026-12-12 阶段 0 的代码已落地并在 Windows 本机验证：`.gitattributes` 生效后 `client/carlos.js` 工作区与 tarball 首行均为 LF；`test/telemetry-schedule.test.mjs` 54/54 通过（含三系统卸载与路径升级后仍可删），旧实现与"默认自动注册"变异体均被判失败（负对照有效）；`telemetry-schedule-heal` 12/12、`telemetry-worker-auth` 9/9 通过。**尚未在 macOS / Linux 上执行任何验证**，三系统 CI 需推送后由 Actions 实跑；"默认自动注册"是否开启待产品决定。历史验证结果不能冒充本次运行结果。

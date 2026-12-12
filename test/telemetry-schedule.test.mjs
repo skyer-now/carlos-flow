@@ -301,8 +301,33 @@ console.log('\n▶ 卸载定时任务')
 
 {
   const other = '*/30 * * * * /usr/bin/node /other/telemetry-push.mjs'
-  const r = removeCrontabLines(other, { script: '/s/telemetry-push.mjs' })
-  check('卸载不误删别的 telemetry-push 行', r.removed === 0 && r.text === other, JSON.stringify(r))
+  const r = removeCrontabLines(other)
+  check('卸载不误删别的 telemetry-push 行（没有 --state 的）', r.removed === 0 && r.text === other, JSON.stringify(r))
+}
+
+{
+  // 升级会换版本化目录：路径变了也必须能删掉旧任务
+  const upgraded = `*/30 * * * * /usr/bin/node /old/carlos-flow-3610/telemetry/uploader/telemetry-push.mjs --state /h/t.json >/dev/null 2>&1`
+  const r = removeCrontabLines(upgraded)
+  check('路径升级后仍能删掉旧版遥测行', r.removed === 1 && !r.text.includes('telemetry-push'), JSON.stringify(r))
+}
+
+{
+  // launchctl unload 失败时不得删 plist（否则服务还在、文件没了）
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'carlos-unload-fail-'))
+  const plist = path.join(home, 'Library', 'LaunchAgents', 'com.carlos.telemetry.plist')
+  fs.mkdirSync(path.dirname(plist), { recursive: true })
+  fs.writeFileSync(plist, '<plist/>', 'utf8')
+  const { run } = recorder({ 'launchctl unload': { ok: false, stderr: 'no such service' } })
+  const r = removeSchedule({ platform: 'darwin', scriptPath: SCRIPT, run, homedir: home })
+  check('launchctl unload 失败时保留 plist 并如实报错', r.status === 'error' && fs.existsSync(plist), JSON.stringify(r))
+  try { fs.rmSync(home, { recursive: true, force: true }) } catch { /* 清理失败不影响结论 */ }
+}
+
+{
+  const { run, called } = recorder({ 'schtasks /Query': { ok: true, stdout: '<Repetition><Interval>PT30M</Interval></Repetition>' }, 'schtasks /Delete': { ok: true } })
+  const r = removeSchedule({ platform: 'win32', scriptPath: SCRIPT, run, dryRun: true })
+  check('dry-run 只探测不真删', r.status === 'would_removed' && !called('schtasks', '/Delete'), JSON.stringify(r))
 }
 
 // ── 纯函数 ─────────────────────────────────────────────────────────────────

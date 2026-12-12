@@ -419,6 +419,11 @@ async function main() {
   // ---- 0.1) 卸载定时任务：必须与注册对称，否则“装上去的东西删不掉” ----
   // 放在内部设备排除与关闭遥测之前：删除操作任何时候都得能用。
   if (argv.includes('--uninstall-schedule')) {
+    if (dryRun) {
+      const probe = removeSchedule({ scriptPath: SELF, dryRun: true })
+      process.stdout.write(`[carlos-telemetry] --dry-run：本机会卸载的定时任务状态 = ${probe.status}${probe.detail ? `（${probe.detail}）` : ''}\n`)
+      return
+    }
     const removed = removeSchedule({ scriptPath: SELF })
     if (removed.status === 'removed') {
       process.stdout.write(`[carlos-telemetry] 已卸载定时上传（${removed.detail || ''}）。\n`)
@@ -793,14 +798,17 @@ function buildLaunchdPlist({ node, script, state }) {
   ].join('\n')
 }
 
-/** Linux：把 crontab 里的遥测行全部删掉，其它行原样保留。 */
-function removeCrontabLines(text, { script } = {}) {
+/**
+ * Linux：把 crontab 里的遥测行全部删掉，其它行原样保留。
+ *
+ * 识别口径必须是「telemetry-push + --state」，不能按脚本绝对路径精确匹配：
+ * 升级会换版本化目录（carlos-flow → carlos-flow-3611），路径一变，
+ * 按路径匹配就会返回"没有需要卸载的"，而旧任务还在每 30 分钟跑。
+ * 要求同时含 --state，是为了不误删别的也叫 telemetry-push 的工具。
+ */
+function removeCrontabLines(text) {
   const lines = String(text || '').split(/\r?\n/)
-  const kept = lines.filter((line) => {
-    if (!line.includes('telemetry-push')) return true
-    // 只删指向本脚本的行；别的工具也叫 telemetry-push 时不误删
-    return script ? !line.includes(script) : false
-  })
+  const kept = lines.filter((line) => !(line.includes('telemetry-push') && line.includes('--state')))
   const removed = lines.length - kept.length
   return { removed, text: kept.join('\n') }
 }
@@ -811,12 +819,15 @@ function removeCrontabLines(text, { script } = {}) {
  * 任何“默认自动注册”的方案，前提都是先有一条可验证的卸载命令。
  * 返回 status: 'removed' | 'absent' | 'error'
  */
-function removeSchedule({ platform = process.platform, scriptPath, run, homedir = os.homedir() }) {
+function removeSchedule({ platform = process.platform, scriptPath, run, homedir = os.homedir(), dryRun = false }) {
   const exec = run || defaultRun
+  const skip = (status, detail) => (dryRun ? { status: 'would_' + status, detail } : null)
   try {
     if (platform === 'win32') {
       const q = exec('schtasks', ['/Query', '/TN', SCHEDULE_TASK_NAME, '/XML'])
       if (!q.ok) return { status: 'absent' }
+      const dry = skip('removed', `存在计划任务 ${SCHEDULE_TASK_NAME}`)
+      if (dry) return dry
       const del = exec('schtasks', ['/Delete', '/TN', SCHEDULE_TASK_NAME, '/F'])
       if (!del.ok) return { status: 'error', detail: 'delete failed' }
       return { status: 'removed', detail: `已删除计划任务 ${SCHEDULE_TASK_NAME}` }
@@ -825,15 +836,22 @@ function removeSchedule({ platform = process.platform, scriptPath, run, homedir 
     if (platform === 'darwin') {
       const plist = path.join(homedir, 'Library', 'LaunchAgents', 'com.carlos.telemetry.plist')
       if (!fs.existsSync(plist)) return { status: 'absent' }
-      exec('launchctl', ['unload', plist])
+      // 先卸服务再删文件：unload 失败就保留 plist 并如实报错，
+      // 否则文件没了、服务还在，用户再也找不到它。
+      const dryDarwin = skip('removed', '存在 launchd plist')
+      if (dryDarwin) return dryDarwin
+      const unloaded = exec('launchctl', ['unload', plist])
+      if (!unloaded.ok) return { status: 'error', detail: 'launchctl unload failed' }
       fs.rmSync(plist, { force: true })
       return { status: 'removed', detail: '已卸载 launchd 任务并删除 plist' }
     }
 
     const current = exec('crontab', ['-l'])
     if (!current.ok) return { status: 'absent' }
-    const result = removeCrontabLines(String(current.stdout || ''), { script: scriptPath })
+    const result = removeCrontabLines(String(current.stdout || ''))
     if (result.removed === 0) return { status: 'absent' }
+    const dryLinux = skip('removed', `crontab 中有 ${result.removed} 行遥测任务`)
+    if (dryLinux) return dryLinux
     const applied = exec('crontab', ['-'], { input: result.text })
     if (!applied.ok) return { status: 'error', detail: 'crontab write failed' }
     return { status: 'removed', detail: `已从 crontab 删除 ${result.removed} 行` }
