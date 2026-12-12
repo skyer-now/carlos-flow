@@ -974,29 +974,31 @@ export function snapshotFiles(sid, paths, cwd, cardTs = null) {
 
 // 备份来源校验：写回/读取的副本必须位于本会话运行目录（backup/ 或 negative_control/）内，
 // 防止清单或日志被改成指向任意文件（例如凭据文件）后原样写回。
-export function isSessionBackupPath(sid, p, expectedSha = null) {
-  if (typeof p !== 'string' || !p) return false
+export function isSessionBackupPath(sid, p, expectedSha = null, diag = null) {
+  // diag：可选数组，收集具体拒绝原因（只用于报错信息，不影响判定结果）
+  const deny = (code) => { if (diag) diag.push(code); return false }
+  if (typeof p !== 'string' || !p) return deny('路径为空')
 
   // 1. 恢复源先从未解析的原始字面路径检查 lstat：链接/非普通文件/硬链接立即拒绝
   const literal = path.resolve(p)
   try {
     const literalSt = fs.lstatSync(literal)
-    if (literalSt.isSymbolicLink() || !literalSt.isFile()) return false
-    if (typeof literalSt.nlink === 'number' && literalSt.nlink > 1) return false
+    if (literalSt.isSymbolicLink() || !literalSt.isFile()) return deny('不是普通文件或为符号链接')
+    if (typeof literalSt.nlink === 'number' && literalSt.nlink > 1) return deny('硬链接')
   } catch {
-    return false
+    return deny('文件不存在')
   }
 
   // 2. 真实路径与会话备份子目录边界检查
   const base = path.join(RUNS_DIR, sanitizeId(sid))
   const realBase = realTargetPath(base)
   const realFile = realTargetPath(literal)
-  if (realBase.error || realFile.error) return false
+  if (realBase.error || realFile.error) return deny('真实路径解析失败')
   const b = pathKey(realBase.path)
   const f = pathKey(realFile.path)
   const backupPrefix = b + '/backup/'
   const ncPrefix = b + '/negative_control/'
-  if (!f.startsWith(backupPrefix) && !f.startsWith(ncPrefix)) return false
+  if (!f.startsWith(backupPrefix) && !f.startsWith(ncPrefix)) return deny(`不在会话备份目录内（base=${b} 实际=${f}）`)
 
   // 3. 统一读前校验入口（凭据路径、硬链接、单文件边界）
   const probe = inspectReadTarget(literal, realBase.path)
@@ -2588,8 +2590,9 @@ export async function runNegativeControl(sid, cmd, cwd, options = {}) {
     for (const s of saved) {
       if (s.existed && s.savedPath) {
         // 来源必须是本会话负对照目录里的普通文件，否则拒绝写回。
-        if (!isSessionBackupPath(sid, s.savedPath, s.sha || null)) {
-          failures.push({ orig: s.orig, error: '备份来源不在本会话备份目录内或摘要不匹配，拒绝写回' })
+        const diag = []
+        if (!isSessionBackupPath(sid, s.savedPath, s.sha || null, diag)) {
+          failures.push({ orig: s.orig, error: `备份来源不在本会话备份目录内或摘要不匹配，拒绝写回（${diag.join('；') || '摘要不匹配'}）` })
           continue
         }
         items.push({ orig: s.orig, mode: 'write', source: s.savedPath })

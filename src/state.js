@@ -3085,7 +3085,16 @@ function runHashChild() {
 }
 
 const hashChildEntry = fileURLToPath(import.meta.url)
-if (process.argv[1] === hashChildEntry && path.isAbsolute(process.argv[1])) {
+// macOS 上 /var 是 /private/var 的符号链接：调用方给的是字面路径，而
+// import.meta.url 已是真实路径，直接字符串比较会失配 → 子入口静默退出、stdout 为空。
+// 两边都折成真实路径再比（不存在时退回 resolve）。
+function sameEntryPath(a, b) {
+  const norm = (p) => {
+    try { return fs.realpathSync(p) } catch { return path.resolve(p) }
+  }
+  return norm(a) === norm(b)
+}
+if (path.isAbsolute(process.argv[1] || '') && sameEntryPath(process.argv[1], hashChildEntry)) {
   if (process.argv.length === 3 && process.argv[2] === '--hash-child') runHashChild()
   else process.exitCode = 1
 }
