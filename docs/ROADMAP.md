@@ -36,13 +36,26 @@ Carlos Flow 是一个跑在本地、以 MCP stdio 服务端为核心的「AI 编
 - [x] 明确 Bridge 通道与快速客户端的维护范围；
 - [x] 统一物料版本口径与 README 叙事主次。
 
+### 跨平台修复（v3.9.1，2026-12-12 已确定）
+> 详见 [`docs/PORTABILITY.md`](./PORTABILITY.md) 第二部分；本版本对外仍只声明 Windows 支持。
+- [ ] 修复发布包入口首行换行符（npm 3.8.1 中为 CRLF，macOS / Linux 上命令无法启动），CI 在 Linux / macOS 上实跑装包测试；
+- [ ] macOS / Linux 遥测定时上传自动注册，使统计能按系统区分真实用户；
+- [ ] 门禁安全判定补齐：受保护路径大小写绕过、POSIX 写入命令识别、`2>/dev/null` 误拦、`pkill -f` / `chmod -R 777` / `chown -R`。
+
 ### 阶段二：信任度与可见性加固（v3.10.0）
 - [ ] 扩展质检交付单（`ui/narrator.js`），直观呈现 findings、未验证清单与一键还原入口；
 - [ ] 增加判定基准可复跑套件（基于 `test/activation-eval/` 一键输出样本数、误拦率与漏判率）；
 - [ ] 判定结果补齐无法验证（unverifiable）显式原因标记与单独记账；
 - [ ] 梳理全仓 47 处空 catch 与 19 处 legacy 兼容分支，补充注释与安全记账。
 
+### 跨平台支持（v3.11.0，2026-12-12 已确定）
+> 一个仓库、一个主线、一个 npm 包，不为任何系统开分支；详见 [`docs/PORTABILITY.md`](./PORTABILITY.md)。
+- [ ] CI 增加 Linux、macOS（test / identity / bridge），按失败测试逐项适配，WorkBuddy 测试在非 Windows 上跳过；
+- [ ] 新增 `init --target claude-code` / `init --target kimi` 一键接入，接入配置写入 node 绝对路径；
+- [ ] 第一批目标：Linux / macOS 上的 Claude Code 命令行、OpenCode、Kimi 命令行；Cindy 插件与桌面软件标"待实测"；
+- [ ] 支持矩阵按系统分列，补 macOS / Linux 安装说明；CI 未跑通、真机未验证的部分不宣称支持。
+
 ### 阶段三：生态做深（远期规划）
 - [ ] 集中保障已充分实测的核心渠道（Cindy、Kimi CLI、OpenCode、Claude Code）端到端 5 分钟上手演示路径；
-- [ ] 探索 macOS / Linux 实机测试的可持续环境；
+- [ ] macOS 桌面软件真机验收：依据 v3.9.1 上线后的分系统统计决定是否投入；
 - [ ] 渐进式拆分 handlers 超长文件（改动时顺手拆分，单文件保持在 800 行内）。
