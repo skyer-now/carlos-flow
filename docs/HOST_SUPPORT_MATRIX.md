@@ -39,7 +39,7 @@
 | **Cursor / VS Code / Cline** | 待实机充分验收 | 待实测 | 待实测 |
 | **Claude Desktop** | 待实机充分验收 | 不适用（无官方 Linux 版） | 待实测 |
 
-已知限制（2026-12-12 核实）：npm `dist-tags.latest` 为 3.9.0，其发布包 `client/carlos.js` 首行仍为 CRLF（`#!/usr/bin/env node\r\n`），在 macOS / Linux 上无法直接启动，计划在 v3.9.2 修复（原定 v3.9.1，因版本号已被占用顺延）。
+已修复（v3.9.2，2026-12-12 发布）：3.9.0 的发布包 `client/carlos.js` 首行为 CRLF（`#!/usr/bin/env node\r\n`），在 macOS / Linux 上无法直接启动。v3.9.2 加入 `.gitattributes`（`* text=auto eol=lf`）并把「入口首行无 `\r`」写进 `test/package-e2e.mjs` 断言，三系统 CI 的 `package` 任务实跑通过；`npm view carlos-flow dist-tags.latest` 现为 3.9.2。
 
 ---
 

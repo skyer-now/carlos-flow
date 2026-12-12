@@ -11,7 +11,7 @@
 
 ## 操作系统支持
 
-**Windows 已验证**。Linux（Ubuntu）与 macOS 已接入 CI 矩阵，但**尚未跑通验证**，因此不声明支持。命令行宿主（Claude Code、OpenCode、Kimi CLI）已具备跨平台一键接入入口；GUI 桌面软件待实机充分验收。保留通用路径与进程安全代码不等于其它系统已验证，详见 [平台支持说明](docs/PORTABILITY.md)。开发工具适配不代表所有宿主组合均已实机验收。
+**Windows、Linux（Ubuntu）、macOS 三系统 CI 矩阵全绿**（2026-12-12 起）：`test`、`identity`、`bridge`、`package` 四个任务在 `windows-latest`、`ubuntu-latest`、`macos-latest` 上全部通过，不使用 `continue-on-error`。Windows 另有本机长期实跑；命令行宿主（Claude Code、OpenCode、Kimi CLI）已具备跨平台一键接入入口；GUI 桌面软件待实机充分验收。保留通用路径与进程安全代码不等于其它系统已验证，详见 [平台支持说明](docs/PORTABILITY.md)。开发工具适配不代表所有宿主组合均已实机验收。
 
 ## 💡 为什么需要 Carlos 工作流？
 
@@ -46,7 +46,7 @@ Carlos 工作流为使用 AI 的个人开发者提供**带证据链和负对照�
   * **防假绿物理实测校验与自批阻断 (`src/handlers/audit.js` / `src/handlers/gate.js`)**：`sensitive` 档位强制要求 `coverage_disposition` 回执；`PASS` 结论强制校验物理实测证据（命令退出码/断言/耗时），硬阻断 `executor` 自批与伪共识。
   * **交付单证据硬度推断与独立性契约 (`ui/narrator.js` / `docs/TOOL_CONTRACTS.md`)**：自动推断 `[真实命令实测]`、`[AST结构守卫]` 等证据硬度，固化单向信道隔离契约。
 * **跨平台全矩阵覆盖与一键接入 (`.github/workflows/ci.yml` / `client/carlos.js`)**：
-  * **CI 接入三系统矩阵（Linux / macOS 进行中）**：`test`、`identity`、`bridge`、`package` 已接入 `windows-latest`、`ubuntu-latest`、`macos-latest`，不使用 `continue-on-error`；Windows 已验证，Linux / macOS 尚未跑通，暂不声明支持。
+  * **CI 三系统矩阵全绿**：`test`、`identity`、`bridge`、`package` 在 `windows-latest`、`ubuntu-latest`、`macos-latest` 上全部通过，不使用 `continue-on-error`。本轮修掉了 POSIX 上的门禁状态根大小写失配、macOS `/var` 与 `/private/var` 别名导致的子入口静默退出、备份写回与工件落盘被符号链接检查误拦等问题。
   * **命令行宿主跨平台一键接入**：`init --target claude-code` 与 `init --target kimi` 自动写入当前 node 绝对路径并生成带时间戳备份，测试严格幂等。
   * **换行符锁定与遥测对称卸载**：`.gitattributes` 锁定 LF，三系统定时任务默认自动注册并支持 `--uninstall-schedule` 一键干净清除。
 

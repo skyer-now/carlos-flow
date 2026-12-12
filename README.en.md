@@ -19,7 +19,7 @@
 
 ## Operating System Support
 
-**Windows is verified.** Linux (Ubuntu) and macOS are wired into the CI matrix but **have not yet passed**, so support is not claimed. CLI hosts (Claude Code, OpenCode, Kimi CLI) now ship one-command cross-platform setup; GUI desktop hosts remain pending physical acceptance. Retained generic path and process safety code does not mean those systems have been validated. See [platform support notes](docs/PORTABILITY.md). Developer-tool adapters do not imply real-host acceptance of every combination.
+**The CI matrix is green on Windows, Linux (Ubuntu) and macOS** (since 2026-12-12): `test`, `identity`, `bridge` and `package` all pass on `windows-latest`, `ubuntu-latest` and `macos-latest` without `continue-on-error`. Windows additionally has long-running local use. CLI hosts (Claude Code, OpenCode, Kimi CLI) now ship one-command cross-platform setup; GUI desktop hosts remain pending physical acceptance. Retained generic path and process safety code does not mean those systems have been validated. See [platform support notes](docs/PORTABILITY.md). Developer-tool adapters do not imply real-host acceptance of every combination.
 
 ## 💡 Why Carlos Flow?
 
@@ -54,7 +54,7 @@ For comprehensive host capabilities, see [Host Support Matrix](docs/HOST_SUPPORT
   * **Anti-Theater Physical Verification & Self-Approval Blocker (`src/handlers/audit.js` / `src/handlers/gate.js`)**: Requires `coverage_disposition` for `sensitive` tier; enforces physical test proof (exit code/assertions/latency) for `PASS` verdicts, permanently blocking `executor` self-approval.
   * **QA Sheet Evidence Strength Inference (`ui/narrator.js` / `docs/TOOL_CONTRACTS.md`)**: Automatically infers `[真实命令实测]`, `[AST结构守卫]`, etc., and solidifies Prompt Diode auditor isolation contracts.
 * **Full Tri-OS CI Matrix & One-Command Adapter Init (`.github/workflows/ci.yml` / `client/carlos.js`)**:
-  * **Tri-OS CI Matrix Wired (Linux / macOS in progress)**: `test`, `identity`, `bridge`, and `package` are wired across `windows-latest`, `ubuntu-latest`, and `macos-latest` without `continue-on-error`; Windows is verified, Linux / macOS have not passed yet, so support is not claimed.
+  * **Tri-OS CI Matrix Green**: `test`, `identity`, `bridge` and `package` pass on `windows-latest`, `ubuntu-latest` and `macos-latest` without `continue-on-error`. This round fixed POSIX gate-state-root case mismatches, the macOS `/var` vs `/private/var` alias that made the fixed child entry exit silently, and symlink checks that wrongly rejected backup write-back and artifact persistence.
   * **Cross-Platform One-Command Host Init**: `init --target claude-code` and `init --target kimi` write absolute node paths with timestamped backups and proven idempotency.
   * **LF Shebang Lock & Symmetric Uninstall**: Locked `.gitattributes` to LF; tri-OS telemetry scheduling with one-command `--uninstall-schedule`.
 

@@ -26,20 +26,20 @@
 
 状态说明：
 
-- ✅ **已有**：代码已实现，Windows CI 覆盖；POSIX 分支未经 CI 实跑。
+- ✅ **已有**：代码已实现，并在 Windows / Linux / macOS 三系统 CI 上实跑通过（2026-12-12 起）。
 - 🔧 **待修**：已确认存在问题，需要改代码。
 - 🧪 **待实测**：读代码判断不了，必须在 CI 或真机上跑过才能定论。
 - ⛔ **不在范围**：明确不做或不碰。
 
-核实方式：只读代码与 `git ls-files`、下载 npm 已发布包检查。**没有**在 macOS / Linux 上执行任何测试。
+核实方式：三系统 CI（`test` / `identity` / `bridge` / `package`）实跑 + 只读代码与 `git ls-files` + 下载 npm 已发布包检查。CI 通过不等于每个宿主组合都在真机上验收过，桌面 GUI 宿主仍待实机验收。
 
 ### A. 发布与安装
 
 | # | 项目 | 状态 | 事实 / 依据 | 处理方式 |
 |---|---|---|---|---|
-| A1 | CLI 入口首行换行符 | ✅（v3.9.2 已修，等三系统 CI 跑过才对外声明） | 2026-12-12 实测 `npm view carlos-flow dist-tags.latest` = `3.9.0`；`npm pack carlos-flow@3.9.0` 后 `head -1 client/carlos.js \| od -c` 得到 `#!/usr/bin/env node\r\n`，在 macOS / Linux 上会报 `env: node\r: No such file or directory`，命令无法启动。根因：仓库无 `.gitattributes`（`git ls-files --eol client/carlos.js` 为 `i/lf w/crlf attr/`，即索引 LF、工作区 CRLF、无属性规则），发布在 `windows-latest` 上打包，CRLF 被原样装进 tarball。3.9.0 与已提交的 3.9.1 都未改动这一设置 | 已加 `.gitattributes`（`* text=auto eol=lf`），本地 `npm pack` 后入口首行为 LF；断言已进 `test/package-e2e.mjs` |
+| A1 | CLI 入口首行换行符 | ✅（v3.9.2 三系统 CI 已跑过） | 2026-12-12 实测 `npm view carlos-flow dist-tags.latest` = `3.9.0`；`npm pack carlos-flow@3.9.0` 后 `head -1 client/carlos.js \| od -c` 得到 `#!/usr/bin/env node\r\n`，在 macOS / Linux 上会报 `env: node\r: No such file or directory`，命令无法启动。根因：仓库无 `.gitattributes`（`git ls-files --eol client/carlos.js` 为 `i/lf w/crlf attr/`，即索引 LF、工作区 CRLF、无属性规则），发布在 `windows-latest` 上打包，CRLF 被原样装进 tarball。3.9.0 与已提交的 3.9.1 都未改动这一设置 | 已加 `.gitattributes`（`* text=auto eol=lf`），本地 `npm pack` 后入口首行为 LF；断言已进 `test/package-e2e.mjs` |
 | A2 | CLI 可执行位 | ✅ | `client/carlos.js` 在 git 中为 `100755`；npm 安装时会给 `bin` 入口设置可执行位 | 无需处理 |
-| A3 | 装包后实际运行 | ✅（v3.9.2 已接入 CI，等首次运行） | `test:package`（真实 tarball + 干净安装 + MCP 握手）已存在，但**CI 与 release 都没有执行它**（`.github/` 内 `grep -rn "test:package"` 零匹配），所以 A1 从未被任何自动化发现，也不是“只在 Windows 上跑过” | 已新增 `package` 任务：`windows-latest` / `ubuntu-latest` / `macos-latest` 三系统跑 `test:package`，不用 `continue-on-error` |
+| A3 | 装包后实际运行 | ✅（v3.9.2 三系统 CI 已实跑通过） | `test:package`（真实 tarball + 干净安装 + MCP 握手）已存在，但**CI 与 release 都没有执行它**（`.github/` 内 `grep -rn "test:package"` 零匹配），所以 A1 从未被任何自动化发现，也不是“只在 Windows 上跑过” | 已新增 `package` 任务：`windows-latest` / `ubuntu-latest` / `macos-latest` 三系统跑 `test:package`，不用 `continue-on-error` |
 | A4 | 发布打包环境 | ✅（保持 Windows 打包） | `release.yml` 仍在 `windows-latest` 上执行 `npm publish` | 保留 Windows 打包，由新增的三系统 `test:package` 兜底验证入口换行符 |
 
 ### B. 门禁安全判定
