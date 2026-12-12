@@ -188,7 +188,7 @@ function guard(dir) {
   for (const part of absolute.slice(current.length).split(path.sep).filter(Boolean)) {
     current = path.join(current, part)
     const st = fs.lstatSync(current)
-    if (!st.isDirectory()) throw new Error('工件目录路径不安全或包含符号链接')
+    // 注意顺序：符号链接的 lstat().isDirectory() 恒为 false，必须先判链接再判目录。
     if (st.isSymbolicLink()) {
       // 系统级祖先别名（macOS /var → /private/var）是正常环境，不是越界：
       // 只有「解析后仍指向本目录真实祖先」的别名才放行，指向别处一律拒绝。
@@ -196,7 +196,9 @@ function guard(dir) {
       if (realAbsolute !== realCurrent && !realAbsolute.startsWith(realCurrent + path.sep)) {
         throw new Error('工件目录路径不安全或包含符号链接')
       }
+      continue
     }
+    if (!st.isDirectory()) throw new Error('工件目录路径不安全或包含符号链接')
   }
   // 目录自身不是链接，且真实路径必须由真实父目录 + 自身名字解释（防止隐藏改道）
   if (path.join(fs.realpathSync(path.dirname(absolute)), path.basename(absolute)) !== realAbsolute) {
