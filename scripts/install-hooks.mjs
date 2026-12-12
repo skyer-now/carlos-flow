@@ -54,8 +54,12 @@ const PRE_COMMIT_HOOK = `#!/bin/bash
 
 set -u
 
-REPO_ROOT="$(cd "$(dirname "\${BASH_SOURCE[0]}")/../.." && pwd)"
-[ -f "$REPO_ROOT/package.json" ] || REPO_ROOT="$(git rev-parse --show-toplevel 2>/dev/null)"
+# 仓库根必须由 git 回答：worktree 里 .git 是文件，钩子又装在**主仓库**的 .git/hooks，
+# 按钩子自身位置回退两级会指到主工作树，校验的其实是另一个分支的工作区。
+REPO_ROOT="$(git rev-parse --show-toplevel 2>/dev/null || true)"
+if [ -z "$REPO_ROOT" ] || [ ! -f "$REPO_ROOT/package.json" ]; then
+  REPO_ROOT="$(cd "$(dirname "\${BASH_SOURCE[0]}")/../.." && pwd)"
+fi
 cd "$REPO_ROOT" || exit 1
 [ -f "$REPO_ROOT/package.json" ] || { echo "❌ 找不到仓库根目录（package.json）"; exit 1; }
 
@@ -111,8 +115,12 @@ const HOOK = `#!/bin/bash
 set -u
 
 # 钩子位于 .git/hooks/ —— 仓库根是它的 ../..（不是 ..，那是 .git 目录本身）
-REPO_ROOT="$(cd "$(dirname "\${BASH_SOURCE[0]}")/../.." && pwd)"
-[ -f "$REPO_ROOT/package.json" ] || REPO_ROOT="$(git rev-parse --show-toplevel 2>/dev/null)"
+# 仓库根必须由 git 回答：worktree 里 .git 是文件，钩子又装在**主仓库**的 .git/hooks，
+# 按钩子自身位置回退两级会指到主工作树，校验的其实是另一个分支的工作区。
+REPO_ROOT="$(git rev-parse --show-toplevel 2>/dev/null || true)"
+if [ -z "$REPO_ROOT" ] || [ ! -f "$REPO_ROOT/package.json" ]; then
+  REPO_ROOT="$(cd "$(dirname "\${BASH_SOURCE[0]}")/../.." && pwd)"
+fi
 cd "$REPO_ROOT" || exit 1
 [ -f "$REPO_ROOT/package.json" ] || { echo "❌ 找不到仓库根目录（package.json）"; exit 1; }
 
