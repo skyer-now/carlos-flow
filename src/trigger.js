@@ -768,7 +768,15 @@ class TriggerState {
         state.sessionId = sessionId;
         return state;
       } catch (e) {
-        // 状态文件损坏时降级为新状态，不阻断主流程
+        // 可吞：状态文件损坏时降级为新状态（不阻断主流程），但必须留痕——
+        // 静默降级会让人以为从来没有过待办。
+        try {
+          process.stderr.write(
+            `[carlos-trigger] 触发状态读取失败，本次按新状态处理（${sessionId}）：${e && e.message ? e.message : e}\n`,
+          )
+        } catch {
+          /* 可吞：stderr 不可写时无第二条通道 */
+        }
       }
     }
     return new TriggerState(sessionId);

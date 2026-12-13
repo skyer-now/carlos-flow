@@ -102,7 +102,7 @@ export function getRulesEngineConfig() {
       if (isKillSwitch) config.mode = 'bypass';
     }
   } catch {
-    // 忽略配置文件读取故障，退回默认值
+    /* 可吞：忽略配置文件读取故障，退回默认值 */
   }
 
   return config;
@@ -131,7 +131,7 @@ export function setRulesEngineConfig(patchConfig = {}) {
     fs.mkdirSync(path.dirname(configFile), { recursive: true });
     fs.writeFileSync(configFile, JSON.stringify(next, null, 2), 'utf8');
   } catch (err) {
-    // 写入异常仍返回内存合并态
+    /* 可吞：写入异常仍返回内存合并态 */
   }
 
   return next;
@@ -177,7 +177,7 @@ export function recordRuleMetrics(event = {}) {
     fs.mkdirSync(metricsDir, { recursive: true });
     fs.appendFileSync(metricsFile, JSON.stringify(entry) + '\n', 'utf8');
   } catch {
-    // 避免指标写入故障阻断核心业务
+    /* 可吞：避免指标写入故障阻断核心业务 */
   }
 }
 

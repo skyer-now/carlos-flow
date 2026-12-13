@@ -28,7 +28,7 @@ export function resolveRepoRoot(cwd) {
       return top
     }
   } catch {
-    /* git 不可用：退回原目录 */
+    /* 可吞：git 不可用：退回原目录 */
   }
   return base
 }

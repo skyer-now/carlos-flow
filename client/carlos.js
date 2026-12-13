@@ -69,8 +69,8 @@ function resolveBridgeToken() {
     mkdirSync(dirname(file), { recursive: true });
     writeFileSync(file, token + "\n", { encoding: "utf8", mode: 0o600 });
   } catch {
-    // 落盘失败（只读 HOME 等）→ 退化为进程级临时 token：
-    // 本进程内 client 与 bridge 仍然一致，只是重启后失效。
+    /* 可吞：落盘失败（只读 HOME 等）退化为进程级临时 token，
+       本进程内 client 与 bridge 仍然一致，只是重启后失效 */
   }
   return token;
 }

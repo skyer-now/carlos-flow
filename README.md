@@ -1,7 +1,7 @@
 # 🛡️ Carlos 工作流 (carlos-flow)
 
 [![Build Status](https://img.shields.io/badge/build-passing-brightgreen)](https://github.com/skyer-now/carlos-flow)
-[![Version](https://img.shields.io/badge/version-3.10.0-blue)](https://www.npmjs.com/package/carlos-flow)
+[![Version](https://img.shields.io/badge/version-3.10.1-blue)](https://www.npmjs.com/package/carlos-flow)
 [![Glama](https://img.shields.io/badge/glama-mcp-green)](https://glama.ai/mcp/servers/skyer-now/carlos-flow)
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
@@ -207,6 +207,7 @@ node <npm-global-root>/carlos-flow/telemetry/uploader/telemetry-push.mjs --unins
 * [工具契约与审查独立性](./docs/TOOL_CONTRACTS.md) —— 单向信道隔离与接口契约
 * [平台支持与通用安全说明](./docs/PORTABILITY.md) —— 跨平台覆盖清单与实现细节
 * [声明证据清单](./docs/CLAIMS_EVIDENCE.md) —— 首页每条硬声明对应的代码位置或可复跑命令
+* [吞错与 legacy 复核台账](./docs/SWALLOW_AUDIT.md) —— 41 处有意吞错逐处理由 + legacy 分支判定
 * [智能触发引擎使用指南](./TRIGGER_GUIDE.md) —— 触发评分、副作用分级与双阈值决策详解
 * [版本迁移指南](./MIGRATION.md) —— 从旧版本或多包架构平滑升级
 * [更新日志](./CHANGELOG.md) —— 详细版本变更历史与发布说明
@@ -214,7 +215,15 @@ node <npm-global-root>/carlos-flow/telemetry/uploader/telemetry-push.mjs --unins
 
 ---
 
-## 🌟 核心特性与亮点 (v3.10.0)
+## 🌟 核心特性与亮点 (v3.10.1)
+
+### v3.10.1 更新说明：吞错与 legacy 逐处复核
+
+* **41 处有意吞错全部逐处复核**：全仓 571 个 catch 块里，完全空 0 处、仅有注释 41 处、有实际处理 530 处；41 处都写明 `可吞：<理由>`，台账在 [docs/SWALLOW_AUDIT.md](./docs/SWALLOW_AUDIT.md)（文件:行 + 理由 + 分类）。没有发现「吞掉门禁失败」的站点。
+* **两处静默改为留痕**：审计尾行解析失败会写 stderr 并提示用 `verifyAuditChain` 复核；触发状态文件损坏时会说明会话与原因，不再让人以为从来没有待办。
+* **legacy 兼容分支逐类判定**：旧记忆文件只读统计、旧会话目录、审计链旧格式计数、`legacyNonGit` 指纹兼容、`CARLOS_FLOW_TOOL_SURFACE=legacy` 开关——未发现静默退回旧行为的分支。
+* **机械防复发**：`npm run audit:catch -- --check` 缺标记即红，`test:meta` 断言「未复核数 = 0」，两者都进 CI。
+
 
 ### v3.10.0 更新说明：无法机器验证的验收项与交付单扩展
 

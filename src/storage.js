@@ -45,7 +45,7 @@ export function dirUsage(dir, budget = { files: 20000 }) {
         out.bytes += st.size
         out.files++
       } catch {
-        /* 并发删除：忽略 */
+        /* 可吞：并发删除导致的 ENOENT 忽略，仅影响统计口径 */
       }
     }
   }
@@ -116,7 +116,7 @@ export function sessionSummary(dirName) {
     mtime = prune.mtime
     state = prune.state
   } catch {
-    /* 没有状态或有坏文件：按未知处理 */
+    /* 可吞：状态不可读时按「未知」返回，不做任何断言 */
   }
   const backup = dirUsage(path.join(dir, 'backup'))
   return {
@@ -153,7 +153,7 @@ export function backupDedup(sessions) {
         uniqueBlobs++
       }
     } catch {
-      /* 无 backup 目录 */
+      /* 可吞：没有 backup 目录即视为零备份 */
     }
     let lines = []
     try {
@@ -173,7 +173,7 @@ export function backupDedup(sessions) {
             Number(e.bytes) || blobs.get(path.basename(e.backup)) || 0
         }
       } catch {
-        /* 坏行跳过 */
+        /* 可吞：坏行跳过，统计明确不宣称完整 */
       }
     }
   }
@@ -390,11 +390,11 @@ export function planPrune({ inactiveDays = 30, limit = 500 } = {}) {
         try {
           bytes += fs.statSync(e.backup).size
         } catch {
-          /* 指针悬空：不计字节 */
+          /* 可吞：备份指针悬空时不计字节，避免把错误当容量 */
         }
       }
     } catch {
-      /* 无 manifest：没有可迁移的备份指针 */
+      /* 可吞：没有 manifest 视为没有可迁移的备份指针 */
     }
     if (legacy > 0)
       backupConversion.push({
@@ -526,7 +526,7 @@ export function scheduleAutoPrune({ olderThanDays = 7, archiveRoot, force = fals
         await applyPrune(plan, { apply: true, archiveRoot })
       }
     } catch {
-      // 归档异常绝不影响主流程
+      /* 可吞：归档异常绝不影响主流程 */
     }
   }, 100)
   timer.unref?.()

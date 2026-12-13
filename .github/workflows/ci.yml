@@ -121,7 +121,7 @@ jobs:
           npm run check:test-isolation
           npm run check:ci-coverage
           npm run test:meta
-          npm run audit:catch
+          npm run audit:catch -- --check
         env:
           CARLOS_FLOW_MCP_ROOT: ${{ github.workspace }}
           CARLOS_FLOW_HOME: ${{ runner.temp }}/carlos-flow-home

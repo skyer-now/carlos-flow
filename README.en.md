@@ -154,6 +154,7 @@ This change adds the previously missing MCP production wiring. The caller may su
 * [Tool contracts and review independence](./docs/TOOL_CONTRACTS.md) — one-way channel isolation and interface contracts
 * [Platform support and portability](./docs/PORTABILITY.md) — cross-platform coverage list and implementation details
 * [Claims evidence](./docs/CLAIMS_EVIDENCE.md) — every hard claim on this page mapped to a code location or a runnable command
+* [Swallow & legacy audit](./docs/SWALLOW_AUDIT.md) — per-site reasons for all 41 intentional swallows, plus legacy-branch verdicts
 * [Trigger engine guide](./TRIGGER_GUIDE.md) — scoring, side-effect tiers and dual-threshold decisions
 * [Migration guide](./MIGRATION.md) — upgrade from older versions or the multi-package layout
 * [Changelog](./CHANGELOG.md) — detailed version history
@@ -161,7 +162,15 @@ This change adds the previously missing MCP production wiring. The caller may su
 
 ---
 
-## 🌟 Highlights & New Features in v3.10.0
+## 🌟 Highlights & New Features in v3.10.1
+
+### v3.10.1 Changelog: every intentional swallow reviewed
+
+* **All 41 intentional swallows reviewed**: of 571 catch blocks across runtime code, 0 are fully empty, 41 are comment-only, 530 handle the error. Each of the 41 now states `可吞：<reason>` and is listed in [docs/SWALLOW_AUDIT.md](./docs/SWALLOW_AUDIT.md) (file:line + reason + category). No site swallows a gate failure.
+* **Two silent fallbacks now leave a trace**: an unparseable audit tail line writes to stderr and points at `verifyAuditChain`; a corrupt trigger state explains the session and the reason instead of silently starting fresh.
+* **Legacy branches reviewed by category**: read-only legacy memory stats, old session dirs, legacy audit-line counting, `legacyNonGit` fingerprint compatibility, and the `CARLOS_FLOW_TOOL_SURFACE=legacy` switch — none silently falls back to old behavior.
+* **Mechanical guard**: `npm run audit:catch -- --check` fails on any unmarked comment-only catch, and `test:meta` asserts "unreviewed = 0"; both run in CI.
+
 
 ### v3.10.0 Changelog: declared-unverifiable acceptance items and a richer delivery sheet
 

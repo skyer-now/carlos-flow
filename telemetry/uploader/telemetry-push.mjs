@@ -227,7 +227,7 @@ function listSources(home) {
       if (name.endsWith('.jsonl')) files.push(path.join(judgeEvents, name))
     }
   } catch {
-    /* 没有 judge 目录就不读 */
+    /* 可吞：没有 judge 目录就不读 */
   }
   return files.sort()
 }

@@ -64,7 +64,7 @@ if (summaryPath) {
   try {
     fs.appendFileSync(summaryPath, `失败诊断：共输出 ${emitted} 条注解。\n`)
   } catch {
-    /* 摘要写不进去不影响主流程 */
+    /* 可吞：摘要写不进去不影响主流程 */
   }
 }
 console.log(`已输出 ${emitted} 条失败注解`)

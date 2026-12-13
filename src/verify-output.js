@@ -137,7 +137,7 @@ function resolveArtifactForReadUnguarded(uri, flowHome, sessionId) {
   }
   const realRel = path.relative(realBase, realTarget)
   if (!realRel || realRel.startsWith('..') || path.isAbsolute(realRel)) {
-    return { ok: false, error: '工件真实路径越界，拒绝读取' }
+    return { ok: false, error: '工件路径不安全：真实路径越界，拒绝读取' }
   }
   if (!samePath(realRel.split(path.sep).filter(Boolean).join('/'), `${dirName}/${ARTIFACT_FILE_NAME}`)) {
     return { ok: false, error: '工件真实路径与句柄不一致，拒绝读取' }
@@ -194,15 +194,15 @@ function guard(dir) {
       // 只有「解析后仍指向本目录真实祖先」的别名才放行，指向别处一律拒绝。
       const realCurrent = fs.realpathSync(current)
       if (realAbsolute !== realCurrent && !realAbsolute.startsWith(realCurrent + path.sep)) {
-        throw new Error('工件目录路径不安全或包含符号链接')
+        throw new Error('工件路径不安全：目录链中包含符号链接')
       }
       continue
     }
-    if (!st.isDirectory()) throw new Error('工件目录路径不安全或包含符号链接')
+    if (!st.isDirectory()) throw new Error('工件路径不安全：父路径不是目录')
   }
   // 目录自身不是链接，且真实路径必须由真实父目录 + 自身名字解释（防止隐藏改道）
   if (path.join(fs.realpathSync(path.dirname(absolute)), path.basename(absolute)) !== realAbsolute) {
-    throw new Error('工件路径发生越界')
+    throw new Error('工件路径不安全：真实路径与父目录不一致（疑似改道）')
   }
 }
 

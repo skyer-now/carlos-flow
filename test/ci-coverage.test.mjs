@@ -35,9 +35,21 @@ test('不存在完全空的 catch 块（吞错必须有说明或真实处理）'
   )
 })
 
-test('吞错规模在可复核范围内（仅注释 catch 不超过 catch 总数的 15%）', () => {
+test('每一处有意吞错都带「可吞：理由」标记（逐处复核，不是看比例）', () => {
   const r = auditAll()
   assert.ok(r.total > 0, '没统计到 catch 块')
+  assert.equal(
+    r.unmarked,
+    0,
+    `有 ${r.unmarked} 处仅注释 catch 未复核（缺「可吞：理由」）：` +
+      r.top.filter((t) => t.unmarked).map((t) => `${t.file}(${t.unmarked})`).join('、') +
+      '。每处都要在注释里写清为什么可以吞，或在 docs/SWALLOW_AUDIT.md 登记。',
+  )
+  assert.equal(r.commentOnly, r.marked, `仅注释 ${r.commentOnly} 处，已标记 ${r.marked} 处，数量不一致`)
+})
+
+test('吞错规模仍在可复核范围内（仅注释 catch 不超过 catch 总数的 15%）', () => {
+  const r = auditAll()
   const ratio = r.commentOnly / r.total
   assert.ok(
     ratio <= 0.15,

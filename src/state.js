@@ -75,7 +75,7 @@ export function cleanExpiredRuns(olderThanDays = 14, baseDir = RUNS_DIR) {
           // 不读取 backup 推断删除许可，非 ENOENT 错误更不可能降级成无证据。
         }
       } catch {
-        // 单个目录异常不阻断全局 GC
+        /* 可吞：单个目录异常不阻断全局 GC */
       }
     }
     return { cleaned, scanned: entries.length, keptForArchive }
@@ -227,7 +227,7 @@ function resolveOpenCodeDb() {
     try {
       if (p && fs.existsSync(p)) return p
     } catch {
-      /* ignore */
+      /* 可吞：候选路径探测失败按「不存在」处理，不阻断启动 */
     }
   }
   return null
@@ -419,7 +419,7 @@ const sleepMs = (ms) => {
   try {
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)
   } catch {
-    /* SharedArrayBuffer 不可用时退化为自旋 */
+    /* 可吞：SharedArrayBuffer 不可用时退化为自旋 */
   }
 }
 
@@ -1374,7 +1374,12 @@ function lastHashOf(file) {
           if (r && typeof r.hash === 'string' && r.hash.length === 64)
             return r.hash
         } catch {
-          /* 坏行跳过；兼容不代表该行获得完整性保证 */
+          // 可吞：坏行跳过（不阻断追加），但必须留痕——静默跳过会让链起点悄悄退回 ZERO。
+          try {
+            process.stderr.write('[carlos-flow] 审计尾行无法解析，已跳过该行；链完整性请用 verifyAuditChain 复核\n')
+          } catch {
+            /* 可吞：stderr 不可写时无第二条通道，链校验仍可事后复核 */
+          }
         }
         return null
       }

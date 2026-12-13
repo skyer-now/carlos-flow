@@ -263,7 +263,7 @@ async function main() {
     try {
       client.close()
     } catch {
-      /* 已退出 */
+      /* 可吞：已退出 */
     }
     fs.rmSync(base, { recursive: true, force: true })
   }

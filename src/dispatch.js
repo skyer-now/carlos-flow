@@ -1312,7 +1312,7 @@ function killProcessTree(child) {
     try {
       child.kill('SIGKILL')
     } catch {
-      /* 已经退出 */
+      /* 可吞：已经退出 */
     }
   }
 }
@@ -1699,7 +1699,7 @@ export function restoreEntries(items, options = {}) {
       try {
         options.onAction(a)
       } catch {
-        /* 记账失败不覆盖原始动作结果 */
+        /* 可吞：记账失败不覆盖原始动作结果 */
       }
     }
   }
@@ -1818,7 +1818,7 @@ export function resolveRestoreRoot(sid, cwd) {
     const project = st && st.card && st.card.env && st.card.env.project
     if (typeof project === 'string' && project.trim()) base = project
   } catch {
-    /* 读不到卡片就用 cwd */
+    /* 可吞：读不到卡片就用 cwd */
   }
   if (!base) base = cwd || process.cwd()
   let repo = ''
@@ -1833,7 +1833,7 @@ export function resolveRestoreRoot(sid, cwd) {
     if (proc.status === 0 && typeof proc.stdout === 'string')
       repo = proc.stdout.trim()
   } catch {
-    /* git 不可用：退回项目目录本身 */
+    /* 可吞：git 不可用：退回项目目录本身 */
   }
   return repo || path.resolve(base)
 }
@@ -2229,7 +2229,7 @@ export function recoverInterruptedNegativeControl(sid, ...args) {
   try {
     pruneNegativeControlDirs(sid)
   } catch {
-    /* 清理失败不影响恢复主流程 */
+    /* 可吞：清理失败不影响恢复主流程 */
   }
   return out
 }
@@ -2788,7 +2788,7 @@ export async function runNegativeControl(sid, cmd, cwd, options = {}) {
         `[flow-falsify] 负对照中止: ${(err && err.message) || err}\n`,
       )
     } catch {
-      /* ignore */
+      /* 可吞：stderr 不可写时无第二条上报通道，原始错误已在返回值里 */
     }
   } finally {
     // 无论如何都把工作区还原成进入负对照时的样子。
@@ -2826,7 +2826,7 @@ export async function runNegativeControl(sid, cmd, cwd, options = {}) {
           '[flow-falsify] ⚠️ 最终还原日志写入失败：崩溃恢复依据缺失，工作区状态无法核验\n',
         )
       } catch {
-        /* ignore */
+        /* 可吞：stderr 不可写时无第二条上报通道，还原报告已随返回值返回 */
       }
     }
     if (!restoreReport.ok) {
@@ -2839,7 +2839,7 @@ export async function runNegativeControl(sid, cmd, cwd, options = {}) {
             '，下次调用 flow_falsify 会先尝试恢复）\n',
         )
       } catch {
-        /* ignore */
+        /* 可吞：stderr 不可写时无第二条上报通道，还原报告已随返回值返回 */
       }
     }
   }
@@ -3112,7 +3112,7 @@ function gitTopLevel(cwd) {
     if (proc.status === 0 && typeof proc.stdout === 'string')
       return proc.stdout.trim()
   } catch {
-    /* git 不可用 */
+    /* 可吞：git 不可用 */
   }
   return ''
 }

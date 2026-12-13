@@ -162,7 +162,7 @@ export function createTelemetry(options = {}) {
       if (!enabled) return
       bump(String(metric), normalizeDim(dim), Math.max(1, Math.floor(Number(n) || 1)))
     } catch {
-      /* 遥测失败永远不影响业务 */
+      /* 可吞：遥测失败永远不影响业务 */
     }
   }
 

@@ -234,7 +234,7 @@ const log = (msg) => {
   try {
     process.stderr.write(`[carlos-flow] ${msg}\n`)
   } catch {
-    /* stderr 不可写时静默 */
+    /* 可吞：stderr 不可写时静默 */
   }
 }
 // 往上找**第一个包含 package.json 的目录**（项目根），处理 server 从包 src 目录启动导致 workdir 错位的场景
@@ -537,7 +537,7 @@ function resolveRepoRoot(cwd) {
       return top
     }
   } catch {
-    /* git 不可用：退回原目录 */
+    /* 可吞：git 不可用：退回原目录 */
   }
   return base
 }

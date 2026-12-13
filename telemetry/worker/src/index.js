@@ -306,7 +306,7 @@ async function buildStats(env) {
         .slice(0, 10);
     }
   } catch (err) {
-    // 容错处理
+    /* 可吞：容错处理 */
   }
 
   const rowsOf = (res) => (res && Array.isArray(res.results) ? res.results : []);

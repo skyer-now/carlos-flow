@@ -7,7 +7,7 @@ import { cleanExpiredRuns } from './state.js'
 try {
   cleanExpiredRuns(14)
 } catch {
-  // GC 失败不影响 MCP 服务端主线程启动
+  /* 可吞：GC 失败不影响 MCP 服务端主线程启动 */
 }
 // 启动时也补一次归档调度：
 // 幽灵会话保守保留；有结论的会话走「归档（移动、可搬回）」这条路；
@@ -18,7 +18,7 @@ try {
     .then((m) => m.scheduleAutoPrune?.())
     .catch(() => {})
 } catch {
-  // 归档调度失败不影响启动
+  /* 可吞：归档调度失败不影响启动 */
 }
 import {
   auditRequests,
@@ -309,7 +309,7 @@ async function callTool(toolName, args = {}, context, runtime) {
       typeof args.cwd === 'string' && args.cwd ? args.cwd : process.cwd(),
     )
   } catch {
-    /* 配置不可读：保持内置基线 */
+    /* 可吞：配置不可读：保持内置基线 */
   }
 
   return auditRequests.run([], async () => {
@@ -418,7 +418,7 @@ serveStdio({
         '\n',
     )
   } catch {
-    /* stderr 不可写时静默 */
+    /* 可吞：stderr 不可写时静默 */
   }
   process.exitCode = 1
 })

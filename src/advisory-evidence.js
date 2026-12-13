@@ -45,7 +45,7 @@ export function pruneAdvisoryPrompts(dir, options = {}) {
       fs.unlinkSync(file.full)
       removed++
     } catch {
-      /* 清理失败不影响主流程 */
+      /* 可吞：清理失败不影响主流程 */
     }
   })
   return { removed, kept: Math.min(files.length, keep) }
