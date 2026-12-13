@@ -446,6 +446,20 @@ const TOOLS = [
         findings: { type: 'array', items: { type: 'string' }, description: '问题清单（submit）' },
         evidence: { type: 'string', description: '实跑命令/输出摘要（submit）' },
         role: { type: 'string', description: '裁定角色' },
+        unverifiable: {
+          type: 'array',
+          description:
+            '仅 verdict=PASS 可用：逐项声明「验收项无法机器验证」，item 必须是卡上验收项原文、reason 必填（最多 20 项）。' +
+            '声明不放宽任何门禁，只做如实记账并出现在交付单 4b 节。',
+          items: {
+            type: 'object',
+            properties: {
+              item: { type: 'string', description: '卡上 acceptance 里的原文' },
+              reason: { type: 'string', description: '为什么无法机器验证' },
+            },
+            required: ['item', 'reason'],
+          },
+        },
         cwd: { type: 'string', description: '工作目录' },
         type: { type: 'string', description: '审计事件类型过滤（audit）' },
         limit: { type: 'number', description: '最多返回条数（audit）' },
@@ -498,6 +512,7 @@ const TOOLS = [
       void a.claims
       void a.report
       void a.artifact
+      void a.unverifiable
       void a.canary
       void a.target_action
 

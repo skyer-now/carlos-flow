@@ -119,6 +119,17 @@ try {
   })
   check('空原因被真实工具拒绝', !noReason.ok && /缺少 reason|必填字段/.test(noReason.text), noReason.text)
 
+  // 门面转发：carlos_review(verdict) 必须把 unverifiable 传给底层，否则声明会被静默丢弃。
+  const viaFacade = await call('carlos_review', {
+    action: 'verdict',
+    sessionId: sid,
+    verdict: 'PASS',
+    role: 'auditor',
+    unverifiable: [{ item: '门面透传用不到的项', reason: '测试转发' }],
+    cwd: work,
+  })
+  check('门面 carlos_review 会转发 unverifiable（不是静默丢弃）', !viaFacade.ok && /不是卡上的验收项/.test(viaFacade.text), viaFacade.text)
+
   const notPass = await call('flow_verdict', {
     sessionId: sid,
     verdict: 'DIRECTION',
