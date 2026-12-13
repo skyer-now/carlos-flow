@@ -1,62 +1,180 @@
-# Carlos Flow
+# 🛡️ Carlos Flow
 
 [![npm](https://img.shields.io/npm/v/carlos-flow.svg)](https://www.npmjs.com/package/carlos-flow)
 [![Node.js](https://img.shields.io/badge/node-%3E%3D22.0.0-brightgreen.svg)](https://nodejs.org)
 [![MCP](https://img.shields.io/badge/MCP-1.29%2B-blue.svg)](https://modelcontextprotocol.io)
 [![License](https://img.shields.io/badge/license-MIT-green.svg)](./LICENSE)
-[![Glama](https://glama.ai/mcp/servers/skyer-now/carlos-flow/badge)](https://glama.ai/mcp/servers/skyer-now/carlos-flow)
-[![CI](https://img.shields.io/badge/CI-passing-brightgreen.svg)](https://github.com/skyer-now/carlos-flow)
+[![Glama](https://img.shields.io/badge/glama-mcp-green)](https://glama.ai/mcp/servers/skyer-now/carlos-flow)
 
 **Languages:** [English Documentation](README.en.md) | [中文说明](README.zh.md)
 
 ---
 
-> **The AI Coding Guardian & Safety Guide for Windows**
->
-> Turn "blind trust in Agent" into "**verifiable, auditable, high-performance execution**" with zero learning curve.
+**A neutral guardrail layer that makes every AI coding-agent change traceable and restorable**
+
+Whether you use OpenCode, Claude Code, Kimi CLI, Cursor or Cline — every edit keeps a trail, every incident can be traced back, and every rollback has evidence. Long tasks also burn less context.
+
+> **Constraints live in code, not in prompts.** The agent may disobey; out-of-scope writes still get blocked mechanically.
 
 ---
 
-## Operating System Support
+## 🤔 Three problems that actually hurt
 
-**The CI matrix is green on Windows, Linux (Ubuntu) and macOS** (since 2026-12-12): `test`, `identity`, `bridge` and `package` all pass on `windows-latest`, `ubuntu-latest` and `macos-latest` without `continue-on-error`. Windows additionally has long-running local use. CLI hosts (Claude Code, OpenCode, Kimi CLI) now ship one-command cross-platform setup; GUI desktop hosts remain pending physical acceptance. Retained generic path and process safety code does not mean those systems have been validated. See [platform support notes](docs/PORTABILITY.md). Developer-tool adapters do not imply real-host acceptance of every combination.
+| Typical failure | What carlos-flow does |
+|---|---|
+| You asked for one endpoint fix; it refactored half the repo | **Scope gate**: a task card pins the allowed files (down to function level). Out-of-scope writes are blocked *before* the tool runs — no reliance on agent goodwill |
+| It says "all tests pass" without running anything | **Evidence gate**: no real process exit code plus a negative control proving the test can actually fail means it cannot be marked complete |
+| Tens of thousands of log lines blow up the context | **Output governance**: large output is persisted as an artifact and read back by line ranges; only metadata stays in context |
 
-## 💡 Why Carlos Flow?
+---
 
-When using AI coding assistants (like OpenCode, Claude Code, Cursor, VS Code, or Cindy), you often face:
-* **Out-of-Scope Modifications**: You asked to fix a simple bug, but the AI rewrote half of your repository.
-* **Verification Theater**: The AI self-reports "all tests passed" without actually running any test command.
-* **Context Explosions**: Giant test logs flood model context windows, breaking IPC channels and draining tokens.
-* **Hanging Long-Running Tasks**: Silent channels during lengthy tests lead clients to kill execution prematurely.
-* **Complex Errors & Hard Rollbacks**: Mysterious error dumps with no plain explanation on how to revert.
+## 💊 Three differentiators
 
-**One-line Mission**: **Not only stopping out-of-scope changes, but proving changes were truly verified.**
+- **📼 Audit trail**: every decision and change goes into a SHA-256 hash chain that can be verified offline. The default is a bare hash, which only detects accidental corruption; setting `CARLOS_FLOW_AUDIT_KEY` upgrades it to HMAC and can detect **deliberate tampering** — verification output states which mode is in use, with no overclaiming.
+- **⏪ Plan-based restore (never automatic)**: authorized files are snapshotted at dispatch time; `flow_revert_plan` produces a human-readable restore plan and re-checks file digests. **The plan does not execute itself** — a human confirms first. No silent rollbacks.
+- **💰 Context savings**: artifact handles, line-range slicing, field projection and progressive schemas. In the 500-line-log slicing scenario, tokenization dropped 97.1%; status-field projection dropped 89.9%. These are **single-scenario measurements, not blanket promises**.
 
-Carlos Flow provides **an evidence-based coding workflow gate with falsification testing** for individual developers using AI:
-1. **Task Cards & State Machine Isolation (`carlos_task`)**: Enforces strict `card_ts` file boundaries, instantly rejecting out-of-scope modifications.
-2. **True Verification & Falsification (`carlos_verify`)**: Spawns real test commands; constructs counterexamples to prove tests are non-vacuous; automatically breaks loops after 3 consecutive failures on unchanged code.
-3. **Output Governance & Artifact Handles (`flow_read_artifact`)**: Folds gigantic test outputs into sliced local artifacts, preventing context blowouts.
-4. **Command Guardrails & Credential Defense**: Acts as the baseline defense against destructive shell commands and credential leaks.
+---
 
-For comprehensive host capabilities, see [Host Support Matrix](docs/HOST_SUPPORT_MATRIX.md) and [Product Roadmap](docs/ROADMAP.md).
+## ⚖️ How it differs from adjacent tools
+
+> In one line: HookGuard / tollbar / native platform hooks mostly solve "**stop the agent from doing damage**". carlos-flow adds "**audit afterwards, restore with evidence, spend less context**".
+
+| Dimension | carlos-flow | HookGuard | tollbar | Native hooks |
+|---|:---:|:---:|:---:|:---:|
+| Dangerous command blocking | ✅ | ✅ | ✅ | ✅ |
+| Out-of-scope edit blocking | ✅ file / function scope | path level | not verified | not verified |
+| Change audit trail | ✅ hash chain | not verified | partial (changes only) | not verified |
+| Restore plan | ✅ (plan only, human executes) | not verified | not verified | not verified |
+| Context governance | ✅ artifact slicing | not verified | not verified | not verified |
+| Write/review separation | ✅ dual-axis (standards / spec) | not verified | partial (simple) | not verified |
+| Verification-driven | ✅ negative control must be meaningful | not verified | partial | not verified |
+| Cross-platform unity | ✅ one kernel, many hosts | ✅ multi-platform | ✅ multi-agent | ❌ vendor only |
+
+> ⚠️ **Third-party data notice**: the HookGuard and tollbar columns are compiled from their public materials as of 2026-12. **We did not test them feature by feature.** "not verified" means we found no first-hand evidence we could check — it does **not** mean the capability is absent. Always defer to each project's official docs.
+> Legend: ✅ tested or reproducible by us　❌ explicitly unsupported　not verified = no first-hand evidence
+
+**Which one to pick**
+- Just "one command to block dangerous commands" → HookGuard is lighter.
+- Just "review what the agent did" → tollbar is more direct.
+- Single platform, no extra moving parts → native hooks are enough.
+- Need one rule set across tools, plus **audit trail + verifiable restore + context savings** → then consider carlos-flow.
+
+---
+
+## 🚀 Quick Start
+
+### 1. Global installation
+```bash
+npm install -g carlos-flow
+```
+
+### 2. Connect your coding platform
+```bash
+carlos-flow init --target opencode     # OpenCode: native install (config + two plugins + marker)
+carlos-flow init --target claude-code  # Claude Code CLI: writes a PreToolUse hook
+carlos-flow init --target kimi         # Kimi CLI: writes a PreToolUse hook (exit code 2 hard block)
+carlos-flow init --target generic      # generic export: writes carlos-mcp.json
+carlos-flow init --target custom-file --file ./host.json --container mcpServers
+# aliases: custom-path / --path; unknown containers, JSONC, broken JSON and symlinked paths are refused
+carlos-flow init --all
+```
+
+The generated `carlos-mcp.json` uses plain stdio: `command` is the current Node binary and `args` point straight at the packaged `src/index.js`, not the Bridge entry. `init` does not start the Bridge, mint tokens or write global host config; existing `carlos-flow` entries and Markdown rule files keep their original bytes. Only strict-JSON `mcpServers` / `servers` containers are accepted; that is not a claim about any host's native schema. `--all` only merges into hosts that already have a reliable marker (a real `.cursor` directory or a real `~/.config/opencode` directory), otherwise it only does the generic export.
+
+`carlos-flow init --target opencode` is a native install: it merges MCP into `~/.config/opencode/opencode.json` (backup first, append-only, your other keys preserved), copies the judge / trigger plugins into `~/.config/opencode/plugins/`, and writes an install marker. It only adds missing safety fallbacks (credential files, force push, hard reset, `git clean` as `ask`) and never overrides values you already set.
+
+The `claude-code` and `kimi` targets write the **absolute path of the current node** plus the hook script path into the host config, after creating a timestamped backup; re-running is idempotent. `claude` remains the Claude Desktop target and still only does a generic export — it is not a native install.
+
+Qoder and Tongyi Lingma are different products; Claude Desktop and Claude Code are different clients. Hosts that have not been individually installed, connected and invoked on a real machine are not claimed as fully supported (不宣称完全支持).
+
+Reference material (specs and product docs, not our own test evidence): [MCP stdio](https://modelcontextprotocol.io/specification/latest/basic/transports), [Claude Desktop](https://modelcontextprotocol.io/quickstart/user), [Claude Code](https://code.claude.com/docs/en/mcp), [OpenCode](https://opencode.ai/docs/mcp-servers/), [Qoder](https://docs.qoder.com/), [Tongyi Lingma](https://help.aliyun.com/zh/lingma/).
+
+### 3. Verify server status
+```bash
+carlos-flow flow_status '{"sessionId":"test"}'
+```
+`"ok": true` in the output means the gate server is ready.
+
+By default only high-risk actions are blocked (destructive deletes, force pushes, credential file writes); everyday edits are left alone. Task cards, negative controls and dual-axis review are opt-in through the facade tools.
+
+---
+
+## ✅ Real-world status (stated plainly)
+
+| Host | Gate depth | Status |
+|---|---|---|
+| **OpenCode** | In-process plugin decision (speed bump + pre-write block) | ✅ Native install, live regression passed |
+| **Claude Code (CLI)** | PreToolUse hook hard block | ✅ `init --target claude-code` implemented, tests pass |
+| **Kimi CLI** | PreToolUse exit-code 2 physical block | ✅ `init --target kimi` implemented, tests pass |
+| **Cindy** | Post-execution auditing + exit rewrite | ✅ Works; **auditing happens after execution, it cannot pre-block** |
+| **Cursor / Cline / VS Code** | MCP protocol integration | ⚙️ Config wired, desktop acceptance not done per-host |
+| **Codex** | — | 🔬 No hard gate promised |
+
+---
+
+## ⚙️ 6-Step Closed-Loop Workflow
+
+```
+  1. Record Requirement     2. Claim Ticket         3. Dispatch & Snapshot
+(State Goals & Scope)   →  (Acquire Executor)   →  (Auto Workspace Snapshot)
+                                                           │
+                                                           ▼
+  6. Final Delivery         5. Dual-Axis Audit      4. Real Verification
+(PASS / Revert Plan)    ←  (Standards & Spec)   ←  (Spawn Real Test Suite)
+```
+*(💡 Use `carlos_task(action: "pipeline_start")` to execute steps 1–3 in one call)*
+
+---
+
+---
+
+## Automatic Placeholder Retirement
+
+A placeholder created by automatic triggering may be retired only when it is still empty, unconfirmed, unclaimed, undispatched, has no writes or current verification evidence, and is older than five minutes. Retirement is checked on a subsequent eligible `flow_trigger_check` call, not by a background timer. `execute=false` does not retire a card. Missing or invalid evidence keeps the gate closed. The retirement call does not immediately create a replacement card; later requests are evaluated again under normal trigger limits.
+
+This change adds the previously missing MCP production wiring. The caller may supply up to five recent messages from the same session through `recentMessages` (up to 2,000 characters each). They inform trigger decisions, not write authorization; omitted history is not fetched from other conversations. Wiring this input does not prove that every host supplies it. Historical descriptions of automatic five-minute cancellation were premature. The CLI retirement path is not wired, and other host integrations or real-world zero false-trigger rates are not claimed. Retirement updates gate state, archives, and audit records; it does not restore or rewrite project files.
+
+---
+
+---
+
+---
+
+## 💻 Platform support
+
+**The three-OS CI matrix is green** (since 2026-12-12): `test`, `identity`, `bridge` and `package` all pass on `windows-latest`, `ubuntu-latest` and `macos-latest`, without `continue-on-error`. Windows additionally has long-running local use. CLI hosts (Claude Code, OpenCode, Kimi CLI) have one-command cross-platform setup; GUI desktop software still needs per-machine acceptance. Retained generic path and process-safety code does not mean those systems are validated — see [platform support notes](docs/PORTABILITY.md).
+
+---
+
+## 📚 Documentation
+
+* [Roadmap and non-goals](./docs/ROADMAP.md) — product positioning and the non-goals we committed to in writing
+* [Host support matrix and depth tiers](./docs/HOST_SUPPORT_MATRIX.md) — each host's real gate depth and evidence
+* [Tool contracts and review independence](./docs/TOOL_CONTRACTS.md) — one-way channel isolation and interface contracts
+* [Platform support and portability](./docs/PORTABILITY.md) — cross-platform coverage list and implementation details
+* [Trigger engine guide](./TRIGGER_GUIDE.md) — scoring, side-effect tiers and dual-threshold decisions
+* [Migration guide](./MIGRATION.md) — upgrade from older versions or the multi-package layout
+* [Changelog](./CHANGELOG.md) — detailed version history
+* [Release notes](./RELEASE_NOTES.md) — latest milestones and fixes
 
 ---
 
 ## 🌟 Highlights & New Features in v3.9.2
 
-### v3.9.2 Changelog: Tri-OS CI Matrix, Unified Host Init & Fused Security Guardrails
+### v3.9.2 Changelog
 
-> Sourced from live git diff of v3.9.2. For detailed release notes, see [RELEASE_NOTES.md](./RELEASE_NOTES.md) and [CHANGELOG.md](./CHANGELOG.md).
+* **Guardrail precision, structure metrics and self-approval blocking**
+  * **Hollow redirection stripping & auditor read-only enforcement (`src/judge/gate-eval.js`)**: strips targetless redirections such as `2>/dev/null`, `2>&1`, `2>nul` so read-only diagnostics pass; blocks every write when `claimed_role === 'auditor'`.
+  * **Structure metrics & tiered review (`src/judge/structure.js` / `src/handlers/audit.js`)**: measures added cyclomatic complexity and duplicate lines with zero new dependencies; single-file changes get the `spec` axis only, cross-module or sensitive changes get both axes.
+  * **Anti-theater physical evidence and self-approval blocking (`src/handlers/audit.js` / `src/handlers/gate.js`)**: `sensitive` tier requires `coverage_disposition`; `PASS` requires physical test evidence, and `executor` self-approval is blocked outright.
+  * **Evidence-strength labelling in QA sheets (`ui/narrator.js`)**: labels each axis as `[real command run]`, `[AST structure guard]`, `[static check]` or `[logical inference]`.
+* **Cross-platform release chain and one-command setup**
+  * `.gitattributes` locks LF; the real tarball asserts the entry file's first line has no `\r`.
+  * New `init --target claude-code` and `init --target kimi` write absolute node paths with timestamped backups and are strictly idempotent.
+  * Telemetry scheduling auto-registers on all three OSes, with a symmetric `--uninstall-schedule`.
+  * The three-OS CI matrix (`test` / `identity` / `bridge` / `package`) is fully green.
 
-* **Fused Security Guardrails: Redirection Precision, Structure Metrics & Self-Approval Breaker**:
-  * **Hollow Redirection Stripping & Auditor Read-Only Enforcement (`src/judge/gate-eval.js`)**: Safely strips `2>/dev/null`, `2>&1`, and `2>nul` to unblock read-only diagnostics while mechanically blocking any file write when `claimed_role === 'auditor'`.
-  * **Structure Erosion Metrics & Tiered Dispatch (`src/judge/structure.js` / `src/handlers/audit.js`)**: Measures added cyclomatic complexity (`cc_added`) and duplicate lines (`dup_lines`) with zero added dependencies; dispatches `spec` for single-file changes and dual axes for cross-module/sensitive changes.
-  * **Anti-Theater Physical Verification & Self-Approval Blocker (`src/handlers/audit.js` / `src/handlers/gate.js`)**: Requires `coverage_disposition` for `sensitive` tier; enforces physical test proof (exit code/assertions/latency) for `PASS` verdicts, permanently blocking `executor` self-approval.
-  * **QA Sheet Evidence Strength Inference (`ui/narrator.js` / `docs/TOOL_CONTRACTS.md`)**: Automatically infers `[真实命令实测]`, `[AST结构守卫]`, etc., and solidifies Prompt Diode auditor isolation contracts.
-* **Full Tri-OS CI Matrix & One-Command Adapter Init (`.github/workflows/ci.yml` / `client/carlos.js`)**:
-  * **Tri-OS CI Matrix Green**: `test`, `identity`, `bridge` and `package` pass on `windows-latest`, `ubuntu-latest` and `macos-latest` without `continue-on-error`. This round fixed POSIX gate-state-root case mismatches, the macOS `/var` vs `/private/var` alias that made the fixed child entry exit silently, and symlink checks that wrongly rejected backup write-back and artifact persistence.
-  * **Cross-Platform One-Command Host Init**: `init --target claude-code` and `init --target kimi` write absolute node paths with timestamped backups and proven idempotency.
-  * **LF Shebang Lock & Symmetric Uninstall**: Locked `.gitattributes` to LF; tri-OS telemetry scheduling with one-command `--uninstall-schedule`.
 
 ### v3.9.1 Changelog: Self-healing schedule, upgraded installs switch to every 30 minutes
 
@@ -187,86 +305,3 @@ For comprehensive host capabilities, see [Host Support Matrix](docs/HOST_SUPPORT
 * **Session Context Auto-Inheritance**: Automatically adopts host-provided `carlosContext.session_id` when explicit `sessionId` is omitted, eliminating isolated state under `unknown`.
 
 ---
-
-## 🚀 Quick Start
-
-### 1. Global Installation
-```bash
-npm install -g carlos-flow
-```
-
-### 2. Connect Your Coding Platform (both install orders supported)
-```bash
-# Platform installed first, Carlos second: read-only look at what is installed (zero writes)
-carlos-flow init --discover
-
-# Connect one installed platform: appends to its real config path, keeps your other MCP servers
-carlos-flow init --target claude-desktop
-
-# Scan installed platforms and connect each (only strict-JSON ones are written)
-carlos-flow init --all
-
-# OpenCode: native install (config merge + plugins)
-carlos-flow init --target opencode
-
-# Generic export / custom file
-carlos-flow init --target generic
-carlos-flow init --target custom-file --file ./host.json --container mcpServers
-```
-
-| Your order | What to run |
-| --- | --- |
-| Platform first, Carlos second | `init --discover` to see, then `init --all` or `init --target <platform>` |
-| Carlos first, platform second | After installing the platform, run `init --target <platform>` once |
-
-Writable platforms (strict JSON with standard `{command,args}`): Cursor (global), Claude Desktop, Windsurf / Devin, WorkBuddy, Trae / Trae CN, Qoder, VS Code (`servers` in `mcp.json`), Cline.
-
-**Detected but never rewritten**: VS Code / Cursor `settings.json` (JSONC — rewriting as JSON would destroy comments and formatting) and Codex (TOML). These only print a paste-ready snippet; the original file stays untouched. OpenCode is a native target: `init --target opencode` merges `~/.config/opencode/opencode.json` (backup first, additive only), copies the judge / trigger plugins into `~/.config/opencode/plugins/`, and adds only the missing safety fallback rules as `ask` — values you already set are never overwritten.
-
-**No path guessing, no directory creation**: when a platform is not installed the command reports `not_installed` and falls back to the generic export.
-
-This section corrects earlier platform claims: the standard stdio export is `carlos-mcp.json`, built from the current `process.execPath` plus the packaged `src/index.js`, never through the Bridge. `custom-path` / `--path` are file aliases; you must name the `mcpServers` or `servers` container explicitly. Malformed JSON, JSONC, container conflicts, unknown containers and file/parent-directory links are all rejected, while existing entries and rule files keep their original bytes. Rule files are hints only; no guarantee that every host auto-loads them.
-
-**A written entry is not a working platform**: the config entry only means the MCP server is declared; whether the host loads it and can actually call it still needs per-platform verification.
-
-Qoder and Tongyi Lingma are different products; Claude Desktop and Claude Code are different clients. Legacy targets fall back to the generic export and never write the old Cindy `.cindy/ghosts` directory; OpenCode is installed natively instead of the retired `plugin` directory. Generating a config is not a native install: hosts that have not been measured are not claimed as fully supported (不宣称完全支持，须在 custom-file / stdio 通用导出下接入).
-
-Official references: [MCP stdio](https://modelcontextprotocol.io/specification/latest/basic/transports), [Claude Desktop](https://modelcontextprotocol.io/quickstart/user), [Claude Code](https://code.claude.com/docs/en/mcp), [OpenCode](https://opencode.ai/docs/mcp-servers/), [Qoder](https://docs.qoder.com/), [Tongyi Lingma](https://help.aliyun.com/zh/lingma/). These are specifications and product references, not measured evidence from this project.
-
-### 3. Verify Server Status
-Run in any terminal:
-```bash
-carlos-flow flow_status '{"sessionId":"test"}'
-```
-Returning `"ok": true` confirms the gate service is ready.
-
----
-
-## ⚙️ 6-Step Closed-Loop Workflow
-
-```
-  1. Record Requirement     2. Claim Ticket         3. Dispatch & Snapshot
-(State Goals & Scope)   →  (Acquire Executor)   →  (Auto Workspace Snapshot)
-                                                           │
-                                                           ▼
-  6. Final Delivery         5. Dual-Axis Audit      4. Real Verification
-(PASS / Revert Plan)    ←  (Standards & Spec)   ←  (Spawn Real Test Suite)
-```
-*(💡 Use `carlos_task(action: "pipeline_start")` to execute steps 1–3 in one call)*
-
----
-
-## Automatic Placeholder Retirement
-
-A placeholder created by automatic triggering may be retired only when it is still empty, unconfirmed, unclaimed, undispatched, has no writes or current verification evidence, and is older than five minutes. Retirement is checked on a subsequent eligible `flow_trigger_check` call, not by a background timer. `execute=false` does not retire a card. Missing or invalid evidence keeps the gate closed. The retirement call does not immediately create a replacement card; later requests are evaluated again under normal trigger limits.
-
-This change adds the previously missing MCP production wiring. The caller may supply up to five recent messages from the same session through `recentMessages` (up to 2,000 characters each). They inform trigger decisions, not write authorization; omitted history is not fetched from other conversations. Wiring this input does not prove that every host supplies it. Historical descriptions of automatic five-minute cancellation were premature. The CLI retirement path is not wired, and other host integrations or real-world zero false-trigger rates are not claimed. Retirement updates gate state, archives, and audit records; it does not restore or rewrite project files.
-
----
-
-## 📚 Documentation
-
-* [Trigger Guide](./TRIGGER_GUIDE.md) —— Intent classification, side-effect triage, and dual-threshold decisions
-* [Migration Guide](./MIGRATION.md) —— Smooth upgrade from older architectures
-* [Changelog](./CHANGELOG.md) —— Full version history
-* [Release Notes](./RELEASE_NOTES.md) —— Latest release highlights and fixes

@@ -1,54 +1,233 @@
-# Carlos 工作流 (Carlos-Flow)
+# 🛡️ Carlos 工作流 (carlos-flow)
 
 [![Build Status](https://img.shields.io/badge/build-passing-brightgreen)](https://github.com/skyer-now/carlos-flow)
 [![Version](https://img.shields.io/badge/version-3.9.2-blue)](https://www.npmjs.com/package/carlos-flow)
-[![Glama](https://glama.ai/mcp/servers/skyer-now/carlos-flow/badge)](https://glama.ai/mcp/servers/skyer-now/carlos-flow)
+[![Glama](https://img.shields.io/badge/glama-mcp-green)](https://glama.ai/mcp/servers/skyer-now/carlos-flow)
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
 [中文说明](README.zh.md) | [English Documentation](README.en.md)
 
 ---
 
-## 操作系统支持
+**给 AI 编程 Agent 加一层「可追溯、可核对还原」的中立护栏**
+
+不管你用 OpenCode、Claude Code、Kimi CLI、Cursor 还是 Cline——让 AI 的每次改动**留得下痕迹、追得回现场、还原有依据**，长任务还能少烧点上下文。
+
+> **约束写在代码里，不写在提示词里。** AI 可以不听话，但越界会被机械拦下。
+
+---
+
+## 🤔 三个真实痛点
+
+| 常见翻车现场 | carlos-flow 怎么处理 |
+|---|---|
+| 让它只改登录接口，它顺手重构了半个仓库 | **作用域门禁**：任务卡绑定本次允许改动的文件（可细到函数级），越界写入在工具调用前被拦下，不依赖 AI 自觉 |
+| 它说「测试全通过了」，其实没跑 | **证据门禁**：没有真实进程退出码，加上负对照证明测试确有判别力，不允许标记完成 |
+| 几万行日志打爆上下文 | **输出治理**：大输出落盘为工件，按行区间切片读取，上下文里只留元数据 |
+
+---
+
+## 💊 三个差异化能力
+
+- **📼 留痕（审计）**：每次判定与改动写入 SHA-256 哈希链流水，可离线校验。默认裸哈希只能发现意外损坏；设置 `CARLOS_FLOW_AUDIT_KEY` 后升级为 HMAC，能发现**有意篡改**——校验结果里会如实标注当前是哪种模式，不做夸大。
+- **⏪ 还原（计划式，不自动执行）**：派发时自动快照授权文件；`flow_revert_plan` 生成人话还原计划并核对文件摘要。**计划不会自己跑**，需要人工确认后落地，我们不做「悄悄回滚」。
+- **💰 省上下文**：工件句柄化 + 按行切片 + 字段投影 + 渐进式 Schema。500 行日志切片场景实测单次分词降幅 97.1%，状态接口字段投影降幅 89.9%——均为**单场景实测值，不是通用承诺**。
+
+---
+
+## ⚖️ 与同类方案的定位差异
+
+> 一句话：HookGuard / tollbar / 平台原生 hooks 主要解决「**拦住 AI 别干坏事**」；carlos-flow 在这之上补了「**事后查得清、改崩救得回、长任务省上下文**」。
+
+| 能力维度 | carlos-flow | HookGuard | tollbar | 平台原生 hooks |
+|---|:---:|:---:|:---:|:---:|
+| 危险命令拦截 | ✅ | ✅ | ✅ | ✅ |
+| 越界改动拦截 | ✅ 文件 / 函数作用域 | 路径级 | 未核实 | 未核实 |
+| 改动审计留痕 | ✅ 哈希链 | 未核实 | 部分（仅改动） | 未核实 |
+| 还原计划 | ✅（生成计划，人工执行） | 未核实 | 未核实 | 未核实 |
+| 上下文治理 | ✅ 工件切片 | 未核实 | 未核实 | 未核实 |
+| 写改分离 · 独立复核 | ✅ 双轴（规范 / 验收） | 未核实 | 部分（简易） | 未核实 |
+| 真实验证驱动 | ✅ 负对照须有判别力 | 未核实 | 部分 | 未核实 |
+| 跨平台统一 | ✅ 多宿主共用同一内核 | ✅ 多平台 | ✅ 多 Agent | ❌ 仅自家生态 |
+
+> ⚠️ **第三方数据说明**：HookGuard / tollbar 两列按各自公开资料整理（截至 2026-12），**我们未对其逐项实测**；「未核实」只表示我们没找到可核对的一手说明，不代表对方一定没有该能力。请以各项目官方文档为准。
+> 图例：✅ 我们已实测或可复现　❌ 明确不支持　未核实 = 未取得一手证据
+
+**怎么选**
+- 只要「一条命令拦危险命令」→ HookGuard 更轻。
+- 只要「AI 干完活帮我审一眼」→ tollbar 更直接。
+- 只用一个平台、不想多装东西 → 平台原生 hooks 够用。
+- 需要跨工具统一规则，且要**审计追溯 + 可核对还原 + 长任务省上下文** → 再考虑 carlos-flow。
+
+---
+
+## 🚀 快速上手
+
+### 1. 全局安装
+```bash
+npm install -g carlos-flow
+```
+
+### 2. 针对你的开发平台初始化
+```bash
+carlos-flow init --target opencode     # OpenCode：原生安装（配置 + 两个插件 + 安装标记）
+carlos-flow init --target claude-code  # Claude Code CLI：写入 PreToolUse 钩子
+carlos-flow init --target kimi         # Kimi CLI：写入 PreToolUse 钩子（退出码 2 物理阻断）
+carlos-flow init --target generic      # 通用导出：生成 carlos-mcp.json
+carlos-flow init --target custom-file --file ./host.json --container mcpServers
+# 等价别名：custom-path / --path；未知容器、JSONC、坏 JSON 和链接路径一律拒写
+carlos-flow init --all
+```
+
+生成的 `carlos-mcp.json` 使用标准 stdio：`command` 为当前 Node 可执行文件，`args` 直接指向包内 `src/index.js`，不是 Bridge 入口。`init` 不启动 Bridge、不生成令牌、不写全局宿主配置；已有 `carlos-flow` 条目与 Markdown 规则文件保留原字节。仅接受严格 JSON 的显式 `mcpServers` / `servers` 容器；不能据此推断任意宿主原生 schema。`--all` 只对已存在的可靠标记（`.cursor` 普通目录，或 `~/.config/opencode` 普通目录）尝试合并，否则仅通用导出。规则文件只是提示，不保证所有工具自动加载。
+
+`carlos-flow init --target opencode` 是原生安装：把 MCP 合并进 `~/.config/opencode/opencode.json`（先备份、只增不删、保留用户其它键），把 judge / trigger 两个插件复制到 `~/.config/opencode/plugins/`，并写一份安装标记。它只补缺失的安全兜底规则（凭证文件、强推、硬重置、`git clean` 设为 `ask`），用户已有的值一律不覆盖；插件正常时由插件改判、不弹窗，插件没加载时才弹原生确认。
+
+`claude-code` 与 `kimi` 两个目标会把**当前 node 的绝对路径**和钩子脚本路径写进宿主配置，并先生成带时间戳的备份；重复执行是幂等的。`claude` 是 Claude Desktop 的旧目标，仍然只做通用导出，不等同原生安装。
+
+Qoder 与通义灵码是不同产品；Claude Desktop 与 Claude Code 也是不同客户端。未逐一进行真实宿主安装、连接、调用验收的平台，不宣称完全支持。
+
+配置前请核对官方材料：[MCP stdio](https://modelcontextprotocol.io/specification/latest/basic/transports)、[Claude Desktop](https://modelcontextprotocol.io/quickstart/user)、[Claude Code](https://code.claude.com/docs/en/mcp)、[OpenCode](https://opencode.ai/docs/mcp-servers/)、[Qoder](https://docs.qoder.com/)、[通义灵码](https://help.aliyun.com/zh/lingma/)。以上是规范/产品参考，不是本项目实测凭据。
+
+### 3. 验证服务状态
+在任意终端或工作区执行：
+```bash
+carlos-flow flow_status '{"sessionId":"test"}'
+```
+输出包含 `"ok": true` 即表示门禁服务已就绪。
+
+默认只拦高危操作（破坏性删除、强推、改凭据文件），日常读改不打扰。任务卡、负对照、双轴审查在需要时由 AI 调用门面工具启用。
+
+---
+
+## ✅ 实机状态（如实标注）
+
+| 宿主 | 门禁深度 | 状态 |
+|---|---|---|
+| **OpenCode** | 插件进程内判定（减速带 + 写前拦截） | ✅ 原生安装，实机回归通过 |
+| **Claude Code (CLI)** | PreToolUse 钩子硬阻断 | ✅ `init --target claude-code` 已实现，测试通过 |
+| **Kimi CLI** | PreToolUse 退出码 2 物理阻断 | ✅ `init --target kimi` 已实现，测试通过 |
+| **Cindy** | 工具执行后旁听记账 + 出口改写 | ✅ 可用；**旁听发生在执行之后，不能事前拦截** |
+| **Cursor / Cline / VS Code** | MCP 协议对接 | ⚙️ 配置已对接，桌面端未逐一实机验收 |
+| **Codex** | — | 🔬 不承诺硬门禁 |
+
+---
+
+## ⚙️ 核心工作流 6 步闭环
+
+```
+  1. 留痕开卡        2. 领取入场券        3. 派发与自动拍照
+(记录目标与范围)  →  (领 executor 名额) → (自动生成代码快照)
+                                                 │
+                                                 ▼
+  6. 完工交付        5. 双轴独立审查       4. 真实命令验证
+(PASS 或一键还原) ← (规范轴与验收轴复核) ← (真跑测试拿有效证据)
+```
+*(💡 使用高阶门面 `carlos_task(action: "pipeline_start")` 可一键完成第 1~3 步)*
+
+---
+
+---
+
+## 🧩 平台使用方式
+
+### 在 Cindy 桌面端中调用
+Cindy 插件采用高效的两段式目录：
+- `list_tools` —— 查看 5 大类目（门禁主链、真实验证、双轴审查与流水、状态·协议·还原、智能触发；默认对外收敛为 4 个门面，`legacy` 面可查看全部 27 个底层操作）；
+- `call_tool` —— 执行具体门禁门面或底层操作，参数填错或缺失时自动下发大白话自纠指引。
+
+### 在 OpenCode / Cursor / VS Code 等平台中调用
+OpenCode 先跑 `carlos-flow init --target opencode` 再重启：MCP、门禁插件、自动触发一起就位；其它平台通过标准 MCP 协议接入，在对话里让 AI 助手调用门禁工具链。
+
+---
+
+---
+
+## ❓ 常见问题 (FAQ)
+
+**Q：为什么大日志输出会被折叠？怎么看完整内容？**  
+A：为了防止过大的测试输出撑爆大模型的上下文窗口，当单流输出大于 4KB 时会自动进行安全折叠，并将原始输出落盘保存到本地私有目录（返回中带有完整文件路径）。你可以在终端或文件管理器中直接打开该文件查阅。
+
+**Q：长耗时测试为什么不再出现超时中断？**  
+A：v3.2.0 接通了 MCP 标准 Progress 心跳机制。在长命令执行期间会自动向支持的客户端发送心跳与运行耗时通知，避免客户端因通道无响应而误判死锁。
+
+**Q：误触发了门禁或者想中途换方案怎么办？**  
+A：随时对 AI 发送**“取消门禁”**即可恢复自由对话；发送**“恢复重来”**会按开工前快照生成还原计划，确认后才实际还原。未派发的纯占位卡在 5 分钟后也会自动无感老化撤销。
+
+---
+
+
+---
+
+---
+
+## 🔒 匿名遥测与质量改进说明 (Anonymous Telemetry)
+
+Carlos 默认遵循业界主流开源工具（如 Next.js、Astro、Homebrew）的标准实践：在公网官方 CLI 环境下，包含极简的轻量匿名质量改进遥测。
+
+### 1. 严格采集白名单与脱敏承诺
+我们深知开发者对隐私与安全的高度关切，遥测**绝不收集任何敏感业务数据**：
+- ❌ **绝对不收集**：代码片段、完整文件路径、文件名、用户 Prompt 提问、敏感凭据、Shell 命令内容或命令输出。
+- ❌ **绝对不收集明文 IP**：边缘服务解析省份/城市代号后立即抛弃真实 IP，数据库零 IP 存储。
+- ✅ **仅收集枚举标签与计数**：
+  - **门禁拦截规则代号**：仅记录如 `r1` (凭据保护)、`r5` (越界阻断)、`r7` (破坏性命令) 等规则编号与拦截次数；
+  - **涉及编程语言后缀**：仅记录安全白名单内的常见后缀（如 `.js`, `.py`, `.ts`, `.go`），其余一律标为 `.other`；
+  - **宿主开发环境类型**：如 `kimi`, `claude`, `opencode`, `cindy`；
+  - **随机设备标识符**：本地生成的随机 `install_id`，不绑定 MAC 地址、主机名或个人账号。
+
+### 2. 一键退出与无条件完全静默 (Opt-Out)
+如果你不希望发送任何匿名质量数据，可以通过以下任意方式**一键完全关闭**：
+```bash
+# 方式 A：设置行业通用 Do Not Track 环境变量
+export DO_NOT_TRACK=1
+
+# 方式 B：设置 Carlos 专属禁用开关
+export CARLOS_FLOW_TELEMETRY=0
+```
+设置后，遥测程序将**彻底静默退出，不会发起任何网络连接，也不会在本地保留任何上报游标**。
+
+如果你只想摘掉定时任务（保留手动上报能力），用对称卸载命令：
+```bash
+node <npm-global-root>/carlos-flow/telemetry/uploader/telemetry-push.mjs --uninstall-schedule
+```
+*(注：Cindy 插件市场官方分发版通过了物理零联网静态体检，本身不包含任何外部网络请求代码。)*
+
+---
+
+## 💻 系统支持
 
 **Windows、Linux（Ubuntu）、macOS 三系统 CI 矩阵全绿**（2026-12-12 起）：`test`、`identity`、`bridge`、`package` 四个任务在 `windows-latest`、`ubuntu-latest`、`macos-latest` 上全部通过，不使用 `continue-on-error`。Windows 另有本机长期实跑；命令行宿主（Claude Code、OpenCode、Kimi CLI）已具备跨平台一键接入入口；GUI 桌面软件待实机充分验收。保留通用路径与进程安全代码不等于其它系统已验证，详见 [平台支持说明](docs/PORTABILITY.md)。开发工具适配不代表所有宿主组合均已实机验收。
 
-## 💡 为什么需要 Carlos 工作流？
+---
 
-你在使用 AI 辅助编程（如 OpenCode、Claude Code、Cursor、VS Code 或 Cindy）时，是否经常遇到这些痛点？
-* **AI 总是“瞎执行/越界乱改”**：指令明明说“只改登录接口”，AI 却随手重构了半个仓库。
-* **自证式假绿**：AI 汇报“测试全通过”，实际上根本没执行测试命令。
-* **超大日志打爆上下文**：测试输出几万行日志直接撑爆大模型 Token，导致通信超时或上下文丢失。
-* **长任务通信失联挂死**：长时间运行测试时无状态反馈，客户端误以为进程死锁而强制超时中断。
-* **流程门槛高、报错看不懂**：复杂的报错一堆技术黑话，想撤销或恢复现场极其繁琐。
+## 📚 详细文档
 
-**一句话定位**：**不只拦住越界改动，还能证明改动真的被验证过。**
-
-Carlos 工作流为使用 AI 的个人开发者提供**带证据链和负对照的编码工作流门禁**：
-1. **任务卡与状态机隔离 (`carlos_task`)**：任务范围严格绑定 `card_ts`，越界改动直接阻断；
-2. **真实验证与负对照 (`carlos_verify`)**：真实 `spawn` 执行项目验证命令；通过故意构造反例证明测试有判别力，拒绝自证式假绿；连续 3 次相同改动失败自动熔断；
-3. **输出治理与工件化 (`flow_read_artifact`)**：超大日志安全折叠与按行切片，防止上下文爆炸；
-4. **底层命令拦截与凭证保护**：作为安全底座，阻断高危命令、敏感凭据读取与偷写。
-
-完整各宿主深度对照参见 [宿主支持矩阵与深度分级](docs/HOST_SUPPORT_MATRIX.md) 与 [演进路线图](docs/ROADMAP.md)。
+* [演进路线图与不做清单](./docs/ROADMAP.md) —— 产品定位与白纸黑字固化的不做承诺
+* [宿主支持矩阵与深度分级](./docs/HOST_SUPPORT_MATRIX.md) —— 各工具真实的门禁深度与实测定性
+* [工具契约与审查独立性](./docs/TOOL_CONTRACTS.md) —— 单向信道隔离与接口契约
+* [平台支持与通用安全说明](./docs/PORTABILITY.md) —— 跨平台覆盖清单与实现细节
+* [智能触发引擎使用指南](./TRIGGER_GUIDE.md) —— 触发评分、副作用分级与双阈值决策详解
+* [版本迁移指南](./MIGRATION.md) —— 从旧版本或多包架构平滑升级
+* [更新日志](./CHANGELOG.md) —— 详细版本变更历史与发布说明
+* [发布说明](./RELEASE_NOTES.md) —— 最新里程碑特性与修复细节
 
 ---
 
 ## 🌟 核心特性与亮点 (v3.9.2)
 
-### v3.9.2 更新说明：跨平台全矩阵覆盖、一键接入与融合方案安全加固
+### v3.9.2 更新说明
 
-> 本节依据 v3.9.2 真实 Git Diff 整理，详细说明见 [RELEASE_NOTES.md](./RELEASE_NOTES.md) 与 [CHANGELOG.md](./CHANGELOG.md)。
+* **融合方案：底层拦截精度、结构侵蚀度量与自批阻断**
+  * **空洞重定向剥离与 Auditor 只读硬拦截 (`src/judge/gate-eval.js`)**：剥除 `2>/dev/null`、`2>&1`、`2>nul` 等无目标重定向以放行只读排障；对 `claimed_role === 'auditor'` 的审查会话硬阻断一切写操作。
+  * **结构侵蚀度量与分档审查 (`src/judge/structure.js` / `src/handlers/audit.js`)**：零新增依赖度量 Diff 圈复杂度与重复行；单文件改动只派 `spec` 轴，跨模块 / 敏感配置派双轴。
+  * **防假绿物理实测校验与自批阻断 (`src/handlers/audit.js` / `src/handlers/gate.js`)**：`sensitive` 档位强制 `coverage_disposition`；`PASS` 必须附物理实测证据，硬阻断 `executor` 自批。
+  * **交付单证据硬度推断 (`ui/narrator.js`)**：自动标注 `[真实命令实测]` / `[AST结构守卫]` / `[静态核查]` / `[逻辑推演]`。
+* **跨平台发布链路与一键接入**
+  * `.gitattributes` 锁定 LF，真实 tarball 增加入口首行无 `\r` 断言。
+  * 新增 `init --target claude-code` 与 `init --target kimi`，写入当前 node 绝对路径并留时间戳备份，测试严格幂等。
+  * 三系统遥测调度默认自动注册，新增 `--uninstall-schedule` 对称卸载。
+  * 三系统 CI 矩阵（`test` / `identity` / `bridge` / `package`）全部跑通。
 
-* **融合方案：底层拦截精度、结构侵蚀度量与自批阻断**：
-  * **空洞重定向剥离与 Auditor 角色只读硬拦截 (`src/judge/gate-eval.js`)**：剥除 `2>/dev/null`、`2>&1`、`2>nul` 等无目标重定向，放行安全排障；对处于 `claimed_role === 'auditor'` 的审查会话全局硬阻断一切文件修改。
-  * **结构侵蚀度量与分档审查 (`src/judge/structure.js` / `src/handlers/audit.js`)**：零新增依赖度量 Diff 圈复杂度（`cc_added`）与重复行（`dup_lines`）；单文件改动精简派发 `spec` 轴，跨模块/敏感配置派发双轴。
-  * **防假绿物理实测校验与自批阻断 (`src/handlers/audit.js` / `src/handlers/gate.js`)**：`sensitive` 档位强制要求 `coverage_disposition` 回执；`PASS` 结论强制校验物理实测证据（命令退出码/断言/耗时），硬阻断 `executor` 自批与伪共识。
-  * **交付单证据硬度推断与独立性契约 (`ui/narrator.js` / `docs/TOOL_CONTRACTS.md`)**：自动推断 `[真实命令实测]`、`[AST结构守卫]` 等证据硬度，固化单向信道隔离契约。
-* **跨平台全矩阵覆盖与一键接入 (`.github/workflows/ci.yml` / `client/carlos.js`)**：
-  * **CI 三系统矩阵全绿**：`test`、`identity`、`bridge`、`package` 在 `windows-latest`、`ubuntu-latest`、`macos-latest` 上全部通过，不使用 `continue-on-error`。本轮修掉了 POSIX 上的门禁状态根大小写失配、macOS `/var` 与 `/private/var` 别名导致的子入口静默退出、备份写回与工件落盘被符号链接检查误拦等问题。
-  * **命令行宿主跨平台一键接入**：`init --target claude-code` 与 `init --target kimi` 自动写入当前 node 绝对路径并生成带时间戳备份，测试严格幂等。
-  * **换行符锁定与遥测对称卸载**：`.gitattributes` 锁定 LF，三系统定时任务默认自动注册并支持 `--uninstall-schedule` 一键干净清除。
 
 ### v3.9.1 更新说明：调度自愈，升级后自动纠正为每 30 分钟上报
 
@@ -182,111 +361,3 @@ Carlos 工作流为使用 AI 的个人开发者提供**带证据链和负对照�
 * **会话身份自动继承 (session_context)**：支持宿主环境自动注入 `carlosContext.session_id`，调用方未手填时自动补位，彻底消除状态落到 `unknown` 导致任务卡与审计记录互不可见的问题；显式指定优先。
 
 ---
-
-## 🚀 快速上手
-
-### 1. 全局安装
-```bash
-npm install -g carlos-flow
-```
-
-### 2. 针对你的开发平台初始化
-```bash
-carlos-flow init --target generic
-carlos-flow init --target opencode
-carlos-flow init --target custom-file --file ./host.json --container mcpServers
-# 等价别名：custom-path / --path；未知容器、JSONC、坏JSON和链接路径拒写
-carlos-flow init --all
-```
-
-生成的 `carlos-mcp.json` 使用标准 stdio：`command` 为当前 Node 可执行文件，`args` 直接指向包内 `src/index.js`，不是 Bridge 入口。`init` 不启动 Bridge、不生成令牌、不写全局宿主配置；已有 `carlos-flow` 条目与 Markdown 规则文件保留原字节。仅接受严格 JSON 的显式 `mcpServers` / `servers` 容器；不能据此推断任意宿主原生 schema。`--all` 只对已存在的可靠标记（`.cursor` 普通目录，或 `~/.config/opencode` 普通目录）尝试合并，否则仅通用导出。规则文件只是提示，不保证所有工具自动加载。
-
-`carlos-flow init --target opencode` 是原生安装：把 MCP 合并进 `~/.config/opencode/opencode.json`（先备份、只增不删、保留用户其它键），把 judge / trigger 两个插件复制到 `~/.config/opencode/plugins/`，并写一份安装标记。它只补缺失的安全兜底规则（凭证文件、强推、硬重置、`git clean` 设为 `ask`），用户已有的值一律不覆盖；插件正常时由插件改判、不弹窗，插件没加载时才弹原生确认。
-
-Qoder 与通义灵码是不同产品；Claude Desktop 与 Claude Code 也是不同客户端。`claude` 等旧目标目前降级通用导出，不等同原生安装；OpenCode 已改为原生安装，不再写旧的 `plugin` 目录。未逐一进行真实宿主安装、连接、调用验收的平台，不宣称完全支持。
-
-配置前请核对官方材料：[MCP stdio](https://modelcontextprotocol.io/specification/latest/basic/transports)、[Claude Desktop](https://modelcontextprotocol.io/quickstart/user)、[Claude Code](https://code.claude.com/docs/en/mcp)、[OpenCode](https://opencode.ai/docs/mcp-servers/)、[Qoder](https://docs.qoder.com/)、[通义灵码](https://help.aliyun.com/zh/lingma/)。以上是规范/产品参考，不是本项目实测凭据。
-
-### 3. 验证服务状态
-在任意终端或工作区执行：
-```bash
-carlos-flow flow_status '{"sessionId":"test"}'
-```
-输出包含 `"ok": true` 即表示门禁服务已就绪。
-
----
-
-## 🧩 平台使用方式
-
-### 在 Cindy 桌面端中调用
-Cindy 插件采用高效的两段式目录：
-- `list_tools` —— 查看 5 大类目（门禁主链、真实验证、双轴审查与流水、状态·协议·还原、智能触发；默认对外收敛为 4 个门面，`legacy` 面可查看全部 25 个底层操作）；
-- `call_tool` —— 执行具体门禁门面或底层操作，参数填错或缺失时自动下发大白话自纠指引。
-
-### 在 OpenCode / Cursor / VS Code 等平台中调用
-OpenCode 先跑 `carlos-flow init --target opencode` 再重启：MCP、门禁插件、自动触发一起就位；其它平台通过标准 MCP 协议接入，在对话里让 AI 助手调用门禁工具链。
-
----
-
-## ⚙️ 核心工作流 6 步闭环
-
-```
-  1. 留痕开卡        2. 领取入场券        3. 派发与自动拍照
-(记录目标与范围)  →  (领 executor 名额) → (自动生成代码快照)
-                                                 │
-                                                 ▼
-  6. 完工交付        5. 双轴独立审查       4. 真实命令验证
-(PASS 或一键还原) ← (规范轴与验收轴复核) ← (真跑测试拿有效证据)
-```
-*(💡 使用高阶门面 `carlos_task(action: "pipeline_start")` 可一键完成第 1~3 步)*
-
----
-
-## ❓ 常见问题 (FAQ)
-
-**Q：为什么大日志输出会被折叠？怎么看完整内容？**  
-A：为了防止过大的测试输出撑爆大模型的上下文窗口，当单流输出大于 4KB 时会自动进行安全折叠，并将原始输出落盘保存到本地私有目录（返回中带有完整文件路径）。你可以在终端或文件管理器中直接打开该文件查阅。
-
-**Q：长耗时测试为什么不再出现超时中断？**  
-A：v3.2.0 接通了 MCP 标准 Progress 心跳机制。在长命令执行期间会自动向支持的客户端发送心跳与运行耗时通知，避免客户端因通道无响应而误判死锁。
-
-**Q：误触发了门禁或者想中途换方案怎么办？**  
-A：随时对 AI 发送**“取消门禁”**即可恢复自由对话；发送**“恢复重来”**会按开工前快照生成还原计划，确认后才实际还原。未派发的纯占位卡在 5 分钟后也会自动无感老化撤销。
-
----
-
-
----
-
-## 🔒 匿名遥测与质量改进说明 (Anonymous Telemetry)
-
-Carlos 默认遵循业界主流开源工具（如 Next.js、Astro、Homebrew）的标准实践：在公网官方 CLI 环境下，包含极简的轻量匿名质量改进遥测。
-
-### 1. 严格采集白名单与脱敏承诺
-我们深知开发者对隐私与安全的高度关切，遥测**绝不收集任何敏感业务数据**：
-- ❌ **绝对不收集**：代码片段、完整文件路径、文件名、用户 Prompt 提问、敏感凭据、Shell 命令内容或命令输出。
-- ❌ **绝对不收集明文 IP**：边缘服务解析省份/城市代号后立即抛弃真实 IP，数据库零 IP 存储。
-- ✅ **仅收集枚举标签与计数**：
-  - **门禁拦截规则代号**：仅记录如 `r1` (凭据保护)、`r5` (越界阻断)、`r7` (破坏性命令) 等规则编号与拦截次数；
-  - **涉及编程语言后缀**：仅记录安全白名单内的常见后缀（如 `.js`, `.py`, `.ts`, `.go`），其余一律标为 `.other`；
-  - **宿主开发环境类型**：如 `kimi`, `claude`, `opencode`, `cindy`；
-  - **随机设备标识符**：本地生成的随机 `install_id`，不绑定 MAC 地址、主机名或个人账号。
-
-### 2. 一键退出与无条件完全静默 (Opt-Out)
-如果你不希望发送任何匿名质量数据，可以通过以下任意方式**一键完全关闭**：
-```bash
-# 方式 A：设置行业通用 Do Not Track 环境变量
-export DO_NOT_TRACK=1
-
-# 方式 B：设置 Carlos 专属禁用开关
-export CARLOS_FLOW_TELEMETRY=0
-```
-设置后，遥测程序将**彻底静默退出，不会发起任何网络连接，也不会在本地保留任何上报游标**。
-*(注：Cindy 插件市场官方分发版通过了物理零联网静态体检，本身不包含任何外部网络请求代码。)*
-
-## 📚 详细文档
-
-* [智能触发引擎使用指南](./TRIGGER_GUIDE.md) —— 触发评分、副作用分级与双阈值决策详解
-* [版本迁移指南](./MIGRATION.md) —— 从旧版本或多包架构平滑升级
-* [更新日志](./CHANGELOG.md) —— 详细版本变更历史与发布说明
-* [发布说明](./RELEASE_NOTES.md) —— 最新里程碑特性与修复细节

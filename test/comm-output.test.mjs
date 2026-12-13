@@ -216,7 +216,10 @@ readline.createInterface({input:process.stdin}).on('line', async line => {
     outputHash: 'test',
   })
   assert.ok(Buffer.byteLength(refused.stdout, 'utf8') <= VERIFY_SUMMARY_BYTES)
-  assert.match(refused.output_warning, /不安全/)
+  // 消息措辞会随守卫分层变化：叶子链接被「真实路径身份校验」拦下时报「越界」，
+  // 祖先链上的越界链接报「不安全」。这里断言的是「确实被拒 + 写明原因」，
+  // 不锁死具体用词（真正的安全语义由下面三条副作用断言守着）。
+  assert.match(refused.output_warning, /越界|不安全/)
   assert.equal(fs.existsSync(path.join(work, 'available-output.json')), false)
   assert.equal(pruneArtifacts(path.join(unsafe, 'verify-output'), { keep: 0 }).kept, null)
   assert.equal(fs.readFileSync(path.join(sentinel, '保留.txt'), 'utf8'), '并行工件')
