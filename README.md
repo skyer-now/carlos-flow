@@ -1,7 +1,7 @@
 # 🛡️ Carlos 工作流 (carlos-flow)
 
 [![Build Status](https://img.shields.io/badge/build-passing-brightgreen)](https://github.com/skyer-now/carlos-flow)
-[![Version](https://img.shields.io/badge/version-3.10.1-blue)](https://www.npmjs.com/package/carlos-flow)
+[![Version](https://img.shields.io/badge/version-3.10.2-blue)](https://www.npmjs.com/package/carlos-flow)
 [![Glama](https://img.shields.io/badge/glama-mcp-green)](https://glama.ai/mcp/servers/skyer-now/carlos-flow)
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
@@ -215,7 +215,15 @@ node <npm-global-root>/carlos-flow/telemetry/uploader/telemetry-push.mjs --unins
 
 ---
 
-## 🌟 核心特性与亮点 (v3.10.1)
+## 🌟 核心特性与亮点 (v3.10.2)
+
+### v3.10.2 更新说明：handlers 按领域拆分（纯重构）
+
+* **巨型文件拆开**：`gate.js`（2196 行）拆成提交 / 裁定 / 派发 / 领取 + 公共小工具；`infra.js`（1329 行）拆成状态、任务、触发三组；`verify.js`（862 行）拆出工件读取。**最大单文件从 2196 行降到 1008 行**。
+* **行为零变化**：31 个工具的名称、参数、门禁判定完全不变，`test:all` 50 个套件全绿。
+* **拆分后仍被门禁守护**：工具发现改成目录全量扫描，新文件自动纳入「重复注册 / 空壳 / 参数有效性」检查，不再依赖写死的文件清单。
+* 仍超 800 行的三个文件（`shared.js` 1008、`gate-verdict` 887、`gate-submit` 879）已在 ROADMAP 写明原因与后续拆法——它们分别是模块枢纽和单一工具的处理器本体。
+
 
 ### v3.10.1 更新说明：吞错与 legacy 逐处复核
 

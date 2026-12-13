@@ -60,4 +60,10 @@ Carlos Flow 是一个跑在本地、以 MCP stdio 服务端为核心的「AI 编
 ### 阶段三：生态做深（远期规划）
 - [ ] 集中保障已充分实测的核心渠道（Cindy、Kimi CLI、OpenCode、Claude Code）端到端 5 分钟上手演示路径；
 - [ ] macOS 桌面软件真机验收：依据 v3.9.2 上线后的分系统统计决定是否投入；
-- [ ] 渐进式拆分 handlers 超长文件（改动时顺手拆分，单文件保持在 800 行内）。
+- [~] 渐进式拆分 handlers 超长文件（v3.10.2 第一轮，**部分完成**）：
+  · `gate.js` 2196 → `gate-submit` 879 / `gate-verdict` 887 / `gate-dispatch` 318 / `gate-claim` 165 / `gate-helpers` 14
+  · `infra.js` 1329 → `infra` 58（汇总）/ `infra-status` 328 / `infra-task` 365 / `infra-trigger` 736
+  · `verify.js` 862 → `verify` 702 / `read-artifact` 167
+  · 最大单文件从 2196 降到 **1008（`shared.js`）**
+  · 仍超 800 行：`shared.js` 1008（模块枢纽，30+ 处导入方共用同一导出面）、`gate-verdict` 887 与 `gate-submit` 879（各是单一工具的处理器本体，继续拆需重构函数体内聚块）
+  · 后续：`shared.js` 可按「审计身份/恢复」「投影与归一」「路径基准」三块外出并 re-export；两个 gate 工具按「双轴门禁组」「越界判定组」做函数级抽取。

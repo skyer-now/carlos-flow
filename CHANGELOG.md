@@ -1,3 +1,13 @@
+## [3.10.2] - 2026-12-13 — handlers 按领域拆分（纯结构重构）
+
+### 🚀 改进 | Changed
+
+- **`gate.js` 2196 → 5 个文件**：`gate-submit` 879 / `gate-verdict` 887 / `gate-dispatch` 318 / `gate-claim` 165 / `gate-helpers` 14，`gate.js` 只做汇总。
+- **`infra.js` 1329 → 4 个文件**：`infra-status` 328 / `infra-task` 365 / `infra-trigger` 736 + `infra.js` 58（汇总）；新任务识别纯函数随 trigger 组走。
+- **`verify.js` 862 → 2 个文件**：`verify` 702 / `read-artifact` 167。
+- **最大单文件 2196 → 1008**（`shared.js`）；仍超 800 行的三个文件已在 ROADMAP 记录原因与后续拆法。
+- **工具发现改为目录全量扫描**（`scripts/check-no-dead-handler.mjs`）：新拆文件自动进「重复注册 / 空壳 / 参数」三道门禁；汇总文件的展开语法被正确跳过。
+
 ## [3.10.1] - 2026-12-13 — 吞错与 legacy 逐处复核、两处降级改为留痕
 
 ### 🚀 改进 | Changed

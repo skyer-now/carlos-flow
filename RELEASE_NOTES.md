@@ -1,3 +1,27 @@
+# Carlos Flow v3.10.2 发布说明
+
+纯结构重构，**不改任何门禁行为**：把 handlers 里几个巨型文件按领域拆开，让每个文件的职责可读、可测、可审。
+
+## 一、拆分结果（行数）
+
+| 拆分前 | 拆分后 |
+|---|---|
+| `gate.js` 2196 | `gate-submit` 879 / `gate-verdict` 887 / `gate-dispatch` 318 / `gate-claim` 165 / `gate-helpers` 14 |
+| `infra.js` 1329 | `infra` 58（汇总）/ `infra-status` 328 / `infra-task` 365 / `infra-trigger` 736 |
+| `verify.js` 862 | `verify` 702 / `read-artifact` 167 |
+
+**最大单文件从 2196 行降到 1008 行**（`shared.js`）。仍超 800 行的剩三个，已在 `docs/ROADMAP.md` 写明原因与后续拆法。
+
+## 二、配套改动
+- **工具发现改为目录全量扫描**（`scripts/check-no-dead-handler.mjs`）：拆出的新文件自动纳入「重复注册 / 空壳 / 参数有效性」三道门禁，不再依赖写死的文件清单；汇总型文件里的展开语法（`...INFRA_TOOLS`）被正确跳过。
+- **CI 覆盖**：新增文件仍由同一批套件守护，`check:ci-coverage` 保持 50/50。
+
+## 三、验证
+- 本地 `npm run test:all`：**50 个套件全绿**（含 113 条 e2e、35 条真实 tarball 装包）。
+- 拆分后 `check:params` / `check:stubs` / `check:no-dead-handler` 全部通过，31 个工具的契约未变。
+
+---
+
 # Carlos Flow v3.10.1 发布说明
 
 本版本把「吞错与 legacy」从一句文档说法，变成**逐处可核查的台账**。

@@ -162,7 +162,15 @@ This change adds the previously missing MCP production wiring. The caller may su
 
 ---
 
-## 🌟 Highlights & New Features in v3.10.1
+## 🌟 Highlights & New Features in v3.10.2
+
+### v3.10.2 Changelog: handlers split by domain (structural only)
+
+* **Oversized files split**: `gate.js` (2196 lines) into submit / verdict / dispatch / claim plus shared helpers; `infra.js` (1329) into status, task and trigger groups; `verify.js` (862) with artifact reading extracted. **The largest file dropped from 2196 to 1008 lines.**
+* **Zero behavior change**: all 31 tools keep the same names, parameters and gate decisions; `test:all` is green across 50 suites.
+* **Still guarded after the split**: tool discovery now scans the whole directory, so new files automatically join the duplicate-registration / stub / parameter checks instead of relying on a hardcoded list.
+* Three files remain above 800 lines (`shared.js` 1008, `gate-verdict` 887, `gate-submit` 879); the reason and the follow-up split plan are recorded in ROADMAP — they are the module hub and two single-tool handler bodies.
+
 
 ### v3.10.1 Changelog: every intentional swallow reviewed
 

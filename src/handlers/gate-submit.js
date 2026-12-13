@@ -1,0 +1,879 @@
+// gate 领域：flow_submit_requirement（从 gate.js 拆出，行为不变）。
+// gate 领域：真实工具实现与原始契约。
+import {
+  auditCardIdentity,
+  archiveCardAudit,
+  audit,
+  bindAuditVersion,
+  log,
+  ok,
+  fail,
+  asStringArray,
+  resolveRepoRoot,
+  asRawArray,
+  asObject,
+  spawnSync,
+  statSync,
+  realpathSync,
+  parseCard,
+  validateCard,
+  validateNewFiles,
+  riskTier,
+  isSensitive,
+  pathKey,
+  detectProjectTestCommand,
+  validateAgentMesh,
+  checkCardScopeRules,
+  loadState,
+  saveState,
+  appendAudit,
+  getUserMessages,
+  pathExists,
+  gitHead,
+  withStateLock,
+  commitState,
+  freshCardState,
+  nextCardTs,
+  snapshotFiles,
+  path,
+} from './shared.js'
+import { autoRuleDecision } from '../judge/rule-verdict.js'
+import { requestDigest, userAuthorized, takeGrant, verifiedTurnTexts, directModeTrustsAgent } from '../user-grants.js'
+import { attachConfirmRequest, isConfirmRelated } from './user-auth.js'
+import { loadProjectSensitiveConfig } from '../protocol.js'
+import { normalizeUnverifiable } from '../unverifiable.js'
+// 文档卡（kind:'doc'）与绝对路径 scope 的项目根一致性（T7/T8）：规则本体在 card.js，唯一一份。
+import {
+  CARD_KINDS,
+  cardTier,
+  validateDocCardPaths,
+  resolveAbsoluteScope,
+  captureDocBaseline,
+  verifyDocBaseline,
+  docContentTokens,
+} from '../card.js'
+import { staleCardMessage } from './gate-helpers.js'
+
+const TOOLS = [
+{
+    name: 'flow_submit_requirement',
+    description:
+      '提交（留痕）一张任务卡，作为后续派发的唯一依据。任何 T2 改动前必须先调用本工具。' +
+      '可以传结构化参数（goal/quote/scope/newFiles/newFilesReason/acceptance/unknowns/assumptions/files/verify/confirmed），' +
+      '也可以直接传 cardText（形如 FLOW_CARD:{...} 的单行 JSON）。' +
+      '本工具会做锚点校验（quote 必须能在用户原话里定位）、scope 路径存在性校验、必填字段校验、敏感路径确认；' +
+      '新增文件请用 newFiles（相对仓库根、派发时尚不存在）单独授权，须带 newFilesReason，且需用户本人确认' +
+      '（核心资产受自动规则保护，敏感密钥与宿主配置禁止直写；常规项目文件由规则自动放行，无需手动确认）；' +
+      '校验不通过会返回 ok:false 与 findings，此时不得派发。返回 ok:true 表示留痕成功，可以继续调 flow_claim。' +
+      '纯文档任务可传 kind:"doc"：工作文件清单只许是明确文档后缀且过路径保护的文件，免代码验证与负对照，但双轴审查与 auditor 角色照常要求（见 flow_protocol 的 DOC_CARD）。',
+    inputSchema: {
+          type: 'object',
+          properties: {
+            kind: {
+              type: 'string',
+              enum: ['code', 'doc'],
+              description:
+                '任务卡类型（独立于风险档位）：缺省/code=代码卡；doc=纯文档卡，仅限已授权的文档路径，不带 verify.cmd，改走双轴内容验收。自报 doc 不能绕过路径与源码验证',
+            },
+            appendScope: {
+              type: 'array',
+              items: { type: 'string' },
+              description: '经用户确认只追加范围，保留既有派发与快照',
+            },
+            reason: { type: 'string', description: '追加范围的用户授权说明' },
+            goal: { type: 'string', description: '一句话目标（任务卡 objective）' },
+            quote: {
+              type: 'string',
+              description: '用户原话摘录，用于锚点校验，必须能在用户消息中定位',
+            },
+            scope: {
+              type: 'array',
+              items: { type: 'string' },
+              description: '只准改动的文件清单（相对 cwd 的路径）',
+            },
+            acceptance: {
+              type: 'array',
+              items: { type: 'string' },
+              description: '可判定的验收标准',
+            },
+            unknowns: {
+              type: 'array',
+              items: { type: 'string' },
+              description: '未知/待澄清事项',
+            },
+            assumptions: {
+              type: 'array',
+              items: { type: 'string' },
+              description: '已做的假设',
+            },
+            files: {
+              type: 'array',
+              description: '关键定位点，每项需带 path 与 line',
+              items: {
+                type: 'object',
+                properties: {
+                  path: { type: 'string' },
+                  line: { type: 'number' },
+                },
+                required: ['path', 'line'],
+              },
+            },
+            verify: {
+              type: 'object',
+              properties: { cmd: { type: 'string' } },
+              description: '主 Agent 指定的验证命令',
+            },
+            confirmed: {
+              type: 'boolean',
+              description: '敏感路径是否已获用户确认（sensitive 档必须为 true）',
+            },
+            newFiles: {
+              type: 'array',
+              items: { type: 'string' },
+              description:
+                '获授权可新建的文件路径（相对仓库根，派发时尚不存在）。' +
+                '须带 newFilesReason 并经用户本人确认（确认卡片）；已存在的文件请放进 scope',
+            },
+            newFilesReason: {
+              type: 'string',
+              description: '新文件授权的用户授权说明（与 newFiles 配套，必填且非空）',
+            },
+            parallel_plan: {
+              type: 'string',
+              description: '并行派发计划说明（可选）',
+            },
+            sessionId: { type: 'string', description: '会话 ID，默认 unknown' },
+            cwd: { type: 'string', description: '工作目录，默认 process.cwd()' },
+            userMessages: {
+              type: 'array',
+              items: { type: 'string' },
+              description: '用户原话列表（可选，会与自动读取的结果合并）',
+            },
+            cardText: {
+              type: 'string',
+              description:
+                '完整任务卡文本，含 FLOW_CARD: 前缀；提供时优先于结构化参数',
+            },
+            activation: {
+              type: 'boolean',
+              description:
+                'true = 这是智能触发引擎自动开的占位卡；在 scope/acceptance/verify.cmd 补齐前会阻止派发',
+            },
+          },
+        },
+    handler: async (args) => {
+      try {
+        const a = args || {}
+        const sessionId = a.sessionId || 'unknown'
+        // scope 校验基准 = git 仓库根（与 git diff 同基准）；
+        // verify 执行目录 = 调用方显式给的目录，没给才用仓库根。
+        const cwdInput = a.cwd || process.cwd()
+        // 提交路径可能因绝对路径 scope 采用其所属仓库根（T8），所以这两个基准在卡片解析后可能被改写；
+        // 只在「无显式 cwd 且所有绝对路径证明属于同一 Git 仓库」时才会改写，且仅此一次。
+        let scopeRoot = resolveRepoRoot(cwdInput)
+        let execDir = a.cwd || scopeRoot
+        loadProjectSensitiveConfig(cwdInput)
+
+        if (Object.hasOwn(a, 'appendScope')) {
+          const allowed = new Set([
+            'sessionId',
+            'cwd',
+            'appendScope',
+            'confirmed',
+            'reason',
+            'newFiles',
+            'newFilesReason',
+          ])
+          if (Object.keys(a).some((key) => !allowed.has(key)))
+            return fail('追加范围不能混用完整重提交参数')
+          if (typeof a.reason !== 'string' || !a.reason.trim())
+            return fail('追加范围必须提供授权说明 reason')
+          if (!Array.isArray(a.appendScope) || !a.appendScope.length)
+            return fail('追加范围必须是非空路径数组')
+          if (!loadState(sessionId).card)
+            return fail('没有既有任务卡，不能追加范围')
+
+          // 自动规则决策：取代人工弹卡，包含凭据/宿主配置/状态目录拦截与常规放行
+          const autoAppendCheck = autoRuleDecision({
+            paths: a.appendScope,
+            newFiles: Array.isArray(a.newFiles) ? a.newFiles : [],
+            root: scopeRoot,
+          })
+          if (!autoAppendCheck.ok) {
+            return fail(autoAppendCheck.reason)
+          }
+          // ---- 追加新文件授权（与追加 scope 同语义：确认 + 授权说明缺一不可）----
+          // 追加的是「获授权可新建的文件」：派发时它们不存在，
+          // 追加后卡片的既有派发次数、快照、角色与证据保持不变。
+          let newFileAdditions = []
+          let newFileReasonText = ''
+          // 锚点数据源（用户原话）：与提交路径同源。
+          let appendMessages = []
+          if (
+            Object.hasOwn(a, 'newFiles') &&
+            a.newFiles !== undefined &&
+            a.newFiles !== null
+          ) {
+            if (typeof a.newFilesReason !== 'string' || !a.newFilesReason.trim())
+              return fail('追加新文件授权必须提供授权说明 newFilesReason')
+            const before = loadState(sessionId)
+            // 授权说明的锚点只认可验证的真实用户消息（宿主钩子登记）；
+            // 直连模式且用户启动时显式信任 Agent 自述时，沿用旧数据源（含 flow_add_user_msg）。
+            appendMessages = verifiedTurnTexts(sessionId)
+            if (directModeTrustsAgent()) {
+              try {
+                const fetched = await getUserMessages(sessionId, 50)
+                if (Array.isArray(fetched)) appendMessages = appendMessages.concat(fetched)
+              } catch (e) {
+                log(`getUserMessages 失败：${e && e.message ? e.message : e}`)
+              }
+            }
+            const checkedNew = validateNewFiles(
+              a.newFiles,
+              before.card.scope,
+              scopeRoot,
+              {
+                newFilesAllowed: true,
+                reason: a.newFilesReason,
+                userMessages: appendMessages,
+                // 文档卡追加新文件同样逐条过文档白名单（卡片 kind 取原卡，追加不能改 kind）
+                docOnly: before.card.kind === 'doc',
+                anchor: false,
+              },
+            )
+            if (!checkedNew.ok) return fail(checkedNew.reason)
+            newFileAdditions = checkedNew.files
+            newFileReasonText = a.newFilesReason.trim()
+          }
+          const root = realpathSync(scopeRoot)
+          const additions = a.appendScope.map((p) => {
+            if (typeof p !== 'string' || !p.trim())
+              throw new Error('追加范围包含无效路径')
+            const full = realpathSync(
+              path.resolve(scopeRoot, p.replace(/\\/g, '/')),
+            )
+            const rel = path.relative(root, full).replace(/\\/g, '/')
+            if (
+              !rel ||
+              rel === '..' ||
+              rel.startsWith('../') ||
+              path.isAbsolute(rel) ||
+              !statSync(full).isFile()
+            ) {
+              throw new Error('追加范围必须是仓库内存在的文件')
+            }
+            return rel
+          })
+          const appended = await commitState(
+            sessionId,
+            (latest) => {
+              if (!latest.card) throw new Error('没有既有任务卡，不能追加范围')
+              if (
+                latest.card.env?.project &&
+                realpathSync(resolveRepoRoot(latest.card.env.project)) !== root
+              ) {
+                throw new Error('追加范围的仓库与原卡项目不一致')
+              }
+              const oldScope = Array.isArray(latest.card.scope)
+                ? latest.card.scope
+                : []
+              // 路径键用**平台感知**的那一把（card.js 的 pathKey）：
+              // win32 折叠大小写、其它平台敏感 —— 与授权校验、越界检测同一口径。
+              const scopeKey = (p) => pathKey(path.resolve(scopeRoot, p))
+              const keys = new Set(oldScope.map(scopeKey))
+              const added = additions.filter((p) => {
+                const key = scopeKey(p)
+                if (keys.has(key)) return false
+                keys.add(key)
+                return true
+              })
+              // 新文件授权：去重口径与 scope 追加一致（已存在的不重复加）
+              const oldNewFiles = Array.isArray(latest.card.new_files)
+                ? latest.card.new_files
+                : []
+              const newKeys = new Set(oldNewFiles.map(scopeKey))
+              for (const p of oldScope) newKeys.add(scopeKey(p))
+              const addedNewFiles = newFileAdditions.filter((p) => {
+                const key = scopeKey(p)
+                if (newKeys.has(key)) return false
+                newKeys.add(key)
+                return true
+              })
+              if (!added.length && !addedNewFiles.length)
+                return {
+                  added: [],
+                  added_new_files: [],
+                  card_ts: latest.card_ts,
+                  preserved_dispatch: true,
+                }
+              // 逐文件保留新文件授权依据：旧文件的授权说明**不得被新说明覆盖**
+              // （否则追加一次就把之前的授权依据抹掉了，事后无法回答「当时凭什么授权的」）。
+              const oldNewFilesReasons =
+                latest.card.new_files_reasons &&
+                typeof latest.card.new_files_reasons === 'object'
+                  ? { ...latest.card.new_files_reasons }
+                  : {}
+              const newFilesReasons = { ...oldNewFilesReasons }
+              for (const p of addedNewFiles) {
+                newFilesReasons[p] = newFileReasonText
+              }
+              const candidate = {
+                ...latest.card,
+                scope: [...oldScope, ...added],
+                ...(addedNewFiles.length
+                  ? {
+                      new_files: [...oldNewFiles, ...addedNewFiles],
+                      // 汇总字段只保留**首次**授权说明；逐文件依据见 new_files_reasons。
+                      new_files_reason:
+                        typeof latest.card.new_files_reason === 'string' &&
+                        latest.card.new_files_reason.trim()
+                          ? latest.card.new_files_reason
+                          : newFileReasonText,
+                      new_files_reasons: newFilesReasons,
+                    }
+                  : {}),
+              }
+              const checked = validateCard(candidate, {
+                // 用户原话 + 原卡的 quote：quote 在落卡时已锚定过，
+                // 这里带上它是为了不因为数据源窗口滚动而误杀追加操作。
+                userMessages: appendMessages.concat([
+                  latest.card.quote || '',
+                ]),
+                confirmed: true,
+                scopeExists: (p) => pathExists(scopeRoot, p),
+                repoRoot: scopeRoot,
+              })
+              if (!checked.ok)
+                throw new Error(checked.reason || '追加范围后的卡片不合规')
+              const cardTs = Math.max(
+                Date.now(),
+                Number(latest.card_ts || 0) + 1,
+              )
+              // 失败审计不触发常规失败补偿；本分支在改卡前必须得到持久化回执。
+              const receipt = appendAudit('run', sessionId, {
+                kind: 'scope_append_prepared',
+                phase: 'prepared',
+                reason: a.reason,
+                added,
+                added_new_files: addedNewFiles,
+                previous_card_ts: latest.card_ts,
+                card_ts: cardTs,
+                preserved_dispatch: true,
+              })
+              if (!receipt.persisted)
+                throw new Error(`追加范围审计未确认持久化: ${receipt.error}`)
+              latest.audit_scope_ancestors = [...(latest.audit_scope_ancestors || []), auditCardIdentity(latest)]
+              latest.card = candidate
+              latest.card_ts = cardTs
+              latest.tier = cardTier(candidate)
+              latest.last_verify = null
+              latest.last_falsify = null
+              latest.audit_axes = { standards: null, spec: null }
+              latest.audit_axes_ts = 0
+              latest.verdict = null
+              latest.verdict_role = null
+              latest.completed_ok = false
+              bindAuditVersion(sessionId, latest)
+              return {
+                added,
+                added_new_files: addedNewFiles,
+                card_ts: cardTs,
+                preserved_dispatch: true,
+              }
+            },
+            { skipUnchanged: true },
+          )
+          // ---- 追加的新文件必须补记快照（created:true）----
+          //
+          // 为什么：负对照的「改动前态」来自派发快照。如果追加授权的新文件
+          // 没有进快照，负对照还原不到「它们不存在」的改动前态 ——
+          // 验证命令在「改动前」照样通过 → 负对照变成 vacuous（空测试）。
+          // 补记的条目在还原时按「删除该文件」处理。
+          if (appended && Array.isArray(appended.added_new_files) && appended.added_new_files.length) {
+            if (!appended.card_ts || !Number.isSafeInteger(appended.card_ts) || appended.card_ts <= 0) {
+              return fail('追加范围卡号无效，补记新文件快照失败。')
+            }
+            try {
+              snapshotFiles(sessionId, appended.added_new_files, scopeRoot, appended.card_ts)
+            } catch (e) {
+              // 补记失败必须如实报告：卡片已生效，但负对照会失去判别力。
+              audit('run', sessionId, {
+                kind: 'snapshot',
+                role: 'append_scope',
+                files: appended.added_new_files.length,
+                new_files: appended.added_new_files.length,
+                ok: false,
+                error: e && e.message ? e.message : String(e),
+              })
+              return fail(
+                '追加范围已生效，但补记新文件快照失败：' +
+                  (e && e.message ? e.message : String(e)) +
+                  '（负对照将无法还原到改动前态，请重新派发后再做负对照）',
+              )
+            }
+          }
+          return ok({
+            ok: true,
+            ...appended,
+            preserved: '既有派发次数、基线、角色保持不变；追加后请在继续修改之前重新 claim/dispatch 取得完整基线',
+          })
+        }
+
+        let card = null
+        if (typeof a.cardText === 'string' && a.cardText.trim() !== '') {
+          const parsed = parseCard(a.cardText)
+          if (parsed && parsed.error) return fail(parsed.error)
+          if (!parsed || !parsed.card)
+            return fail(
+              'FLOW_CARD 解析失败：请按模板重写（单行 JSON，英文双引号）。',
+            )
+          card = parsed.card
+        } else {
+          card = {
+            goal: a.goal,
+            quote: a.quote,
+            scope: asRawArray(a.scope),
+            acceptance: asRawArray(a.acceptance),
+            unknowns: asRawArray(a.unknowns),
+            assumptions: asRawArray(a.assumptions),
+            files: Array.isArray(a.files) ? a.files : [],
+            verify: asObject(a.verify),
+            confirmed: a.confirmed === true,
+          }
+          // kind 只在显式传入时落盘：缺省卡保持与旧版完全一致的形状（不多出 kind 字段）。
+          if (a.kind !== undefined && a.kind !== null) card.kind = a.kind
+          // Auto-Verify: 若未显式传入 verify.cmd，且调用方显式提供了非空 scope 时，才推断测试命令
+          // （防止在空 scope 或未初始化的普通卡上提前填入 verify.cmd 导致 activation_pending 丢失 verify.cmd 校验项）
+          // 文档卡不跑验证命令：绝不自动推断（否则会让「免代码验证」的卡被塞进 npm test）。
+          const hasExplicitScope = Array.isArray(a.scope) && a.scope.length > 0
+          if (!a.activation && a.kind !== 'doc' && hasExplicitScope && (!card.verify || !card.verify.cmd)) {
+            const detectedCmd = detectProjectTestCommand(scopeRoot || execDir);
+            if (detectedCmd) {
+              card.verify = { ...(card.verify || {}), cmd: detectedCmd, autoInferred: true };
+            }
+          }
+          if (typeof a.parallel_plan === 'string' && a.parallel_plan !== '')
+            card.parallel_plan = a.parallel_plan
+        }
+
+        // ---- kind：结构化参数与 cardText 两条入口口径必须一致 ----
+        if (a.kind !== undefined && a.kind !== null && typeof a.cardText === 'string' && a.cardText.trim() !== '') {
+          if (card.kind !== undefined && card.kind !== null && card.kind !== a.kind)
+            return fail('cardText 里的 kind 与参数 kind 冲突：请只保留其中一处')
+          card.kind = a.kind
+        }
+        if (card.kind !== undefined && card.kind !== null && !CARD_KINDS.includes(card.kind))
+          return fail('kind 非法：只能是 "code" 或 "doc"')
+        // 缺省与 code 等价：不落盘 kind，保持旧卡形状不变。
+        if (card.kind === 'code' || card.kind === null) delete card.kind
+
+        // ---- T8：绝对路径 scope 的项目根一致性 ----
+        // 绝对路径永远匹配不上 git 的「仓库根相对路径」，且 cwd 缺省时项目根可能是 MCP 进程目录。
+        // 全部按 realpath 核对：显式 cwd 则必须落在它里面；无 cwd 则必须证明同属一个 Git 仓库。
+        // 混仓 / 跨盘 / 链接外逃 / 归属不明一律拒绝，绝不盲提升到父目录或盘符根。
+        {
+          const gitTop = (dir) => {
+            try {
+              const r = spawnSync('git', ['rev-parse', '--show-toplevel'], {
+                cwd: dir, encoding: 'utf8', timeout: 5000, windowsHide: true, shell: false,
+              })
+              return r.status === 0 ? String(r.stdout || '').trim() : ''
+            } catch { return '' }
+          }
+          const cwdExplicit = typeof a.cwd === 'string' && a.cwd.trim() !== ''
+          const absScope = resolveAbsoluteScope(card.scope, { cwdExplicit, cwdInput, gitTopLevel: gitTop })
+          if (!absScope.ok) {
+            const tierAbs = riskTier(asRawArray(card.scope))
+            audit('decision', sessionId, { kind: 'blocked', reason: absScope.reason, tier: tierAbs })
+            return ok({ ok: false, reason: absScope.reason, findings: [absScope.reason], tier: tierAbs })
+          }
+          if (absScope.root) {
+            card.scope = absScope.scope
+            if (!cwdExplicit) {
+              scopeRoot = absScope.root
+              execDir = absScope.root
+              loadProjectSensitiveConfig(scopeRoot)
+            }
+          }
+        }
+
+        // 锚点数据源：调用方传入的 userMessages + 自动从 opencode SQLite 读取的用户原话
+        // （quote 与**新文件授权说明**共用这一份数据源 —— 两者都是「能在用户原话中定位」的锚点）
+        // quote（留痕锚点）可用调用方提供的 userMessages 与 flow_add_user_msg 写入的消息；
+        // 但**授权类**锚点（新文件授权说明）只认可验证来源：宿主钩子（Cindy will-user-message /
+        // OpenCode prompt）登记的真实用户消息。flow_add_user_msg 是 Agent 可写的，不能作为授权依据。
+        let messages = asStringArray(a.userMessages)
+        let authMessages = verifiedTurnTexts(sessionId)
+        try {
+          const fetched = await getUserMessages(sessionId, 20)
+          if (Array.isArray(fetched)) messages = messages.concat(fetched)
+        } catch (e) {
+          log(`getUserMessages 失败：${e && e.message ? e.message : e}`)
+        }
+        // 直连模式且用户在启动时显式选择信任 Agent 自述时，沿用旧语义（调用方原话也可作锚点）
+        if (directModeTrustsAgent()) authMessages = messages
+
+        // ---- 新文件授权：两条入口（结构化参数 / cardText）口径必须一致 ----
+        //
+        // 结构化入口用 newFiles / newFilesReason；
+        // cardText 入口用卡片里的 new_files（授权说明可放 new_files_reason）。
+        // 两条入口的拒绝条件完全相同，否则 cardText 路径就能绕开门禁。
+        //
+        // **冲突必须显式拒绝**：cardText 里已经声明了 new_files（或 new_files_reason），
+        // 而参数里又给了 newFiles（或 newFilesReason）—— 两处都声明了授权依据，
+        // 静默取其中一份等于「把另一份授权依据丢掉」。宁可报错让调用方自己说清用哪份。
+        // 两处**完全一致**时不算冲突（没有丢信息），不算冲突时直接按同一份处理。
+        const paramHasNewFiles =
+          Object.hasOwn(a, 'newFiles') &&
+          a.newFiles !== undefined &&
+          a.newFiles !== null
+        const paramHasNewFilesReason =
+          typeof a.newFilesReason === 'string' && a.newFilesReason.trim() !== ''
+        const cardHasNewFiles =
+          Array.isArray(card.new_files) && card.new_files.length > 0
+        const cardHasNewFilesReason =
+          typeof card.new_files_reason === 'string' &&
+          card.new_files_reason.trim() !== ''
+        const sameFileList =
+          cardHasNewFiles &&
+          paramHasNewFiles &&
+          JSON.stringify(card.new_files) === JSON.stringify(a.newFiles)
+        if (cardHasNewFiles && paramHasNewFiles && !sameFileList) {
+          return fail(
+            'cardText 里的 new_files 与参数 newFiles 冲突：两处都声明了获授权的新文件，' +
+              '请只保留其中一处（不要静默丢弃其中一份授权依据）',
+          )
+        }
+        if (
+          cardHasNewFilesReason &&
+          paramHasNewFilesReason &&
+          card.new_files_reason.trim() !== a.newFilesReason.trim()
+        ) {
+          return fail(
+            'cardText 里的 new_files_reason 与参数 newFilesReason 冲突：两处都声明了授权说明，' +
+              '请只保留其中一处',
+          )
+        }
+        let newFilesInput = null
+        let newFilesReasonText = ''
+        if (paramHasNewFiles) {
+          newFilesInput = a.newFiles
+          newFilesReasonText =
+            typeof a.newFilesReason === 'string' ? a.newFilesReason.trim() : ''
+        } else if (cardHasNewFiles) {
+          newFilesInput = card.new_files
+          newFilesReasonText = paramHasNewFilesReason
+            ? a.newFilesReason.trim()
+            : card.new_files_reason.trim()
+        }
+        // 自动规则决策：取代人工弹卡，按路径自动放行或阻断
+        const autoSubmitCheck = autoRuleDecision({
+          paths: asRawArray(card.scope),
+          newFiles: Array.isArray(newFilesInput) ? newFilesInput : [],
+          root: scopeRoot,
+        })
+        if (!autoSubmitCheck.ok) {
+          const reason = autoSubmitCheck.reason
+          audit('decision', sessionId, { kind: 'blocked', reason, tier: cardTier(card) })
+          return ok({ ok: false, reason, findings: [reason], tier: cardTier(card) })
+        }
+        card.confirmed = false // 真实用户确认今后恒为 false
+        card.confirmed_via = autoSubmitCheck.confirmed_via || 'auto_rule'
+
+        if (newFilesInput) {
+          const tierNow = cardTier(card)
+          const rejectNewFiles = (reason, findings) => {
+            for (const f of findings || [])
+              audit('finding', sessionId, {
+                kind: 'card_finding',
+                detail: f,
+                tier: tierNow,
+              })
+            audit('decision', sessionId, {
+              kind: 'blocked',
+              reason,
+              tier: tierNow,
+            })
+            return ok({ ok: false, reason, findings: findings || [], tier: tierNow })
+          }
+          // 规则本体在 src/card.js 的 validateNewFiles（卡片层与提交层同一份）。
+          // 这里只负责把上下文喂进去：仓库根 / scope / 授权说明。
+          const checkedNew = validateNewFiles(
+            newFilesInput,
+            card.scope,
+            scopeRoot,
+            {
+              newFilesAllowed: true,
+              reason: newFilesReasonText,
+              userMessages: authMessages,
+              // 文档卡：允许 scope 为空，但每个新文件都要过文档白名单与路径保护
+              docOnly: card.kind === 'doc',
+              anchor: false,
+            },
+          )
+          if (!checkedNew.ok)
+            return rejectNewFiles(checkedNew.reason, checkedNew.findings)
+          card.new_files = checkedNew.files
+          // 授权说明随卡片落盘：卡片层复核时要求它存在（非空），
+          // 事后审计也能看到「当时凭什么授权了这个新文件」。
+          card.new_files_reason = newFilesReasonText
+          // 逐文件保留授权依据：追加授权时旧文件的说明不得被覆盖。
+          card.new_files_reasons = Object.fromEntries(
+            checkedNew.files.map((f) => [f, newFilesReasonText]),
+          )
+        }
+
+        const options = {
+          userMessages: messages,
+          scopeExists: (p) => pathExists(scopeRoot, p),
+          sensitiveAllowed: true,
+          // new_files 的仓库边界由 card.js 的 validateNewFiles 统一判定（不再各写一份）
+          repoRoot: scopeRoot,
+        }
+
+        // 多 Agent 网格校验
+        if (a.agents && typeof a.agents === 'object') {
+          const meshCheck = validateAgentMesh(a.agents, card.scope)
+          if (!meshCheck.ok) {
+            return fail(meshCheck.reason)
+          }
+          card.agents = meshCheck.agents
+        }
+
+        // 15条通用防撞规则：在提交层前置校验白名单敏感资产 (R1~R3, R15)
+        // 占位卡阶段（空 scope）或只读调研不阻断
+        const isActivationInit = a.activation === true || card.activation === true
+        if (!isActivationInit && Array.isArray(card.scope) && card.scope.length > 0) {
+          const scopeRulesCheck = checkCardScopeRules(card.scope, card.new_files, {
+            credentialConfirmed: false,
+            lockfileAllowed: true,
+          })
+          if (!scopeRulesCheck.ok) {
+            const failViolation = scopeRulesCheck.violations.find((v) => v.level === 'FAIL')
+            if (failViolation) {
+              audit('decision', sessionId, {
+                kind: 'blocked',
+                rule: failViolation.rule,
+                reason: failViolation.message,
+                tier: cardTier(card),
+              })
+              return ok({
+                ok: false,
+                reason: `${failViolation.message}\n💡 提示：${failViolation.hint}`,
+                findings: [failViolation.message],
+                tier: cardTier(card),
+              })
+            }
+          }
+        }
+
+        const tier = cardTier(card)
+        const result = validateCard(card, options)
+        const findings =
+          result && Array.isArray(result.findings) ? result.findings : []
+
+        if (!result || result.ok !== true) {
+          const reason = (result && result.reason) || '卡片不合规'
+          for (const f of findings)
+            audit('finding', sessionId, {
+              kind: 'card_finding',
+              detail: f,
+              tier,
+            })
+          audit('decision', sessionId, { kind: 'blocked', reason, tier })
+          return ok({ ok: false, reason, findings, tier })
+        }
+
+        card.env = { git_head: gitHead(execDir), project: execDir }
+
+        // ---- 闸门待补项：服务端从当前卡片内容**幂等派生** ----
+        // 内容判定：与 validateCard 的必填字段口径**严格一致**（两边都要求
+        // 「每个元素都是非空字符串」）。acceptance=[""] / [null] / ["a",null] 这类
+        // 含无效元素的伪填充，既不算卡片合规，也不算闸门已补齐 —— 统一卡严，避免绕过。
+        const cardHasScope =
+          Array.isArray(card.scope) &&
+          card.scope.length > 0 &&
+          card.scope.every(
+            (p) =>
+              typeof p === 'string' &&
+              p.trim() !== '' &&
+              p !== '.' &&
+              p !== '..',
+          )
+        const cardHasAcceptance =
+          Array.isArray(card.acceptance) &&
+          card.acceptance.length > 0 &&
+          card.acceptance.every((x) => typeof x === 'string' && x.trim() !== '')
+        const cardHasVerify = !!(
+          card.verify &&
+          typeof card.verify.cmd === 'string' &&
+          card.verify.cmd.trim() !== ''
+        )
+        // 文档卡：授权路径可以只来自 new_files（scope 为空），且不要求 verify.cmd
+        // （纯文档不跑代码验证，内容验收走双轴审查证据）。
+        // 注意这里只是「占位补齐」的待补项派生；文档卡的路径合法性已由 validateCard 把关。
+        const isDocCard = card.kind === 'doc'
+        const cardHasDocPaths =
+          Array.isArray(card.new_files) && card.new_files.length > 0
+        const currentMissing = isDocCard
+          ? [
+              ...(!cardHasScope && !cardHasDocPaths ? ['scope'] : []),
+              ...(!cardHasAcceptance ? ['acceptance'] : []),
+            ]
+          : [
+              ...(!cardHasScope ? ['scope'] : []),
+              ...(!cardHasAcceptance ? ['acceptance'] : []),
+              ...(!cardHasVerify ? ['verify.cmd'] : []),
+            ]
+
+        // activation 标记既可能来自工具参数（结构化提交），也可能来自卡片本身（cardText 提交）。
+        // 两条路径必须一致，否则 cardText 路径可以完全绕开闸门。
+        const isActivation = a.activation === true || card.activation === true
+
+        // ---- 读-改-写放进跨进程排他锁 ----
+        // 多个 MCP server 进程共享同一 CARLOS_FLOW_HOME 时，未加锁会丢更新：
+        // 后写入者用过期 prevState 算出 pending=[]，而它写的卡片字段仍为空 ⇒ 闸门被绕过。
+        const gated = await withStateLock(sessionId, () => {
+          const prev = loadState(sessionId)
+          if (isActivation && prev.card) return null // CLI/activation 等锁期间出现卡，同样不得覆盖或归档。
+          const wasActivatedBefore = prev.activation_activated === true
+          const prevPendingBefore = Array.isArray(prev.activation_pending)
+            ? prev.activation_pending
+            : []
+
+          let activationPending
+          if (isActivation) {
+            // 显式占位卡：待补项 = 服务端从这张卡实际缺什么推导出来的。
+            activationPending = currentMissing
+          } else if (wasActivatedBefore) {
+            // 该会话开过占位卡：继续按**当前卡片实际缺什么**锁定。
+            // 幂等派生（而不是「上一轮 pending 传递」），所以即使并发丢更新，
+            // 落盘的 pending 永远与同一份落盘卡片一致，不会出现「卡片空却 pending=[]」。
+            activationPending = currentMissing
+          } else {
+            // 普通卡（未标 activation，且本会话从未激活过）：不上闸门。
+            // 档位必填项已由 validateCard 按 tier 强制（read_only 只要 goal+quote），
+            // 此处再加闸门会误伤 T1 只读调研。
+            activationPending = []
+          }
+
+          // 旧卡的 card_ts 必须是正安全整数：损坏的状态不瞎用（拒绝换卡，不伪造新的卡号序列）
+          if (prev.card && !(Number.isSafeInteger(prev.card_ts) && prev.card_ts > 0))
+            throw new Error('既有任务卡的 card_ts 损坏（不是正安全整数），拒绝在其上换卡；请先检查状态目录')
+          archiveCardAudit(prev)
+          // 新卡只继承白名单里的会话级配置与待补审计历史（freshCardState）：
+          // 验证 / 负对照 / 审查 / approval / 派发基线 / 文档卡基线等任务证据一律不跟着走，
+          // 不再用 ...prev 浅继承（那会把上一张卡的 last_verify / last_falsify 等带进新卡）。
+          const state = freshCardState(prev, {
+            card,
+            card_ts: nextCardTs(prev.card_ts),
+            tier,
+            dispatch_count: 0,
+            claimed: false,
+            claimed_role: null,
+            write_files: 0,
+            last_user_ts: Date.now(),
+            bypass: false,
+            verdict: null,
+            completed_ok: false,
+            stale: false,
+            activation_pending: activationPending,
+            // 单调标记：一旦激活过就永不清除
+            activation_activated: isActivation || wasActivatedBefore,
+          })
+          saveState(sessionId, state)
+          bindAuditVersion(sessionId, state)
+          return {
+            state,
+            activationPending,
+            wasActivatedBefore,
+            prevPendingBefore,
+          }
+        })
+
+        if (!gated) return ok({ ok: true, activated: false, skipped: true,
+          reason: '会话已有任务卡，跳过激活（未覆盖当前任务）' })
+        const {
+          state,
+          activationPending,
+          wasActivatedBefore,
+          prevPendingBefore,
+        } = gated
+
+        // 闸门事件：建立 / 保持 / 解除，都要在审计链里留痕。
+        if (isActivation) {
+          audit('decision', sessionId, {
+            kind: 'activation_gate_activated',
+            reason: '智能触发占位卡激活（服务端从卡片内容派生待补字段）',
+            pending: activationPending,
+          })
+        } else if (
+          wasActivatedBefore &&
+          prevPendingBefore.length > 0 &&
+          activationPending.length === 0
+        ) {
+          // 解锁事件统一由「pending 由非空变空」触发，避免被误记成 activated。
+          audit('decision', sessionId, {
+            kind: 'activation_gate_unlocked',
+            reason: '字段已补齐，激活闸门解除',
+            released: prevPendingBefore,
+          })
+        } else if (wasActivatedBefore && activationPending.length > 0) {
+          audit('decision', sessionId, {
+            kind: 'activation_gate_held',
+            reason: '字段尚未补齐，激活闸门继续保持',
+            pending: activationPending,
+          })
+        }
+
+        audit('run', sessionId, { kind: 'record', tier, goal: card.goal, confirmed_via: card.confirmed_via || 'auto_rule' })
+        audit('decision', sessionId, {
+          kind: 'accepted',
+          tier,
+          goal: card.goal,
+        })
+        for (const f of findings)
+          audit('finding', sessionId, { kind: 'card_finding', detail: f, tier })
+
+        // 激活占位卡建立 / 闸门解除都要在审计链里留专属事件，
+        // 否则事后无法从 gate-audit 流水回答「这是不是占位卡、有没有解闸过」。
+        if (isActivation) {
+          audit('run', sessionId, {
+            kind: 'activation',
+            tier,
+            goal: card.goal,
+            pending: activationPending,
+          })
+        } else if (
+          wasActivatedBefore &&
+          prevPendingBefore.length > 0 &&
+          activationPending.length === 0
+        ) {
+          audit('decision', sessionId, {
+            kind: 'activation_released',
+            tier,
+            goal: card.goal,
+            released: prevPendingBefore,
+          })
+        }
+
+        const sensitivePaths = (
+          Array.isArray(card.scope) ? card.scope : []
+        ).filter((p) => isSensitive(p))
+
+        return ok({
+          ok: true,
+          tier,
+          findings,
+          card,
+          state,
+          sensitive: sensitivePaths,
+        })
+      } catch (e) {
+        return fail(e && e.message ? e.message : String(e))
+      }
+    },
+  }
+]
+
+export { TOOLS }

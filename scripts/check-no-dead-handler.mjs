@@ -16,7 +16,7 @@
 // 所以本门禁把「同一 schema 只能注册一次」变成硬约束。
 //
 // 退出码：0 = 无重复注册；1 = 发现重复（打印位置）
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from 'node:fs';
 import { resolve, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -65,6 +65,8 @@ export function parseTools(src) {
   }
   const tools = []
   for (const text of members(src.slice(start, end))) {
+    // 汇总型文件用展开语法引入拆出去的工具组（...INFRA_TOOLS）：由各自的文件解析，这里跳过。
+    if (text.startsWith('...')) continue
     const object = objectAt(text, 0)
     const block = object.body
     const fields = new Map(members(block, true).map((field) => {
@@ -89,8 +91,30 @@ export function parseTools(src) {
 export function loadImplementationSource(root) {
   const entry = readFileSync(join(root, 'src/index.js'), 'utf8')
   if (!entry.includes("from './handlers/catalog.js'")) return entry
-  const domains = ['gate', 'verify', 'audit', 'infra', 'advisory', 'judge', 'facade']
-  const tools = domains.flatMap(domain => parseTools(readFileSync(join(root, `src/handlers/${domain}.js`), 'utf8')))
+  // 工具定义可以按领域拆分到任意文件（v3.10.2 起 gate/infra/verify 已拆分）。
+  // 这里按目录全量发现，避免「新拆出来的文件没被解析 → 检查器以为工具消失」。
+  const dir = join(root, 'src/handlers')
+  const preferred = ['gate', 'verify', 'read-artifact', 'audit', 'infra', 'infra-status', 'infra-task', 'infra-trigger', 'advisory', 'judge', 'facade']
+  const all = readdirSync(dir).filter((f) => f.endsWith('.js'))
+  const ordered = [
+    ...preferred.map((n) => n + '.js').filter((f) => all.includes(f)),
+    ...all.filter((f) => !preferred.includes(f.replace(/\.js$/, ''))).sort(),
+  ]
+  const tools = []
+  const seen = new Set()
+  for (const file of ordered) {
+    let parsed = []
+    try {
+      parsed = parseTools(readFileSync(join(dir, file), 'utf8'))
+    } catch {
+      continue // 汇总型 / 非工具文件没有 TOOLS 数组，跳过
+    }
+    for (const tool of parsed) {
+      if (seen.has(tool.name)) continue
+      seen.add(tool.name)
+      tools.push(tool)
+    }
+  }
   // 真实领域体逐个解析；不拼接无关处理器来掩盖丢参或空壳。
   return readFileSync(join(root, 'src/handlers/shared.js'), 'utf8') + '\nconst TOOLS = [\n' +
     tools.map(tool => '{' + tool.block + '},').join('\n') + '\n]\n' + entry
