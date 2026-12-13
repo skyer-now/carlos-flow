@@ -161,7 +161,14 @@ This change adds the previously missing MCP production wiring. The caller may su
 
 ---
 
-## 🌟 Highlights & New Features in v3.9.4
+## 🌟 Highlights & New Features in v3.10.0
+
+### v3.10.0 Changelog: declared-unverifiable acceptance items and a richer delivery sheet
+
+* **Unverifiable acceptance items**: `flow_verdict` now accepts `unverifiable: [{ item, reason }]` on PASS — `item` must be the exact acceptance text from the card and `reason` is mandatory. It **does not relax any gate** (verify / negative control / dual-axis still required); it only records "this one cannot be proven by a command" in state, the audit chain and the delivery sheet. Max 20 items, 4KB total; invented items and empty reasons are rejected.
+* **Delivery sheet is more readable and actionable**: failures now list `file:line` findings (up to 8); a new section 4b lists declared-unverifiable items with reasons, and the PASS headline notes "N items declared unverifiable"; the revert entry is now a copy-pasteable `flow_revert_plan({ sessionId: "..." })`.
+* **Tests**: 27 new assertions, including a real end-to-end run (submit → dispatch → verify → falsify → dual axes → PASS with declaration → read state → sheet projection); the suite is wired into CI, coverage is 50/50.
+
 
 ### v3.9.4 Changelog: closing CI coverage gaps and doc contradictions
 

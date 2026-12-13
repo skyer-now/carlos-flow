@@ -758,8 +758,8 @@ v2.15.0 在 ubuntu CI 上挂的两处（`URL.pathname` 取路径、超时只杀�
 |---|---|
 | **状态门** | **核心闸门**。唯一能把 `completed_ok` 置 true 的工具 |
 | **问题层** | 六类「假闭环」的拦截点（详见下方判断表）。没有它，一张刚提交、什么都没跑的卡也能标完成 |
-| **读写字段** | 读：`card, card_ts, activation_pending, dispatch_count, dispatch_baseline, last_verify, last_falsify, audit_axes, claimed_role, verdict, tier`。写：`verdict, completed_ok, verdict_ts, verdict_role` |
-| **测试覆盖** | 6 个文件：`concurrency-e2e.mjs`、`e2e-carlos.mjs`、`p0-gates.mjs`、`package-e2e.mjs`、`scope-enforcement.mjs`、`verify-stale.test.mjs`（31 处调用） |
+| **读写字段** | 读：`card, card_ts, activation_pending, dispatch_count, dispatch_baseline, last_verify, last_falsify, audit_axes, claimed_role, verdict, tier`。写：`verdict, completed_ok, verdict_ts, verdict_role, unverifiable`（仅 PASS 且显式声明时） |
+| **测试覆盖** | 7 个文件：`concurrency-e2e.mjs`、`e2e-carlos.mjs`、`p0-gates.mjs`、`package-e2e.mjs`、`scope-enforcement.mjs`、`verify-stale.test.mjs`、`unverifiable.test.mjs`（含无法验证声明的合法/非法/落盘/交付单投影） |
 
 **审计事件**：`decision/verdict_denied`、`decision/scope_violation`、`finding/verdict_overwrite`、`resolution/verdict`
 
@@ -795,6 +795,13 @@ v2.15.0 在 ubuntu CI 上挂的两处（`URL.pathname` 取路径、超时只杀�
 > 放在前面是因为它给出的下一步最具体（先修状态存储，再重做负对照）。
 
 **WARN 汇总**：两轴判 WARN 的结论会随裁定一起返回（`warn_count` / `warn_findings`），上限 20 条，防止 WARN 通胀成噪音。
+
+**无法机器验证的声明（`unverifiable`，v3.10.0）**
+- 形态：`unverifiable: [{ item, reason }]`，**只能随 PASS** 提交；非 PASS 时出现即拒。
+- `item` 必须是当前卡 `acceptance` 的原文（不做模糊匹配），`reason` 必填；最多 20 项、单项 item ≤200 字 / reason ≤300 字、总长 ≤4096 字节，重复项与超限一律拒绝。
+- **不放宽任何门禁**：验证、负对照、双轴审查照旧必须齐备，它只是把「无法机器验证」变成可追溯记录。
+- 落盘形态：`unverifiable = { card_ts, items: [{ item, reason }] }`，与卡绑定；换卡不继承，非 PASS 清除。
+- 投影位置：裁定回执的 `unverifiable_count` / `unverifiable`，交付单第 4b 节，审计链 `resolution/verdict` 事件。
 
 **关键约束**
 - 第 1~2 组**无条件**；第 3 组起**仅 PASS**。`DIRECTION` / `LOCAL` 是"有问题"的裁定，不构成"完成"，允许在未派发时先记录返工意见

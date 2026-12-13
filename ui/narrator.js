@@ -1,5 +1,6 @@
 import { redact } from '../src/redact.js'
 import { writeFileAtomic } from '../src/fs-atomic.js'
+import { readUnverifiable } from '../src/unverifiable.js'
 
 /**
  * 完工电子质检交付单生成器 (QA Sheet Generator)
@@ -55,6 +56,8 @@ export function generateQASheet(state = {}, notes = '', options = {}) {
   const scope = Array.isArray(card.scope) ? card.scope : []
   const newFiles = Array.isArray(card.new_files) ? card.new_files : []
   const unverified = []
+  const declared = readUnverifiable(state)
+  const verifyFindings = Array.isArray(lv && lv.findings) ? lv.findings : []
   const staleNow = options.stale === true || state.stale === true
   const cardCmd = typeof card.verify?.cmd === 'string' ? card.verify.cmd.trim() : ''
   // 文档卡（kind:'doc'）免的是**代码检查**（verify / 负对照不适用），不是内容验收：
@@ -87,6 +90,16 @@ export function generateQASheet(state = {}, notes = '', options = {}) {
       `- **输出指纹**：SHA-256 = \`${hash}\``,
       `- **卡绑定**：${bound}`,
     ]
+    // 验证失败的定位（findings）：只投影已有结构化结果，不猜行号。
+    if (verifyFindings.length) {
+      const shown = verifyFindings.slice(0, 8)
+      verifyLines.push('', `**失败定位（findings，共 ${verifyFindings.length} 条${verifyFindings.length > shown.length ? '，仅显示前 8 条' : ''}）**`)
+      for (const f of shown) {
+        const where = f && f.file ? `${f.file}${f.line ? ':' + f.line : ''}` : '位置未定位'
+        const msg = f && f.message ? clipText(redact(f.message), 160) : '无错误文本'
+        verifyLines.push(`- \`${where}\`：${msg}`)
+      }
+    }
   }
 
   let falsifyLines
@@ -170,7 +183,7 @@ export function generateQASheet(state = {}, notes = '', options = {}) {
     '',
     `> **任务目标**：${clipText(goal, 300)}`,
     `> **用户原话**：\`${clipText(quote, 200)}\``,
-    `> **当前状态**：${passed ? '✅ PASS（已有当前任务的审查角色双轴裁定；角色不等于独立身份证明）' : '⚠️ 未完成 / 未验证（不得据此宣称验收通过）'}`,
+    `> **当前状态**：${passed ? `✅ PASS（已有当前任务的审查角色双轴裁定；角色不等于独立身份证明）${declared.length ? `；另有 ${declared.length} 项验收无法机器验证，见 4b` : ''}` : '⚠️ 未完成 / 未验证（不得据此宣称验收通过）'}`,
     '',
     '### 1. 修改范围与授权文件 (Scope)',
     scope.length > 0 ? scope.map((s) => `- \`${s}\``).join('\n') : '- 零文件改动 (只读/分析)',
@@ -187,14 +200,22 @@ export function generateQASheet(state = {}, notes = '', options = {}) {
     standardsLine,
     specLine,
     '',
+    ...(declared.length
+      ? [
+          '### 4b. 无法机器验证的验收项 (Declared Unverifiable)',
+          '> 以下验收项由审查角色显式声明「无法机器验证」，**不是已通过**；声明不放宽任何门禁。',
+          ...declared.map((d) => `- 「${clipText(redact(d.item), 120)}」：${clipText(redact(d.reason), 200)}`),
+          '',
+        ]
+      : []),
     '### 5. 未验证项',
     unverified.length > 0 ? unverified.map((u) => `- ${u}`).join('\n') : '- 无（证据齐备）',
     '',
     '### 6. 安全保障与回滚说明',
-    '- 🛡️ 改动前快照由派发记录生成，可用 `flow_revert_plan` 取出还原计划；',
+    `- 🛡️ 改动前快照由派发记录生成；还原入口：\`flow_revert_plan({ sessionId: "${clipText(options.sessionId || state.sessionId || '<填入会话ID>', 80)}" })\``,
     '- 💡 还原计划**不会自动执行**，需人工确认后按计划操作；',
     '- ℹ️ 本交付单只投影导出时的真实证据，不补造 PASS，也不自动重跑命令。',
-    notes ? `\n> **审查员附注**：${clipText(redactSheet(notes), 500)}` : '',
+    typeof notes === 'string' && notes.trim() ? `\n> **审查员附注**：${clipText(redactSheet(notes), 500)}` : '',
   ].join('\n')
 }
 

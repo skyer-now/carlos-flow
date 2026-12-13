@@ -1,3 +1,29 @@
+# Carlos Flow v3.10.0 发布说明
+
+本版本是「信任度与可见性」阶段的第一刀：把**无法机器验证的验收项**变成可追溯记录，并把**交付单**补成能直接看、直接用的证据页。
+
+## 一、无法机器验证的验收项（`unverifiable`）
+- **逐项声明，必须写原因**：`flow_verdict(verdict=PASS, unverifiable=[{item, reason}])`；`item` 必须是卡上 `acceptance` 的原文，不做模糊匹配，`reason` 必填。
+- **不放宽任何门禁**：验证、负对照、双轴审查照旧必须齐备；声明只是把「这项没法用命令证明」写进状态、审计链与交付单，而不是拿它顶替失败项。
+- **强约束**：只能随 PASS；最多 20 项、item ≤200 字 / reason ≤300 字、总长 ≤4096 字节；重复项、凭空造项、空原因一律拒绝。
+- **卡绑定**：落盘为 `{ card_ts, items }`；换卡不继承，非 PASS 清除。
+
+## 二、交付单扩展（`ui/narrator.js`）
+- **失败定位（findings）**：验证失败时列出 `file:line` + 错误文本（最多 8 条），不再只有一句「失败」。
+- **无法机器验证小节（4b）**：逐项列出已声明的验收项与原因，并明确标注「不是已通过」；PASS 头条会注明「另有 N 项无法机器验证」。
+- **可直接复制的还原入口**：`flow_revert_plan({ sessionId: "..." })`，仍不自动执行。
+- **附注加固**：非字符串 notes 不再渲染成 `[object Object]`。
+
+## 三、测试与门禁
+- 新增 `test/unverifiable.test.mjs`（27 条）：纯函数校验（合法/凭空造项/空原因/重复/超限/无验收项）、真实工具拒绝路径、**真实 PASS 全链路落盘**（提交→派发→验证→负对照→双轴→带声明 PASS→读状态→交付单投影）。
+- 该套件已接入 `test:all` 与 CI，`check:ci-coverage` 现为 50/50。
+
+## 四、验证
+- 本地：`test:unverifiable` 27/27、`test:meta`、`check:ci-coverage` 50/50、`check:claims` / `check:readme` / `check:lang` / `check:pack` / `check:identity` / `check:portability` / `check:ast` 全过。
+- CI：三系统矩阵全绿后才打标签发布。
+
+---
+
 # Carlos Flow v3.9.4 发布说明
 
 本版本不改门禁行为，只做一件事：**让「CI 全绿」真的覆盖到该覆盖的地方，并把自相矛盾的文档改对**。

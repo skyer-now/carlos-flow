@@ -117,6 +117,7 @@ jobs:
           npm run test:platform-init
           npm run test:sentiment
           npm run test:activation-eval
+          npm run test:unverifiable
           npm run check:test-isolation
           npm run check:ci-coverage
           npm run test:meta

@@ -1,3 +1,17 @@
+## [3.10.0] - 2026-12-13 — 无法机器验证的验收项记账与交付单扩展
+
+### ✨ 新增 | Added
+
+- **无法机器验证的验收项（`unverifiable`）**（`src/unverifiable.js` / `src/handlers/gate.js`）：`flow_verdict` 记 PASS 时可逐项声明「这项无法用命令验证」，必须写原因且必须是卡上验收项原文；落盘为 `{ card_ts, items }`，不进审计链以外的宽松路径，换卡不继承、非 PASS 清除。
+- **交付单扩展**（`ui/narrator.js`）：新增失败定位（findings，最多 8 条）、无法机器验证小节（4b）、可直接复制的还原入口 `flow_revert_plan({ sessionId })`。
+- **测试**（`test/unverifiable.test.mjs`，27 条）：校验、真实工具拒绝路径、真实 PASS 全链路落盘与交付单投影。
+
+### 🚀 改进 | Changed
+
+- **声明不放宽门禁**：验证 / 负对照 / 双轴审查照旧必须齐备；声明只做如实记账，不能顶替失败项。
+- **交付单附注加固**：非字符串 notes 不再渲染成 `[object Object]`。
+- **契约文档**（`docs/TOOL_CONTRACTS.md`）：`flow_verdict` 写字段补 `unverifiable`，并新增该声明形态、上限与投影位置说明。
+
 ## [3.9.4] - 2026-12-13 — 补上 CI 覆盖缺口与文档矛盾
 
 ### ✨ 新增 | Added

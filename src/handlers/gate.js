@@ -70,6 +70,7 @@ import { autoRuleDecision } from '../judge/rule-verdict.js'
 import { requestDigest, userAuthorized, takeGrant, verifiedTurnTexts, directModeTrustsAgent } from '../user-grants.js'
 import { attachConfirmRequest, isConfirmRelated } from './user-auth.js'
 import { loadProjectSensitiveConfig } from '../protocol.js'
+import { normalizeUnverifiable } from '../unverifiable.js'
 // 文档卡（kind:'doc'）与绝对路径 scope 的项目根一致性（T7/T8）：规则本体在 card.js，唯一一份。
 import {
   CARD_KINDS,
@@ -1335,6 +1336,20 @@ const TOOLS = [
         notes: { type: 'string', description: '裁定说明/证据摘要' },
         role: { type: 'string', description: '记录裁定者角色（通常 auditor）' },
         cwd: { type: 'string', description: '工作目录，默认 process.cwd()' },
+        unverifiable: {
+          type: 'array',
+          description:
+            '仅 PASS 可用：逐项声明「验收项无法机器验证」，必须写原因，item 必须是卡上验收项原文（最多 20 项）。' +
+            '声明不会放宽任何门禁（验证 / 负对照 / 双轴审查照旧必须齐备），只做如实记账并出现在交付单里。',
+          items: {
+            type: 'object',
+            properties: {
+              item: { type: 'string', description: '卡上 acceptance 里的原文' },
+              reason: { type: 'string', description: '为什么无法机器验证（如需要真机/人工判断）' },
+            },
+            required: ['item', 'reason'],
+          },
+        },
       },
     },
     handler: async (args, context, runtime) => {
@@ -1363,6 +1378,18 @@ const TOOLS = [
           return fail(guideError(state, '没有留痕，无法记录裁定。'))
 
         const verdict = a.verdict
+
+        // 「无法机器验证」的声明先校验：它只做如实记账，不放宽任何门禁；
+        // 但一旦声明不合规（凭空造项 / 没有原因 / 拿去顶替失败项），必须当场拒绝。
+        let unverifiableList = null
+        try {
+          unverifiableList = normalizeUnverifiable(a.unverifiable, state.card.acceptance)
+        } catch (e) {
+          return fail(`unverifiable 声明不合规：${e && e.message ? e.message : String(e)}`)
+        }
+        if (unverifiableList && verdict !== 'PASS') {
+          return fail('unverifiable 只能随 PASS 裁定声明：非 PASS 的裁定不需要标注无法验证项。')
+        }
 
         // 文档卡 PASS：kind:'doc' 只是卡上的自报，是否真的免代码验证下面还要重新证明
         // （路径复核 / 增量改动 / 审计证据）；证明不了就拒绝，绝不回退成「免验证放行」。
@@ -2062,6 +2089,7 @@ const TOOLS = [
             notes: a.notes,
             role: a.role,
             card_ts: judgedCardTs,
+            ...(unverifiableList && unverifiableList.length ? { unverifiable: unverifiableList } : {}),
           })
           storeAuditEntries(latest, pendingAuditEntries(latest).filter(e =>
             !isRetryableVerdict(e, latest, auditRequests.getStore())))
@@ -2070,6 +2098,12 @@ const TOOLS = [
           latest.verdict_ts = Date.now()
           // 落盘裁定者角色：审计链据此回溯「这条 PASS 是谁落的」。
           latest.verdict_role = a.role === undefined ? null : a.role
+          // 无法机器验证的验收项：与本次裁定同卡绑定；非 PASS 一律清除，换卡也不会继承。
+          if (verdict === 'PASS' && unverifiableList && unverifiableList.length) {
+            latest.unverifiable = { card_ts: judgedCardTs, items: unverifiableList }
+          } else {
+            delete latest.unverifiable
+          }
           if (docAcceptance && latest.completed_ok) latest.doc_acceptance = docAcceptance
           else delete latest.doc_acceptance
           saveState(sessionId, latest)
@@ -2128,6 +2162,10 @@ const TOOLS = [
           warn_count: warns.length,
         }
         if (warns.length) result.warn_findings = warns
+        if (verdict === 'PASS' && unverifiableList && unverifiableList.length) {
+          result.unverifiable_count = unverifiableList.length
+          result.unverifiable = unverifiableList
+        }
         if (findings.length) result.findings = findings
         if (docAcceptance && state.completed_ok) {
           result.code_checks = 'not_applicable'

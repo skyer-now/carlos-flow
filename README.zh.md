@@ -1,7 +1,7 @@
 # 🛡️ Carlos 工作流 (carlos-flow)
 
 [![Build Status](https://img.shields.io/badge/build-passing-brightgreen)](https://github.com/skyer-now/carlos-flow)
-[![Version](https://img.shields.io/badge/version-3.9.4-blue)](https://www.npmjs.com/package/carlos-flow)
+[![Version](https://img.shields.io/badge/version-3.10.0-blue)](https://www.npmjs.com/package/carlos-flow)
 [![Glama](https://img.shields.io/badge/glama-mcp-green)](https://glama.ai/mcp/servers/skyer-now/carlos-flow)
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
@@ -214,7 +214,14 @@ node <npm-global-root>/carlos-flow/telemetry/uploader/telemetry-push.mjs --unins
 
 ---
 
-## 🌟 核心特性与亮点 (v3.9.4)
+## 🌟 核心特性与亮点 (v3.10.0)
+
+### v3.10.0 更新说明：无法机器验证的验收项与交付单扩展
+
+* **无法机器验证的验收项**：`flow_verdict` 记 PASS 时可逐项声明 `unverifiable: [{ item, reason }]`——item 必须是卡上验收项原文、reason 必须写清楚。它**不放宽任何门禁**（验证/负对照/双轴照旧齐备），只把「这项没法用命令证明」记进状态、审计链与交付单；最多 20 项、总长 4KB，凭空造项与空原因一律拒绝。
+* **交付单更可读可用**：验证失败会列出 `file:line` 定位（findings，最多 8 条）；新增第 4b 节列出无法机器验证项及其原因，PASS 头条注明「另有 N 项无法机器验证」；还原入口变成可直接复制的 `flow_revert_plan({ sessionId: "..." })`。
+* **测试**：新增 27 条断言，含真实全链路（提交→派发→验证→负对照→双轴→带声明 PASS→读状态→交付单投影）；该套件已进 CI，覆盖检查 50/50。
+
 
 ### v3.9.4 更新说明：补上 CI 覆盖缺口与文档矛盾
 
