@@ -1,3 +1,19 @@
+## [3.9.4] - 2026-12-13 — 补上 CI 覆盖缺口与文档矛盾
+
+### ✨ 新增 | Added
+
+- **CI 覆盖检查脚本**（`scripts/ci-coverage.mjs` / `npm run check:ci-coverage`）：把 `test:all` 的每个套件与流水线里的实际命令做差集，缺一个就退出 1。
+- **吞错体检脚本**（`scripts/audit-catch.mjs` / `npm run audit:catch`）：统计完全空 catch、仅注释 catch 与 legacy 字样行数，给文档一个可复跑的口径。
+- **元测试**（`test/ci-coverage.test.mjs` / `npm run test:meta`）：4 条断言——套件全覆盖、`bench:tokens` 已接线、不存在完全空 `catch {}`、仅注释吞错占比 ≤15%。
+
+### 🚀 改进 | Changed
+
+- **7 个套件接入 CI**（`.github/workflows/ci.yml`）：`comm-output` / `comm-progress` / `comm-pipeline` / `platform-init` / `sentiment` / `activation-eval` / `check:test-isolation`，此前只在 `test:all` 里跑。
+- **上下文基准进流水线**：`npm run bench:tokens` 在 CI 实跑并落 JSON，README 数字每次推送都被复跑。
+- **安全审计不再被吞**：`npm audit --audit-level=high` 去掉 `|| true`。
+- **`lint` 不再是空壳**：改为空壳 handler / 死代码 / 参数兑现三项静态检查。
+- **文档矛盾修正**（`docs/ROADMAP.md` / `docs/PORTABILITY.md` / 三份 README）：跨平台四项标记完成并注明 v3.9.2；空 catch / legacy 数字改用脚本口径；历史百分比加「已被 bench:tokens 取代」注记。
+
 ## [3.9.3] - 2026-12-13 — 文案对齐、定位收敛与可复跑的上下文基准
 
 ### ✨ 新增 | Added

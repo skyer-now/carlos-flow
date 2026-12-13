@@ -1,3 +1,25 @@
+# Carlos Flow v3.9.4 发布说明
+
+本版本不改门禁行为，只做一件事：**让「CI 全绿」真的覆盖到该覆盖的地方，并把自相矛盾的文档改对**。
+
+## 一、CI 覆盖缺口（本版主体）
+- **7 个套件此前只在 `test:all` 里**：`test:comm-output`、`test:comm-progress`、`test:comm-pipeline`、`test:platform-init`、`test:sentiment`、`test:activation-eval`、`check:test-isolation`。CI 与发布流水线都不跑，等于「本地绿、远端没人守」，其中 `comm-output` 恰好是被改过断言的套件。现已全部接入 `CI` 的 test 任务。
+- **新增元测试防复发**：`scripts/ci-coverage.mjs` + `test/ci-coverage.test.mjs` 断言 `test:all` 的每个套件都被 workflow 执行、`bench:tokens` 已接线、不存在完全空的 `catch {}`、仅注释吞错不超过 15%。以后加套件忘了接线会直接红。
+- **基准进流水线**：`npm run bench:tokens` 在 CI 实跑并落 JSON 工件，README 的性能数字每次推送都被复跑。
+- **安全审计不再被吞**：`npm audit --audit-level=high` 去掉 `|| true`；`lint` 从 `echo` 空壳改成真实的空壳 handler / 死代码 / 参数兑现检查。
+
+## 二、文档矛盾
+- `docs/ROADMAP.md`：标着「跨平台支持（v3.11.0）」的四个未勾选项其实在 v3.9.2 就完成了（三系统 CI、`init --target claude-code/kimi`、矩阵分列），已勾选并注明版本。
+- 「47 处空 catch + 19 处 legacy」用现行代码复现不出来：新增 `npm run audit:catch`，实测 570 个 catch 块、**完全空 0**、仅注释 41、legacy 字样 67 行。文档改按脚本口径。
+- 三份 README 的历史章节（v3.4.x）加了注记：那里的百分比是旧测量口径，已被 `bench:tokens` 取代，不可与新数字混比。
+- `docs/PORTABILITY.md` 基线版本更新到 v3.9.4。
+
+## 三、验证
+- 本地：`check:ci-coverage` 49/49 覆盖、`test:meta` 4 条全过、`audit:catch` 与全量门禁通过。
+- CI：三系统矩阵全绿后才打标签发布。
+
+---
+
 # Carlos Flow v3.9.3 发布说明
 
 本版本不改门禁行为，只做三件事：**把对外文案与代码事实对齐**、**把 README 里的性能数字换成可复跑的基准**、**收敛产品定位语**。

@@ -161,7 +161,19 @@ This change adds the previously missing MCP production wiring. The caller may su
 
 ---
 
-## 🌟 Highlights & New Features in v3.9.3
+## 🌟 Highlights & New Features in v3.9.4
+
+### v3.9.4 Changelog: closing CI coverage gaps and doc contradictions
+
+> No guardrail behavior changes. The point is making "green" actually mean something: wire the suites that only ran locally into CI, and fix docs that contradicted themselves.
+
+* **CI coverage closed** (`.github/workflows/ci.yml`): `comm-output`, `comm-progress`, `comm-pipeline`, `platform-init`, `sentiment`, `activation-eval` and `check:test-isolation` previously existed only in `test:all` — neither CI nor the release pipeline ran them. All are wired now.
+* **Meta-test against regressions** (`test/ci-coverage.test.mjs` + `scripts/ci-coverage.mjs`): asserts every suite in `test:all` is executed by a workflow and that `bench:tokens` is wired; adding a suite without wiring it now fails CI.
+* **Benchmark in the pipeline**: `npm run bench:tokens` runs in CI and writes JSON, so the README numbers are re-measured on every push.
+* **Security audit no longer swallowed**: `npm audit --audit-level=high` dropped `|| true`; `lint` is no longer an echo placeholder but real static checks (stub handlers / dead code / parameter promises).
+* **Doc contradictions fixed**: the four unchecked "cross-platform (v3.11.0)" items in `docs/ROADMAP.md` actually shipped in v3.9.2 — now checked with the version noted; "47 empty catches / 19 legacy" is replaced by the `npm run audit:catch` metric (570 catch blocks, 0 fully empty, 41 comment-only, 67 legacy lines).
+* **Historical numbers note**: percentages in the v3.4.x sections below use the old measurement setup and are **superseded by `npm run bench:tokens`**; do not compare them directly with the new ones.
+
 
 ### v3.9.3 Changelog: copy aligned with facts, positioning converged, reproducible context benchmark
 

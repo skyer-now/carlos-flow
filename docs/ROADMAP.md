@@ -48,14 +48,14 @@ Carlos Flow 是一个跑在本地、以 MCP stdio 服务端为核心的「AI 编
 - [ ] 扩展质检交付单（`ui/narrator.js`），直观呈现 findings、未验证清单与一键还原入口；
 - [ ] 增加判定基准可复跑套件（基于 `test/activation-eval/` 一键输出样本数、误拦率与漏判率）；
 - [ ] 判定结果补齐无法验证（unverifiable）显式原因标记与单独记账；
-- [ ] 梳理全仓 47 处空 catch 与 19 处 legacy 兼容分支，补充注释与安全记账。
+- [ ] 梳理全仓吞错与 legacy 兼容分支，补充注释与安全记账；口径以脚本为准：`npm run audit:catch`（当前：570 个 catch 块，完全空 0、仅注释 41、legacy 字样 67 行）——注意历史文档里的「47 处空 catch / 19 处 legacy」用现行代码复现不出来，已废弃。
 
-### 跨平台支持（v3.11.0，2026-12-12 已确定）
+### 跨平台支持（完成于 v3.9.2，原计划 v3.11.0）
 > 一个仓库、一个主线、一个 npm 包，不为任何系统开分支；详见 [`docs/PORTABILITY.md`](./PORTABILITY.md)。
-- [ ] CI 增加 Linux、macOS（test / identity / bridge），按失败测试逐项适配，WorkBuddy 测试在非 Windows 上跳过；
-- [ ] 新增 `init --target claude-code` / `init --target kimi` 一键接入，接入配置写入 node 绝对路径；
-- [ ] 第一批目标：Linux / macOS 上的 Claude Code 命令行、OpenCode、Kimi 命令行；Cindy 插件与桌面软件标"待实测"；
-- [ ] 支持矩阵按系统分列，补 macOS / Linux 安装说明；CI 未跑通、真机未验证的部分不宣称支持。
+- [x] CI 增加 Linux、macOS（test / identity / bridge / package），按失败测试逐项适配——v3.9.2 三系统全绿，未使用 `continue-on-error`；
+- [x] 新增 `init --target claude-code` / `init --target kimi` 一键接入，接入配置写入 node 绝对路径——v3.9.2 已实现且测试幂等；
+- [x] 第一批目标：Linux / macOS 上的 Claude Code 命令行、OpenCode、Kimi 命令行；Cindy 插件与桌面软件标"待实测"——已按此口径写入支持矩阵；
+- [x] 支持矩阵按系统分列，CI 未跑通、真机未验证的部分不宣称支持——`docs/HOST_SUPPORT_MATRIX.md` 已分列并标注边界。
 
 ### 阶段三：生态做深（远期规划）
 - [ ] 集中保障已充分实测的核心渠道（Cindy、Kimi CLI、OpenCode、Claude Code）端到端 5 分钟上手演示路径；

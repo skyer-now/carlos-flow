@@ -107,6 +107,30 @@ jobs:
         env:
           CARLOS_FLOW_MCP_ROOT: ${{ github.workspace }}
           CARLOS_FLOW_HOME: ${{ runner.temp }}/carlos-flow-home
+      - name: 通信 / 平台 / 评测 / 元测试回归（此前只在 test:all 里跑）
+        run: |
+          mkdir -p "$RUNNER_TEMP/logs"
+          exec > >(tee -a "$RUNNER_TEMP/logs/comm-platform.log") 2>&1
+          npm run test:comm-output
+          npm run test:comm-progress
+          npm run test:comm-pipeline
+          npm run test:platform-init
+          npm run test:sentiment
+          npm run test:activation-eval
+          npm run check:test-isolation
+          npm run check:ci-coverage
+          npm run test:meta
+          npm run audit:catch
+        env:
+          CARLOS_FLOW_MCP_ROOT: ${{ github.workspace }}
+          CARLOS_FLOW_HOME: ${{ runner.temp }}/carlos-flow-home
+      - name: 上下文基准（README 数字必须可复跑）
+        run: |
+          mkdir -p "$RUNNER_TEMP/logs"
+          npm run bench:tokens 2>&1 | tee "$RUNNER_TEMP/logs/bench.log"
+          npm run bench:tokens -- --json > "$RUNNER_TEMP/logs/bench.json"
+        env:
+          CARLOS_FLOW_MCP_ROOT: ${{ github.workspace }}
       - name: 失败诊断（原始失败行公开注解）
         if: failure()
         run: node scripts/ci-annotate-logs.mjs
@@ -119,11 +143,11 @@ jobs:
           name: test-failure-logs-${{ matrix.os }}
           path: ${{ runner.temp }}/logs/
           if-no-files-found: warn
-      - name: Security audit
-        run: npm audit --audit-level=high || true
+      - name: Security audit（高危必须红，不能 `|| true` 吞掉）
+        run: npm audit --audit-level=high
       - name: Build check (no build step for ESM)
         run: echo "ESM source, no build needed"
-      - name: Lint (placeholder)
+      - name: 静态检查（空壳 / 死代码 / 参数兑现）
         run: npm run lint
 
   identity:

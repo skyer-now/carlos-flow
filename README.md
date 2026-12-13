@@ -1,7 +1,7 @@
 # 🛡️ Carlos 工作流 (carlos-flow)
 
 [![Build Status](https://img.shields.io/badge/build-passing-brightgreen)](https://github.com/skyer-now/carlos-flow)
-[![Version](https://img.shields.io/badge/version-3.9.3-blue)](https://www.npmjs.com/package/carlos-flow)
+[![Version](https://img.shields.io/badge/version-3.9.4-blue)](https://www.npmjs.com/package/carlos-flow)
 [![Glama](https://img.shields.io/badge/glama-mcp-green)](https://glama.ai/mcp/servers/skyer-now/carlos-flow)
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
@@ -214,7 +214,19 @@ node <npm-global-root>/carlos-flow/telemetry/uploader/telemetry-push.mjs --unins
 
 ---
 
-## 🌟 核心特性与亮点 (v3.9.3)
+## 🌟 核心特性与亮点 (v3.9.4)
+
+### v3.9.4 更新说明：补上 CI 覆盖缺口与文档矛盾
+
+> 本版不改门禁行为。核心是「让绿真的可信」：把只在本机跑过的套件接进流水线，并把自相矛盾的文档改对。
+
+* **CI 覆盖补齐**（`.github/workflows/ci.yml`）：`comm-output` / `comm-progress` / `comm-pipeline` / `platform-init` / `sentiment` / `activation-eval` / `check:test-isolation` 七个套件此前只在 `test:all` 里，CI 与发布流水线都不跑；现在全部接入。
+* **新增元测试防复发**（`test/ci-coverage.test.mjs` + `scripts/ci-coverage.mjs`）：断言 `test:all` 里每个套件都被 workflow 执行，且 `bench:tokens` 已接线；以后再加套件忘了接线会直接红。
+* **基准进流水线**：`npm run bench:tokens` 在 CI 实跑并落盘 JSON，README 的性能数字不再无人复跑。
+* **安全审计不再被吞**：`npm audit --audit-level=high` 去掉 `|| true`；`lint` 从 echo 空壳改成真实静态检查（空壳 handler / 死代码 / 参数兑现）。
+* **文档矛盾修正**：`docs/ROADMAP.md` 里「跨平台支持（v3.11.0）」四个未勾选项其实在 v3.9.2 就做完了，已勾选并注明；「47 处空 catch / 19 处 legacy」改用 `npm run audit:catch` 的口径（570 个 catch 块、完全空 0、仅注释 41、legacy 67 行）。
+* **历史数字注记**：下面 v3.4.x 章节里的百分比是当时的测量口径，**已被 `npm run bench:tokens` 取代**，与新数字不可直接混比。
+
 
 ### v3.9.3 更新说明：文案对齐、定位收敛与可复跑的上下文基准
 
