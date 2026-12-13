@@ -42,17 +42,17 @@ Whether you use OpenCode, Claude Code, Kimi CLI, Cursor or Cline — every edit 
 
 | Dimension | carlos-flow | HookGuard | tollbar | Native hooks |
 |---|:---:|:---:|:---:|:---:|
-| Dangerous command blocking | ✅ | ✅ | ✅ | ✅ |
-| Out-of-scope edit blocking | ✅ file / function scope | path level | not verified | not verified |
-| Change audit trail | ✅ hash chain | not verified | partial (changes only) | not verified |
-| Restore plan | ✅ (plan only, human executes) | not verified | not verified | not verified |
-| Context governance | ✅ artifact slicing | not verified | not verified | not verified |
-| Write/review separation | ✅ dual-axis (standards / spec) | not verified | partial (simple) | not verified |
-| Verification-driven | ✅ negative control must be meaningful | not verified | partial | not verified |
-| Cross-platform unity | ✅ one kernel, many hosts | ✅ multi-platform | ✅ multi-agent | ❌ vendor only |
+| Dangerous command blocking | ✅ | ✅ commands + sensitive file reads/writes (Unix / Windows rules) | ❌ does not intercept tool calls; reviews at commit / push / deploy | ✅ possible, write your own script |
+| Out-of-scope edit blocking | ✅ file / function scope | rule-level paths (glob / regex deny, no task scope) | ❌ only reviews changes already made | ❌ none built in |
+| Change audit trail | ✅ hash chain | partial (local SQLite + audit export, no hash chain) | partial (a report per review, no persistent chain) | ❌ none built in |
+| Restore plan | ✅ (plan only, human executes) | ❌ not found | ❌ not found | ❌ none built in |
+| Context governance | ✅ artifact slicing | partial (token budget + loop detection, no large-output slicing) | ❌ none | ❌ none built in |
+| Write/review separation | ✅ dual-axis (standards / spec) | ❌ none | partial (rules + your AI + skeptic pass) | ❌ none built in |
+| Verification-driven | ✅ negative control must be meaningful | ❌ does not run verify commands | ❌ does not run tests; only flags tests with no assertions | ❌ none built in |
+| Cross-platform unity | ✅ one kernel, many hosts | ✅ 8 agents | ✅ git hook / Claude Code / GitHub Actions | ❌ vendor only |
 
-> ⚠️ **Third-party data notice**: the HookGuard and tollbar columns are compiled from their public materials as of 2026-12. **We did not test them feature by feature.** "not verified" means we found no first-hand evidence we could check — it does **not** mean the capability is absent. Always defer to each project's official docs.
-> Legend: ✅ tested or reproducible by us　❌ explicitly unsupported　not verified = no first-hand evidence
+> ⚠️ **Third-party data notice**: the HookGuard and tollbar columns are **not tested feature by feature**. They are compiled from each project's official docs and repository README (checked 2026-12-12; sources listed under "Third-party sources" at the end of this file).
+> Legend: ✅ tested by us, or explicitly stated in their official docs　❌ not found in their official docs — **not proof it is absent**　partial = adjacent but not equivalent
 
 **Which one to pick**
 - Just "one command to block dangerous commands" → HookGuard is lighter.
@@ -305,3 +305,16 @@ This change adds the previously missing MCP production wiring. The caller may su
 * **Session Context Auto-Inheritance**: Automatically adopts host-provided `carlosContext.session_id` when explicit `sessionId` is omitted, eliminating isolated state under `unknown`.
 
 ---
+
+
+---
+
+## Third-party sources
+
+The third-party columns above come entirely from the public docs below (checked 2026-12-12). We did **not** install or run either tool:
+
+- **HookGuard** — GitHub: https://github.com/hediem/HookGuard ; npm: `hookguard-cli` 0.4.3 (MIT, https://www.npmjs.com/package/hookguard-cli)
+- **tollbar** — GitHub: https://github.com/ernestojost/tollbar ; npm: `@ernestojost/tollbar` 0.3.25 (MIT, https://www.npmjs.com/package/@ernestojost/tollbar)
+- **Native hooks** — Claude Code hooks docs: https://docs.claude.com/en/docs/claude-code/hooks ; for other hosts, use their own hooks documentation
+
+How this was checked: reading the repository READMEs, official docs and npm metadata only. A ❌ means **their public docs do not state that capability**, not that it is certainly absent; vendors change fast, so defer to their official docs.
