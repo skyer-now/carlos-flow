@@ -92,6 +92,17 @@ const isEnglishNarration = (text, minWords) => {
   if (/\s--[a-z][\w-]*/i.test(s)) return false;
   if (/^[A-Za-z0-9_.\-/]+\s*[=:]/i.test(s.trim()) && !/\s/.test(s.trim())) return false;
 
+  // 标识符清单行：提交正文折断后常只剩一串脚本名/文件名（如
+  // 「comm-output / comm-progress / platform-init /」）。这类行没有英文虚词、
+  // 且多数 token 含分隔符或数字，属于清单而非叙述 —— 是假阳性。
+  const tokens = s.split(/[\s,、/|]+/).filter(Boolean);
+  if (tokens.length >= 3) {
+    const functionWords = new Set(['the', 'and', 'of', 'to', 'is', 'are', 'for', 'with', 'this', 'that', 'was', 'were', 'be', 'as', 'on', 'in', 'it', 'we', 'not', 'but', 'from', 'by']);
+    const hasFunction = tokens.some((t) => functionWords.has(t.toLowerCase().replace(/[^a-z]/g, '')));
+    const identifierish = tokens.filter((t) => /[-_.:\/0-9]/.test(t)).length;
+    if (!hasFunction && identifierish / tokens.length >= 0.5) return false;
+  }
+
   const words = (s.match(/[A-Za-z][A-Za-z'-]{2,}/g) || []).map((w) => w.toLowerCase());
   if (words.length < minWords) return false;
   // 去掉允许词后仍需达到足够密度，否则整句都是专有名词/标识符

@@ -1,6 +1,6 @@
 import { test, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, symlinkSync, readdirSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, symlinkSync, readdirSync, rmSync, realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve, dirname } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -12,10 +12,14 @@ function refused(result) {
   assert.equal(result.stdout, '');
 }
 const cli = resolve('client/carlos.js');
+// 临时目录必须先折真实路径：macOS 上 /var 是指向 /private/var 的符号链接，
+// 而 init 的发布流程会拒绝任何符号链接祖先（安全策略，不放宽），
+// 直接用 tmpdir() 会让整组用例在 macOS 上因为「仓库在链接路径下」而失败。
+const TMP_BASE = realpathSync(tmpdir());
 const fixtures = [];
 afterEach(() => { for (const root of fixtures.splice(0)) rmSync(root, {recursive: true, force: true}); });
 function fixture() {
-  const root = mkdtempSync(join(tmpdir(), 'carlos-init-')); fixtures.push(root);
+  const root = mkdtempSync(join(TMP_BASE, 'carlos-init-')); fixtures.push(root);
   const home = join(root, 'home'); mkdirSync(home);
   const env = { ...process.env, CARLOS_FLOW_MCP_ROOT: dirname(dirname(cli)), CARLOS_INIT_TARGET: '', HOME: home, USERPROFILE: home, APPDATA: join(home, 'AppData'), CARLOS_FLOW_HOME: join(home, '.carlos-flow') };
   const run = (...args) => spawnSync(process.execPath, [cli, 'init', ...args], { cwd: root, env, encoding: 'utf8', windowsHide: true, timeout: 15000 });

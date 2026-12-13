@@ -75,8 +75,12 @@ function drop(before, after) {
 
 // ---------- 环境 ----------
 
+// 临时目录先折真实路径：macOS 的 /var 是 /private/var 的符号链接，
+// 门禁的路径守卫对链接祖先按安全策略处理，直接用 tmpdir() 会在 macOS 上误判。
+const TMP_BASE = fs.realpathSync(os.tmpdir())
+
 function makeWorkspace() {
-  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'carlos-bench-'))
+  const base = fs.mkdtempSync(path.join(TMP_BASE, 'carlos-bench-'))
   const flowHome = path.join(base, 'flow')
   const project = path.join(base, 'project')
   fs.mkdirSync(flowHome, { recursive: true })
