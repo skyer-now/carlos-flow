@@ -229,10 +229,28 @@ export async function main() {
   const baseline = await runSuites(baselineRepo, root, 'baseline', Number(process.env.MUTATION_PORT_BASE || 20100))
   save()
   if (baseline.some((r) => r.invalid || r.status !== 0)) { process.exitCode = 1; return }
+  // gate 领域已按工具拆分（v3.10.2）：锚点可能在任何 gate-* 文件里，按候选并集定位。
+  const GATE_FAMILY = [
+    'src/handlers/gate.js',
+    'src/handlers/gate-submit.js',
+    'src/handlers/gate-claim.js',
+    'src/handlers/gate-dispatch.js',
+    'src/handlers/gate-verdict.js',
+  ]
   for (const [i, m] of MUTANTS.entries()) {
     const repo = join(root, `mutant-${i + 1}`)
     copyRepo(snapshot, repo)
-    const target = join(repo, m.file)
+    const candidates = m.file === 'src/handlers/gate.js' ? GATE_FAMILY : [m.file]
+    const found = candidates.filter((f) => {
+      try {
+        inject(m, readFileSync(join(repo, f), 'utf8'))
+        return true
+      } catch {
+        return false
+      }
+    })
+    if (found.length !== 1) throw new Error(`${m.id}: 锚点命中 ${found.length} 个文件（要求恰好 1 个）`)
+    const target = join(repo, found[0])
     writeFileSync(target, inject(m, readFileSync(target, 'utf8')))
     checkSyntax(target)
     const runs = await runSuites(repo, root, `run-${i + 1}`, Number(process.env.MUTATION_PORT_BASE || 20100) + i + 1)

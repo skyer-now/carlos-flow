@@ -7,9 +7,29 @@ import { MUTANTS, REPO_ROOT, inject, checkSyntax, freshWorkspace } from './mutat
 
 const work = freshWorkspace('anchors-')
 const results = []
+// gate 领域已按工具拆成多个文件（v3.10.2）：锚点可能落在其中任意一个，
+// 因此按「候选文件并集」解析，仍要求注入点整体唯一（跨文件也只许命中一次）。
+const GATE_FAMILY = [
+  'src/handlers/gate.js',
+  'src/handlers/gate-submit.js',
+  'src/handlers/gate-claim.js',
+  'src/handlers/gate-dispatch.js',
+  'src/handlers/gate-verdict.js',
+]
+const candidatesFor = (file) => (file === 'src/handlers/gate.js' ? GATE_FAMILY : [file])
 for (const [i, m] of MUTANTS.entries()) {
   try {
-    const mutated = inject(m, readFileSync(join(REPO_ROOT, m.file), 'utf8'))
+    const sources = candidatesFor(m.file).map((f) => ({ file: f, text: readFileSync(join(REPO_ROOT, f), 'utf8') }))
+    const hits = sources.filter((s) => {
+      try {
+        inject(m, s.text)
+        return true
+      } catch {
+        return false
+      }
+    })
+    if (hits.length !== 1) throw new Error(`${m.id}: 锚点命中 ${hits.length} 个文件（要求恰好 1 个）`)
+    const mutated = inject(m, hits[0].text)
     const target = join(work, `mutant-${i + 1}.mjs`)
     writeFileSync(target, mutated)
     checkSyntax(target)
