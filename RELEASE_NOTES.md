@@ -1,3 +1,23 @@
+# Carlos Flow v3.9.3 发布说明
+
+本版本不改门禁行为，只做三件事：**把对外文案与代码事实对齐**、**把 README 里的性能数字换成可复跑的基准**、**收敛产品定位语**。
+
+## 一、文案与事实对齐（这是本版主体）
+- **三系统支持声明按 CI 实际结果更新**：`docs/ROADMAP.md`、`docs/PORTABILITY.md` 里「对外仍只声明 Windows」等过期表述已改掉；`docs/ROADMAP.md` 三项待办（入口换行符、遥测自动注册、安全判定补齐）标记为已完成并注明对应版本。
+- **更正一处说反的文档**：`docs/PORTABILITY.md` 的 E2 原写定时任务「默认仍不创建」，与代码相反——`ensureSchedule` 的 `autoRegister` 默认 true，上传器默认自动注册，`--uninstall-schedule` 可对称卸载。现按代码事实更正。
+- **定位语收敛为一句**：`package.json`、`ghost.json`、`docs/ROADMAP.md` 与三份 README 统一为「给 AI 编程 Agent 加一层『可追溯、可核对还原』的中立护栏；约束写在代码里，不写在提示词里」。
+
+## 二、性能数字变成可复跑的基准
+- **新增 `scripts/bench-tokens.mjs`（`npm run bench:tokens`）**：真实 spawn `src/index.js` 走 MCP 协议，度量四个场景的载荷字节数与分词估算，`--json` 可直接进 CI，`--lines N` 可调日志体量。
+- **实测替换旧数字**（单场景，非通用承诺）：5000 行日志（约 274KB）折叠回执 **−98.0%**；工件内按行读 50 行 **−61.3%**；状态接口字段投影 **−93.1%**；单动作 Schema **−95.0%**。原 README 写的「500 行 → 97.1%」不可复现（500 行实测约 −79%），已更正。
+- **新增 `docs/CLAIMS_EVIDENCE.md`**：把首页每条硬声明逐条对到代码位置或可复跑脚本，读者不用信我们，自己跑。
+
+## 三、验证
+- 本地：`check:claims` / `check:readme` / `check:lang` / `check:pack` / `check:identity` / `check:portability` / `check:hooks` 与 `test:package`、`test:comm-output`、`test:e2e` 全绿。
+- CI：三系统（windows / ubuntu / macos）矩阵全绿后才打标签发布。
+
+---
+
 # Carlos Flow v3.9.2 发布说明
 
 本版本包含**跨平台完整支持与发布链路修复（阶段 0–5）**以及**融合方案门禁精度与审查深度加固**：

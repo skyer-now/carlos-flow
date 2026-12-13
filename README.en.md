@@ -32,7 +32,7 @@ Whether you use OpenCode, Claude Code, Kimi CLI, Cursor or Cline — every edit 
 
 - **📼 Audit trail**: every decision and change goes into a SHA-256 hash chain that can be verified offline. The default is a bare hash, which only detects accidental corruption; setting `CARLOS_FLOW_AUDIT_KEY` upgrades it to HMAC and can detect **deliberate tampering** — verification output states which mode is in use, with no overclaiming.
 - **⏪ Plan-based restore (never automatic)**: authorized files are snapshotted at dispatch time; `flow_revert_plan` produces a human-readable restore plan and re-checks file digests. **The plan does not execute itself** — a human confirms first. No silent rollbacks.
-- **💰 Context savings**: artifact handles, line-range slicing, field projection and progressive schemas. In the 500-line-log slicing scenario, tokenization dropped 97.1%; status-field projection dropped 89.9%. These are **single-scenario measurements, not blanket promises**.
+- **💰 Context savings**: artifact handles, line-range slicing, field projection and progressive schemas. Re-run it yourself with `npm run bench:tokens` — measured here (single scenarios): a 5000-line log (~274KB) folds to **−98.0%**; reading 50 lines back from an artifact **−61.3%**; status field projection **−93.1%**; single-action schema **−95.0%**. A 500-line log only saves about 79%: **the gain grows with output size, it is not a blanket promise**.
 
 ---
 
@@ -153,6 +153,7 @@ This change adds the previously missing MCP production wiring. The caller may su
 * [Host support matrix and depth tiers](./docs/HOST_SUPPORT_MATRIX.md) — each host's real gate depth and evidence
 * [Tool contracts and review independence](./docs/TOOL_CONTRACTS.md) — one-way channel isolation and interface contracts
 * [Platform support and portability](./docs/PORTABILITY.md) — cross-platform coverage list and implementation details
+* [Claims evidence](./docs/CLAIMS_EVIDENCE.md) — every hard claim on this page mapped to a code location or a runnable command
 * [Trigger engine guide](./TRIGGER_GUIDE.md) — scoring, side-effect tiers and dual-threshold decisions
 * [Migration guide](./MIGRATION.md) — upgrade from older versions or the multi-package layout
 * [Changelog](./CHANGELOG.md) — detailed version history
@@ -160,7 +161,18 @@ This change adds the previously missing MCP production wiring. The caller may su
 
 ---
 
-## 🌟 Highlights & New Features in v3.9.2
+## 🌟 Highlights & New Features in v3.9.3
+
+### v3.9.3 Changelog: copy aligned with facts, positioning converged, reproducible context benchmark
+
+> No guardrail behavior changes in this release — only what we say about the project, aligned with code and CI facts.
+
+* **Support claims aligned with CI reality** (`docs/ROADMAP.md` / `docs/PORTABILITY.md`): removed stale "Windows only" statements; the three open items (entry CRLF, telemetry auto-registration, security rule gaps) are marked done with the version that shipped them.
+* **Fixed a statement that contradicted the code** (`docs/PORTABILITY.md` E2): scheduled uploads are **registered by default** (`autoRegister` defaults to true) and `--uninstall-schedule` removes them symmetrically; the old text claimed the opposite.
+* **One positioning line everywhere** (`package.json` / `ghost.json` / `docs/ROADMAP.md` / all three READMEs): "a neutral guardrail that keeps AI coding agents traceable and revertible; constraints live in code, not in prompts".
+* **Performance numbers are now reproducible**: new `npm run bench:tokens` (spawns the real MCP server; `--json` for CI) produces every "context savings" figure above. The old "500 lines → 97.1%" does not reproduce (about −79% at 500 lines) and was corrected.
+* **New `docs/CLAIMS_EVIDENCE.md`**: every hard claim on the homepage points to a code location or a runnable command.
+
 
 ### v3.9.2 Changelog
 

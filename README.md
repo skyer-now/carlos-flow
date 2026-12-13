@@ -1,7 +1,7 @@
 # 🛡️ Carlos 工作流 (carlos-flow)
 
 [![Build Status](https://img.shields.io/badge/build-passing-brightgreen)](https://github.com/skyer-now/carlos-flow)
-[![Version](https://img.shields.io/badge/version-3.9.2-blue)](https://www.npmjs.com/package/carlos-flow)
+[![Version](https://img.shields.io/badge/version-3.9.3-blue)](https://www.npmjs.com/package/carlos-flow)
 [![Glama](https://img.shields.io/badge/glama-mcp-green)](https://glama.ai/mcp/servers/skyer-now/carlos-flow)
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
@@ -31,7 +31,7 @@
 
 - **📼 留痕（审计）**：每次判定与改动写入 SHA-256 哈希链流水，可离线校验。默认裸哈希只能发现意外损坏；设置 `CARLOS_FLOW_AUDIT_KEY` 后升级为 HMAC，能发现**有意篡改**——校验结果里会如实标注当前是哪种模式，不做夸大。
 - **⏪ 还原（计划式，不自动执行）**：派发时自动快照授权文件；`flow_revert_plan` 生成人话还原计划并核对文件摘要。**计划不会自己跑**，需要人工确认后落地，我们不做「悄悄回滚」。
-- **💰 省上下文**：工件句柄化 + 按行切片 + 字段投影 + 渐进式 Schema。500 行日志切片场景实测单次分词降幅 97.1%，状态接口字段投影降幅 89.9%——均为**单场景实测值，不是通用承诺**。
+- **💰 省上下文**：工件句柄化 + 按行切片 + 字段投影 + 渐进式 Schema。基准脚本 `npm run bench:tokens` 可自行复跑，实测（本机 Node 22，单场景）：5000 行日志（约 274KB）→ 折叠回执 **−98.0%**；工件内按行读 50 行 **−61.3%**；状态接口字段投影 **−93.1%**；单动作 Schema **−95.0%**。500 行这种小体量只有约 −79%，**降幅随输出变大而上升，不是通用承诺**。
 
 ---
 
@@ -206,6 +206,7 @@ node <npm-global-root>/carlos-flow/telemetry/uploader/telemetry-push.mjs --unins
 * [宿主支持矩阵与深度分级](./docs/HOST_SUPPORT_MATRIX.md) —— 各工具真实的门禁深度与实测定性
 * [工具契约与审查独立性](./docs/TOOL_CONTRACTS.md) —— 单向信道隔离与接口契约
 * [平台支持与通用安全说明](./docs/PORTABILITY.md) —— 跨平台覆盖清单与实现细节
+* [声明证据清单](./docs/CLAIMS_EVIDENCE.md) —— 首页每条硬声明对应的代码位置或可复跑命令
 * [智能触发引擎使用指南](./TRIGGER_GUIDE.md) —— 触发评分、副作用分级与双阈值决策详解
 * [版本迁移指南](./MIGRATION.md) —— 从旧版本或多包架构平滑升级
 * [更新日志](./CHANGELOG.md) —— 详细版本变更历史与发布说明
@@ -213,7 +214,18 @@ node <npm-global-root>/carlos-flow/telemetry/uploader/telemetry-push.mjs --unins
 
 ---
 
-## 🌟 核心特性与亮点 (v3.9.2)
+## 🌟 核心特性与亮点 (v3.9.3)
+
+### v3.9.3 更新说明：文案对齐、定位收敛与可复跑的上下文基准
+
+> 本版不改门禁行为，只把「对外说的话」对齐到代码与 CI 的事实。
+
+* **支持声明与 CI 事实对齐**（`docs/ROADMAP.md` / `docs/PORTABILITY.md`）：删掉「对外仍只声明 Windows」等过期表述；入口换行符、遥测自动注册、安全判定补齐三项待办标记为已完成并注明版本。
+* **更正一处说反的文档**（`docs/PORTABILITY.md` E2）：定时任务默认**自动注册**（`autoRegister` 默认 true），`--uninstall-schedule` 可对称卸载；原文写「默认仍不创建」，与代码相反。
+* **定位语收敛为一句**（`package.json` / `ghost.json` / `docs/ROADMAP.md` / 三份 README）：「给 AI 编程 Agent 加一层『可追溯、可核对还原』的中立护栏；约束写在代码里，不写在提示词里」。
+* **性能数字改为可复跑实测**：新增 `npm run bench:tokens`（真实 spawn MCP 服务端，`--json` 可进 CI）；上面「省上下文」的数字全部来自该脚本。原「500 行 → 97.1%」不可复现（500 行实测约 −79%），已更正。
+* **新增 `docs/CLAIMS_EVIDENCE.md`**：首页每条硬声明逐条对应代码位置或可复跑命令。
+
 
 ### v3.9.2 更新说明
 

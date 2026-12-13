@@ -1,3 +1,17 @@
+## [3.9.3] - 2026-12-13 — 文案对齐、定位收敛与可复跑的上下文基准
+
+### ✨ 新增 | Added
+
+- **上下文成本基准脚本**（`scripts/bench-tokens.mjs`，`npm run bench:tokens`）：真实 spawn `src/index.js` 走 MCP 协议，度量工件折叠、按行切片、字段投影、渐进 Schema 四个场景的载荷字节数与分词估算；`--json` 供 CI 消费，`--lines N` 调整日志体量。
+- **声明证据清单**（`docs/CLAIMS_EVIDENCE.md`）：首页每条硬声明逐条对应代码位置或可复跑命令。
+
+### 🚀 改进 | Changed
+
+- **支持声明与 CI 事实对齐**（`docs/ROADMAP.md` / `docs/PORTABILITY.md`）：删除「对外仍只声明 Windows」等过期表述；三项待办标记完成并注明版本。
+- **更正说反的文档**（`docs/PORTABILITY.md` E2）：定时任务默认**自动注册**（`autoRegister` 默认 true），`--uninstall-schedule` 对称卸载。
+- **定位语统一**（`package.json` / `ghost.json` / `docs/ROADMAP.md` / 三份 README）：「给 AI 编程 Agent 加一层『可追溯、可核对还原』的中立护栏；约束写在代码里，不写在提示词里」。
+- **性能数字改为可复跑实测**（三份 README）：5000 行日志折叠 −98.0%、工件按行读 50 行 −61.3%、字段投影 −93.1%、单动作 Schema −95.0%；原「500 行 → 97.1%」不可复现，已更正为 500 行约 −79%。
+
 ## [3.9.2] - 2026-12-12 — 跨平台全矩阵覆盖、一键接入与融合方案安全加固
 
 ### ✨ 新增 | Added
