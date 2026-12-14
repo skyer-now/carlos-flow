@@ -217,9 +217,9 @@ node <npm-global-root>/carlos-flow/telemetry/uploader/telemetry-push.mjs --unins
 
 ## 🌟 核心特性与亮点 (v3.10.5)
 
-### v3.10.5 更新说明：macOS 真机验收完成
+### v3.10.5 更新说明：macOS 命令行真机冒烟，修掉两处静默失效
 
-* **macOS 实机验收通过**（MacBook Pro / macOS 15.7.9）：装包后入口首行是 LF（无 `\r`）、门禁拦截 2/0/2（无卡拦 / 卡内放 / 卡外拦）、launchd 注册与卸载都实测可用。`docs/PORTABILITY.md` 已按事实改写（Linux 仍只有 CI 证据）。
+* **macOS 真机冒烟（命令行）**：Intel MacBook Pro（macOS 15.7.9，装 3.10.3）上，入口首行是 LF（无 `\r`），直接调用钩子脚本时门禁拦截为 2/0/2（无卡拦 / 卡内放 / 卡外拦）。发布后又在 Apple Silicon（MacBook Air M5，macOS 26.3.1）上复测 3.10.5：以上两项、门禁全链路（含负对照）、经 `/tmp` 软链路径注册与卸载 launchd 都通过。**还没在真机上验证**：真实宿主（Claude Code 等）加载钩子后的拦截、超时整树回收、宿主接入与卸载还原、GUI 桌面宿主。冒烟通过不等于完整验收，详见 `docs/PORTABILITY.md`（Linux 仍只有 CI 证据）。
 * **修掉真机抓到的两个「看起来成功、其实没做」**：① 经软链接路径（macOS `/tmp`→`/private/tmp`）调用上传器时入口判定失配，命令 exit 0 却零输出；② `--install-schedule` 从未被解析，会退化成「顺带跑一次上报」——现在只注册、不上报。
 * **测试有负对照**：新增 6 条，把旧的比较方式注回去会立刻红（`exit=0` + 空输出，正是 Mac 上的症状）。
 

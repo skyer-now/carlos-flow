@@ -164,9 +164,9 @@ This change adds the previously missing MCP production wiring. The caller may su
 
 ## 🌟 Highlights & New Features in v3.10.5
 
-### v3.10.5 Changelog: macOS real-machine acceptance done
+### v3.10.5 Changelog: macOS command-line smoke test on real hardware; two silent failures fixed
 
-* **macOS verified on real hardware** (MacBook Pro / macOS 15.7.9): entry first line is LF (no `\r`), gate interception is 2/0/2 (no card blocked / in-scope allowed / out-of-scope blocked), and launchd register + unregister both work. `docs/PORTABILITY.md` updated to match (Linux still has CI evidence only).
+* **macOS smoke test on real hardware (command line)**: on an Intel MacBook Pro (macOS 15.7.9, version 3.10.3) the entry first line is LF (no `\r`), and calling the hook script directly gives 2/0/2 (no card blocked / in-scope allowed / out-of-scope blocked). After the release, 3.10.5 was re-tested on Apple Silicon (MacBook Air M5, macOS 26.3.1): both checks above, the full gate chain (including the negative control), and launchd register + unregister through the `/tmp` symlink path all passed. **Not yet verified on real hardware**: interception inside a real host (Claude Code etc.) with the hook loaded, timeout process-tree cleanup, host config install/uninstall restore, and GUI desktop hosts. A smoke test is not full acceptance; see `docs/PORTABILITY.md` (Linux still has CI evidence only).
 * **Two "looks successful but does nothing" bugs found on the Mac and fixed**: (1) invoking the uploader through a symlinked path (macOS `/tmp` → `/private/tmp`) failed the entry check, exiting 0 with no output; (2) `--install-schedule` was never parsed and degraded into "run once, upload included" — now it registers only and never uploads.
 * **Tests with negative controls**: 6 new cases; re-injecting the old comparison immediately fails (exit 0 with empty output — exactly the symptom seen on the Mac).
 
