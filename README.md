@@ -1,7 +1,7 @@
 # 🛡️ Carlos 工作流 (carlos-flow)
 
 [![Build Status](https://img.shields.io/badge/build-passing-brightgreen)](https://github.com/skyer-now/carlos-flow)
-[![Version](https://img.shields.io/badge/version-3.11.1-blue)](https://www.npmjs.com/package/carlos-flow)
+[![Version](https://img.shields.io/badge/version-3.11.2-blue)](https://www.npmjs.com/package/carlos-flow)
 [![Glama](https://img.shields.io/badge/glama-mcp-green)](https://glama.ai/mcp/servers/skyer-now/carlos-flow)
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
@@ -216,7 +216,12 @@ node <npm-global-root>/carlos-flow/telemetry/uploader/telemetry-push.mjs --unins
 
 ---
 
-## 🌟 核心特性与亮点 (v3.11.1)
+## 🌟 核心特性与亮点 (v3.11.2)
+
+### v3.11.2 更新说明：修正 3.11.1 发布说明的计数笔误
+
+* 把 `RELEASE_NOTES.md` 3.11.1 节里写错的「3.11.0 节原文写『覆盖 53/53』」改回「覆盖 54/54」，并把 3.11.0 节的「覆盖 54/54」真正改为 53/53（以 `npm run check:ci-coverage` 的 53/53 为准）。代码与行为不变。
+
 
 ### v3.11.1 更新说明：文档口径纠正（套件计数 / 上手进度 / 跨平台状态）
 

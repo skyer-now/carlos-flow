@@ -163,7 +163,12 @@ This change adds the previously missing MCP production wiring. The caller may su
 
 ---
 
-## 🌟 Highlights & New Features in v3.11.1
+## 🌟 Highlights & New Features in v3.11.2
+
+### v3.11.2 Changelog: fix a typo in the 3.11.1 release notes
+
+* Corrected the 3.11.1 note to say the 3.11.0 section originally read "54/54", and fixed the 3.11.0 section itself from "54/54" to "53/53" (matching `npm run check:ci-coverage`: 53 suites). No code or behaviour changes.
+
 
 ### v3.11.1 Changelog: documentation accuracy (test counts / quickstart progress / cross-platform status)
 

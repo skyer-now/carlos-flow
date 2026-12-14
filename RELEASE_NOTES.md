@@ -1,9 +1,22 @@
+# Carlos Flow v3.11.2 发布说明
+
+本版是文档纠正补丁，修正 v3.11.1 发布说明中的一处笔误：原文误把 3.11.0 节的计数写成「原文写覆盖 53/53」，实际原文是 54/54，已改回；同时 3.11.0 节的「覆盖 54/54」也已正确改为 53/53。代码、门禁行为与工具契约无任何变化。
+
+## 一、修正内容
+- `RELEASE_NOTES.md` 3.11.1 节：「3.11.0 节原文写『覆盖 53/53』」更正为「覆盖 54/54」。
+- `RELEASE_NOTES.md` 3.11.0 节：「覆盖 54/54」更正为「覆盖 53/53」（与 `npm run check:ci-coverage` 的 53/53 一致）。
+
+## 二、验证
+- `npm run test:all` 53 个套件全绿；`test:package` 35/35；全部 `check:*`、`lint`、`audit:catch`、锚点 28/28 通过；三系统 CI 全绿后打标签发布。
+
+---
+
 # Carlos Flow v3.11.1 发布说明
 
 本版是文档口径纠正补丁：不改动任何门禁行为、状态格式或工具契约，只把 3.11.0 发布时留下的三处文档不一致改准。
 
 ## 一、修正内容
-- **套件计数**：`RELEASE_NOTES.md` 的 3.11.0 节原文写「覆盖 53/53」「54 个套件全绿」，与 `npm run check:ci-coverage` 实际输出（`test:all` 与必跑命令共 53 条）不符，已改为 53/53 与 53 个套件。
+- **套件计数**：`RELEASE_NOTES.md` 的 3.11.0 节原文写「覆盖 54/54」「54 个套件全绿」，与 `npm run check:ci-coverage` 实际输出（`test:all` 与必跑命令共 53 条）不符，已改为 53/53 与 53 个套件。
 - **上手路径进度**：`docs/ROADMAP.md` 阶段三「集中保障核心渠道 5 分钟上手演示路径」由未勾选改为 `[~]` 部分完成，注明 OpenCode 已出 `docs/QUICKSTART_OPENCODE.md`，Cindy / Kimi CLI / Claude Code 待补。
 - **跨平台文档残留**：`docs/PORTABILITY.md` 删去「第一批支持组合（v3.11.0 目标，当前均未验证）」「当前状态：支持范围仅为 Windows」等与结论矛盾的过期段落，阶段 2–5 标注为已在 v3.9.2 完成，状态与 `docs/HOST_SUPPORT_MATRIX.md` 对齐。
 
@@ -34,7 +47,7 @@
 ## 三、文档与工具
 - 新增 `docs/QUICKSTART_OPENCODE.md`（一页 5 分钟上手，含真实回执样例）。
 - `HOST_SUPPORT_MATRIX` / `PORTABILITY` / `CLAIMS_EVIDENCE` / `ROADMAP` 同步 macOS 真实宿主实测与已完成项。
-- 新增 `test/ux-fixes.test.mjs`（7 条）与 `test/gate-path-alias.test.mjs`（接入 `test:all` 与 CI，覆盖 54/54）。
+- 新增 `test/ux-fixes.test.mjs`（7 条）与 `test/gate-path-alias.test.mjs`（接入 `test:all` 与 CI，覆盖 53/53）。
 
 ## 四、验证
 - `npm run test:all`：**53 个套件全绿**；`test:package` 35/35；全部 `check:*`、`lint`、`audit:catch`、锚点 28/28 通过。
