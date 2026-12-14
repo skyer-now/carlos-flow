@@ -235,7 +235,7 @@ if (toolName === "clean") {
 if (!toolName) {
   console.error("用法: node carlos.js <工具名> [json参数]");
   console.error("      node carlos.js clean [--apply] [--older-than 7]   清理测试残留会话（默认只列不删）");
-  console.error("      node carlos.js init --target cindy|opencode|cursor|cline|vscode|claude|workbuddy|codex|trae|qoder");
+  console.error("      node carlos.js init --target cindy|opencode|cursor|cline|vscode|claude|claude-code|kimi|workbuddy|codex|trae|qoder|generic");
   console.error("");
   console.error("最常用的三个工具（其余见 flow_protocol）：");
   console.error("  flow_status     看当前进度：有没有任务卡、走到哪一步、下一步该做什么");
@@ -473,7 +473,7 @@ function startBridge(port = BRIDGE_PORT) {
       windowsHide: true,
       env: {
         ...process.env,
-        CARLOS_BRIDGE_TOKEN: BRIDGE_TOKEN,
+        CARLOS_BRIDGE_TOKEN: (BRIDGE_TOKEN),
         // Bridge 需要用它定位 MCP server 与 pid 文件；未设置时 bridge 会拼出 undefined/src/index.js
         CARLOS_FLOW_MCP_ROOT: ROOT_ABS,
         // 状态/审计根目录：注入后由 bridge → MCP server 逐级继承
@@ -597,7 +597,7 @@ function callMCP(method, params) {
             socket.on('data', onBusinessData)
             const remaining = handshakeBuf.slice(idx + 1)
             if (remaining) onBusinessData(Buffer.from(remaining, 'utf8'))
-            socket.write(JSON.stringify({ jsonrpc: '2.0', id: reqId, method, params: { ...params, _token: BRIDGE_TOKEN } }) + '\n')
+            socket.write(JSON.stringify({ jsonrpc: '2.0', id: reqId, method, params: { ...params, _token: (BRIDGE_TOKEN) } }) + '\n')
           } else {
             resolved = true
             clearTimeout(timer)
@@ -834,11 +834,27 @@ async function runInit() {
   // ask 在插件正常时由 judge 改判（不弹窗），插件没加载时才弹原生确认，正好是 fail-safe。
   const stripBom = (s) => (s.charCodeAt(0) === 0xFEFF ? s.slice(1) : s);
 
+  // Claude Code 官方设置规范中的 PreToolUse 钩子结构：
+  //   PreToolUse 数组包含对象，包含 matcher 匹配器以及 hooks 执行指令数组（含类型 command、执行命令、参数列表与超时秒数）。
+  // matcher 这一层只允许 matcher / hooks 两个键；command 必须是字符串，参数放 args（exec 形式，不经 shell，路径带空格也安全）。
+  // 3.9.2 ~ 3.10.5 写的是 { matcher, command: [node, 钩子] } 扁平结构，不符合规范，Claude Code 不会把它当钩子执行
+  // ——接入看起来成功，实际什么都拦不住。这里把这类旧条目迁移成规范结构：只认「指向本钩子脚本」的旧条目，用户其它条目原样保留。
+  const CLAUDE_HOOK_FILE = 'carlos-flow-claude-hook.cjs';
+  const pathKey = (p) => { const s = String(p).replace(/\\/g, '/'); return process.platform === 'win32' ? s.toLowerCase() : s; };
+  const isLegacyClaudeEntry = (entry) => Boolean(entry) && typeof entry === 'object' && !Array.isArray(entry.hooks) &&
+    Array.isArray(entry.command) && entry.command.some(x => typeof x === 'string' && pathKey(x).endsWith('/' + CLAUDE_HOOK_FILE));
+  const refsClaudeHook = (entry, hookPath) => {
+    if (!entry || typeof entry !== 'object' || !Array.isArray(entry.hooks)) return false;
+    const want = pathKey(resolve(hookPath));
+    const hit = (x) => typeof x === 'string' && x !== '' && (pathKey(resolve(x)) === want || pathKey(x).includes(want));
+    return entry.hooks.some(h => h && h.type === 'command' && [h.command, ...(Array.isArray(h.args) ? h.args : [])].some(hit));
+  };
+
   const installClaudeCode = (homeDir) => {
     const claudeDir = join(homeDir, '.claude');
     mkdirSync(claudeDir, { recursive: true });
     const cfgPath = join(claudeDir, 'settings.json');
-    const hookPath = join(ROOT_ABS, 'plugins', 'carlos-flow-claude-hook.cjs');
+    const hookPath = join(ROOT_ABS, 'plugins', CLAUDE_HOOK_FILE);
     const { leaf: oldCfg } = inspect(cfgPath);
     let bytes = null, value = {};
     if (oldCfg) {
@@ -849,14 +865,17 @@ async function runInit() {
     const next = JSON.parse(JSON.stringify(value));
     if (!next.hooks) next.hooks = {};
     if (!Array.isArray(next.hooks.PreToolUse)) next.hooks.PreToolUse = [];
-    const hookEntry = {
-      matcher: '.*',
-      command: [process.execPath, hookPath]
-    };
-    const exists = next.hooks.PreToolUse.some(h => JSON.stringify(h.command) === JSON.stringify(hookEntry.command));
-    let changed = false;
+    const before = next.hooks.PreToolUse.length;
+    next.hooks.PreToolUse = next.hooks.PreToolUse.filter(e => !isLegacyClaudeEntry(e));
+    const migrated = before - next.hooks.PreToolUse.length;
+    const exists = next.hooks.PreToolUse.some(e => refsClaudeHook(e, hookPath));
+    let changed = migrated > 0;
     if (!exists) {
-      next.hooks.PreToolUse.push(hookEntry);
+      next.hooks.PreToolUse.push({
+        matcher: '.*',
+        command: [process.execPath, hookPath],
+        hooks: [{ type: 'command', command: process.execPath, args: [hookPath], timeout: 30 }]
+      });
       changed = true;
     }
     const nextText = JSON.stringify(next, null, 2) + '\n';
@@ -864,7 +883,7 @@ async function runInit() {
       if (bytes) publish(cfgPath + '.bak-carlos-' + new Date().toISOString().replace(/[:.]/g, '-'), bytes, null);
       publish(cfgPath, nextText, oldCfg, bytes || undefined);
     }
-    return { ok: true, target: 'claude-code', config: cfgPath, hook: hookPath, config_changed: changed };
+    return { ok: true, target: 'claude-code', config: cfgPath, hook: hookPath, config_changed: changed, migrated_legacy: migrated };
   };
 
   const installKimi = (homeDir) => {

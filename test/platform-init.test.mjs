@@ -483,3 +483,54 @@ test('kimi 安装：写入 toml 配置、绝对路径且幂等', () => {
   // 幂等
   assert.equal(f.run('--target', 'kimi').status, 0);
 });
+
+// Claude Code 官方 settings 规范里 PreToolUse 的结构：matcher 层只允许 matcher / hooks 两个键，
+// hooks 里每项 type 为 command、command 是非空字符串、参数放 args。3.10.5 及以前写的扁平结构
+// { matcher, command: [node, 钩子] } 不满足这一条，Claude Code 不会把它当钩子执行。
+function assertClaudeHooksSchema(cfg) {
+  assert.ok(Array.isArray(cfg.hooks.PreToolUse));
+  for (const entry of cfg.hooks.PreToolUse) {
+    assert.ok(entry && typeof entry === 'object' && !Array.isArray(entry));
+    for (const k of Object.keys(entry)) assert.ok(['matcher', 'hooks', 'command'].includes(k), 'matcher 层出现未知键：' + k);
+    if ('matcher' in entry) assert.equal(typeof entry.matcher, 'string');
+    assert.ok(Array.isArray(entry.hooks), 'matcher 条目必须带 hooks 数组');
+    for (const h of entry.hooks) {
+      assert.equal(h.type, 'command');
+      assert.equal(typeof h.command, 'string');
+      assert.ok(h.command.length > 0);
+      if ('args' in h) { assert.ok(Array.isArray(h.args)); for (const a of h.args) assert.equal(typeof a, 'string'); }
+      if ('timeout' in h) assert.ok(typeof h.timeout === 'number' && h.timeout > 0);
+    }
+  }
+}
+const claudeHookPath = () => join(dirname(dirname(cli)), 'plugins', 'carlos-flow-claude-hook.cjs');
+const carlosClaudeEntries = (cfg) => cfg.hooks.PreToolUse.filter(e => Array.isArray(e.hooks) &&
+  e.hooks.some(h => [h.command, ...(h.args || [])].some(x => typeof x === 'string' && x.includes('carlos-flow-claude-hook.cjs'))));
+
+test('claude-code 安装：官方规范结构、备份与旧条目迁移测试', () => {
+  const f = fixture();
+  const dir = join(f.home, '.claude'); mkdirSync(dir, { recursive: true });
+  const userEntry = { matcher: 'Bash', hooks: [{ type: 'command', command: 'echo user-hook' }] };
+  const original = JSON.stringify({
+    theme: 'dark',
+    env: { USER_KEEP: '1' },
+    hooks: { PreToolUse: [userEntry, { matcher: '.*', command: [process.execPath, '/old/install/plugins/carlos-flow-claude-hook.cjs'] }], PostToolUse: [userEntry] }
+  }, null, 2) + '\n';
+  writeFileSync(join(dir, 'settings.json'), original);
+  const r = f.run('--target', 'claude-code');
+  assert.equal(r.status, 0, r.stderr);
+  const out = JSON.parse(r.stdout);
+  assert.equal(out.migrated_legacy, 1);
+  assert.equal(out.config_changed, true);
+  const cfg = JSON.parse(readFileSync(join(dir, 'settings.json'), 'utf8'));
+  assertClaudeHooksSchema(cfg);
+  assert.equal(cfg.theme, 'dark');
+  assert.deepEqual(cfg.env, { USER_KEEP: '1' });
+  assert.deepEqual(cfg.hooks.PostToolUse, [userEntry]);
+  assert.deepEqual(cfg.hooks.PreToolUse[0], userEntry);
+  assert.equal(cfg.hooks.PreToolUse.filter(e => Array.isArray(e.command) && !e.hooks).length, 0);
+  assert.equal(carlosClaudeEntries(cfg).length, 1);
+  const baks = readdirSync(dir).filter(n => n.startsWith('settings.json.bak-carlos-'));
+  assert.equal(baks.length, 1);
+  assert.equal(readFileSync(join(dir, baks[0]), 'utf8'), original);
+});
