@@ -6,7 +6,7 @@
 
 import { createConnection, createServer } from "node:net";
 import { spawn } from "node:child_process";
-import { existsSync, readFileSync, writeFileSync, unlinkSync, mkdirSync, readdirSync, statSync, rmSync, lstatSync, openSync, closeSync, fstatSync, fsyncSync, renameSync, constants } from "node:fs";
+import { existsSync, readFileSync, writeFileSync, unlinkSync, mkdirSync, readdirSync, statSync, rmSync, lstatSync, openSync, closeSync, fstatSync, fsyncSync, renameSync, realpathSync, constants } from "node:fs";
 import { randomBytes, createHash } from "node:crypto";
 import { resolve, join, dirname, isAbsolute, parse } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -284,6 +284,69 @@ if (toolName === "doctor") {
     report.hosts.workbuddy = { configured: false };
   }
 
+  // 5. 多副本 / 多版本盘点（只读）
+  //
+  // 背景（2026-12 实测）：同一台机器上存在 npm 全局、Node 目录旁、以及开发工作副本
+  // 三份 carlos-flow，版本从 3.8.1 到 3.10.6 不等；各宿主分别 init，升级时只改了一个
+  // 宿主的路径字符串，其余副本无人升级 —— 于是「同一个门禁」在不同宿主上行为不同。
+  const readVersion = (dir) => {
+    try {
+      const pkg = JSON.parse(readFileSync(join(dir, "package.json"), "utf8"));
+      return pkg && pkg.name === "carlos-flow" ? String(pkg.version || "unknown") : null;
+    } catch { return null; }
+  };
+  const candidateDirs = [
+    ROOT_ABS,
+    join(dirname(process.execPath), "node_modules", "carlos-flow"),
+    join(dirname(dirname(process.execPath)), "lib", "node_modules", "carlos-flow"),
+    process.env.APPDATA ? join(process.env.APPDATA, "npm", "node_modules", "carlos-flow") : null,
+    join(home, ".npm-global", "lib", "node_modules", "carlos-flow"),
+    "/usr/local/lib/node_modules/carlos-flow",
+    "/opt/homebrew/lib/node_modules/carlos-flow",
+  ].filter(Boolean);
+  const seenCopy = new Set();
+  report.copies = [];
+  for (const dir of candidateDirs) {
+    const real = (() => { try { return realpathSync(dir); } catch { return null; } })();
+    if (!real || seenCopy.has(real)) continue;
+    const version = readVersion(real);
+    if (!version) continue;
+    seenCopy.add(real);
+    report.copies.push({ path: real, version, is_current: real === ROOT_ABS });
+  }
+  // 宿主配置里写的入口路径是否真实存在（写错就静默降级，最难查）
+  const configuredPaths = [];
+  const pushCmd = (cmd) => {
+    const list = Array.isArray(cmd) ? cmd : typeof cmd === "string" ? cmd.split(/\s+/) : [];
+    for (const part of list) if (typeof part === "string" && /src[\\/]index\.js$/.test(part)) configuredPaths.push(part);
+  };
+  pushCmd(report.hosts.opencode?.mcp_command);
+  for (const h of report.hosts.claude_code?.details || []) pushCmd(h.commands?.[0]);
+  // 宿主实际指向的那份安装也要计入副本盘点：它常常不在 npm 全局目录里
+  // （实测有宿主指向 D:/Apps/CarlosFlow/<版本> 这种部署目录）。
+  for (const entry of configuredPaths) {
+    const root = dirname(dirname(entry));
+    const version = readVersion(root);
+    if (!version) continue;
+    let real = root;
+    try { real = realpathSync(root); } catch { /* 可吞：路径不可解析就按字面记录 */ }
+    if (seenCopy.has(real)) continue;
+    seenCopy.add(real);
+    report.copies.push({ path: real, version, is_current: real === ROOT_ABS, referenced_by_host: true });
+  }
+  report.warnings = [];
+  for (const p of configuredPaths) {
+    if (!existsSync(p)) report.warnings.push(`宿主配置里的入口不存在：${p}（该宿主实际未生效）`);
+  }
+  const versions = [...new Set(report.copies.map((c) => c.version))];
+  if (report.copies.length > 1) {
+    report.warnings.push(
+      `检测到 ${report.copies.length} 份安装（版本：${versions.join(" / ")}）。` +
+        "升级时请对所有副本统一升级，或让所有宿主指向同一个入口。",
+    );
+  }
+  if (versions.length > 1) report.warnings.push(`多版本并存：${versions.join(" / ")} —— 同一门禁在不同宿主上行为可能不同。`);
+
   if (isJson) {
     console.log(JSON.stringify(report, null, 2));
   } else {
@@ -302,6 +365,22 @@ if (toolName === "doctor") {
           if (k !== "configured") console.log(`  - ${k}: ${typeof v === "object" ? JSON.stringify(v) : v}`);
         }
       }
+      console.log("");
+    }
+    if (report.copies.length) {
+      console.log("[安装副本]");
+      for (const c of report.copies) {
+        console.log(
+          `  - ${c.path}  v${c.version}` +
+            (c.is_current ? "  (当前运行)" : "") +
+            (c.referenced_by_host ? "  (宿主正在用)" : ""),
+        );
+      }
+      console.log("");
+    }
+    if (report.warnings && report.warnings.length) {
+      console.log("[需要注意]");
+      for (const w of report.warnings) console.log(`  ⚠️  ${w}`);
       console.log("");
     }
     console.log("提示：本命令仅做纯只读配置盘点，不执行网络请求或写入测试。");

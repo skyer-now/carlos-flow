@@ -164,6 +164,12 @@ const TOOLS = [
     handler: async (args) => {
       try {
         const a = args || {}
+        // 业务拒绝也必须带 isError：否则宿主看到的是「调用成功」，用户以为卡片已建立，
+        // 实际只拿到一段 ok:false 的 JSON（2026-12 实测：304 次卡片不合规被当成成功）。
+        const reject = (payload) => ({
+          content: [{ type: 'text', text: JSON.stringify(payload) }],
+          isError: true,
+        })
         const sessionId = a.sessionId || 'unknown'
         // scope 校验基准 = git 仓库根（与 git diff 同基准）；
         // verify 执行目录 = 调用方显式给的目录，没给才用仓库根。
@@ -485,7 +491,7 @@ const TOOLS = [
           if (!absScope.ok) {
             const tierAbs = riskTier(asRawArray(card.scope))
             audit('decision', sessionId, { kind: 'blocked', reason: absScope.reason, tier: tierAbs })
-            return ok({ ok: false, reason: absScope.reason, findings: [absScope.reason], tier: tierAbs })
+            return reject({ ok: false, reason: absScope.reason, findings: [absScope.reason], tier: tierAbs })
           }
           if (absScope.root) {
             card.scope = absScope.scope
@@ -575,7 +581,7 @@ const TOOLS = [
         if (!autoSubmitCheck.ok) {
           const reason = autoSubmitCheck.reason
           audit('decision', sessionId, { kind: 'blocked', reason, tier: cardTier(card) })
-          return ok({ ok: false, reason, findings: [reason], tier: cardTier(card) })
+          return reject({ ok: false, reason, findings: [reason], tier: cardTier(card) })
         }
         card.confirmed = false // 真实用户确认今后恒为 false
         card.confirmed_via = autoSubmitCheck.confirmed_via || 'auto_rule'
@@ -594,7 +600,7 @@ const TOOLS = [
               reason,
               tier: tierNow,
             })
-            return ok({ ok: false, reason, findings: findings || [], tier: tierNow })
+            return reject({ ok: false, reason, findings: findings || [], tier: tierNow })
           }
           // 规则本体在 src/card.js 的 validateNewFiles（卡片层与提交层同一份）。
           // 这里只负责把上下文喂进去：仓库根 / scope / 授权说明。
@@ -681,7 +687,7 @@ const TOOLS = [
               tier,
             })
           audit('decision', sessionId, { kind: 'blocked', reason, tier })
-          return ok({ ok: false, reason, findings, tier })
+          return reject({ ok: false, reason, findings, tier })
         }
 
         card.env = { git_head: gitHead(execDir), project: execDir }
@@ -861,6 +867,11 @@ const TOOLS = [
           Array.isArray(card.scope) ? card.scope : []
         ).filter((p) => isSensitive(p))
 
+        // 开卡成功 ≠ 验证就绪：没有 verify.cmd 的代码卡，后面 carlos_verify(run) 一定被拒。
+        // 与其等到代码写完才暴露，不如开卡当场说清楚（文档卡不要求代码验证）。
+        const verifyMissing =
+          card.kind !== 'doc' &&
+          !(card.verify && typeof card.verify.cmd === 'string' && card.verify.cmd.trim())
         return ok({
           ok: true,
           tier,
@@ -868,6 +879,14 @@ const TOOLS = [
           card,
           state,
           sensitive: sensitivePaths,
+          ...(verifyMissing
+            ? {
+                verify_missing: true,
+                next_step:
+                  '这张卡没有 verify.cmd：后续 carlos_verify(action:"run") 会直接拒绝，PASS 也无法成立。' +
+                  '请重新提交任务卡并带上 verify: { cmd: "<可执行的验证命令>" }（例如 npm test / node test.js）。',
+              }
+            : {}),
         })
       } catch (e) {
         return fail(e && e.message ? e.message : String(e))

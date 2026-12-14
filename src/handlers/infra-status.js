@@ -184,6 +184,12 @@ const TOOLS = [
       try {
         const a = args || {}
         const sessionId = a.sessionId || 'unknown'
+        // 读操作允许不带 sessionId，但必须说清楚「你看到的是共享的 unknown 会话」，
+        // 否则用户会以为那张卡是自己的（2026-12 实测：看到别的项目的 v2.html 卡片）。
+        const sessionWarning =
+          sessionId === 'unknown'
+            ? '未传 sessionId：当前读到的是共享的 unknown 会话，卡片可能来自其它项目。请用本次对话的会话 ID 查询。'
+            : null
         let state = loadState(sessionId)
         const sampledIdentity = evidenceIdentity(state)
         let verification = await verifyState(state, runtime)
@@ -226,6 +232,7 @@ const TOOLS = [
             sampled_at: Date.now(),
             ...(docObservation ? { doc: docObservation } : {}),
           }),
+          ...(sessionWarning ? { session_warning: sessionWarning } : {}),
           completed_ok: state.completed_ok === true,
           audit_pending: state.audit_pending || null,
           audit_history_pending: state.audit_history_pending || [],

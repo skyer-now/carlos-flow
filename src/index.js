@@ -301,6 +301,45 @@ async function callTool(toolName, args = {}, context, runtime) {
     if (!args.sessionId) args = { ...args, sessionId: context.session_id }
   }
 
+  // 会话 ID 必须真实：落到 'unknown' 会让所有会话共用同一张卡、同一份审计流水，
+  // 症状是「查 status 拿到别的项目的卡片」。读操作允许不带（只是看不到自己的状态），
+  // 写操作一律拒绝——宁可报错，也不要把证据写进一个共享垃圾桶。
+  const READ_ONLY_CALLS = new Set([
+    'flow_protocol', 'flow_status', 'flow_stats', 'flow_audit', 'flow_audit_guard',
+    'flow_diff_hunks', 'flow_revert_plan', 'flow_check_scope', 'flow_read_artifact',
+    'flow_judge',
+  ])
+  const READ_ONLY_FACADE_ACTIONS = new Map([
+    ['carlos_task', new Set(['protocol', 'schema_detail'])],
+    ['carlos_manage', new Set(['status', 'stats', 'revert', 'schema_detail'])],
+    ['carlos_verify', new Set(['check_scope', 'read_artifact', 'diff_hunks', 'schema_detail', 'judge'])],
+    ['carlos_review', new Set(['audit', 'guard', 'schema_detail'])],
+  ])
+  const isReadOnlyCall = (name, a) => {
+    if (READ_ONLY_CALLS.has(name)) return true
+    const set = READ_ONLY_FACADE_ACTIONS.get(name)
+    return !!(set && set.has(a && a.action))
+  }
+  {
+    const raw = args && args.sessionId
+    const sidText = typeof raw === 'string' ? raw.trim() : ''
+    if ((!sidText || sidText === 'unknown') && !isReadOnlyCall(toolName, args)) {
+      return {
+        content: [{
+          type: 'text',
+          text:
+            'ERROR: 缺少 sessionId，已拒绝执行（写操作不允许落到共享的 unknown 会话）。\n' +
+            '💡 为什么被拦：不传 sessionId 时所有会话会共用同一张卡与同一份审计流水，' +
+            '症状是「查状态看到别的项目的卡片」「quote 锚点找不到原话」。\n' +
+            '💡 下一步：用本次对话的会话 ID 调用，例如 {"sessionId":"<你的会话ID>"}；' +
+            '先 flow_add_user_msg 登记原话，再 flow_submit_requirement。',
+        }],
+        isError: true,
+        structuredContent: { ok: false, code: 'SESSION_REQUIRED' },
+      }
+    }
+  }
+
   // 项目级敏感路径扩展：从 cwd 逐级向上找 `.carlos.json`（只追加，不能缩减）。
   // 放在这里统一加载，保证同一请求里所有路径判定用同一份规则；
   // 配置缺失 / 损坏时自动退回内置基线，不影响门禁。

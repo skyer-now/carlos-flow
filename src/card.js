@@ -1061,6 +1061,20 @@ export function validateCard(card, options) {
     // 拒绝「整个目录」作为改动范围：scope=["."] 等价于授权修改整个 cwd，
     // 会把合同边界放大到仓库全量；而 enforceScope(".") 又会把任意改动判越界。
     // 这里直接拒绝 "." / ".." 及其路径形式。
+    // 通配符：门禁按字面路径精确匹配，'*.txt' 永远不会等于真实文件名。
+    // 直接说清楚支持什么，比「路径在磁盘上不存在」有用得多（2026-12 实测 51 次）。
+    if (/[*?]/.test(p)) {
+      findings.push(
+        'scope 不支持通配符（* / ?）：' + p +
+          '；请逐条列出具体文件（如 src/a.js），目录请写成已存在的目录路径',
+      );
+      return {
+        ok: false,
+        reason: 'scope 里包含通配符（* / ?），门禁按字面路径精确匹配，拒绝派发',
+        findings,
+        tier,
+      };
+    }
     const normPath = p.trim().replace(/\\/g, '/').replace(/\/+$/, '') || p.trim();
     if (normPath === '.' || normPath === '..' || normPath.endsWith('/.') || normPath.endsWith('/..')) {
       findings.push('scope 不能包含整个目录（"." / ".."）—— 必须精确到文件');

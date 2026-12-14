@@ -60,8 +60,23 @@ function call(tool, args) {
     p.on("error", (e) => { clearTimeout(timer); resolve({ ok: false, error: "spawn: " + e.message }); });
     p.on("close", (code) => {
       clearTimeout(timer);
-      if (code !== 0) return resolve({ ok: false, error: (err || out).trim().slice(0, 300) });
-      try { resolve({ ok: true, data: JSON.parse(out) }); } catch (e) { resolve({ ok: false, error: "parse: " + e.message + " | " + out.slice(0, 200) }); }
+      if (code === 0) {
+        try { resolve({ ok: true, data: JSON.parse(out) }); }
+        catch (e) { resolve({ ok: false, error: "parse: " + e.message + " | " + out.slice(0, 200) }); }
+        return;
+      }
+      // 业务拒绝：工具层现在会带 isError=true（宿主据此显示失败），CLI 随之 exit 1，
+      // 但 stdout/stderr 里仍是结构化 JSON（ok:false + reason/findings）。
+      // 这里把「业务拒绝」与「传输/解析失败」分开：前者交回 data 让断言继续看 ok:false。
+      const text = String(out || "").trim() || String(err || "").trim();
+      const start = text.indexOf("{");
+      if (start >= 0) {
+        try {
+          const data = JSON.parse(text.slice(start));
+          if (data && data.ok === false) return resolve({ ok: true, data });
+        } catch { /* 落到下面的通用失败 */ }
+      }
+      resolve({ ok: false, error: (err || out).trim().slice(0, 300) });
     });
   });
 }
