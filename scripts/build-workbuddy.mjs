@@ -153,13 +153,34 @@ export function deployWorkbuddy({ outDir = DIST, target, backupRoot } = {}) {
   if (!fs.existsSync(src)) throw new Error(`构建产物不存在: ${src}`)
   if (path.resolve(src) === dest) throw new Error('部署源与目标相同，拒绝执行')
 
-  const backupDir = backupRoot || path.join(path.dirname(dest), `.carlos-flow-backup-${Date.now()}`)
-  if (fs.existsSync(dest)) {
-    fs.mkdirSync(path.dirname(backupDir), { recursive: true })
-    fs.renameSync(dest, backupDir)
+  // 同目录原子替换：先在目标父目录下新建临时新目录，复制产物完整后原子重命名，杜绝跨卷与损坏
+  const parentDir = path.dirname(dest)
+  fs.mkdirSync(parentDir, { recursive: true })
+  const backupDir = backupRoot || path.join(parentDir, `.carlos-flow-backup-${Date.now()}`)
+  const stagingDir = path.join(parentDir, `.carlos-flow-staging-${Date.now()}`)
+
+  try {
+    cleanDir(stagingDir)
+    copyDir(src, stagingDir)
+
+    if (fs.existsSync(dest)) {
+      fs.renameSync(dest, backupDir)
+    }
+
+    try {
+      fs.renameSync(stagingDir, dest)
+    } catch (renameErr) {
+      // 若 staging -> dest 失败，立即回滚恢复备份
+      if (fs.existsSync(backupDir) && !fs.existsSync(dest)) {
+        try { fs.renameSync(backupDir, dest) } catch {}
+      }
+      throw renameErr
+    }
+  } finally {
+    if (fs.existsSync(stagingDir)) {
+      try { fs.rmSync(stagingDir, { recursive: true, force: true }) } catch {}
+    }
   }
-  fs.mkdirSync(path.dirname(dest), { recursive: true })
-  copyDir(src, dest)
 
   const duplicates = findOtherCopies(dest)
   return { dest, backupDir: fs.existsSync(backupDir) ? backupDir : null, duplicates }

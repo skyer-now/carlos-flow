@@ -125,6 +125,7 @@ function getSessionClaimedRole(req) {
         const st = JSON.parse(fs.readFileSync(f, 'utf8'));
         if (st && st.claimed_role) return st.claimed_role;
       }
+      return null; // 指定了 sessionId 时只看本会话，绝不借用其它会话的角色
     }
     for (const name of fs.readdirSync(rDir)) {
       const file = path.join(rDir, name, 'state.json');
@@ -173,7 +174,7 @@ export function evaluateToolCall(req) {
       return { allow: false, reason: prot, kind: 'system_protected' };
     }
 
-    const card = findCardScope(absPath, env);
+    const card = findCardScope(absPath, env, Date.now(), req.sessionId);
     if (!card) {
       return {
         allow: false,
@@ -223,16 +224,24 @@ export function evaluateToolCall(req) {
       lowCmd.includes('.kimi-code/config.toml') ||
       lowCmd.includes('.config/opencode/opencode.json')
     ) {
-      // 仅拦截可能产生修改、写入或删除的行为；只读排障命令（如 grep/cat/head/tail/less 等）放行
-      // 注意：输出重定向到 /dev/null、nul 不属于写入（B4）；箭头 => 亦非重定向符号
+      // 仅拦截可能产生修改、写入或删除的行为；只读排障命令（如 grep/cat/head/tail/less/git status/git diff/git show 等）放行
+      // 注意：输出重定向到 /dev/null、nul 不属于写入（B4）；2>&1 亦非写入；箭头 => 亦非重定向符号
       const sanitizedForReadonly = cmd
+        .replace(/2\s*>\s*&1/g, '')
         .replace(/2\s*>\s*(?:\/dev\/null|nul)\b/gi, '')
-        .replace(/>\s*(?:\/dev\/null|nul)\b/gi, '')
+        .replace(/(?:[0-2]|&)?>(?:>)?\s*(?:\/dev\/null|nul)\b/gi, '')
         .replace(/=>/g, '==');
 
-      const isReadonly = /^\s*(grep|egrep|fgrep|cat|head|tail|less|more|wc|diff|file|find|git\s+status|git\s+diff|git\s+log)\b/i.test(cmd.trim()) &&
-        !/(>|>>|\btee\b|\bsed\s+-[^\s]*i)/i.test(sanitizedForReadonly);
-      const isModify = !isReadonly && /(>|>>|rm\b|del\b|sed\b|tee\b|mv\b|move\b|cp\b|copy\b|python|node\b|pwsh\b|powershell\b|chmod\b|ln\b|truncate\b|touch\b|dd\b|perl\b|rsync\b)/i.test(sanitizedForReadonly);
+      // 拆分子命令段逐段检查（支持 cd ... && git show ... 形式）
+      const segs = cmd.split(/(?:;|&&|\|\||\r?\n)/).map(s => s.trim()).filter(Boolean);
+      const isEverySegReadonly = segs.length > 0 && segs.every(seg => {
+        const cleanSeg = seg.replace(/2\s*>\s*&1/g, '').replace(/(?:[0-2]|&)?>(?:>)?\s*(?:\/dev\/null|nul)\b/gi, '').replace(/=>/g, '==');
+        const isReadHead = /^\s*(grep|egrep|fgrep|cat|head|tail|less|more|wc|diff|file|find|cd|ls|dir|echo|git\s+status|git\s+diff|git\s+show|git\s+log)\b/i.test(cleanSeg);
+        const hasWriteOp = /(>|>>|\btee\b|\bsed\s+-[^\s]*i)/i.test(cleanSeg);
+        return isReadHead && !hasWriteOp;
+      });
+
+      const isModify = !isEverySegReadonly && /(>|>>|\brm\b|\bdel\b|\bsed\b|\btee\b|\bmv\b|\bmove\b|\bcp\b|\bcopy\b|\bpython[3]?\b|\bnode\b|\bpwsh\b|\bpowershell\b|\bchmod\b|\bln\b|\btruncate\b|\btouch\b|\bdd\b|\bperl\b|\brsync\b)/i.test(sanitizedForReadonly);
       if (isModify) {
         return {
           allow: false,
@@ -277,7 +286,7 @@ export function evaluateToolCall(req) {
         const prot = isProtectedPath(absPath, env);
         if (prot) return { allow: false, reason: prot, kind: 'system_protected' };
 
-        const card = findCardScope(absPath, env);
+        const card = findCardScope(absPath, env, Date.now(), req.sessionId);
         if (!card) {
           return {
             allow: false,
@@ -320,7 +329,7 @@ export function evaluateToolCall(req) {
           const prot = isProtectedPath(absPath, env);
           if (prot) return { allow: false, reason: prot, kind: 'system_protected' };
 
-          const card = findCardScope(absPath, env);
+          const card = findCardScope(absPath, env, Date.now(), req.sessionId);
           if (!card) {
             return {
               allow: false,
@@ -355,7 +364,7 @@ export function evaluateToolCall(req) {
 
       // 传入当前工作区中的探针路径，确保按当前项目严格匹配卡片
       const probePath = path.join(cwd, '.carlos-write-probe');
-      const card = findCardScope(probePath, env);
+      const card = findCardScope(probePath, env, Date.now(), req.sessionId);
       if (!card) {
         return {
           allow: false,

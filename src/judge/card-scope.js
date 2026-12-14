@@ -43,11 +43,43 @@ export function scopeCovers(scopeList, base, filePath) {
 
 /**
  * 找当前有效的任务卡 scope。
+ * @param {string} filePath - 待检查文件路径
+ * @param {Object} [env] - 环境变量
+ * @param {number} [now] - 当前时间戳
+ * @param {string} [sessionId] - 目标会话 ID（可选；指定时只认该会话的卡，防止借用或窜台）
  * @returns {{scope: string[], base: string, cardTs: number, goal: string} | null}
  */
-export function findCardScope(filePath, env = process.env, now = Date.now()) {
+export function findCardScope(filePath, env = process.env, now = Date.now(), sessionId = null) {
   try {
     const dir = runsDir(env)
+    const checkStateFile = (file) => {
+      let st
+      try { st = JSON.parse(fs.readFileSync(file, 'utf8')) } catch { return null }
+      if (!st || st.stale === true) return null
+      const card = st.card
+      if (!card || !Array.isArray(card.scope) || card.scope.length === 0) return null
+      const ts = Number(st.card_ts) || (tryMtime(file) || now)
+      if (now - ts > CARD_TTL_MS) return null
+      const base = (card.env && card.env.project) || st.cwd || null
+      if (!base) return null
+      if (filePath && !within(normalizePath(filePath, base) || '', base)) return null
+      return { scope: card.scope.slice(0, 200), base, cardTs: ts, goal: String(card.goal || '').slice(0, 80) }
+    }
+
+    function tryMtime(f) {
+      try { return fs.statSync(f).mtimeMs } catch { return null }
+    }
+
+    // 1. 若显式指定了 sessionId，精确按该会话状态定位，绝不扫描其它会话
+    if (sessionId) {
+      const explicitFile = path.join(dir, sessionId, 'state.json')
+      if (fs.existsSync(explicitFile)) {
+        return checkStateFile(explicitFile)
+      }
+      return null
+    }
+
+    // 2. 未指定 sessionId 时退化为扫描最近修改的候选状态
     const candidates = []
     for (const name of fs.readdirSync(dir)) {
       const file = path.join(dir, name, 'state.json')
@@ -55,17 +87,8 @@ export function findCardScope(filePath, env = process.env, now = Date.now()) {
     }
     candidates.sort((a, b) => b.mtime - a.mtime)
     for (const c of candidates.slice(0, SCAN_LIMIT)) {
-      let st
-      try { st = JSON.parse(fs.readFileSync(c.file, 'utf8')) } catch { continue }
-      if (!st || st.stale === true) continue
-      const card = st.card
-      if (!card || !Array.isArray(card.scope) || card.scope.length === 0) continue
-      const ts = Number(st.card_ts) || c.mtime
-      if (now - ts > CARD_TTL_MS) continue
-      const base = (card.env && card.env.project) || st.cwd || null
-      if (!base) continue
-      if (filePath && !within(normalizePath(filePath, base) || '', base)) continue
-      return { scope: card.scope.slice(0, 200), base, cardTs: ts, goal: String(card.goal || '').slice(0, 80) }
+      const res = checkStateFile(c.file)
+      if (res) return res
     }
   } catch { /* 目录不存在：没有卡 */ }
   return null

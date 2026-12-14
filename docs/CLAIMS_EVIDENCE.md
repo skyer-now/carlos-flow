@@ -62,6 +62,55 @@
 
 ---
 
+## 六、宿主安装升级与门禁修复交接收据（Merkle Receipt）
+
+- **交接日期**：2026-12-14
+- **交接目标**：门禁误判修复、会话与命令安全链漏洞封堵、宿主纯只读盘点命令（`doctor`）落地、安装器备份回滚加固。
+- **Merkle 交付根哈希 (Merkle Root)**：`9471b3cd69c9f047ac74d086d9c08f0672527823e4e7d535e58cdc1ab3f968d6`
+  - `leaf_card`（卡片叶哈希）：`c64cd7404184485b0781934a38beb5fa5642f042fbe07016614483a151e404fe`
+  - `leaf_verify`（验证叶哈希）：`4fae0e0baf382a2b5d151c62131d7b2103f1fb655c0cea11fde5607d0dd6588f`
+  - `leaf_audit`（双轴审查叶哈希）：`8b4fbab0c1643f8e1cc76a5cf8d2acea88c7e57f2aef581591cf25341ec23514`
+  - 裁定状态：`LOCAL`
+
+### 1. 核心修复与安全增强明细
+1. **消除只读组合命令误拦**：
+   - 修复 `src/judge/shell.js` 与 `src/judge/gate-eval.js`，严格识别 `2>&1`、`2>/dev/null` 与箭头 `=>`；
+   - 拆分组合管道子命令（如 `cd ... && git show ...`）逐段做只读判断，不再因路径字符串包含 `.carlos-flow` 等直接误判为改写状态。
+2. **封堵跨会话借用漏洞**：
+   - `plugins/carlos-flow-claude-hook.cjs` 与 `plugins/carlos-flow-kimi-hook.cjs` 正式向核心判定透传 `sessionId`；
+   - `src/judge/gate-eval.js` 中的 `getSessionClaimedRole` 严格绑定目标会话，不再借用其他会话的 `auditor` 角色；
+   - `src/judge/card-scope.js` 中的 `findCardScope` 增加 `sessionId` 可选参数，指定时仅限本会话状态，杜绝跨会话借卡。
+3. **修复 WorkBuddy 破坏性命令绕过漏洞**：
+   - `adapters/workbuddy/preflight.mjs` 中，修复重定向合法目标验证通过后提前 `return` 导致跳过后续危险命令安全检查的漏洞，命令继续流入完整安全规则判定。
+4. **免检意图识别强化**：
+   - `adapters/workbuddy/session.mjs` 扩展支持“开始免检”，并严格排除否定句式（如“不要免检”）与疑问句式，杜绝意图误判。
+5. **新增纯只读盘点命令**：
+   - `client/carlos.js` 新增 `carlos-flow doctor` 子命令（支持 `--json`），纯只读探测 Claude Code、OpenCode、Kimi 与 WorkBuddy 配置，不发网络请求、不写任何状态文件。
+6. **升级器备份与回滚机制落地**：
+   - `scripts/build-workbuddy.mjs` 中 `deployWorkbuddy` 实现同目录 staging 临时目录原子替换，出现异常自动从 backup 目录完整回滚；
+   - `client/carlos.js` 在 `init --target opencode` 时，识别并保留用户原有的 Python 隐藏启动器（`hidden-mcp-launcher.pyw`）与自定义参数，仅安全对齐 `index.js` 内核入口。
+7. **历史版本文档规范**：
+   - 清理 `CHANGELOG.md` 中 3.6.12 遗留的重复段落。
+
+### 2. 实测证据与验收记录
+- **专项测试套件**：
+  - `node test/gate-eval.test.mjs`：7 项测试全部 PASS（覆盖只读排障组合、引号重定向、跨会话审计隔离、命令安全检查）；
+  - `node test/platform-init.test.mjs`：25 项测试全部 PASS（覆盖 doctor 纯只读盘点、opencode 隐藏启动器保留、配置原子合并）；
+- **打包卫生扫描**：
+  - `node scripts/check-package-artifacts.mjs`：待打包源码树 394 个文件 100% 绿灯，0 个人路径泄漏，0 运行时工牌文件泄漏。
+
+### 3. 历史日志交叉核对与改动属实审核
+对照会话历史报告、本机实际配置文件以及真实执行日志进行逐条核验，结论如下：
+- **只读排障误拦核实属实**：历史日志中 `cd ... && git show ...` 曾因包含 `.carlos-flow` 路径被当成改写门禁状态阻断，现已通过子命令拆分与精确单词边界匹配彻底解决，7 项用例实测通过；
+- **跨会话借用漏洞核实属实**：历史 Hook 调用未携带 `sessionId`，导致 `getSessionClaimedRole` 遍历所有会话状态借用 `auditor` 角色造成误判。现已在 Hook 中透传并由 `gate-eval` 强校验绑定，跨会话隔离断言全通过；
+- **WorkBuddy 重定向提前放行漏洞核实属实**：审查 `preflight.mjs:199-206` 发现重定向通过直接 `return` 导致后续命令安全性检查被跳过，现已移除提前返回并接入后续命令判定；
+- **免检识别强化核实属实**：`session.mjs` 扩充了“开始免检”并加入了否定句和疑问句过滤，意图收敛通过；
+- **doctor 盘点属实**：`client/carlos.js` 新增 `doctor` 命令，无文件修改和网络请求，本机运行 `node client/carlos.js doctor` 正确检测到 Claude Code / OpenCode / Kimi / WorkBuddy 四大宿主；
+- **Python 隐藏启动器保留属实**：`opencode.json` 中的 `hidden-mcp-launcher.pyw` 在 `init --target opencode` 时被完整保留，仅更新了末尾 `index.js` 路径，测试已通过；
+- **WorkBuddy 同目录原子替换属实**：`build-workbuddy.mjs` 改为同目录下 staging 临时目录原子重命名与异常回滚，杜绝跨卷与覆盖损坏。
+
+---
+
 ## 维护约定
 
 1. 新增首页硬声明时，必须同时在本文件加一行证据，或加一个可复跑命令。

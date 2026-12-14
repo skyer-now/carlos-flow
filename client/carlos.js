@@ -75,13 +75,13 @@ function resolveBridgeToken() {
   return token;
 }
 
-const BRIDGE_TOKEN = process.argv[2] === "init" ? undefined : resolveBridgeToken();
+const BRIDGE_TOKEN = (process.argv[2] === "init" || process.argv[2] === "doctor") ? undefined : resolveBridgeToken();
 
 // 智能触发引擎（本文件是 ESM，必须用动态 import；require 在 ESM 中不存在）
 // 加载失败时降级为「不触发」，不影响主流程
 let TriggerEngine = null;
 try {
-  if (process.argv[2] !== "init") {
+  if (process.argv[2] !== "init" && process.argv[2] !== "doctor") {
     const triggerMod = await import(pathToFileURL(join(ROOT_ABS, "src", "trigger.js")).href);
     TriggerEngine = triggerMod.TriggerEngine || null;
   }
@@ -186,6 +186,125 @@ if (toolName === "init") {
   try { await runInit(); } catch (error) {
     console.error("初始化拒绝：" + error.message + "；请使用 --target generic 导出并手工核对。");
     process.exit(1);
+  }
+  process.exit(0);
+}
+
+// ===== doctor 命令：纯只读盘点与宿主配置诊断 =====
+if (toolName === "doctor") {
+  const isJson = process.argv.includes("--json");
+  const home = resolve(os.homedir());
+  const report = {
+    carlos_root: ROOT_ABS,
+    package_version: JSON.parse(readFileSync(join(ROOT_ABS, "package.json"), "utf8")).version,
+    hosts: {}
+  };
+
+  // 1. Claude Code 盘点
+  const claudeSettings = join(home, ".claude", "settings.json");
+  if (existsSync(claudeSettings)) {
+    try {
+      const cfg = JSON.parse(readFileSync(claudeSettings, "utf8").replace(/^﻿/, ""));
+      const hooks = cfg.hooks?.PreToolUse || [];
+      const carlosHooks = hooks.filter(e => {
+        const text = JSON.stringify(e);
+        return text.includes("carlos-flow") || text.includes("carlos");
+      });
+      report.hosts.claude_code = {
+        configured: true,
+        config_path: claudeSettings,
+        hook_count: carlosHooks.length,
+        has_legacy_script: existsSync(join(home, ".claude", "lib", "flow-gate.py")),
+        details: carlosHooks.map(h => ({
+          matcher: h.matcher,
+          commands: (h.hooks || []).map(x => x.command + " " + (x.args || []).join(" "))
+        }))
+      };
+    } catch (e) {
+      report.hosts.claude_code = { configured: true, error: e.message };
+    }
+  } else {
+    report.hosts.claude_code = { configured: false };
+  }
+
+  // 2. OpenCode 盘点
+  const ocConfig = join(home, ".config", "opencode", "opencode.json");
+  if (existsSync(ocConfig)) {
+    try {
+      const cfg = JSON.parse(readFileSync(ocConfig, "utf8").replace(/^﻿/, ""));
+      const mcpEntry = cfg.mcp?.["carlos-flow"];
+      const installedMarker = join(home, ".config", "opencode", "carlos-flow.installed.json");
+      report.hosts.opencode = {
+        configured: !!mcpEntry,
+        config_path: ocConfig,
+        mcp_command: mcpEntry?.command || null,
+        mcp_enabled: mcpEntry?.enabled !== false,
+        installed_marker: existsSync(installedMarker) ? JSON.parse(readFileSync(installedMarker, "utf8")) : null,
+        has_judge_plugin: existsSync(join(home, ".config", "opencode", "plugins", "carlos-flow-judge.js")),
+        has_trigger_plugin: existsSync(join(home, ".config", "opencode", "plugins", "carlos-flow-trigger.js"))
+      };
+    } catch (e) {
+      report.hosts.opencode = { configured: true, error: e.message };
+    }
+  } else {
+    report.hosts.opencode = { configured: false };
+  }
+
+  // 3. Kimi 盘点
+  const kimiConfig = join(home, ".kimi-code", "config.toml");
+  if (existsSync(kimiConfig)) {
+    try {
+      const text = readFileSync(kimiConfig, "utf8");
+      report.hosts.kimi = {
+        configured: text.includes("carlos-flow"),
+        config_path: kimiConfig,
+        has_hook_declared: text.includes("carlos-flow-kimi-hook")
+      };
+    } catch (e) {
+      report.hosts.kimi = { configured: true, error: e.message };
+    }
+  } else {
+    report.hosts.kimi = { configured: false };
+  }
+
+  // 4. WorkBuddy 盘点
+  const wbInstallDir = join(home, ".workbuddy", "plugins", "marketplaces", "workbuddy-plugins-local", "carlos-flow");
+  if (existsSync(wbInstallDir)) {
+    try {
+      const pkgJson = join(wbInstallDir, "package.json");
+      report.hosts.workbuddy = {
+        configured: true,
+        install_dir: wbInstallDir,
+        version: existsSync(pkgJson) ? JSON.parse(readFileSync(pkgJson, "utf8")).version : "unknown"
+      };
+    } catch (e) {
+      report.hosts.workbuddy = { configured: true, error: e.message };
+    }
+  } else {
+    report.hosts.workbuddy = { configured: false };
+  }
+
+  if (isJson) {
+    console.log(JSON.stringify(report, null, 2));
+  } else {
+    console.log("=== Carlos Flow Doctor: 宿主环境只读盘点 ===");
+    console.log(`包根目录: ${report.carlos_root}`);
+    console.log(`当前版本: ${report.package_version}\n`);
+    for (const [host, info] of Object.entries(report.hosts)) {
+      console.log(`[${host}]`);
+      if (!info.configured) {
+        console.log("  状态: 未检测到配置");
+      } else if (info.error) {
+        console.log(`  状态: 配置文件读取异常 (${info.error})`);
+      } else {
+        console.log("  状态: 已配置");
+        for (const [k, v] of Object.entries(info)) {
+          if (k !== "configured") console.log(`  - ${k}: ${typeof v === "object" ? JSON.stringify(v) : v}`);
+        }
+      }
+      console.log("");
+    }
+    console.log("提示：本命令仅做纯只读配置盘点，不执行网络请求或写入测试。");
   }
   process.exit(0);
 }
@@ -930,18 +1049,29 @@ async function runInit() {
     }
     const next = JSON.parse(JSON.stringify(value));
 
-    // 1) MCP：更新 command / type / enabled，保留用户在同一条目里写的其它键
+    // 1) MCP：更新 command / type / enabled，保留用户在同一条目里写的其它键（包括自定义启动器等）
     if (next.mcp === undefined) next.mcp = {};
     if (!next.mcp || typeof next.mcp !== 'object' || Array.isArray(next.mcp)) throw new Error('现有 mcp 字段不是对象，已停止且未做任何修改');
     const prevEntry = next.mcp['carlos-flow'] && typeof next.mcp['carlos-flow'] === 'object' && !Array.isArray(next.mcp['carlos-flow'])
       ? next.mcp['carlos-flow'] : {};
     const prevEnv = prevEntry.environment && typeof prevEntry.environment === 'object' && !Array.isArray(prevEntry.environment)
       ? prevEntry.environment : {};
+    
+    // 如果用户已有自定义 command（如 Python 隐藏启动器），只更新其中的 index.js 目标路径，不强制重写整个启动器
+    let updatedCommand = [process.execPath, join(ROOT_ABS, 'src', 'index.js')];
+    if (Array.isArray(prevEntry.command) && prevEntry.command.length > 2) {
+      const lastArg = String(prevEntry.command[prevEntry.command.length - 1]);
+      if (/index\.js$/i.test(lastArg)) {
+        updatedCommand = [...prevEntry.command];
+        updatedCommand[updatedCommand.length - 1] = join(ROOT_ABS, 'src', 'index.js');
+      }
+    }
+
     next.mcp['carlos-flow'] = {
       ...prevEntry,
-      type: 'local',
-      command: [process.execPath, join(ROOT_ABS, 'src', 'index.js')],
-      enabled: true,
+      type: prevEntry.type || 'local',
+      command: updatedCommand,
+      enabled: prevEntry.enabled !== undefined ? prevEntry.enabled : true,
       environment: { ...prevEnv, CARLOS_FLOW_HOME: flowHome },
     };
 

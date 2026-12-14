@@ -81,3 +81,47 @@ test('引号拼接的目标按完整词解析，写入门禁状态目录被拦�
   const r = bash(`echo x > "${h}/st"ate.json`)
   assert.equal(r.allow, false)
 })
+
+test('回归：cd ... && git show ... 组合只读命令不被误判为篡改配置', () => {
+  const cmd = 'cd /c/Users/EDY && git show HEAD:CHANGELOG.md | head -n 30'
+  const r = bash(cmd)
+  assert.equal(r.allow, true, `只读组合命令应放行：${cmd}`)
+})
+
+test('回归：只读 git diff / git show 即使包含门禁或配置状态关键词也不误判为改写状态', () => {
+  const cmd = 'git diff HEAD -- .carlos-flow/state.json'
+  const r = bash(cmd)
+  assert.equal(r.allow, true, `只读 diff 不应触发 gate_tamper: ${cmd}`)
+})
+
+test('安全隔离：指定 sessionId 时不跨会话借用其他会话的 auditor 角色', () => {
+  const runs = path.join(home, 'gate-state', 'runs')
+  const otherSid = 'other-auditor-session'
+  const mySid = 'my-normal-session'
+  fs.mkdirSync(path.join(runs, otherSid), { recursive: true })
+  fs.mkdirSync(path.join(runs, mySid), { recursive: true })
+
+  fs.writeFileSync(path.join(runs, otherSid, 'state.json'), JSON.stringify({
+    card_ts: Date.now(),
+    card: { goal: 'other goal', scope: ['src/app.js'], env: { project: cwd } },
+    claimed_role: 'auditor',
+    stale: false,
+    cwd
+  }))
+  fs.writeFileSync(path.join(runs, mySid, 'state.json'), JSON.stringify({
+    card_ts: Date.now(),
+    card: { goal: 'my goal', scope: ['src/app.js'], env: { project: cwd } },
+    claimed_role: 'executor',
+    stale: false,
+    cwd
+  }))
+
+  const r = evaluateToolCall({
+    tool: 'Write',
+    input: { path: 'src/app.js' },
+    cwd,
+    env,
+    sessionId: mySid
+  })
+  assert.equal(r.allow, true, '非 auditor 会话在其合法 scope 内应放行写入，不应被其它会话的 auditor 状态阻断')
+})

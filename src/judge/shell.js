@@ -158,14 +158,19 @@ export function classifyShell(command, opts = {}, depth = 0) {
   }
 
   // 是否可能改文件（只用于账本计数；无法逐文件核对，所以不据此拦截）。
+  // 注意：去除 2>&1 等重定向后，单独的 > 才算输出重定向。命令匹配须加单词边界 \b，避免 platform/model/used 误伤。
+  const sanitizedForWrites = text
+    .replace(/2\s*>\s*&1/g, '')
+    .replace(/(?:[0-2]|&)?>(?:>)?\s*(?:\/dev\/null|nul)\b/gi, '')
+    .replace(/=>/g, '==')
   const writes =
-    /(^|[^0-9&>])>{1,2}\s*[^\s&>|]/.test(text.replace(/2>&1/g, '').replace(/>\s*(nul|\/dev\/null)\b/gi, '')) ||
-    /\b(tee|sed\s+-i|set-content|add-content|out-file|new-item|mkdir|md|mv|move|cp|copy|ren|rename)\b/i.test(text) ||
+    /(^|[^0-9&>])>{1,2}\s*[^\s&>|]/.test(sanitizedForWrites) ||
+    /\b(tee|sed\s+-[^\s]*i|set-content|add-content|out-file|new-item|mkdir|md|mv|move|cp|copy|ren|rename)\b/i.test(text) ||
     /\b(npm|yarn|pnpm)\s+(i|install|uninstall|add|remove)\b/i.test(text) ||
     /\bgit\s+(apply|checkout|restore|commit|merge|rebase|stash|pull|cherry-pick)\b/i.test(text)
 
   // 门禁状态目录（授权台账、确认码、判定配置）：命令里涉及它且会写入或执行脚本时，必须用户确认。
-  // 只读查看（cat / type / ls）不拦，避免误伤日常排查。
+  // 只读查看（cat / type / ls / git diff / git show）不拦，避免误伤日常排查。
   if (depth === 0) {
     const lowText = text.replace(/\\/g, '/').toLowerCase()
     const touchesGate = lowText.includes('.carlos-flow') || lowText.includes('user-grants') ||

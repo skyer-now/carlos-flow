@@ -203,11 +203,11 @@ async function evaluatePreflightInner(ctx) {
             reason: `${verdict.reason}（命令: ${cmd}）`,
           }
         }
-        return verdict
+        // 注意：写目标检查通过后，绝不能提前 return 放行！整条命令仍须继续流转到 2b 执行破坏性命令安全判定
       }
     }
 
-    // 2b. 不写文件：按 ruleVerdict 判定规则自动处理
+    // 2b. 命令安全性：按 ruleVerdict 判定规则自动处理（包含危险命令/不可逆操作检查）
     const v = ruleVerdict({
       type: 'shell',
       tool: toolName,

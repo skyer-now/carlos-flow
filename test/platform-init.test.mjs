@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, symlinkSync, readdirSync, rmSync, realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve, dirname } from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { spawnSync, execFileSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 function refused(result) {
   assert.equal(typeof result.status, 'number', result.error?.message);
@@ -533,4 +533,67 @@ test('claude-code 安装：官方规范结构、备份与旧条目迁移测试',
   const baks = readdirSync(dir).filter(n => n.startsWith('settings.json.bak-carlos-'));
   assert.equal(baks.length, 1);
   assert.equal(readFileSync(join(dir, baks[0]), 'utf8'), original);
+});
+
+test('carlos-flow doctor: 纯只读盘点，不执行破坏性写入，支持 --json 输出', () => {
+  const f = fixture();
+  // 在 f.home 模拟写入 claude 与 opencode 配置
+  const claudeDir = join(f.home, '.claude'); mkdirSync(claudeDir, { recursive: true });
+  writeFileSync(join(claudeDir, 'settings.json'), JSON.stringify({
+    hooks: {
+      PreToolUse: [{
+        matcher: '.*',
+        hooks: [{ type: 'command', command: process.execPath, args: ['/path/to/carlos-flow-claude-hook.cjs'] }]
+      }]
+    }
+  }));
+
+  const ocDir = join(f.home, '.config', 'opencode'); mkdirSync(ocDir, { recursive: true });
+  writeFileSync(join(ocDir, 'opencode.json'), JSON.stringify({
+    mcp: { 'carlos-flow': { command: [process.execPath, '/path/to/src/index.js'] } }
+  }));
+
+  const child = execFileSync(process.execPath, [cli, 'doctor', '--json'], {
+    env: { ...process.env, ...f.env },
+    encoding: 'utf8',
+    windowsHide: true,
+  });
+
+  const report = JSON.parse(child);
+  assert.ok(report.carlos_root);
+  assert.ok(report.package_version);
+  assert.equal(report.hosts.claude_code.configured, true);
+  assert.equal(report.hosts.claude_code.hook_count, 1);
+  assert.equal(report.hosts.opencode.configured, true);
+  assert.equal(report.hosts.kimi.configured, false);
+});
+
+test('opencode 安装：保留用户的 Python 隐藏启动器包装', () => {
+  const f = fixture();
+  const ocDir = join(f.home, '.config', 'opencode'); mkdirSync(ocDir, { recursive: true });
+  const customLauncher = [
+    'pythonw.exe',
+    'C:/Users/mock-user/.local/bin/hidden-mcp-launcher.pyw',
+    process.execPath,
+    '/old/path/src/index.js'
+  ];
+  writeFileSync(join(ocDir, 'opencode.json'), JSON.stringify({
+    mcp: {
+      'carlos-flow': {
+        type: 'local',
+        command: customLauncher,
+        enabled: true
+      }
+    }
+  }));
+
+  const r = f.run('--target', 'opencode');
+  assert.equal(r.status, 0, r.stderr);
+  const cfg = JSON.parse(readFileSync(join(ocDir, 'opencode.json'), 'utf8'));
+  const cmd = cfg.mcp['carlos-flow'].command;
+  assert.equal(cmd[0], 'pythonw.exe');
+  assert.equal(cmd[1], 'C:/Users/mock-user/.local/bin/hidden-mcp-launcher.pyw');
+  assert.equal(cmd[2], process.execPath);
+  assert.ok(cmd[3].replace(/\\/g, '/').endsWith('src/index.js'));
+  assert.notEqual(cmd[3], '/old/path/src/index.js');
 });

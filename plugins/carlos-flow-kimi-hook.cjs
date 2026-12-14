@@ -40,7 +40,8 @@ process.stdin.on("end", async () => {
     const verdict = evaluateToolCall({
       tool: toolName,
       input: toolInput,
-      cwd
+      cwd,
+      sessionId
     });
 
     if (!verdict.allow) {

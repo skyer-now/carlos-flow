@@ -55,8 +55,11 @@ export function injectTrustedSession(toolName, originalInput, hostSessionId) {
 export function detectBypassCommand(text) {
   const t = String(text || '').trim()
   if (!t) return null
-  if (/(关闭|取消|关掉)\s*免检/.test(t)) return 'off'
-  if (/(开启|打开|启用|允许)\s*免检/.test(t)) return 'on'
+  // 否定或疑问句直接忽略，严防误触发
+  if (/(不|别|严禁|禁止|未|无需|不要).*(免检|开启|打开)/.test(t)) return null
+  if (/\?|？|吗|么|呢|是否|能否/.test(t)) return null
+  if (/(关闭|取消|关掉|停止|撤销)\s*免检/.test(t)) return 'off'
+  if (/(开启|打开|启用|允许|开始)\s*免检/.test(t)) return 'on'
   return null
 }
 
