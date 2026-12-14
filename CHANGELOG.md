@@ -1,3 +1,14 @@
+## [3.10.3] - 2026-12-13 — 拆分后补变异覆盖；shared.js 拆分回退留档
+
+### ✨ 新增 | Added
+
+- **接缝变异体 M27/M28**（`scripts/mutation-check.mjs`）：工件读取的会话身份校验、无法验证声明的卡内验收项校验，各加一条负对照；均手工验证「注入后套件红、还原后绿」。
+- **锚点解析按文件族并集**（`scripts/check-mutant-anchors.mjs` / `scripts/mutation-check.mjs`）：拆分后锚点可能落在 `gate-*` 任一文件，定位要求跨文件唯一。
+
+### 🚀 改进 | Changed
+
+- **`shared.js` 拆分回退留档**（`docs/ROADMAP.md`）：拆出四个 `shared-*` 模块后 `test:audit` 稳定复现 1 条失败，预算内未定位根因，已整体回退；下一步按「先拆单块 → 立刻跑 test:audit」增量推进。
+
 ## [3.10.2] - 2026-12-13 — handlers 按领域拆分（纯结构重构）
 
 ### 🚀 改进 | Changed

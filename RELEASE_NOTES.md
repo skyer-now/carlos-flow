@@ -1,3 +1,40 @@
+# Carlos Flow v3.10.3 发布说明
+
+本版本补上**拆分后的变异覆盖**，并如实记录一次被回退的重构。
+
+## 一、变异体补齐（28 个）
+
+拆分把代码搬到新文件后，原有用例仍在守，但**变异覆盖没有跟上**——把判定改坏也没有负对照。本版新增两条接缝变异体：
+
+| 变异体 | 注入点 | 谁抓得住 |
+|---|---|---|
+| M27 工件不校验会话身份 | `src/handlers/read-artifact.js` 的 `if (!trustedSessionId)` | `test:artifact`（34 条） |
+| M28 无法验证项不校验卡内验收项 | `src/unverifiable.js` 的 `if (!items.includes(item))` | `test:unverifiable`（28 条） |
+
+两条都做了**手工检出验证**：注入后对应套件退出码 1，还原后通过；`check:anchors` 28/28 唯一锚点与语法有效。
+
+## 二、一次被回退的重构（如实记录）
+
+`shared.js`（1008 行）的拆分已经动手：抽出 `shared-audit` / `shared-projection` / `shared-guide` / `shared-repo` 四个模块并 re-export。
+结果 `test:audit` 稳定复现 1 条失败（多进程 161 条场景），在本次预算内**没有定位到根因**——已整体回退，没有把回归带进发布。
+
+结论与下一步写在 `docs/ROADMAP.md`：这类模块枢纽要按「先拆单块 → 立刻跑 test:audit」的增量法推进，不能一次拆四块。
+
+## 三、当前 handlers 体量
+
+| 文件 | 行数 |
+|---|---|
+| `shared.js` | 1008（未拆，见上） |
+| `gate-verdict.js` | 887 |
+| `gate-submit.js` | 879 |
+| 其余 17 个文件 | 均 < 800 |
+
+## 四、验证
+- 本地：`check:anchors` 28/28、`check:params` / `check:stubs` / `check:no-dead-handler` / `check:ci-coverage` 50/50 全过。
+- CI：三系统矩阵全绿后才打标签发布。
+
+---
+
 # Carlos Flow v3.10.2 发布说明
 
 纯结构重构，**不改任何门禁行为**：把 handlers 里几个巨型文件按领域拆开，让每个文件的职责可读、可测、可审。

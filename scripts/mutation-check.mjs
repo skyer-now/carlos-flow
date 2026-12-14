@@ -38,6 +38,10 @@ export const MUTANTS = [
   mutant('M19-负对照还原不核对', '还原摘要核对恒真', 'src/dispatch.js', 'restoreReport = verifyRestoredState(saved, currentDigests)', 'restoreReport = { ok: true, checked: 0, mismatched: [], unreadable: [] }'),
   mutant('M20-死锁号不回收', '忽略已死锁持有者', 'src/state.js', "if (err && err.code === 'ESRCH') holderDead = true", 'if (false) holderDead = true'),
   mutant('M8-未派发可记PASS', '裁定不再检查真实派发计数', 'src/index.js', "if (verdict === 'PASS' && !(Number(state.dispatch_count) > 0)) {", 'if (false) {'),
+  // v3.10.2 拆分出的新文件：把「拆分接缝」也纳入变异覆盖，
+  // 否则拆完之后这两处安全判定就没有负对照了。
+  mutant('M27-工件不校验会话身份', '读取工件不再要求可信会话身份', 'src/handlers/read-artifact.js', 'if (!trustedSessionId) {', 'if (false) {'),
+  mutant('M28-无法验证项不校验卡内验收项', '凭空声明的验收项被放行', 'src/unverifiable.js', 'if (!items.includes(item)) {', 'if (false) {'),
 ].map(m => m.file === 'src/index.js' ? { ...m, file: 'src/handlers/gate.js' } : m)
 
 export function inject(m, source) {

@@ -1,7 +1,7 @@
 # 🛡️ Carlos 工作流 (carlos-flow)
 
 [![Build Status](https://img.shields.io/badge/build-passing-brightgreen)](https://github.com/skyer-now/carlos-flow)
-[![Version](https://img.shields.io/badge/version-3.10.2-blue)](https://www.npmjs.com/package/carlos-flow)
+[![Version](https://img.shields.io/badge/version-3.10.3-blue)](https://www.npmjs.com/package/carlos-flow)
 [![Glama](https://img.shields.io/badge/glama-mcp-green)](https://glama.ai/mcp/servers/skyer-now/carlos-flow)
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
@@ -215,7 +215,14 @@ node <npm-global-root>/carlos-flow/telemetry/uploader/telemetry-push.mjs --unins
 
 ---
 
-## 🌟 核心特性与亮点 (v3.10.2)
+## 🌟 核心特性与亮点 (v3.10.3)
+
+### v3.10.3 更新说明：拆分后补变异覆盖
+
+* **28 个变异体**：新增 M27（工件读取的会话身份校验）与 M28（无法验证声明的卡内验收项校验），两条都手工验证过「注入后套件红、还原后绿」——拆分后的新文件不再是变异覆盖的盲区。
+* **锚点按文件族并集定位**：拆分后锚点可能落在 `gate-*` 任一文件，定位要求跨文件唯一，`check:anchors` 28/28 通过。
+* **一次被回退的重构如实留档**：`shared.js` 拆出四个模块后 `test:audit` 稳定复现 1 条失败，预算内没定位到根因，已整体回退——没有把回归带进发布；下一步按增量法推进，记录在 ROADMAP。
+
 
 ### v3.10.2 更新说明：handlers 按领域拆分（纯重构）
 

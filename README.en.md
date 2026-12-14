@@ -162,7 +162,14 @@ This change adds the previously missing MCP production wiring. The caller may su
 
 ---
 
-## 🌟 Highlights & New Features in v3.10.2
+## 🌟 Highlights & New Features in v3.10.3
+
+### v3.10.3 Changelog: mutation coverage for the split seams
+
+* **28 mutants**: added M27 (artifact session-identity check) and M28 (declared-unverifiable acceptance-item check), both manually verified — the suite fails with the mutation and passes after restoring. New files are no longer a blind spot for mutation coverage.
+* **Anchor resolution across a file family**: after the split an anchor may live in any `gate-*` file, so resolution now requires exactly one cross-file hit; `check:anchors` passes 28/28.
+* **One reverted refactor, documented honestly**: splitting `shared.js` into four modules reproducibly broke one `test:audit` case; the root cause was not found within budget, so the split was reverted rather than shipped. The follow-up (incremental one-block-at-a-time) is recorded in ROADMAP.
+
 
 ### v3.10.2 Changelog: handlers split by domain (structural only)
 
