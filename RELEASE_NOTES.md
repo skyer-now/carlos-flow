@@ -1,3 +1,44 @@
+# Carlos Flow v3.10.5 发布说明
+
+**macOS 真机验收完成**，并修掉验收抓到的两个「看起来成功、其实没做」。
+
+## 一、真机验收结果（v3.10.3 装到 Mac 上实测）
+
+| 检查组 | 结果 |
+|---|---|
+| 安装 + 入口 | ✅ 安装正常；入口首行 `#!/usr/bin/env node\n`，**无 `\r`**；CLI 可启动 |
+| 门禁拦截 | ✅ 无卡 `2` / 卡内 `0` / 卡外 `2` ——机械判定在 macOS 成立 |
+| launchd 调度 | ⚠️ 机制可用，但暴露下面两个问题（本版已修） |
+
+环境：MacBook Pro（Intel）/ macOS 15.7.9 / node v22.12.0。
+
+## 二、修掉的两个问题
+
+**1. 软链接路径下上传器静默不执行（`telemetry/uploader/telemetry-push.mjs`）**
+`isEntry` 原先用 `path.resolve(argv[1]) === path.resolve(SELF)`：macOS 的 `/tmp` 指向 `/private/tmp`，`argv[1]` 是字面路径、`SELF` 已是真实路径 → 判定失配 → `main()` 不执行，`--print-command` / `--install-schedule` / `--uninstall-schedule` 全部 **exit 0 且零输出**。
+现改为两边都折 `realpathSync`（失败回退 `path.resolve`）。覆盖 `/tmp`、部分 `/var`、符号链接的 home、包管理器 shim 等所有软链调用路径。
+
+**2. `--install-schedule` 从未被解析（同文件）**
+`--print-command` 打印的一行命令里带着 `--install-schedule`，但 `main()` 没有这个分支 → 被当未知参数忽略，退化成「运行一次 + 顺带注册」，用户以为只装调度却立刻发了一次遥测。
+现在：**只注册、随即退出、不上报**；`--dry-run` 只报告将注册；关掉遥测（`CARLOS_FLOW_TELEMETRY=0` / `DO_NOT_TRACK=1`）时明确拒绝并 exit 1。
+
+## 三、测试（带负对照）
+
+新增 `test/telemetry-cli-entry.test.mjs`（6 条），已接入 `test:all` 与 CI：
+
+- 直接路径 `--print-command` 有输出（对照）
+- **经符号链接目录调用仍有输出**（把旧的比较方式注回去，这条立刻红：`exit=0` 且 stdout 为空，与 Mac 上的症状一致）
+- `--install-schedule --dry-run`：只报告将注册，明确「未执行、未上报」
+- 不再顺带触发上报
+- 关闭遥测时 `--install-schedule` 被拒绝（exit 1）
+- `--print-command` 的一行确实带 `--install-schedule`（文档与实现一致）
+
+## 四、验证
+- 本地：`test:telemetry-cli` 6/6、全部 `check:*` 与 `test:all` 通过。
+- CI：三系统矩阵全绿后才打标签发布。
+
+---
+
 # Carlos Flow v3.10.4 发布说明
 
 纯结构重构，**不改任何门禁行为**：把上次回退的 `shared.js` 按「一次一块」拆完。

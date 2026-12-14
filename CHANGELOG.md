@@ -1,3 +1,15 @@
+## [3.10.5] - 2026-12-14 — macOS 真机验收完成；修掉两处静默失效
+
+### 🐞 修复 | Fixed
+
+- **软链接路径下上传器静默不执行**（`telemetry/uploader/telemetry-push.mjs`）：入口判定原先按字面路径比较，macOS `/tmp`→`/private/tmp` 别名导致 `main()` 不执行，命令 exit 0 却什么都没做。现在两边都折 `realpathSync`。
+- **`--install-schedule` 未被解析**（同文件）：该 flag 曾被忽略并退化为「运行一次 + 顺带注册」，会意外触发一次上报。现为显式分支：只注册、不上报；`--dry-run` 只报告；关闭遥测时拒绝并 exit 1。
+
+### ✅ 验证 | Verified
+
+- **macOS 真机验收完成**（2026-12-14，MacBook Pro / macOS 15.7.9 / Intel）：安装、入口 LF、门禁 2/0/2、launchd 注册与卸载全部实测通过；`docs/PORTABILITY.md` 已按事实更新。
+- **新增 `test/telemetry-cli-entry.test.mjs`（6 条）**：覆盖软链调用与显式注册语义，两条关键断言都做过负对照（注入旧逻辑即红），已接入 `test:all` 与 CI。
+
 ## [3.10.4] - 2026-12-14 — shared.js 按「一次一块」拆分完成（1008 → 679）
 
 ### 🚀 改进 | Changed

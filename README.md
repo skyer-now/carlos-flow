@@ -1,7 +1,7 @@
 # 🛡️ Carlos 工作流 (carlos-flow)
 
 [![Build Status](https://img.shields.io/badge/build-passing-brightgreen)](https://github.com/skyer-now/carlos-flow)
-[![Version](https://img.shields.io/badge/version-3.10.4-blue)](https://www.npmjs.com/package/carlos-flow)
+[![Version](https://img.shields.io/badge/version-3.10.5-blue)](https://www.npmjs.com/package/carlos-flow)
 [![Glama](https://img.shields.io/badge/glama-mcp-green)](https://glama.ai/mcp/servers/skyer-now/carlos-flow)
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
@@ -215,7 +215,14 @@ node <npm-global-root>/carlos-flow/telemetry/uploader/telemetry-push.mjs --unins
 
 ---
 
-## 🌟 核心特性与亮点 (v3.10.4)
+## 🌟 核心特性与亮点 (v3.10.5)
+
+### v3.10.5 更新说明：macOS 真机验收完成
+
+* **macOS 实机验收通过**（MacBook Pro / macOS 15.7.9）：装包后入口首行是 LF（无 `\r`）、门禁拦截 2/0/2（无卡拦 / 卡内放 / 卡外拦）、launchd 注册与卸载都实测可用。`docs/PORTABILITY.md` 已按事实改写（Linux 仍只有 CI 证据）。
+* **修掉真机抓到的两个「看起来成功、其实没做」**：① 经软链接路径（macOS `/tmp`→`/private/tmp`）调用上传器时入口判定失配，命令 exit 0 却零输出；② `--install-schedule` 从未被解析，会退化成「顺带跑一次上报」——现在只注册、不上报。
+* **测试有负对照**：新增 6 条，把旧的比较方式注回去会立刻红（`exit=0` + 空输出，正是 Mac 上的症状）。
+
 
 ### v3.10.4 更新说明：shared.js 拆分完成（1008 → 679）
 

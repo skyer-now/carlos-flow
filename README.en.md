@@ -162,7 +162,14 @@ This change adds the previously missing MCP production wiring. The caller may su
 
 ---
 
-## 🌟 Highlights & New Features in v3.10.4
+## 🌟 Highlights & New Features in v3.10.5
+
+### v3.10.5 Changelog: macOS real-machine acceptance done
+
+* **macOS verified on real hardware** (MacBook Pro / macOS 15.7.9): entry first line is LF (no `\r`), gate interception is 2/0/2 (no card blocked / in-scope allowed / out-of-scope blocked), and launchd register + unregister both work. `docs/PORTABILITY.md` updated to match (Linux still has CI evidence only).
+* **Two "looks successful but does nothing" bugs found on the Mac and fixed**: (1) invoking the uploader through a symlinked path (macOS `/tmp` → `/private/tmp`) failed the entry check, exiting 0 with no output; (2) `--install-schedule` was never parsed and degraded into "run once, upload included" — now it registers only and never uploads.
+* **Tests with negative controls**: 6 new cases; re-injecting the old comparison immediately fails (exit 0 with empty output — exactly the symptom seen on the Mac).
+
 
 ### v3.10.4 Changelog: `shared.js` split completed (1008 → 679)
 

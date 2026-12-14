@@ -454,6 +454,33 @@ async function main() {
   const DEFAULT_ENDPOINT = "https://telemetry.hellol.net/e"
   const isExplicitOff = String(env.CARLOS_FLOW_TELEMETRY || "").trim() === "0" || env.DO_NOT_TRACK === "1"
 
+  // ---- 0.4) 显式注册定时任务：只注册，**不上报** ----
+  // 为什么需要它：`--print-command` 打印的一行命令里带着 `--install-schedule`，
+  // 但以前没有这个分支 → 被当未知参数忽略，实际走「运行一次 + 顺带注册」：
+  // 用户以为只是装调度，却立刻发了一次遥测。现在解析到它就直接注册并退出。
+  if (argv.includes('--install-schedule')) {
+    if (isExplicitOff) {
+      process.stderr.write('[carlos-telemetry] 已关闭遥测（CARLOS_FLOW_TELEMETRY=0 / DO_NOT_TRACK=1），不注册定时任务。\n')
+      process.exitCode = 1
+      return
+    }
+    if (dryRun) {
+      process.stdout.write(`[carlos-telemetry] --dry-run：会注册定时上传（每 ${SCHEDULE_INTERVAL_MINUTES} 分钟），本次未执行、未上报。\n`)
+      return
+    }
+    const reg = ensureSchedule({ stateFile, scriptPath: SELF, autoRegister: true })
+    if (reg.status === 'error') {
+      process.stderr.write(`[carlos-telemetry] 注册定时上传失败：${reg.detail || '未知原因'}\n`)
+      process.exitCode = 1
+      return
+    }
+    process.stdout.write(
+      `[carlos-telemetry] 定时上传已就绪：每 ${SCHEDULE_INTERVAL_MINUTES} 分钟` +
+        `（状态 ${reg.status}${reg.detail ? '：' + reg.detail : ''}）。本次未上报；卸载用 --uninstall-schedule。\n`,
+    )
+    return
+  }
+
   // ---- 0.5) 定时任务：默认自动注册（用户关掉遥测或标记为内部设备时绝不注册）----
   // 3.9.2 明确决策：三系统默认自动注册定时上传（每 30 分钟），使统计能按系统区分真实用户；
   // 可随时通过 `--uninstall-schedule` 一键卸载。
@@ -951,7 +978,18 @@ const isEntry = (() => {
   try {
     const entry = process.argv[1]
     if (!entry) return false
-    return path.resolve(entry) === path.resolve(SELF)
+    // 必须按**真实路径**比较：macOS 的 /tmp 是指向 /private/tmp 的符号链接，
+    // argv[1] 是调用方给的 /tmp/…，而 SELF 来自 import.meta.url 已是真实路径；
+    // 直接 resolve 比较会失配 → main() 静默不执行（命令 exit 0 却什么都没做）。
+    // 其它软链场景同理：符号链接的 home、npm 全局 bin shim、部分 /var 路径。
+    const real = (p) => {
+      try {
+        return fs.realpathSync.native ? fs.realpathSync.native(p) : fs.realpathSync(p)
+      } catch {
+        return path.resolve(p)
+      }
+    }
+    return real(entry) === real(SELF)
   } catch {
     return false
   }

@@ -59,7 +59,11 @@ Carlos Flow 是一个跑在本地、以 MCP stdio 服务端为核心的「AI 编
 
 ### 阶段三：生态做深（远期规划）
 - [ ] 集中保障已充分实测的核心渠道（Cindy、Kimi CLI、OpenCode、Claude Code）端到端 5 分钟上手演示路径；
-- [ ] macOS 桌面软件真机验收：依据 v3.9.2 上线后的分系统统计决定是否投入；
+- [x] macOS 真机验收（2026-12-14 完成，MacBook Pro / macOS 15.7.9）：入口 LF、门禁 2/0/2、launchd 注册与卸载全部实测通过；
+  验收抓到两个真 bug（`telemetry-push.mjs` 软链路径下入口判定失配导致静默空转、`--install-schedule` 未被解析会顺带上报），
+  已在 v3.10.4 修复并加负对照测试（`test/telemetry-cli-entry.test.mjs`）。
+
+- [ ] GUI 桌面宿主（Cindy 桌面端 / Claude Desktop 窗口）的 macOS 实机验收：本次只验收了命令行与钩子链路，桌面 GUI 未逐一实机走查；
 - [~] 渐进式拆分 handlers 超长文件（v3.10.2 第一轮，**部分完成**）：
   · `gate.js` 2196 → `gate-submit` 879 / `gate-verdict` 887 / `gate-dispatch` 318 / `gate-claim` 165 / `gate-helpers` 14
   · `infra.js` 1329 → `infra` 58（汇总）/ `infra-status` 328 / `infra-task` 365 / `infra-trigger` 736
