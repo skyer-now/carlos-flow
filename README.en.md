@@ -23,15 +23,16 @@ Whether you use OpenCode, Claude Code, Kimi CLI, Cursor or Cline — every edit 
 | Typical failure | What carlos-flow does |
 |---|---|
 | You asked for one endpoint fix; it refactored half the repo | **Scope gate**: a task card pins the allowed files (down to function level). Out-of-scope writes are blocked *before* the tool runs — no reliance on agent goodwill |
-| It says "all tests pass" without running anything | **Evidence gate**: no real process exit code plus a negative control proving the test can actually fail means it cannot be marked complete |
+| It says "all tests pass" without running anything | **Evidence gate**: no real process exit code plus a negative control proving the test can actually fail means it cannot be marked complete; items inherently impossible to verify via machine commands (e.g. aesthetic tone, UX feel) must be explicitly recorded as `unverifiable` with concrete reasons, refusing verbal hand-waving |
 | Tens of thousands of log lines blow up the context | **Output governance**: large output is persisted as an artifact and read back by line ranges; only metadata stays in context |
 
 ---
 
-## 💊 Three differentiators
+## 💊 Four core capabilities
 
 - **📼 Audit trail**: every decision and change goes into a SHA-256 hash chain that can be verified offline. The default is a bare hash, which only detects accidental corruption; setting `CARLOS_FLOW_AUDIT_KEY` upgrades it to HMAC and can detect **deliberate tampering** — verification output states which mode is in use, with no overclaiming.
 - **⏪ Plan-based restore (never automatic)**: authorized files are snapshotted at dispatch time; `flow_revert_plan` produces a human-readable restore plan and re-checks file digests. **The plan does not execute itself** — a human confirms first. No silent rollbacks.
+- **📝 Honest accounting for unverified items (unverifiable)**: for acceptance items that cannot be proven by automated commands, reviewers must declare them item by item on PASS (`unverifiable: [{ item, reason }]`). Items must strictly match card acceptance text, no gate is relaxed, and reasons are projected onto Section 4b of the delivery QA sheet to eliminate "looks good to me" hand-waving.
 - **💰 Context savings**: artifact handles, line-range slicing, field projection and progressive schemas. Re-run it yourself with `npm run bench:tokens` — measured here (single scenarios): a 5000-line log (~274KB) folds to **−98.0%**; reading 50 lines back from an artifact **−61.3%**; status field projection **−93.1%**; single-action schema **−95.0%**. A 500-line log only saves about 79%: **the gain grows with output size, it is not a blanket promise**.
 
 ---
