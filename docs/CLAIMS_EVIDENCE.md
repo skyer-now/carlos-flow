@@ -87,17 +87,18 @@
 4. **免检意图识别强化**：
    - `adapters/workbuddy/session.mjs` 扩展支持“开始免检”，并严格排除否定句式（如“不要免检”）与疑问句式，杜绝意图误判。
 5. **新增纯只读盘点命令**：
-   - `client/carlos.js` 新增 `carlos-flow doctor` 子命令（支持 `--json`），纯只读探测 Claude Code、OpenCode、Kimi 与 WorkBuddy 配置，不发网络请求、不写任何状态文件。
+   - `client/carlos.js` 新增 `carlos-flow doctor` 子命令（支持 `--json`），纯只读探测 Claude Code、OpenCode、Kimi、WorkBuddy 与 Codex 配置，不发网络请求、不写任何状态文件。
 6. **升级器备份与回滚机制落地**：
    - `scripts/build-workbuddy.mjs` 中 `deployWorkbuddy` 实现同目录 staging 临时目录原子替换，出现异常自动从 backup 目录完整回滚；
-   - `client/carlos.js` 在 `init --target opencode` 时，识别并保留用户原有的 Python 隐藏启动器（`hidden-mcp-launcher.pyw`）与自定义参数，仅安全对齐 `index.js` 内核入口。
+   - `client/carlos.js` 在 `init --target opencode` 时，识别并保留用户原有的 Python 隐藏启动器（`hidden-mcp-launcher.pyw`）与自定义参数，仅安全对齐 `index.js` 内核入口；
+   - `client/carlos.js` 新增 `init --target codex` 原生安装器，自动配置 `~/.codex/config.toml` 与 `~/.codex/hooks.json`，带备份且保证幂等。
 7. **历史版本文档规范**：
    - 清理 `CHANGELOG.md` 中 3.6.12 遗留的重复段落。
 
 ### 2. 实测证据与验收记录
 - **专项测试套件**：
   - `node test/gate-eval.test.mjs`：7 项测试全部 PASS（覆盖只读排障组合、引号重定向、跨会话审计隔离、命令安全检查）；
-  - `node test/platform-init.test.mjs`：25 项测试全部 PASS（覆盖 doctor 纯只读盘点、opencode 隐藏启动器保留、配置原子合并）；
+  - `node test/platform-init.test.mjs`：26 项测试全部 PASS（覆盖 doctor 纯只读盘点、opencode 隐藏启动器保留、codex 原生安装及幂等合并、配置原子合并）；
 - **打包卫生扫描**：
   - `node scripts/check-package-artifacts.mjs`：待打包源码树 394 个文件 100% 绿灯，0 个人路径泄漏，0 运行时工牌文件泄漏。
 
@@ -107,9 +108,10 @@
 - **跨会话借用漏洞核实属实**：历史 Hook 调用未携带 `sessionId`，导致 `getSessionClaimedRole` 遍历所有会话状态借用 `auditor` 角色造成误判。现已在 Hook 中透传并由 `gate-eval` 强校验绑定，跨会话隔离断言全通过；
 - **WorkBuddy 重定向提前放行漏洞核实属实**：审查 `preflight.mjs:199-206` 发现重定向通过直接 `return` 导致后续命令安全性检查被跳过，现已移除提前返回并接入后续命令判定；
 - **免检识别强化核实属实**：`session.mjs` 扩充了“开始免检”并加入了否定句和疑问句过滤，意图收敛通过；
-- **doctor 盘点属实**：`client/carlos.js` 新增 `doctor` 命令，无文件修改和网络请求，本机运行 `node client/carlos.js doctor` 正确检测到 Claude Code / OpenCode / Kimi / WorkBuddy 四大宿主；
+- **doctor 盘点属实**：`client/carlos.js` 新增 `doctor` 命令，无文件修改和网络请求，本机运行 `node client/carlos.js doctor` 正确检测到 Claude Code / OpenCode / Kimi / WorkBuddy / Codex 五大宿主；
 - **Python 隐藏启动器保留属实**：`opencode.json` 中的 `hidden-mcp-launcher.pyw` 在 `init --target opencode` 时被完整保留，仅更新了末尾 `index.js` 路径，测试已通过；
-- **WorkBuddy 同目录原子替换属实**：`build-workbuddy.mjs` 改为同目录下 staging 临时目录原子重命名与异常回滚，杜绝跨卷与覆盖损坏。
+- **WorkBuddy 同目录原子替换属实**：`build-workbuddy.mjs` 改为同目录下 staging 临时目录原子重命名与异常回滚，杜绝跨卷与覆盖损坏；
+- **Codex CLI 日志卡点复原与适配属实**：依据 `~/.codex/sessions` 中 `01a27401-9331`、`01a27524-9609` 与 `01a27533-1070` 真实历史日志，排查并修复了 `2>$null` 伪重定向被误拦截的问题，在 `carlos-flow-claude-hook.cjs` 中增强了 Codex 环境识别与 exit(0) 结构化阻断协议，并补齐了 `init --target codex` 原生安装器与单元测试。
 
 ---
 

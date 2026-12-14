@@ -7,6 +7,8 @@
 // 现在的规则：
 //   · 只允许审查角色在记 PASS 时**逐项**声明，且必须写明原因；
 //   · 声明的项必须是卡上真实存在的验收项（不能凭空造，也不能拿它替换失败的项）；
+//   · 只有**开卡时通过 unverifiableAcceptance 明确标记为无法机器验证**的验收项才允许声明
+//     （不能事后把普通可验证项标成无法验证来记账）；
 //   · 声明**不放宽任何门禁**：验证、负对照、双轴审查照旧必须齐备；
 //   · 声明会被记进状态与审计，并出现在交付单的独立小节里，明确标注「未机器验证」。
 //
@@ -23,10 +25,11 @@ const asText = (v) => (typeof v === 'string' ? v.trim() : '')
  * 归一化并校验声明列表。
  * @param {unknown} raw 调用方传入的 unverifiable
  * @param {string[]} acceptance 卡上的验收项
+ * @param {string[]} allowedUnverifiable 开卡时显式标记为「无法机器验证」的验收项白名单
  * @returns {null | Array<{item: string, reason: string}>} null 表示未声明
  * @throws {Error} 任何不合规都抛错（fail-closed，不做静默丢弃）
  */
-export function normalizeUnverifiable(raw, acceptance) {
+export function normalizeUnverifiable(raw, acceptance, allowedUnverifiable = []) {
   if (raw === undefined || raw === null) return null
   if (!Array.isArray(raw)) throw new Error('unverifiable 必须是数组：[{ item, reason }]')
   if (raw.length === 0) return null
@@ -35,6 +38,9 @@ export function normalizeUnverifiable(raw, acceptance) {
   }
 
   const items = Array.isArray(acceptance) ? acceptance.map(asText).filter(Boolean) : []
+  const allowedItems = Array.isArray(allowedUnverifiable)
+    ? allowedUnverifiable.map(asText).filter(Boolean)
+    : []
   const seen = new Set()
   const out = []
   let bytes = 0
@@ -57,6 +63,12 @@ export function normalizeUnverifiable(raw, acceptance) {
     if (!items.includes(item)) {
       const hint = items.length ? `卡上的验收项：${items.map((s) => `「${s}」`).join('、')}` : '当前卡没有验收项'
       throw new Error(`unverifiable[${index}] 的 item 不是卡上的验收项：${item}；${hint}`)
+    }
+    if (!allowedItems.includes(item)) {
+      throw new Error(
+        `unverifiable[${index}] 的 item 未在开卡时标记为无法机器验证：${item}；` +
+          '请在提交任务卡时通过 unverifiableAcceptance 显式声明该验收项（不能把普通可验证项事后标成无法验证）',
+      )
     }
     if (seen.has(item)) throw new Error(`unverifiable 重复声明了同一验收项：${item}`)
     seen.add(item)

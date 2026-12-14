@@ -71,18 +71,16 @@ const LOCK_FILES = new Set([
 ]);
 
 /**
- * 灰度引擎运行时配置加载与获取
- * 模式说明：
- * - enforce: 生产严格模式（对 FAIL 规则执行硬阻断）
- * - shadow: 影子模式（仅记录审计日志，全量放行不阻断业务）
- * - bypass / disabled: 一键降级熔断（关闭所有拦截与规则校验）
+ * 规则引擎运行时配置。
+ *
+ * 安全红线（2026-12 加固）：规则引擎**不允许通过任何环境变量或配置文件被降级/关闭**。
+ * 旧版读取 CARLOS_RULES_MODE / CARLOS_RULES_BYPASS 及 rules-config.json 的 mode，
+ * 可将 16 条安全规则切到 shadow / bypass（全量放行），等于一个可被环境变量或脚本
+ * 静默关闭的门禁开关。现在 mode 恒为 enforce，配置文件只允许调整 alarmThresholds。
  */
 export function getRulesEngineConfig() {
-  const envMode = (process.env.CARLOS_RULES_MODE || '').toLowerCase();
-  const isKillSwitch = process.env.CARLOS_RULES_BYPASS === '1' || process.env.CARLOS_RULES_BYPASS === 'true';
-
-  let config = {
-    mode: isKillSwitch ? 'bypass' : (envMode || 'enforce'), // enforce | shadow | bypass
+  const config = {
+    mode: 'enforce',
     strictRules: ['R3', 'R7', 'R8', 'R9'],
     confirmableRules: ['R1', 'R2', 'R12', 'R14', 'R15'],
     advisoryRules: ['R4', 'R5', 'R10', 'R13'],
@@ -94,36 +92,50 @@ export function getRulesEngineConfig() {
   try {
     if (fs.existsSync(configFile)) {
       const parsed = JSON.parse(fs.readFileSync(configFile, 'utf8'));
-      config = {
-        ...config,
-        ...parsed,
-        alarmThresholds: { ...DEFAULT_ALARM_THRESHOLDS, ...(parsed.alarmThresholds || {}) },
-      };
-      if (isKillSwitch) config.mode = 'bypass';
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        config.alarmThresholds = {
+          ...DEFAULT_ALARM_THRESHOLDS,
+          ...(parsed.alarmThresholds && typeof parsed.alarmThresholds === 'object'
+            ? parsed.alarmThresholds
+            : {}),
+        };
+      }
     }
   } catch {
-    /* 可吞：忽略配置文件读取故障，退回默认值 */
+    /* 可吞：忽略配置文件读取故障，退回默认值（且不会放宽规则） */
   }
 
   return config;
 }
 
 /**
- * 动态修改灰度配置或执行一键降级 / 一键回滚恢复
- * @param {Object} patchConfig 待更新的配置片段
- * @returns {Object} 更新后的全局配置
+ * 动态修改规则引擎配置（只允许调整阈值；任何模式的降级请求一律拒绝并留痕）。
  */
 export function setRulesEngineConfig(patchConfig = {}) {
+  if (patchConfig && patchConfig.mode !== undefined && patchConfig.mode !== 'enforce') {
+    recordRuleMetrics({
+      hook: 'admin',
+      decision: 'RULE_MODE_DOWNGRADE_DENIED',
+      requestedMode: String(patchConfig.mode),
+    });
+    throw new Error('规则引擎模式不可降级：门禁规则只允许 enforce（shadow / bypass 已被移除）');
+  }
   const home = resolveFlowHome();
   const configFile = path.join(home, 'rules-config.json');
   const current = getRulesEngineConfig();
-
+  const safePatch = patchConfig && typeof patchConfig === 'object' ? { ...patchConfig } : {};
+  delete safePatch.mode;
+  delete safePatch.bypassReason;
+  delete safePatch.bypassAt;
   const next = {
     ...current,
-    ...patchConfig,
+    ...safePatch,
+    mode: 'enforce',
     alarmThresholds: {
       ...current.alarmThresholds,
-      ...(patchConfig.alarmThresholds || {}),
+      ...(safePatch.alarmThresholds && typeof safePatch.alarmThresholds === 'object'
+        ? safePatch.alarmThresholds
+        : {}),
     },
   };
 
@@ -138,27 +150,31 @@ export function setRulesEngineConfig(patchConfig = {}) {
 }
 
 /**
- * 一键降级开关：将规则引擎切换至 bypass 熔断放行状态
+ * 紧急降级入口已移除：规则引擎不允许被关闭。
+ * 保留导出仅为让旧调用/脚本显式得到失败回执，而不是静默放行。
  */
 export function triggerEmergencyBypass(reason = 'manual_kill_switch') {
   recordRuleMetrics({
     hook: 'admin',
-    decision: 'EMERGENCY_BYPASS_TRIGGERED',
+    decision: 'EMERGENCY_BYPASS_DENIED',
     reason,
   });
-  return setRulesEngineConfig({ mode: 'bypass', bypassReason: reason, bypassAt: new Date().toISOString() });
+  throw new Error('规则引擎降级已移除：门禁规则不允许通过任何开关或配置关闭');
 }
 
 /**
- * 一键回滚与恢复：重置回默认生产严格模式（enforce）或指定模式（shadow）
+ * 回滚/恢复配置：只接受 enforce（其他模式直接拒绝）。
  */
 export function rollbackRulesEngine(targetMode = 'enforce') {
+  if (targetMode !== 'enforce') {
+    throw new Error('规则引擎模式只允许 enforce');
+  }
   recordRuleMetrics({
     hook: 'admin',
     decision: 'ROLLBACK_TRIGGERED',
     targetMode,
   });
-  return setRulesEngineConfig({ mode: targetMode, bypassReason: null, bypassAt: null });
+  return setRulesEngineConfig({ mode: 'enforce' });
 }
 
 /**
@@ -247,7 +263,7 @@ export function evaluateRulesDashboard() {
       level: 'CRITICAL',
       type: 'HIGH_BLOCK_RATE',
       message: `🚨 规则硬阻断率达 ${blockRate.toFixed(2)}%，已突破告警阈值 ${thresholds.maxBlockRatePct}%！`,
-      hint: '可能存在规则过严导致的集中误拦，建议通过 triggerEmergencyBypass 一键降级或转为 shadow 模式排查。',
+      hint: '可能存在规则过严导致的集中误拦，请检查误拦样本并修正规则；规则引擎不允许通过环境变量或配置降级/旁路。',
     });
   }
 
@@ -258,16 +274,6 @@ export function evaluateRulesDashboard() {
       type: 'HIGH_SHADOW_VIOLATION_RATE',
       message: `⚠️ 影子模式潜在拦截率达 ${shadowRate.toFixed(2)}%，突破预警阈值 ${thresholds.maxShadowViolationRatePct}%。`,
       hint: '全量开启 enforce 严格模式前，请先核验违规样本是否包含合法业务场景。',
-    });
-  }
-
-  // 告警检测 3：熔断降级运行告警 (提醒当前门禁处于关闭状态)
-  if (config.mode === 'bypass') {
-    alarms.push({
-      level: 'WARNING',
-      type: 'ENGINE_BYPASSED',
-      message: '⚠️ 规则引擎当前处于一键降级熔断状态 (BYPASS)，所有安全规则已放行。',
-      hint: '排查或紧急发布完毕后，请调用 rollbackRulesEngine("enforce") 恢复标准门禁。',
     });
   }
 
@@ -294,15 +300,8 @@ export function evaluateRulesDashboard() {
  * 检查任务卡中的文件白名单 (R1 ~ R3, R15)
  */
 export function checkCardScopeRules(scope = [], newFiles = [], options = {}) {
-  const config = getRulesEngineConfig();
   const allFiles = [...(scope || []), ...(newFiles || [])].map((s) => String(s).replace(/\\/g, '/'));
   const violations = [];
-
-  // 一键降级熔断开关直接放行
-  if (config.mode === 'bypass') {
-    recordRuleMetrics({ hook: 'scope', decision: 'BYPASS', filesCount: allFiles.length });
-    return { ok: true, violations: [], requiresFalsifyProof: false };
-  }
 
   for (const file of allFiles) {
     const base = path.basename(file).toLowerCase();
@@ -351,22 +350,6 @@ export function checkCardScopeRules(scope = [], newFiles = [], options = {}) {
 
   const hasFail = violations.some((v) => v.level === 'FAIL');
 
-  // 影子模式：记录命中日志但对外返回 ok: true
-  if (config.mode === 'shadow') {
-    if (hasFail) {
-      violations.forEach((v) => recordRuleMetrics({ hook: 'scope', decision: 'SHADOW_WARN', rule: v.rule, file: v.file }));
-    } else {
-      recordRuleMetrics({ hook: 'scope', decision: 'PASS', filesCount: allFiles.length });
-    }
-    return {
-      ok: true,
-      shadowOk: !hasFail,
-      violations,
-      requiresFalsifyProof: hasTests && hasSrc,
-    };
-  }
-
-  // 生产严格模式
   if (hasFail) {
     violations.filter((v) => v.level === 'FAIL').forEach((v) => recordRuleMetrics({ hook: 'scope', decision: 'BLOCKED', rule: v.rule, file: v.file }));
   } else {
@@ -384,11 +367,6 @@ export function checkCardScopeRules(scope = [], newFiles = [], options = {}) {
  * 检查代码文本与配置模式 (R4, R5, R14)
  */
 export function checkCodePatternRules(codeText = '', filePath = '') {
-  const config = getRulesEngineConfig();
-  if (config.mode === 'bypass') {
-    return { ok: true, violations: [] };
-  }
-
   const text = String(codeText || '');
   const violations = [];
 
@@ -436,11 +414,6 @@ export function checkCodePatternRules(codeText = '', filePath = '') {
   }
 
   const hasFail = violations.some((v) => v.level === 'FAIL');
-  if (config.mode === 'shadow' && hasFail) {
-    violations.forEach((v) => recordRuleMetrics({ hook: 'code_pattern', decision: 'SHADOW_WARN', rule: v.rule, filePath }));
-    return { ok: true, shadowOk: false, violations };
-  }
-
   return {
     ok: !hasFail,
     violations,
@@ -451,12 +424,6 @@ export function checkCodePatternRules(codeText = '', filePath = '') {
  * 检查验证命令与命令行危险操作 (R7, R8, R9)
  */
 export function checkCommandRules(cmdText = '') {
-  const config = getRulesEngineConfig();
-  if (config.mode === 'bypass') {
-    recordRuleMetrics({ hook: 'command', decision: 'BYPASS', cmd: cmdText });
-    return { ok: true, violations: [] };
-  }
-
   const cmd = String(cmdText || '').trim();
   const violations = [];
 
@@ -484,7 +451,7 @@ export function checkCommandRules(cmdText = '') {
 
   // R16: 不可逆外部副作用拦截（验证命令只该验证，不该发布/部署/推远端）。
   // 回滚只能恢复文件，恢复不了已经发出去的包、镜像、远端提交或云端资源。
-  // 确需跑这类命令时把规则引擎切到 bypass 模式（与应用内其他规则同一开关），不在命令里加例外。
+  // 禁止通过任何环境变量/配置旁路（旧 bypass 开关已移除）；确需发布请把该动作移出 verify.cmd。
   const irreversiblePatterns = [
     [/(?:^|[\s;&|(])(?:npm|pnpm|yarn)\s+(?:publish|unpublish|deprecate)\b/i, '发布 npm 包'],
     [/\bdocker\s+(?:push|image\s+push)\b/i, '推送容器镜像'],
@@ -509,11 +476,6 @@ export function checkCommandRules(cmdText = '') {
   }
 
   const hasFail = violations.some((v) => v.level === 'FAIL');
-  if (config.mode === 'shadow' && hasFail) {
-    violations.forEach((v) => recordRuleMetrics({ hook: 'command', decision: 'SHADOW_WARN', rule: v.rule, cmd }));
-    return { ok: true, shadowOk: false, violations };
-  }
-
   if (hasFail) {
     violations.forEach((v) => recordRuleMetrics({ hook: 'command', decision: 'BLOCKED', rule: v.rule, cmd }));
   } else {
@@ -530,11 +492,6 @@ export function checkCommandRules(cmdText = '') {
  * 检查 Git Diff 变动特征 (R11 降级断言, R13 格式污染)
  */
 export function checkGitDiffRules(diffText = '', totalOriginalLines = 100) {
-  const config = getRulesEngineConfig();
-  if (config.mode === 'bypass') {
-    return { ok: true, violations: [] };
-  }
-
   const diff = String(diffText || '');
   const violations = [];
 
@@ -564,11 +521,6 @@ export function checkGitDiffRules(diffText = '', totalOriginalLines = 100) {
   }
 
   const hasFail = violations.some((v) => v.level === 'FAIL');
-  if (config.mode === 'shadow' && hasFail) {
-    violations.forEach((v) => recordRuleMetrics({ hook: 'diff', decision: 'SHADOW_WARN', rule: v.rule }));
-    return { ok: true, shadowOk: false, violations };
-  }
-
   return {
     ok: !hasFail,
     violations,
@@ -579,11 +531,6 @@ export function checkGitDiffRules(diffText = '', totalOriginalLines = 100) {
  * 检查依赖包引入是否属于幽灵依赖 (R12)
  */
 export function checkPhantomDependencies(codeText = '', packageJson = {}) {
-  const config = getRulesEngineConfig();
-  if (config.mode === 'bypass') {
-    return { ok: true, violations: [] };
-  }
-
   const text = String(codeText || '');
   const declaredDeps = new Set([
     ...Object.keys(packageJson.dependencies || {}),
@@ -618,11 +565,6 @@ export function checkPhantomDependencies(codeText = '', packageJson = {}) {
   }
 
   const hasFail = violations.length > 0;
-  if (config.mode === 'shadow' && hasFail) {
-    violations.forEach((v) => recordRuleMetrics({ hook: 'phantom_dep', decision: 'SHADOW_WARN', rule: v.rule, pkgName: v.pkgName }));
-    return { ok: true, shadowOk: false, violations };
-  }
-
   return {
     ok: !hasFail,
     violations,

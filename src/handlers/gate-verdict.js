@@ -77,7 +77,7 @@ const TOOLS = [
             unverifiable: {
               type: 'array',
               description:
-                '仅 PASS 可用：逐项声明「验收项无法机器验证」，必须写原因，item 必须是卡上验收项原文（最多 20 项）。' +
+                '仅 PASS 可用：逐项声明「验收项无法机器验证」，必须写原因，item 必须是卡上验收项原文且开卡时已在 unverifiableAcceptance 中显式标记（最多 20 项）。' +
                 '声明不会放宽任何门禁（验证 / 负对照 / 双轴审查照旧必须齐备），只做如实记账并出现在交付单里。',
               items: {
                 type: 'object',
@@ -121,7 +121,7 @@ const TOOLS = [
         // 但一旦声明不合规（凭空造项 / 没有原因 / 拿去顶替失败项），必须当场拒绝。
         let unverifiableList = null
         try {
-          unverifiableList = normalizeUnverifiable(a.unverifiable, state.card.acceptance)
+          unverifiableList = normalizeUnverifiable(a.unverifiable, state.card.acceptance, state.card.unverifiable_acceptance)
         } catch (e) {
           return fail(`unverifiable 声明不合规：${e && e.message ? e.message : String(e)}`)
         }

@@ -759,7 +759,7 @@ v2.15.0 在 ubuntu CI 上挂的两处（`URL.pathname` 取路径、超时只杀�
 | **状态门** | **核心闸门**。唯一能把 `completed_ok` 置 true 的工具 |
 | **问题层** | 六类「假闭环」的拦截点（详见下方判断表）。没有它，一张刚提交、什么都没跑的卡也能标完成 |
 | **读写字段** | 读：`card, card_ts, activation_pending, dispatch_count, dispatch_baseline, last_verify, last_falsify, audit_axes, claimed_role, verdict, tier`。写：`verdict, completed_ok, verdict_ts, verdict_role, unverifiable`（仅 PASS 且显式声明时） |
-| **测试覆盖** | 7 个文件：`concurrency-e2e.mjs`、`e2e-carlos.mjs`、`p0-gates.mjs`、`package-e2e.mjs`、`scope-enforcement.mjs`、`verify-stale.test.mjs`、`unverifiable.test.mjs`（含无法验证声明的合法/非法/落盘/交付单投影） |
+| **测试覆盖** | 8 个文件：`concurrency-e2e.mjs`、`e2e-carlos.mjs`、`p0-gates.mjs`、`package-e2e.mjs`、`scope-enforcement.mjs`、`verify-stale.test.mjs`、`unverifiable.test.mjs`（含无法验证声明的合法/非法/落盘/交付单投影）、`unverifiable-bypass.test.mjs`（反向回归：环境变量 / 配置 / 启动参数 / 工具参数均不能关闭校验） |
 
 **审计事件**：`decision/verdict_denied`、`decision/scope_violation`、`finding/verdict_overwrite`、`resolution/verdict`
 
@@ -796,10 +796,12 @@ v2.15.0 在 ubuntu CI 上挂的两处（`URL.pathname` 取路径、超时只杀�
 
 **WARN 汇总**：两轴判 WARN 的结论会随裁定一起返回（`warn_count` / `warn_findings`），上限 20 条，防止 WARN 通胀成噪音。
 
-**无法机器验证的声明（`unverifiable`，v3.10.0）**
+**无法机器验证的声明（`unverifiable`，v3.10.0；v3.11.x 加固白名单）**
 - 形态：`unverifiable: [{ item, reason }]`，**只能随 PASS** 提交；非 PASS 时出现即拒。
-- `item` 必须是当前卡 `acceptance` 的原文（不做模糊匹配），`reason` 必填；最多 20 项、单项 item ≤200 字 / reason ≤300 字、总长 ≤4096 字节，重复项与超限一律拒绝。
+- `item` 必须是当前卡 `acceptance` 的原文（不做模糊匹配），**且必须在开卡时通过 `flow_submit_requirement` 的 `unverifiableAcceptance`（cardText 里为 `unverifiable_acceptance`）显式标记过**；未标记的普通可验证项（如「代码能跑通」）事后不能标成无法验证，`unverifiableAcceptance` 自身也只能引用 `acceptance` 原文，否则开卡即拒。
+- `reason` 必填；最多 20 项、单项 item ≤200 字 / reason ≤300 字、总长 ≤4096 字节，重复项与超限一律拒绝。
 - **不放宽任何门禁**：验证、负对照、双轴审查照旧必须齐备，它只是把「无法机器验证」变成可追溯记录。
+- **无关闭开关**：`src/unverifiable.js` 不读取任何 `process.env` / 配置文件；环境变量（`CARLOS_RULES_BYPASS`、`CARLOS_RULES_MODE`、`CARLOS_JUDGE` 等）、服务器启动参数和工具调用参数尝试关闭校验一律无效（反向回归由 `test/unverifiable-bypass.test.mjs` 守护）。同理，`src/rules.js` 的 16 条规则已移除 `CARLOS_RULES_MODE` / `CARLOS_RULES_BYPASS` / `rules-config.json mode` 降级，恒为 `enforce`。
 - 落盘形态：`unverifiable = { card_ts, items: [{ item, reason }] }`，与卡绑定；换卡不继承，非 PASS 清除。
 - 投影位置：裁定回执的 `unverifiable_count` / `unverifiable`，交付单第 4b 节，审计链 `resolution/verdict` 事件。
 

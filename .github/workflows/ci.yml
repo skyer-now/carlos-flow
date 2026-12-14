@@ -120,6 +120,7 @@ jobs:
           npm run test:path-alias
           npm run test:ux-fixes
           npm run test:unverifiable
+          npm run test:unverifiable-bypass
           npm run test:telemetry-cli
           npm run check:test-isolation
           npm run check:ci-coverage

@@ -58,6 +58,24 @@
 
 > 说明：这两类客户端没有项目级 `PreToolUse` 钩子，门禁深度为 **MCP 门面工具调用**，不是物理硬拦截。修复的回归由 `test/ux-fixes.test.mjs`、`test/facade-surface.test.mjs`、`test/platform-init.test.mjs`、`test/gate-path-alias.test.mjs` 与三系统 CI 保障；仓库没有自动化真实 VS Code 宿主 harness，证据是实机使用反馈 + 回归测试 + 通用 MCP 握手。
 
+## 二之三、Codex CLI 真实日志卡点与修复闭环（v3.10.6）
+
+依据 BANTIA 机器主账号调用 Carlos 的真实 Codex CLI 会话历史（`01a27401-9331`、`01a27524-9609`、`01a27533-1070` 等）进行实证复原与针对性加固：
+
+1. **PowerShell `2>$null` 伪重定向误判根治**：
+   - 现象：Codex 执行环境探测（`npm ls -g --depth=0 2>$null`）触发 `shell_redirect_no_card` 硬拦截；
+   - 根因：正则将 PowerShell 的标准错误重定向 `$null` 误作为磁盘文件写入；
+   - 修复：在 `src/judge/shell.js` 与 `src/judge/gate-eval.js` 中将 `2>$null`、`>$null` 作为纯丢弃只读项处理，彻底消除误拦。
+2. **Codex PreToolUse 钩子阻断协议对齐**：
+   - 现象：如果钩子使用非零退出码阻断，Codex CLI 会判定为 Hook 脚本崩溃并产生异常；
+   - 根因：Codex 要求 PreToolUse 钩子以退出码 0 退出，并通过 stdout 输出 `{ decision: "block", reason: "..." }` 结构完成拦截；
+   - 修复：在 `plugins/carlos-flow-claude-hook.cjs` 中增强 `isCodex` 判定（识别 `CODEX_SESSION_ID`、`turn_id` 及 `01a2...` 会话前缀），阻断时以 `exit(0)` 输出标准 JSON block，实现温和拦截并引导模型。
+3. **支持 `init --target codex` 原生安装**：
+   - 现象：以往依赖手动拼接 TOML 导致出现重复的 `[mcp_servers.carlos-flow]` 条目或路径反斜杠转义错误；
+   - 修复：`client/carlos.js` 原生实现 `init --target codex`，原子安全配置 `~/.codex/config.toml` 与 `~/.codex/hooks.json`，带时间戳备份且保证幂等。
+4. **`doctor` 纯只读盘点集成**：
+   - `client/carlos.js doctor` 增加对 `~/.codex` 的纯只读探测，诊断 MCP 声明与 Hook 注入状态。
+
 ---
 
 已修复（v3.9.2，2026-12-12 发布）：3.9.0 的发布包 `client/carlos.js` 首行为 CRLF（`#!/usr/bin/env node\r\n`），在 macOS / Linux 上无法直接启动。v3.9.2 加入 `.gitattributes`（`* text=auto eol=lf`）并把「入口首行无 `\r`」写进 `test/package-e2e.mjs` 断言，三系统 CI 的 `package` 任务实跑通过；`npm view carlos-flow dist-tags.latest` 现为 3.9.2。

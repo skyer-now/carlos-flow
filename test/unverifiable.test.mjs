@@ -39,12 +39,13 @@ function check(name, ok, detail) {
 // ---------- 1. 纯函数校验 ----------
 const ACC = ['代码能跑通', '界面在真机上不卡顿']
 
+const SUBJECTIVE = ['界面在真机上不卡顿']
 check('合法声明归一化通过', (() => {
-  const r = normalizeUnverifiable([{ item: '界面在真机上不卡顿', reason: '需要真机手感判断' }], ACC)
+  const r = normalizeUnverifiable([{ item: '界面在真机上不卡顿', reason: '需要真机手感判断' }], ACC, SUBJECTIVE)
   return Array.isArray(r) && r.length === 1 && r[0].item === '界面在真机上不卡顿'
 })())
 
-check('未声明返回 null', normalizeUnverifiable(undefined, ACC) === null && normalizeUnverifiable([], ACC) === null)
+check('未声明返回 null', normalizeUnverifiable(undefined, ACC, SUBJECTIVE) === null && normalizeUnverifiable([], ACC, SUBJECTIVE) === null)
 
 for (const [name, raw, kw] of [
   ['凭空造项被拒', [{ item: '我没说过这项', reason: 'x' }], '不是卡上的验收项'],
@@ -56,7 +57,7 @@ for (const [name, raw, kw] of [
 ]) {
   let msg = ''
   try {
-    normalizeUnverifiable(raw, ACC)
+    normalizeUnverifiable(raw, ACC, ['代码能跑通'])
   } catch (e) {
     msg = e && e.message ? e.message : String(e)
   }
@@ -69,6 +70,24 @@ check('卡上没有验收项时任何声明都被拒', (() => {
     return false
   } catch (e) {
     return /不是卡上的验收项/.test(e.message)
+  }
+})())
+
+check('普通可验证项未在开卡时标记为无法机器验证必须被拒', (() => {
+  try {
+    normalizeUnverifiable([{ item: '代码能跑通', reason: '懒得跑测试' }], ACC, SUBJECTIVE)
+    return false
+  } catch (e) {
+    return /未在开卡时标记为无法机器验证/.test(e.message)
+  }
+})())
+
+check('未传白名单时默认任何声明都被拒（fail-closed）', (() => {
+  try {
+    normalizeUnverifiable([{ item: '界面在真机上不卡顿', reason: '需要真机' }], ACC)
+    return false
+  } catch (e) {
+    return /未在开卡时标记为无法机器验证/.test(e.message)
   }
 })())
 
@@ -95,6 +114,7 @@ try {
     quote: '无法验证项测试',
     scope: ['app.js'],
     acceptance: ACC,
+    unverifiableAcceptance: SUBJECTIVE,
     verify: { cmd: 'node -e "process.exit(0)"' },
     cwd: work,
     confirmed: true,
@@ -109,6 +129,15 @@ try {
     cwd: work,
   })
   check('凭空声明被真实工具拒绝', !bogus.ok && /不是卡上的验收项/.test(bogus.text), bogus.text)
+
+  const notMarked = await call('flow_verdict', {
+    sessionId: sid,
+    verdict: 'PASS',
+    role: 'auditor',
+    unverifiable: [{ item: '代码能跑通', reason: '懒得跑测试' }],
+    cwd: work,
+  })
+  check('普通可验证项未在卡上标记时被拒', !notMarked.ok && /未在开卡时标记为无法机器验证/.test(notMarked.text), notMarked.text)
 
   const noReason = await call('flow_verdict', {
     sessionId: sid,
@@ -138,6 +167,23 @@ try {
     cwd: work,
   })
   check('非 PASS 裁定不接受该声明', !notPass.ok && /只能随 PASS/.test(notPass.text), notPass.text)
+
+  // 开卡阶段：unverifiableAcceptance 必须引用 acceptance 原文，不能标记卡外项
+  const sidBad = 'sid-unverifiable-badcard-' + Date.now()
+  await call('carlos_task', { action: 'add_user_msg', sessionId: sidBad, text: '白名单校验测试' })
+  const badCard = await call('carlos_task', {
+    action: 'start',
+    sessionId: sidBad,
+    goal: '白名单校验测试',
+    quote: '白名单校验测试',
+    scope: ['app.js'],
+    acceptance: ['可验证项'],
+    unverifiableAcceptance: ['卡上没有的项'],
+    verify: { cmd: 'node -e "process.exit(0)"' },
+    cwd: work,
+    confirmed: true,
+  })
+  check('开卡时 unverifiableAcceptance 引用卡外项被拒', !badCard.ok && /unverifiable_acceptance/.test(badCard.text), badCard.text)
 } finally {
   client.close()
 }
@@ -175,6 +221,7 @@ try {
     quote: '无法验证项落盘测试',
     scope: ['a.txt'],
     acceptance: ['代码能跑通', '界面在真机上不卡顿'],
+    unverifiableAcceptance: ['界面在真机上不卡顿'],
     verify: { cmd: 'node check.js' },
     cwd: proj,
     confirmed: true,
@@ -198,6 +245,12 @@ try {
     sessionId: sid, axis: 'spec', verdict: 'PASS', findings: ['验收满足'],
     evidence: '真实命令实测：exit 0，断言通过', batch_id: batchId, cwd: proj,
   })
+  const notMarkedPass = await call2('flow_verdict', {
+    sessionId: sid, verdict: 'PASS', role: 'auditor', notes: '未标记项尝试',
+    unverifiable: [{ item: '代码能跑通', reason: '想省测试' }],
+    cwd: proj,
+  })
+  check('全链路：未标记的普通可验证项不能随 PASS 记账', !notMarkedPass.ok && /未在开卡时标记为无法机器验证/.test(notMarkedPass.text), notMarkedPass.text)
   const verdict = await call2('flow_verdict', {
     sessionId: sid, verdict: 'PASS', role: 'auditor', notes: '全链路',
     unverifiable: [{ item: '界面在真机上不卡顿', reason: '需要真机手感判断，无法用命令证明' }],

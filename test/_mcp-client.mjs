@@ -7,7 +7,7 @@
 import { spawn } from "node:child_process";
 
 // surface: 'legacy'（默认，覆盖 26 个底层操作）或 'default'（不注入，验证 v3 默认四门面）。
-export function startMcpClient({ entry, cwd, env = {}, surface = 'legacy', nodeArgs = [], strictConfirm = false }) {
+export function startMcpClient({ entry, cwd, env = {}, surface = 'legacy', nodeArgs = [], serverArgs = [], strictConfirm = false }) {
   const baseEnv = { ...process.env };
   // 历史用例大多在直连模式下用 confirmed=true 驱动「路径/新文件校验规则」本身。
   // 直连模式没有宿主可验证的确认入口，需用户启动时显式设置信任开关；这里默认打开以保留这些规则用例，
@@ -16,7 +16,7 @@ export function startMcpClient({ entry, cwd, env = {}, surface = 'legacy', nodeA
   if (!strictConfirm) baseEnv.CARLOS_FLOW_TRUST_AGENT_CONFIRM = '1';
   delete baseEnv.CARLOS_FLOW_TOOL_SURFACE;
   if (surface === 'legacy') baseEnv.CARLOS_FLOW_TOOL_SURFACE = 'legacy';
-  const child = spawn(process.execPath, [...nodeArgs, entry], {
+  const child = spawn(process.execPath, [...nodeArgs, entry, ...serverArgs], {
     cwd,
     stdio: ["pipe", "pipe", "pipe"],
     env: { ...baseEnv, ...env },

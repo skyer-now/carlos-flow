@@ -10,6 +10,7 @@ import {
   checkCodePatternRules,
   checkPhantomDependencies,
   getRulesEngineConfig,
+  setRulesEngineConfig,
   getRulesMetricsSummary,
   evaluateRulesDashboard,
   triggerEmergencyBypass,
@@ -42,50 +43,60 @@ describe('Carlos Flow 规则灰度引擎、指标看板、告警阈值与降级�
     assert.equal(summary.ruleHits['R7'], 1);
   });
 
-  it('2. 影子模式 (shadow)：违规记录 SHADOW_WARN 但对外放行 ok: true', () => {
+  it('2. 环境变量/配置降级无效：CARLOS_RULES_MODE=shadow 或 bypass 仍强制拦截', () => {
     process.env.CARLOS_RULES_MODE = 'shadow';
+    process.env.CARLOS_RULES_BYPASS = '1';
+    assert.equal(getRulesEngineConfig().mode, 'enforce');
     const res = checkCardScopeRules(['.env.production'], [], { confirmed: false });
-    assert.equal(res.ok, true); // 影子模式不阻断业务
-    assert.equal(res.shadowOk, false); // 标记影子命中
+    assert.equal(res.ok, false);
     assert.equal(res.violations[0].rule, 'R1');
 
     const cmdRes = checkCommandRules('rm -rf .');
-    assert.equal(cmdRes.ok, true);
-    assert.equal(cmdRes.shadowOk, false);
+    assert.equal(cmdRes.ok, false);
 
     const summary = getRulesMetricsSummary();
-    assert.equal(summary.blockedCount, 0);
-    assert.equal(summary.shadowViolations, 2);
+    assert.equal(summary.blockedCount, 2);
+    assert.equal(summary.shadowViolations, 0);
+    assert.equal(summary.bypassedCount, 0);
     assert.equal(summary.ruleHits['R1'], 1);
     assert.equal(summary.ruleHits['R7'], 1);
   });
 
-  it('3. 一键降级与回滚恢复流程实测 (Bypass -> Rollback to Enforce)', () => {
+  it('3. 降级开关与配置文件绕过全部失败：规则恒为 enforce', () => {
     // 初始状态：处于严格拦截模式
     assert.equal(checkCommandRules('rm -rf /').ok, false);
 
-    // 步骤 1：触发一键紧急降级 (Kill-Switch)
-    const bypassCfg = triggerEmergencyBypass('production_incident_emergency');
-    assert.equal(bypassCfg.mode, 'bypass');
-    assert.equal(getRulesEngineConfig().mode, 'bypass');
+    // 一键降级 API 已移除：调用直接报错，规则不会放行
+    assert.throws(() => triggerEmergencyBypass('production_incident_emergency'), /降级已移除/);
+    assert.equal(getRulesEngineConfig().mode, 'enforce');
+    assert.equal(checkCardScopeRules(['.git/config'], [], { confirmed: false }).ok, false);
+    assert.equal(checkCommandRules('rm -rf /').ok, false);
 
-    // 验证降级后：所有危险调用被熔断放行（避免卡死业务）
-    assert.equal(checkCardScopeRules(['.git/config'], [], { confirmed: false }).ok, true);
-    assert.equal(checkCommandRules('rm -rf /').ok, true);
-
-    // 检查看板感知到降级运行告警
-    const dashboardDuringBypass = evaluateRulesDashboard();
-    assert.equal(dashboardDuringBypass.mode, 'bypass');
-    assert.ok(dashboardDuringBypass.alarms.some((a) => a.type === 'ENGINE_BYPASSED'));
-
-    // 步骤 2：故障排查完毕，执行一键回滚恢复 (Rollback to Enforce)
-    const restoredCfg = rollbackRulesEngine('enforce');
-    assert.equal(restoredCfg.mode, 'enforce');
+    // 通过配置 API 写 mode:bypass / shadow 也必须被拒绝
+    assert.throws(() => setRulesEngineConfig({ mode: 'bypass' }), /不可降级/);
+    assert.throws(() => setRulesEngineConfig({ mode: 'shadow' }), /不可降级/);
     assert.equal(getRulesEngineConfig().mode, 'enforce');
 
-    // 验证恢复后：硬门禁重新生效
-    assert.equal(checkCommandRules('rm -rf /').ok, false);
+    // 直接篡改 rules-config.json 的 mode 也无效
+    fs.writeFileSync(
+      path.join(tmpHome, 'rules-config.json'),
+      JSON.stringify({ mode: 'bypass', bypassReason: 'tamper' }),
+      'utf8',
+    );
+    assert.equal(getRulesEngineConfig().mode, 'enforce');
     assert.equal(checkCardScopeRules(['.git/config'], [], { confirmed: false }).ok, false);
+    assert.equal(checkCommandRules('rm -rf /').ok, false);
+    assert.equal(checkGitDiffRules('- expect(auth()).toBe(true)', 10).ok, false);
+
+    // 看板不再存在 bypass 告警
+    const dashboard = evaluateRulesDashboard();
+    assert.equal(dashboard.mode, 'enforce');
+    assert.ok(!dashboard.alarms.some((a) => a.type === 'ENGINE_BYPASSED'));
+
+    // rollback 仍可用（恒为 enforce）
+    const restoredCfg = rollbackRulesEngine('enforce');
+    assert.equal(restoredCfg.mode, 'enforce');
+    assert.throws(() => rollbackRulesEngine('shadow'), /只允许 enforce/);
   });
 
   it('4. 灰度看板与告警阈值自动判定 (Dashboard & Alarms)', () => {

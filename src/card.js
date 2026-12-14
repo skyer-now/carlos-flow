@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import { createHash } from 'node:crypto';
 import { join, isAbsolute, resolve as pathResolve } from 'node:path';
 import { classifyDocPath } from './protocol.js';
+import { UNVERIFIABLE_MAX_ITEMS, UNVERIFIABLE_ITEM_MAX } from './unverifiable.js';
 
 export const CARD_MARKER = 'FLOW_CARD:';
 
@@ -1012,7 +1013,7 @@ export function sanitizeCard(card) {
   const out = { ...card };
   if (typeof out.goal === 'string') out.goal = stripBoundaryTags(out.goal);
   if (typeof out.quote === 'string') out.quote = stripBoundaryTags(out.quote);
-  for (const key of ['acceptance', 'unknowns', 'assumptions']) {
+  for (const key of ['acceptance', 'unknowns', 'assumptions', 'unverifiable_acceptance']) {
     if (Array.isArray(out[key])) {
       out[key] = out[key].map((v) => (typeof v === 'string' ? stripBoundaryTags(v) : v));
     }
@@ -1235,6 +1236,46 @@ export function validateCard(card, options) {
       missing = false;
     }
     if (missing) findings.push('缺少必填字段：' + f + '（风险档 ' + tier + '）');
+  }
+
+  // ---- 卡级「无法机器验证」白名单（unverifiable_acceptance）----
+  // 只有开卡时显式列在这里的验收项，才允许在 flow_verdict PASS 的 unverifiable 中声明。
+  // 这样不能事后把普通可验证项（例如「代码能跑通」）标成「无法机器验证」来美化交付单。
+  const uaRaw = card ? card.unverifiable_acceptance : undefined;
+  if (uaRaw !== undefined && uaRaw !== null) {
+    if (!Array.isArray(uaRaw)) {
+      findings.push('unverifiable_acceptance 必须是验收项原文数组');
+      return { ok: false, reason: '卡片不合规：unverifiable_acceptance 必须是验收项原文数组', findings, tier };
+    }
+    if (uaRaw.length > UNVERIFIABLE_MAX_ITEMS) {
+      findings.push(`unverifiable_acceptance 最多 ${UNVERIFIABLE_MAX_ITEMS} 项`);
+      return { ok: false, reason: `卡片不合规：unverifiable_acceptance 最多 ${UNVERIFIABLE_MAX_ITEMS} 项`, findings, tier };
+    }
+    const acceptanceItems = Array.isArray(card.acceptance)
+      ? card.acceptance.map((x) => (typeof x === 'string' ? x.trim() : '')).filter(Boolean)
+      : [];
+    const seenUa = new Set();
+    for (const [index, raw] of uaRaw.entries()) {
+      const item = typeof raw === 'string' ? raw.trim() : '';
+      if (!item) {
+        findings.push(`unverifiable_acceptance[${index}] 必须是非空验收项原文`);
+        return { ok: false, reason: '卡片不合规：unverifiable_acceptance 含空项', findings, tier };
+      }
+      if (item.length > UNVERIFIABLE_ITEM_MAX) {
+        findings.push(`unverifiable_acceptance[${index}] 超过 ${UNVERIFIABLE_ITEM_MAX} 字`);
+        return { ok: false, reason: '卡片不合规：unverifiable_acceptance 单项超长', findings, tier };
+      }
+      if (!acceptanceItems.includes(item)) {
+        const hint = acceptanceItems.length ? `卡上的验收项：${acceptanceItems.map((x) => `「${x}」`).join('、')}` : '当前卡没有验收项';
+        findings.push(`unverifiable_acceptance[${index}] 不是 acceptance 里的项：${item}；${hint}`);
+        return { ok: false, reason: `卡片不合规：unverifiable_acceptance 必须引用 acceptance 原文：${item}`, findings, tier };
+      }
+      if (seenUa.has(item)) {
+        findings.push(`unverifiable_acceptance 重复声明了同一验收项：${item}`);
+        return { ok: false, reason: `卡片不合规：unverifiable_acceptance 重复项：${item}`, findings, tier };
+      }
+      seenUa.add(item);
+    }
   }
 
   if (tier === 'cross_module' || tier === 'sensitive') {

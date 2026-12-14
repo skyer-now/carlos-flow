@@ -97,6 +97,12 @@ const TOOLS = [
               items: { type: 'string' },
               description: '可判定的验收标准',
             },
+            unverifiableAcceptance: {
+              type: 'array',
+              items: { type: 'string' },
+              description:
+                '开卡时显式标记「无法机器验证」的验收项原文子集（可选）；只有这里列出的验收项才允许在裁定 PASS 的 unverifiable 中声明，禁止事后把普通可验证项标成无法验证',
+            },
             unknowns: {
               type: 'array',
               items: { type: 'string' },
@@ -452,6 +458,9 @@ const TOOLS = [
           // Auto-Verify: 若未显式传入 verify.cmd，且调用方显式提供了非空 scope 时，才推断测试命令
           // （防止在空 scope 或未初始化的普通卡上提前填入 verify.cmd 导致 activation_pending 丢失 verify.cmd 校验项）
           // 文档卡不跑验证命令：绝不自动推断（否则会让「免代码验证」的卡被塞进 npm test）。
+          if (a.unverifiableAcceptance !== undefined && a.unverifiableAcceptance !== null) {
+            card.unverifiable_acceptance = a.unverifiableAcceptance
+          }
           const hasExplicitScope = Array.isArray(a.scope) && a.scope.length > 0
           if (!a.activation && a.kind !== 'doc' && hasExplicitScope && (!card.verify || !card.verify.cmd)) {
             const detectedCmd = detectProjectTestCommand(scopeRoot || execDir);
@@ -473,6 +482,25 @@ const TOOLS = [
           return fail('kind 非法：只能是 "code" 或 "doc"')
         // 缺省与 code 等价：不落盘 kind，保持旧卡形状不变。
         if (card.kind === 'code' || card.kind === null) delete card.kind
+
+        // ---- unverifiableAcceptance：cardText 与结构化参数两条入口口径必须一致 ----
+        if (
+          a.unverifiableAcceptance !== undefined &&
+          a.unverifiableAcceptance !== null &&
+          typeof a.cardText === 'string' &&
+          a.cardText.trim() !== ''
+        ) {
+          if (
+            card.unverifiable_acceptance !== undefined &&
+            card.unverifiable_acceptance !== null &&
+            JSON.stringify(card.unverifiable_acceptance) !== JSON.stringify(a.unverifiableAcceptance)
+          ) {
+            return fail(
+              'cardText 里的 unverifiable_acceptance 与参数 unverifiableAcceptance 冲突：请只保留其中一处',
+            )
+          }
+          card.unverifiable_acceptance = a.unverifiableAcceptance
+        }
 
         // ---- T8：绝对路径 scope 的项目根一致性 ----
         // 绝对路径永远匹配不上 git 的「仓库根相对路径」，且 cwd 缺省时项目根可能是 MCP 进程目录。

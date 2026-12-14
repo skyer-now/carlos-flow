@@ -27,6 +27,11 @@ const TOOLS = [
         newFiles: { type: 'array', items: { type: 'string' }, description: '获授权新建的文件' },
         newFilesReason: { type: 'string', description: '新建文件授权说明' },
         acceptance: { type: 'array', items: { type: 'string' }, description: '验收标准' },
+        unverifiableAcceptance: {
+          type: 'array',
+          items: { type: 'string' },
+          description: '开卡时显式标记「无法机器验证」的验收项原文子集（submit/start/pipeline_start）；只有列出的项才可在 verdict 的 unverifiable 中声明',
+        },
         role: { type: 'string', enum: ['executor', 'auditor'], description: '认领/派发角色' },
         verify: { type: 'object', description: '验证命令配置，如 { cmd: "npm test" }' },
         confirmed: { type: 'boolean', description: '凭据、项目追加敏感路径或新文件确认；普通项目文件不重复要求点击' },
@@ -73,6 +78,7 @@ const TOOLS = [
       void newFiles
       void newFilesReason
       void acceptance
+      void a.unverifiableAcceptance
       void role
       void verify
       void confirmed
@@ -421,7 +427,7 @@ const TOOLS = [
         unverifiable: {
           type: 'array',
           description:
-            '仅 verdict=PASS 可用：逐项声明「验收项无法机器验证」，item 必须是卡上验收项原文、reason 必填（最多 20 项）。' +
+            '仅 verdict=PASS 可用：逐项声明「验收项无法机器验证」，item 必须是卡上验收项原文且在开卡时通过 unverifiableAcceptance 标记过、reason 必填（最多 20 项）。' +
             '声明不放宽任何门禁，只做如实记账并出现在交付单 4b 节。',
           items: {
             type: 'object',
