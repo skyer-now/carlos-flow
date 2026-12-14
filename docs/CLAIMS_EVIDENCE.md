@@ -40,7 +40,7 @@
 | 宿主 | 声明 | 证据 | 状态 |
 |---|---|---|---|
 | OpenCode | 原生安装，实机回归通过 | `client/carlos.js` `init --target opencode` + 本机实跑 | 有证据 |
-| Claude Code (CLI) | `init --target claude-code` 已实现，测试通过 | 同上 + 相关测试套件 | 有证据（未在 macOS 真机验收钩子） |
+| Claude Code (CLI) | `init --target claude-code` 已实现，测试通过 | 同上 + 相关测试套件；macOS 真实宿主已实测（退出码 2 阻断 + `permission_denials=[Write]`，2026-12-14） | 有证据（Windows + macOS 实测） |
 | Kimi CLI | `init --target kimi`，退出码 2 物理阻断 | 同上 | 有证据（同上） |
 | Cindy | 可用，但旁听发生在执行之后，不能事前拦截 | 宿主限制，文档如实标注 | 有证据（能力边界声明） |
 | Cursor / Cline / VS Code | 配置已对接，桌面端未逐一实机验收 | 仅 MCP 配置导出 | **未逐一验收** |

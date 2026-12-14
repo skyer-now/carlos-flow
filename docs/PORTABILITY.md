@@ -28,7 +28,11 @@
 
 - **Intel**（MacBook Pro / macOS 15.7.9 / x86_64，装 3.10.3）：入口首行为 LF；直接调用钩子脚本时门禁拦截为 2/0/2（无卡拦 / 卡内放 / 卡外拦）；launchd 经真实路径可注册与卸载。同时抓到两个真问题（软链路径下上传器静默不执行、`--install-schedule` 未被解析），已在 v3.10.5 修复并配负对照测试；3.10.5 尚未回到 Intel 复测。
 - **Apple Silicon**（MacBook Air M5 / macOS 26.3.1 / arm64，装 3.10.5）：入口 LF、钩子直调 2/0/2、门禁全链路（空验证命令被负对照拦下，换成有判别力的验证命令后 PASS）、经 `/tmp` 软链路径注册与卸载 launchd 均通过，沙箱与 `~/Library/LaunchAgents` 无残留。
-- **尚未真机验证**：真实宿主（Claude Code / OpenCode / Kimi）加载钩子后的拦截、超时整树回收（C2）、宿主接入与卸载还原、launchd plist 中的 node 路径、GUI 桌面宿主。
+- **MacBook Air M5 真实宿主端到端（2026-12-14）**：
+  - **Claude Code 真机物理硬拦截**：真实 `claude -p` 发起写文件工具调用被钩子以退出码 2 阻断，宿主回执 `permission_denials=[Write]`，审计记账 `no_card`；去掉 hooks 的负对照下文件正常写入；开卡后写文件与 Bash 重定向放行；
+  - **OpenCode 桌面插件加载**：`--log-level debug` 下 judge / trigger 两个插件正常挂载，无报错；
+  - 抓到并修复 2 个真缺陷：macOS `/tmp` → `/private/tmp` 软链别名路径未归一化导致误拦（`realKey` 折叠，v3.11.0）；缺省 `sessionId` 落在共享 `unknown` 槽位（写操作现在直接拒绝）。
+- **尚未真机验证**：超时整树回收（C2）在真实宿主下的表现、launchd plist 中的 node 路径、GUI 桌面宿主。
 
 **Linux 仍只有 CI 证据**，本机未实机验收。
 

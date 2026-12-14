@@ -128,6 +128,7 @@ const TOOLS = [
                 : 0,
           },
           sessions_top: o.top,
+          backup_top: o.backupTop,
           backup: o.dedup,
           audit: {
             total_bytes: o.auditBytes,
@@ -150,7 +151,7 @@ const TOOLS = [
                 ' 个已是终态（可归档），其余 ' +
                 (o.staleCandidates.length - o.terminal.length) +
                 ' 个仍有未完成状态，建议先看 flow_status 再决定。' +
-                '归档用 `carlos prune --apply`（移动，不删除；审计目录永不参与）。'
+                '归档用 `carlos-flow prune --apply`（移动，不删除；审计目录永不参与）；单会话占用看 backup_top。'
               : '没有超过阈值的陈旧会话。',
         })
       } catch (e) {

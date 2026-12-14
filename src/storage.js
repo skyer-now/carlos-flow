@@ -224,6 +224,12 @@ export function storageOverview({ limit = 10, inactiveDays = 7 } = {}) {
     .slice()
     .sort((x, y) => y.bytes - x.bytes)
     .slice(0, limit)
+  // 备份占用 Top N：单会话备份过大时（实测有 94MB / 2841 文件）必须能一眼定位到是谁。
+  const backupTop = summaries
+    .slice()
+    .filter((x) => x.backup_bytes > 0)
+    .sort((x, y) => y.backup_bytes - x.backup_bytes)
+    .slice(0, limit)
   const staleCandidates = summaries
     .filter((x) => x.inactive_days !== null && x.inactive_days >= inactiveDays)
     .sort((x, y) => y.inactive_days - x.inactive_days)
@@ -239,6 +245,7 @@ export function storageOverview({ limit = 10, inactiveDays = 7 } = {}) {
     totalBytes,
     backupBytes,
     top,
+    backupTop,
     staleCandidates,
     terminal,
     auditDays,

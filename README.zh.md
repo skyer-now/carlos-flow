@@ -1,7 +1,7 @@
 # 🛡️ Carlos 工作流 (carlos-flow)
 
 [![Build Status](https://img.shields.io/badge/build-passing-brightgreen)](https://github.com/skyer-now/carlos-flow)
-[![Version](https://img.shields.io/badge/version-3.10.6-blue)](https://www.npmjs.com/package/carlos-flow)
+[![Version](https://img.shields.io/badge/version-3.11.0-blue)](https://www.npmjs.com/package/carlos-flow)
 [![Glama](https://img.shields.io/badge/glama-mcp-green)](https://glama.ai/mcp/servers/skyer-now/carlos-flow)
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
@@ -206,6 +206,7 @@ node <npm-global-root>/carlos-flow/telemetry/uploader/telemetry-push.mjs --unins
 * [宿主支持矩阵与深度分级](./docs/HOST_SUPPORT_MATRIX.md) —— 各工具真实的门禁深度与实测定性
 * [工具契约与审查独立性](./docs/TOOL_CONTRACTS.md) —— 单向信道隔离与接口契约
 * [平台支持与通用安全说明](./docs/PORTABILITY.md) —— 跨平台覆盖清单与实现细节
+* [OpenCode 5 分钟上手](./docs/QUICKSTART_OPENCODE.md) —— 一页可复制的装→验证→开卡→拦截→查证据
 * [声明证据清单](./docs/CLAIMS_EVIDENCE.md) —— 首页每条硬声明对应的代码位置或可复跑命令
 * [吞错与 legacy 复核台账](./docs/SWALLOW_AUDIT.md) —— 41 处有意吞错逐处理由 + legacy 分支判定
 * [智能触发引擎使用指南](./TRIGGER_GUIDE.md) —— 触发评分、副作用分级与双阈值决策详解
@@ -215,7 +216,17 @@ node <npm-global-root>/carlos-flow/telemetry/uploader/telemetry-push.mjs --unins
 
 ---
 
-## 🌟 核心特性与亮点 (v3.10.6)
+## 🌟 核心特性与亮点 (v3.11.0)
+
+### v3.11.0 更新说明：实测反馈修复（路径别名 / 会话必填 / 元数据级敏感 / CLI）
+
+* **macOS 路径别名误拦修掉**：`/tmp` 与 `/private/tmp` 是同一目录，旧实现字面比较导致「开了卡却判成没开卡」；新增 `realKey()` 统一折真实路径，`card-scope` 与受保护路径判定都改用它。
+* **业务拒绝现在带 `isError`**：卡片不合规不会再显示成"调用成功"；**写操作必须传真实 `sessionId`**（`unknown` 会被拒并给下一步）。
+* **`package.json`/锁文件/Dockerfile/Makefile 不再算敏感路径**：降为元数据级（需确认、可放行），凭据级（`.env`/`id_rsa`/`.npmrc`）照旧硬敏感。
+* **CLI 终于好用**：`--help` / `--version` / `prune`，以及 `--key=value` 扁平参数（PowerShell 不用再拼 JSON 引号）；bridge 先复用同身份进程再起新的。
+* **`schema_detail` 返回真实 Schema**；`doctor` 盘点多副本与失效入口；`flow_stats` 增加 `backup_top`。
+* 新增 [OpenCode 5 分钟上手](./docs/QUICKSTART_OPENCODE.md)。
+
 
 ### v3.10.6 更新说明：修复 Claude Code 钩子规范结构、基准脚本打包与 macOS 双架构实测
 

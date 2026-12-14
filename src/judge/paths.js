@@ -97,14 +97,23 @@ export function realKey(p) {
   try {
     return pathKey(fs.realpathSync.native(n))
   } catch {
+    /* 可吞：文件/多层目录尚不存在 → 改走下面的「上溯已存在祖先」路径，不是静默失败。 */
+  }
+  const parts = []
+  let cur = n
+  for (;;) {
+    const parent = path.dirname(cur)
+    parts.unshift(path.basename(cur))
+    if (parent === cur) break
     try {
-      const dir = pathKey(fs.realpathSync.native(path.dirname(n)))
-      const base = path.basename(n)
-      return dir.replace(/\/$/, '') + '/' + (process.platform === 'win32' ? base.toLowerCase() : base)
+      const real = pathKey(fs.realpathSync.native(parent))
+      const rest = parts.join('/')
+      return pathKey((real.replace(/\/$/, '') + '/' + rest) || real)
     } catch {
-      return pathKey(n)
+      cur = parent
     }
   }
+  return pathKey(n)
 }
 
 /**

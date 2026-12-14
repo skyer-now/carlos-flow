@@ -407,6 +407,16 @@ if (toolName === "receipt") {
   }
 }
 
+if (toolName === "prune") {
+  // 存储清理入口：转发到 scripts/prune.mjs（默认 dry-run，--apply 才移动归档）。
+  const { spawnSync } = await import("node:child_process");
+  const r = spawnSync(process.execPath, [join(ROOT_ABS, "scripts", "prune.mjs"), ...process.argv.slice(3)], {
+    stdio: "inherit",
+    env: process.env,
+  });
+  process.exit(r.status === null ? 1 : r.status);
+}
+
 if (toolName === "clean") {
   // 清理命令（不需要 bridge / MCP）：轻量化的运维入口。
   //
@@ -727,9 +737,16 @@ async function pickBridgePort() {
   if (process.env.CARLOS_DISABLE_PORT_HOP === '1') {
     return BRIDGE_PORT;
   }
+  // 第一遍：先找同身份的既有 bridge —— 哪怕它已经在 19102、而 19099 空着。
+  // 旧实现「遇到第一个空闲端口就用」：只要默认端口被别的进程占用过，每次调用都会
+  // 在下一个空闲端口另起一个 bridge，留下多个孤儿（2026-12 实测 3 次调用 → 3 个 bridge）。
   for (let i = 0; i < 20; i++) {
     const port = BRIDGE_PORT + i;
-    // 端口空闲 → 直接用
+    if (await isBridgeRunning(port)) return port;
+  }
+  // 第二遍：没有可复用的 bridge，挑第一个真正空闲的端口
+  for (let i = 0; i < 20; i++) {
+    const port = BRIDGE_PORT + i;
     const busy = await new Promise((res) => {
       const s = createConnection(port, "127.0.0.1");
       s.on("connect", () => { s.end(); res(true); });
@@ -737,8 +754,6 @@ async function pickBridgePort() {
       setTimeout(() => { s.destroy(); res(false); }, 800);
     });
     if (!busy) return port;
-    // 端口被占 → 若是**同身份**的 bridge，直接复用
-    if (await isBridgeRunning(port)) return port;
   }
   return BRIDGE_PORT;
 }

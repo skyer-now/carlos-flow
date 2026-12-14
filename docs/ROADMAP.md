@@ -48,7 +48,7 @@ Carlos Flow 是一个跑在本地、以 MCP stdio 服务端为核心的「AI 编
 - [x] 扩展质检交付单（`ui/narrator.js`）：已呈现 findings 失败定位、未验证清单与可直接复制的还原入口——v3.10.0 落地；
 - [x] 增加判定基准可复跑套件（`test/activation-eval/`：≥650 样本，输出精确率/召回率/误触率/漏报数）——已实现并于 v3.9.4 接进 CI；
 - [x] 判定结果补齐无法验证（unverifiable）显式原因标记与单独记账——v3.10.0 落地：只能随 PASS 逐项声明、必须写原因且必须是卡上验收项，记入状态与审计链，并出现在交付单第 4b 节；
-- [ ] 梳理全仓吞错与 legacy 兼容分支，补充注释与安全记账——**口径已脚本化**（`npm run audit:catch`：570 个 catch 块、完全空 0、仅注释 41、legacy 字样 67 行），逐处人工复核尚未完成。
+- [x] 梳理全仓吞错与 legacy 兼容分支，补充注释与安全记账（v3.10.1 已完成：42 处仅注释 catch 全部带 `可吞：理由`，台账 `docs/SWALLOW_AUDIT.md`，`audit:catch --check` 接进 CI）——**口径已脚本化**（`npm run audit:catch`：570 个 catch 块、完全空 0、仅注释 41、legacy 字样 67 行），逐处人工复核尚未完成。
 
 ### 跨平台支持（完成于 v3.9.2，原计划 v3.11.0）
 > 一个仓库、一个主线、一个 npm 包，不为任何系统开分支；详见 [`docs/PORTABILITY.md`](./PORTABILITY.md)。

@@ -3,7 +3,7 @@
 import path from 'node:path';
 import fs from 'node:fs';
 import os from 'node:os';
-import { normalizePath, pathKey } from './paths.js';
+import { normalizePath, pathKey, realKey } from './paths.js';
 import { findCardScope, scopeCovers, runsDir } from './card-scope.js';
 import { classifyShell } from './shell.js';
 import { flowHome } from './home.js';
@@ -89,10 +89,12 @@ export function extractRedirectTargets(cmd) {
 // 注意：拦截判断必须大小写不敏感（B1），防止 macOS APFS 等大小写不敏感卷上通过大小写变体绕过。
 export function isProtectedPath(targetPath, env = process.env) {
   if (!targetPath) return null;
-  const fHome = pathKey(flowHome(env)).replace(/\/$/, '').toLowerCase();
-  const kimiCfg = pathKey(path.join(os.homedir(), '.kimi-code', 'config.toml')).toLowerCase();
-  const opencodeCfg = pathKey(path.join(os.homedir(), '.config', 'opencode', 'opencode.json')).toLowerCase();
-  const resolved = pathKey(path.resolve(targetPath)).toLowerCase();
+  // 受保护路径一律先折成真实路径再比较：macOS 上 /tmp 与 /private/tmp 是同一目录，
+  // 字面比较会让「经别名访问 .carlos-flow / 宿主配置」绕过保护（或反过来误拦）。
+  const fHome = realKey(flowHome(env)).replace(/\/$/, '').toLowerCase();
+  const kimiCfg = realKey(path.join(os.homedir(), '.kimi-code', 'config.toml')).toLowerCase();
+  const opencodeCfg = realKey(path.join(os.homedir(), '.config', 'opencode', 'opencode.json')).toLowerCase();
+  const resolved = realKey(targetPath).toLowerCase();
 
   if (resolved.includes('carlos-flow-kimi-hook') || resolved.includes('carlos-flow-judge')) {
     return '禁止篡改 Carlos 门禁 Hook 脚本本身！';

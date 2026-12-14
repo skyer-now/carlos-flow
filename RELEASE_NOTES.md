@@ -1,3 +1,33 @@
+# Carlos Flow v3.11.0 发布说明
+
+本版本把两轮真实使用反馈（VS Code / Kilo / Copilot 与 macOS Apple Silicon 真机端到端）的修复合并发布。
+
+## 一、会被感知的行为变化（升级前请看一眼）
+- **业务拒绝现在带 `isError:true`**：卡片校验/路径解析失败不再显示为「调用成功」，宿主会正确标红，JSON 结构（`ok:false/reason/findings`）不变。
+- **写操作必须带真实 `sessionId`**：缺省或 `unknown` 一律拒绝并给出下一步；`flow_status` 读到 `unknown` 会话时返回 `session_warning`。
+- **`package.json`/锁文件/Dockerfile/Makefile 不再算「敏感路径」**：降为元数据级（`isMetadata`），不再触发 `sensitive` 档位与 coverage_disposition 要求；凭据级（`.env`/`id_rsa`/`.npmrc`…）照旧硬敏感。开卡回执单独列出 `metadata:[...]`。
+
+## 二、修复清单
+- **macOS 路径别名误拦（真机抓到）**：`/tmp` 与 `/private/tmp` 是同一目录，旧实现字面比较导致「明明开了卡却判成尚未开具任务卡」。新增 `realKey()`（`realpathSync` + 逐级上溯已存在祖先），`card-scope` 的 `within/scopeCovers` 与 `isProtectedPath` 都改用它；新增 `test/gate-path-alias.test.mjs`。
+- **`schema_detail` 返回真实 inputSchema**：不再返回静态协议文本；四处 20 行的重复块收敛成一个函数。
+- **非 Git 仓库提示真因**：开卡返回 `non_git_workspace` + `next_step`（`git init` 或 `kind:"doc"`）；`check_scope` 错误文案同步补上。
+- **CLI**：新增 `--version`、`--help/-h`、无参用法、`prune` 子命令；新增 `--key=value` 扁平参数（支持点号嵌套 `--verify.cmd="npm test"`），PowerShell 下不用再拼 JSON 引号。
+- **CLI bridge 不再重复起进程**：`pickBridgePort` 先扫描同身份既有 bridge 复用，再挑空闲端口。
+- **`doctor` 多副本/多版本盘点** + 「宿主配置入口不存在」告警。
+- **`flow_stats` 新增 `backup_top`**（按备份占用排序的会话），归档命令提示改为可用的 `carlos-flow prune --apply`。
+- **scope 通配符提示**：明确「不支持 `*`/`?`，按字面路径精确匹配」。
+
+## 三、文档与工具
+- 新增 `docs/QUICKSTART_OPENCODE.md`（一页 5 分钟上手，含真实回执样例）。
+- `HOST_SUPPORT_MATRIX` / `PORTABILITY` / `CLAIMS_EVIDENCE` / `ROADMAP` 同步 macOS 真实宿主实测与已完成项。
+- 新增 `test/ux-fixes.test.mjs`（7 条）与 `test/gate-path-alias.test.mjs`（接入 `test:all` 与 CI，覆盖 54/54）。
+
+## 四、验证
+- `npm run test:all`：**54 个套件全绿**；`test:package` 35/35；全部 `check:*`、`lint`、`audit:catch`、锚点 28/28 通过。
+- 三系统 CI 全绿后打标签发布。
+
+---
+
 # Carlos Flow v3.10.6 发布说明
 
 本版本针对 Claude Code 官方 settings 规范修复 `init --target claude-code` 钩子输出结构，并将 `scripts/bench-tokens.mjs` 纳入 npm 发布包，同时完整固化 macOS Apple Silicon (M5) 与 Intel 双架构真机实测数据。

@@ -153,6 +153,7 @@ This change adds the previously missing MCP production wiring. The caller may su
 * [Host support matrix and depth tiers](./docs/HOST_SUPPORT_MATRIX.md) — each host's real gate depth and evidence
 * [Tool contracts and review independence](./docs/TOOL_CONTRACTS.md) — one-way channel isolation and interface contracts
 * [Platform support and portability](./docs/PORTABILITY.md) — cross-platform coverage list and implementation details
+* [OpenCode 5-minute quickstart](./docs/QUICKSTART_OPENCODE.md) — one copy-paste page: install → verify → card → block → evidence
 * [Claims evidence](./docs/CLAIMS_EVIDENCE.md) — every hard claim on this page mapped to a code location or a runnable command
 * [Swallow & legacy audit](./docs/SWALLOW_AUDIT.md) — per-site reasons for all 41 intentional swallows, plus legacy-branch verdicts
 * [Trigger engine guide](./TRIGGER_GUIDE.md) — scoring, side-effect tiers and dual-threshold decisions
@@ -162,7 +163,17 @@ This change adds the previously missing MCP production wiring. The caller may su
 
 ---
 
-## 🌟 Highlights & New Features in v3.10.6
+## 🌟 Highlights & New Features in v3.11.0
+
+### v3.11.0 Changelog: fixes from real-host feedback (path alias / required sessionId / metadata tier / CLI)
+
+* **macOS path-alias false blocks fixed**: `/tmp` and `/private/tmp` are the same directory; literal comparison made a real card look missing. New `realKey()` folds real paths, used by `card-scope` and protected-path checks.
+* **Business rejections now carry `isError`**; **writes require a real `sessionId`** (`unknown` is rejected with next steps).
+* **`package.json` / lockfiles / Dockerfile / Makefile are no longer "sensitive"**: they move to a metadata tier (confirm, passable); credential tier (`.env`, `id_rsa`, `.npmrc`) stays hard-sensitive.
+* **CLI finally ergonomic**: `--help`, `--version`, `prune`, plus `--key=value` flat args (no JSON quoting in PowerShell); bridge reuses a same-identity process before starting a new one.
+* **`schema_detail` returns the real schema**; `doctor` lists multiple installs and dead entry paths; `flow_stats` adds `backup_top`.
+* New: [OpenCode 5-minute quickstart](./docs/QUICKSTART_OPENCODE.md).
+
 
 ### v3.10.6 Changelog: official Claude Code hooks structure, packaged benchmark, and macOS dual-architecture verification
 

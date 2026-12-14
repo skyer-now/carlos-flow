@@ -1,3 +1,23 @@
+## [3.11.0] - 2026-12-14 — 实测反馈修复：路径别名、会话必填、元数据级敏感、CLI 与真机验收
+
+### ✨ 新增 | Added
+
+- **`realKey()` 路径真实折叠**（`src/judge/paths.js`）：`realpathSync` + 逐级上溯已存在祖先；`card-scope` 的 `within/scopeCovers`、`isProtectedPath` 全部改用（修 macOS `/tmp` ↔ `/private/tmp` 误拦）。
+- **CLI 可用性**（`client/carlos.js`）：`--version` / `--help` / 无参用法、`prune` 子命令、`--key=value` 扁平参数（含 `--verify.cmd=...` 点号嵌套）。
+- **`doctor` 多副本盘点**：列出所有安装与版本，标「当前运行 / 宿主正在用」，并告警「宿主配置入口不存在」。
+- **`flow_stats.backup_top`**：按备份占用排序的会话清单。
+- **`test/gate-path-alias.test.mjs` / `test/ux-fixes.test.mjs`**：路径别名、CLI、元数据级敏感、受保护路径的回归。
+
+### 🚀 改进 | Changed
+
+- **业务拒绝带 `isError:true`**（`gate-submit` 4 处）：宿主不再把「卡片不合规」显示成成功。
+- **写操作拒绝 `unknown` 会话**（`src/index.js` 会话闸门）；`flow_status` 读到 unknown 时返回 `session_warning`。
+- **元数据级敏感拆分**（`card.js` / `protocol.js`）：`package.json`/锁文件/Dockerfile/Makefile 改走 `isMetadata`/`needsConfirm`，不再进 sensitive 档位；`isConfig` 同时认两级，保持影响面 I2。
+- **`schema_detail` 返回真实 `inputSchema`**（`facade.js`）。
+- **非 Git 仓库提示**：开卡 `non_git_workspace` + `check_scope` 文案补 `git init` 指引。
+- **bridge 复用**：`pickBridgePort` 先扫同身份既有 bridge 再挑空闲端口。
+- **scope 通配符提示**：明确不支持 `*`/`?`。
+
 ## [3.10.6] - 2026-12-14 — 修复 Claude Code 钩子规范结构、将基准脚本打入 npm 包并固化 macOS M 系列实测
 
 ### 🐞 修复 | Fixed
