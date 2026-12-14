@@ -1,3 +1,11 @@
+## [3.11.1] - 2026-12-15 — 文档口径纠正：套件计数、上手进度与跨平台状态
+
+### 📝 文档 | Docs
+
+- 修正 3.11.0 发布说明的套件计数：`npm run check:ci-coverage` 实际覆盖 53/53（原文误写 54/54）。
+- `docs/ROADMAP.md`：阶段三「5 分钟上手演示路径」改为 `[~]` 部分完成，注明 OpenCode 已提供 `docs/QUICKSTART_OPENCODE.md`。
+- `docs/PORTABILITY.md`：清理「当前支持范围仅为 Windows」「均未验证」等与结论矛盾的过期表述，阶段 2–5 标注 v3.9.2 已完成，与 `docs/HOST_SUPPORT_MATRIX.md` 对齐。
+
 ## [3.11.0] - 2026-12-14 — 实测反馈修复：路径别名、会话必填、元数据级敏感、CLI 与真机验收
 
 ### ✨ 新增 | Added

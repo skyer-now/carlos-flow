@@ -163,7 +163,14 @@ This change adds the previously missing MCP production wiring. The caller may su
 
 ---
 
-## 🌟 Highlights & New Features in v3.11.0
+## 🌟 Highlights & New Features in v3.11.1
+
+### v3.11.1 Changelog: documentation accuracy (test counts / quickstart progress / cross-platform status)
+
+* **Test count corrected**: the 3.11.0 notes said "54/54"; `npm run check:ci-coverage` actually covers 53 suites (53/53).
+* **Progress clarified**: the 5-minute quickstart item in `docs/ROADMAP.md` is marked partial — OpenCode has [the quickstart](./docs/QUICKSTART_OPENCODE.md); Cindy / Kimi CLI / Claude Code are still pending.
+* **Cross-platform wording aligned**: removed stale "Windows-only / unverified" paragraphs from `docs/PORTABILITY.md`; stages 2–5 are marked done in v3.9.2, matching [HOST_SUPPORT_MATRIX.md](./docs/HOST_SUPPORT_MATRIX.md).
+
 
 ### v3.11.0 Changelog: fixes from real-host feedback (path alias / required sessionId / metadata tier / CLI)
 

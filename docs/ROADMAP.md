@@ -58,7 +58,7 @@ Carlos Flow 是一个跑在本地、以 MCP stdio 服务端为核心的「AI 编
 - [x] 支持矩阵按系统分列，CI 未跑通、真机未验证的部分不宣称支持——`docs/HOST_SUPPORT_MATRIX.md` 已分列并标注边界。
 
 ### 阶段三：生态做深（远期规划）
-- [ ] 集中保障已充分实测的核心渠道（Cindy、Kimi CLI、OpenCode、Claude Code）端到端 5 分钟上手演示路径；
+- [~] 集中保障已充分实测的核心渠道（Cindy、Kimi CLI、OpenCode、Claude Code）端到端 5 分钟上手演示路径（**部分完成**：OpenCode 已提供 `docs/QUICKSTART_OPENCODE.md`；Cindy / Kimi CLI / Claude Code 待补）；
 - [x] macOS 命令行真机冒烟（2026-12-14）：Intel（3.10.3）上入口 LF、钩子直调门禁 2/0/2 通过；Apple Silicon M5（3.10.5）上另跑通门禁全链路（含负对照）与经软链路径的 launchd 注册与卸载；
   冒烟抓到两个真 bug（`telemetry-push.mjs` 软链路径下入口判定失配导致静默空转、`--install-schedule` 未被解析会顺带上报），
   已在 v3.10.5 修复并加负对照测试（`test/telemetry-cli-entry.test.mjs`）。

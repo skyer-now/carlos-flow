@@ -6,7 +6,7 @@
 
 本文件分四部分：
 
-1. **跨平台覆盖清单**：逐项记录与操作系统相关的能力，标明已有 / 待修 / 待实测。这是将来恢复 macOS / Linux 支持的验收依据，新发现的问题一律补进这里。
+1. **跨平台覆盖清单**：逐项记录与操作系统相关的能力，标明已有 / 待修 / 待实测。这是 macOS / Linux 支持状态的验收依据，新发现的问题一律补进这里。
 2. **开发计划**：分阶段的实施顺序、每阶段验收标准，以及 2026-12-12 已确定的四项决策。
 3. **macOS 差异记录**：保留原有记录。
 4. **真机参考清单**：将来恢复验证时使用。
@@ -155,13 +155,13 @@
 | 桌面软件在 macOS 上的真机验收 | 延后，看 v3.9.2 上线后的分系统统计 | 无真机、无数据，先投入等于盲赌 |
 | 系统判断收拢（H1） | 维持分散，延后 | 与 handlers 拆分一起做，避免一次改动面过大 |
 
-第一批支持组合（v3.11.0 目标，当前**均未验证**）：
+第一批支持组合（原计划 v3.11.0，实际已随 v3.9.2 三系统 CI 全绿落地；状态以 [HOST_SUPPORT_MATRIX.md](./HOST_SUPPORT_MATRIX.md) 为准）：
 
 | 编程工具 | Linux | macOS | 说明 |
 |---|---|---|---|
-| Claude Code 命令行 | 目标：支持 | 目标：支持 | 硬门禁；依赖 D1 一键接入 |
-| OpenCode | 目标：支持 | 目标：支持 | 配置路径三系统统一，已有一键接入 |
-| Kimi 命令行 | 目标：支持 | 目标：支持 | 硬门禁；依赖 D1 一键接入 |
+| Claude Code 命令行 | CI 自动验证（一键接入） | 已验证（M系列+Intel 真机实测） | 硬门禁；`init --target claude-code` 一键接入 |
+| OpenCode | CI 自动验证（一键接入） | 已验证（M5 插件加载实测 + CI 自动验证） | 配置路径三系统统一，已有一键接入 |
+| Kimi 命令行 | CI 自动验证（一键接入） | 已验证（M系列+Intel 真机实测） | 硬门禁；`init --target kimi` 一键接入 |
 | Cindy 插件 | 待实测 | 待实测 | 插件本身不分系统；只能执行后旁听记账，不能事前拦截 |
 | Cursor、Claude Desktop 等桌面软件 | 待实测 | 待实测 | 需真机；按阶段 0 上线后的分系统数据决定是否投入 |
 
@@ -169,7 +169,7 @@
 
 ### 阶段 0：修发布链路 + 接通分系统统计（对应 A1、A3、A4、E2）→ v3.9.2
 
-> 实施状态（2026-12-12）：代码已落地并在本机验证——`.gitattributes`、`test/package-e2e.mjs` 入口首行断言、`ci.yml` 三系统 `package` 任务、`--install-schedule` / `--uninstall-schedule` 三系统注册与卸载 + `test/telemetry-schedule.test.mjs`（54 项）。**未完成**：三系统 CI 尚未真实跑过（需推送后看 Actions），"默认自动注册"待产品决定。
+> 实施状态（2026-12-14 复核）：代码已落地并随 v3.9.2 三系统 CI 全绿——`.gitattributes`、`test/package-e2e.mjs` 入口首行断言、`ci.yml` 三系统 `package` 任务、`--install-schedule` / `--uninstall-schedule` 三系统注册与卸载 + `test/telemetry-schedule.test.mjs`（54 项）。E2「默认自动注册」口径在 v3.9.3 已按代码更正（`autoRegister` 默认 true，`--uninstall-schedule` 对称卸载）。
 
 - **改动**：
   - 新增 `.gitattributes`（`* text=auto eol=lf`），对全仓库执行一次 renormalize；打包检查增加入口首行不含 `\r` 的断言。
@@ -204,25 +204,25 @@
   - `check:anchors` 26/26 全部有效。
   - 现有门禁测试 `npm test`、`check:portability`、`check:claims` 全部通过。
 
-### 阶段 2：CI 加 Linux（对应 F1、F2、C 类待实测项）→ v3.11.0
+### 阶段 2：CI 加 Linux（对应 F1、F2、C 类待实测项）→ v3.9.2（已完成）
 
 - **改动**：test、identity、bridge 增加 `ubuntu-latest`；按失败的测试逐个处理（Windows 专属测试加跳过，通用问题修代码）；WorkBuddy 测试在非 Windows 上跳过。
 - **验收**：Linux 上全量测试通过，且不使用 `continue-on-error`。
 - **说明**：先做 Linux，因为它运行快、问题集中，适合先排雷。
 
-### 阶段 3：CI 加 macOS（对应 C2、C5、C6、C7、B1 复核）→ v3.11.0
+### 阶段 3：CI 加 macOS（对应 C2、C5、C6、C7、B1 复核）→ v3.9.2（已完成）
 
 - **改动**：test、identity、bridge 增加 `macos-latest`；处理临时目录真实路径、进程组回收、大小写不敏感磁盘等差异。
 - **验收**：macOS 上全量测试通过；超时测试后没有残留进程。
 
-### 阶段 4：工具接入（对应 D1、D2）→ v3.11.0
+### 阶段 4：工具接入（对应 D1、D2）→ v3.9.2（已完成）
 
 - **改动**：
   - `init` 渲染模板时写入 node 绝对路径（`process.execPath`）。
   - 新增 `init --target claude-code`、`init --target kimi`：先备份、只增不删，写入绝对路径。
 - **验收**：在干净的 CI 环境（三系统）中执行 `init`，生成的配置里是绝对路径；原配置有备份且原有条目未丢；钩子在模拟输入下返回拦截退出码。
 
-### 阶段 5：文档与对外声明（对应 G1–G4）→ v3.11.0
+### 阶段 5：文档与对外声明（对应 G1–G4）→ v3.9.2（已完成）
 
 - **改动**：支持矩阵按系统写状态；补 macOS / Linux 安装说明；按上面的口径写支持声明；同步 `AGENTS.md` 红线 6.2 与本文件结论。
 - **验收**：`check:claims`、`check:readme` 通过；所有"支持"都能对应到某次 CI 运行记录；真机未验证的条目标"待实测"。
@@ -233,7 +233,7 @@
 
 ---
 
-## 三、macOS 差异记录（验证暂停，非支持承诺）
+## 三、macOS 差异记录（v3.11.0 复核）
 
 1. **临时目录 realpath**：`os.tmpdir()` 在 macOS 是 `/var/folders/...`，真实路径是 `/private/var/...`。凡是把 tmpdir 路径与「实现里存的 realpath」直接比较的地方都必须先 `fs.realpathSync`（worktree 测试已按此修正）。
 2. **大小写不敏感卷（APFS 默认）**：`pathKey` 在 darwin 上保留大小写，因此 `src/A.js` 与 `src/a.js` 会被当成不同路径。对授权范围判断，方向是 fail-closed（可能多报越界，不会少报）；但对**受保护路径**判断方向相反，会被大小写变体绕过，见清单 B1。
@@ -243,9 +243,9 @@
 6. **Cindy 插件形态**：`main.js` 跑在宿主沙箱里，只用 `cindy` API，本身与平台无关；插件安装目录由宿主决定（macOS 在 `~/Library/Application Support/...`），不要写死路径。
 7. **进程组回收**：POSIX 依赖 `detached: true` 启动，若宿主以特殊方式包裹子进程，`kill(-pid)` 可能拿不到组长，会退回 `child.kill()`；这种情况下整树回收能力下降，需要在 macOS 上实测一次。
 
-## 四、将来恢复 macOS 验证时的真机参考清单（当前不执行）
+## 四、macOS 真机参考清单（保留备用）
 
-只有另行授权恢复验证后，才在本机（Apple Silicon 与 Intel 各一台更好）执行：
+后续在 macOS 真机上复核或新增平台适配时可参照执行（Apple Silicon 与 Intel 各一台更好）：
 
 ```
 node --version            # >= 22.12
@@ -269,4 +269,4 @@ node test/check-ast-assertions.test.mjs
 
 ## 当前状态
 
-当前支持与 CI 验证范围仅为 Windows。macOS / Linux 验证暂停，本文件的覆盖清单、开发计划和参考清单均不构成支持声明。2026-12-12 阶段 0 的代码已落地并在 Windows 本机验证：`.gitattributes` 生效后 `client/carlos.js` 工作区与 tarball 首行均为 LF；`test/telemetry-schedule.test.mjs` 54/54 通过（含三系统卸载与路径升级后仍可删），旧实现与"默认自动注册"变异体均被判失败（负对照有效）；`telemetry-schedule-heal` 12/12、`telemetry-worker-auth` 9/9 通过。**尚未在 macOS / Linux 上执行任何验证**，三系统 CI 需推送后由 Actions 实跑；"默认自动注册"是否开启待产品决定。历史验证结果不能冒充本次运行结果。
+当前支持与 CI 验证范围以 [`docs/HOST_SUPPORT_MATRIX.md`](./HOST_SUPPORT_MATRIX.md) 为准：三系统 CI（test / identity / bridge / package）自 v3.9.2 起全矩阵通过；macOS 已完成命令行真机冒烟（Intel + Apple Silicon）与 Claude Code / OpenCode 真实宿主实测；Linux 仍只有 CI 证据，桌面 GUI 宿主待实机充分验收。2026-12-12 阶段 0 的「尚未在 macOS / Linux 上执行验证」是当日状态，已被 2026-12-14 的 macOS 真机实测与三系统 CI 运行取代；历史验证结果不能冒充本次运行结果。

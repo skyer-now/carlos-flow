@@ -1,7 +1,7 @@
 # 🛡️ Carlos 工作流 (carlos-flow)
 
 [![Build Status](https://img.shields.io/badge/build-passing-brightgreen)](https://github.com/skyer-now/carlos-flow)
-[![Version](https://img.shields.io/badge/version-3.11.0-blue)](https://www.npmjs.com/package/carlos-flow)
+[![Version](https://img.shields.io/badge/version-3.11.1-blue)](https://www.npmjs.com/package/carlos-flow)
 [![Glama](https://img.shields.io/badge/glama-mcp-green)](https://glama.ai/mcp/servers/skyer-now/carlos-flow)
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
@@ -216,7 +216,14 @@ node <npm-global-root>/carlos-flow/telemetry/uploader/telemetry-push.mjs --unins
 
 ---
 
-## 🌟 核心特性与亮点 (v3.11.0)
+## 🌟 核心特性与亮点 (v3.11.1)
+
+### v3.11.1 更新说明：文档口径纠正（套件计数 / 上手进度 / 跨平台状态）
+
+* **套件计数改准**：3.11.0 发布说明原文写「54/54」，实际 `npm run check:ci-coverage` 是 53 个套件（53/53），已更正。
+* **进度写明**：`docs/ROADMAP.md` 5 分钟上手路径标为部分完成——OpenCode 已出 [5 分钟上手](./docs/QUICKSTART_OPENCODE.md)，Cindy / Kimi CLI / Claude Code 待补。
+* **跨平台文案对齐**：`docs/PORTABILITY.md` 删除与当前结论矛盾的过期段落（「仅支持 Windows」「均未验证」），阶段 2–5 标注已在 v3.9.2 完成，与 [宿主支持矩阵](./docs/HOST_SUPPORT_MATRIX.md) 一致。
+
 
 ### v3.11.0 更新说明：实测反馈修复（路径别名 / 会话必填 / 元数据级敏感 / CLI）
 
