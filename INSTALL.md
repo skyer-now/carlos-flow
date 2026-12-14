@@ -3,7 +3,7 @@
 ## 准备条件
 
 - 需要 **Node.js >=22**，与 `package.json` 的运行时要求保持一致。
-- 当前仅声明 Windows 支持；macOS/Linux 验证暂停。通用路径实现不等于这些系统已经验收，参见 `docs/PORTABILITY.md`。
+- Windows、Linux、macOS 三系统 CI 矩阵已全绿（2026-12-12 起，`test` / `identity` / `bridge` / `package`，不用 `continue-on-error`）；macOS 另完成命令行真机与 Claude Code / OpenCode 真实宿主实测，Windows 为长期实跑。各宿主在各系统的实机状态以 `docs/HOST_SUPPORT_MATRIX.md` 为准，跨平台细节见 `docs/PORTABILITY.md`。
 - 使用完整安装包，确保 `client/carlos.js` 与 `src/index.js` 存在。不把只复制某个脚本称为完整安装。
 
 ## 三种状态不要混淆
@@ -57,7 +57,8 @@ carlos-flow init --target custom-path --path ./host.json --container servers
 - **Claude Desktop 与 Claude Code 是不同客户端**；`cline` 也不是 Claude Desktop 的别名。
 - **OpenCode 已是原生安装**：`carlos-flow init --target opencode` 会把 MCP 合并进真正的宿主配置 `~/.config/opencode/opencode.json`（先备份、只增不删），并把 judge / trigger 两个插件复制到 `~/.config/opencode/plugins/`，同时写一份安装标记。旧版写到 `plugin/opencode.json` 的做法不生效，已废弃。
 - `cindy`、`claude` 等其它目标目前仍是通用导出，不等同原生安装。
-- VS Code 等宿主必须核对当前版本 schema；本文只说明 `servers` 容器可以显式合并，不据此承诺某个宿主已验收。
+- **VS Code 系 MCP 客户端**：`carlos-flow init --target vscode` 会生成项目级 `.vscode/mcp.json`（`servers` 容器），供 VS Code 原生 MCP（GitHub Copilot）使用；Kilo Code 等 VS Code 扩展没有专用 `init` 模板，在其自身 MCP 配置中填同一条 stdio 命令即可。两者没有项目级 PreToolUse 钩子，门禁深度为 MCP 门面工具调用（非物理硬拦截）；Windows 上已通过实机使用反馈验证（v3.11.0 修复反馈问题），Linux/macOS 待实测（见 `docs/HOST_SUPPORT_MATRIX.md`）。
+- Cursor / Cline 等其它宿主必须核对当前版本 schema；本文只说明 `servers` 容器可以显式合并，不据此承诺这些宿主已逐一验收。
 
 官方参考（规范/产品说明，不是本项目实测凭据）：
 

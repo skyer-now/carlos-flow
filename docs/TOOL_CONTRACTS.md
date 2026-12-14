@@ -1192,7 +1192,7 @@ npm run test:all            # 全量测试（含 sensitive / lock / falsify）
 |---|---|
 | `README.md` / `README.en.md` / `README.zh.md` | 用户视角的接入说明 |
 | `TRIGGER_GUIDE.md` | 智能触发引擎的评分与配置 |
-| `INSTALL.md` | 六平台接入步骤（Cindy / OpenCode / Cursor / Cline / VS Code / Claude） |
+| `INSTALL.md` | 安装与适配分级（初始化目标、严格 JSON 合并与宿主验收边界） |
 | `docs/AUDIT_REVIEW.md` | v2.6.3 第三方审查报告的逐条核实 |
 | `docs/RETROSPECTIVE-2026-11-13.md` | 多副本治理与发布门禁的复盘 |
 | `AGENTS.md` | Agent 侧的工作流约束与红线 |

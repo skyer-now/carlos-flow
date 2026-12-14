@@ -284,7 +284,35 @@ if (toolName === "doctor") {
     report.hosts.workbuddy = { configured: false };
   }
 
-  // 5. 多副本 / 多版本盘点（只读）
+  // 5. Codex CLI 盘点
+  const codexConfig = join(home, ".codex", "config.toml");
+  const codexHooks = join(home, ".codex", "hooks.json");
+  if (existsSync(codexConfig) || existsSync(codexHooks)) {
+    try {
+      const tomlText = existsSync(codexConfig) ? readFileSync(codexConfig, "utf8") : "";
+      let hooksConfigured = false;
+      if (existsSync(codexHooks)) {
+        try {
+          const hj = JSON.parse(readFileSync(codexHooks, "utf8"));
+          const preHooks = hj.hooks?.PreToolUse || [];
+          hooksConfigured = preHooks.some(e => JSON.stringify(e).includes("carlos-flow"));
+        } catch {}
+      }
+      report.hosts.codex = {
+        configured: tomlText.includes("carlos-flow") || hooksConfigured,
+        config_path: existsSync(codexConfig) ? codexConfig : null,
+        hooks_path: existsSync(codexHooks) ? codexHooks : null,
+        has_mcp_declared: tomlText.includes("[mcp_servers.carlos-flow]"),
+        has_hook_declared: hooksConfigured
+      };
+    } catch (e) {
+      report.hosts.codex = { configured: true, error: e.message };
+    }
+  } else {
+    report.hosts.codex = { configured: false };
+  }
+
+  // 6. 多副本 / 多版本盘点（只读）
   //
   // 背景（2026-12 实测）：同一台机器上存在 npm 全局、Node 目录旁、以及开发工作副本
   // 三份 carlos-flow，版本从 3.8.1 到 3.10.6 不等；各宿主分别 init，升级时只改了一个
@@ -1207,6 +1235,86 @@ async function runInit() {
     }
     return { ok: true, target: 'kimi', config: cfgPath, hook: hookPath, config_changed: changed };
   };
+
+  const installCodex = (homeDir) => {
+    const codexDir = join(homeDir, '.codex');
+    mkdirSync(codexDir, { recursive: true });
+    const cfgPath = join(codexDir, 'config.toml');
+    const hooksPath = join(codexDir, 'hooks.json');
+    const hookScript = join(ROOT_ABS, 'plugins', CLAUDE_HOOK_FILE);
+    const mcpEntry = join(ROOT_ABS, 'src', 'index.js').replace(/\\/g, '/');
+    const nodeBin = process.execPath.replace(/\\/g, '/');
+
+    let tomlChanged = false;
+    let tomlText = '';
+    const { leaf: oldToml } = inspect(cfgPath);
+    let tomlBytes = null;
+    if (oldToml) {
+      const fd = openSync(cfgPath, constants.O_RDONLY | (constants.O_NOFOLLOW || 0));
+      try { tomlBytes = readFileSync(fd); } finally { closeSync(fd); }
+      tomlText = tomlBytes.toString('utf8');
+    }
+
+    if (!tomlText.includes('[mcp_servers.carlos-flow]')) {
+      const tomlSnippet = `\n[mcp_servers.carlos-flow]\ncommand = "${nodeBin}"\nargs = ["${mcpEntry}"]\n`;
+      tomlText = tomlText.trimEnd() + (tomlText.length ? '\n' : '') + tomlSnippet;
+      tomlChanged = true;
+    }
+
+    if (tomlChanged || !tomlBytes) {
+      if (tomlBytes) publish(cfgPath + '.bak-carlos-' + new Date().toISOString().replace(/[:.]/g, '-'), tomlBytes, null);
+      publish(cfgPath, tomlText, oldToml, tomlBytes || undefined);
+    }
+
+    // 2. 写入 hooks.json
+    let hooksObj = { hooks: {} };
+    const { leaf: oldHooks } = inspect(hooksPath);
+    let hooksBytes = null;
+    if (oldHooks) {
+      const fd = openSync(hooksPath, constants.O_RDONLY | (constants.O_NOFOLLOW || 0));
+      try { hooksBytes = readFileSync(fd); } finally { closeSync(fd); }
+      try { hooksObj = JSON.parse(stripBom(hooksBytes.toString('utf8'))); } catch {}
+    }
+
+    if (!hooksObj.hooks) hooksObj.hooks = {};
+    if (!Array.isArray(hooksObj.hooks.PreToolUse)) hooksObj.hooks.PreToolUse = [];
+
+    const hookCmd = `node "${hookScript.replace(/\\/g, '/')}"`;
+    const alreadyHooked = hooksObj.hooks.PreToolUse.some(e => {
+      const text = JSON.stringify(e);
+      return text.includes('carlos-flow-claude-hook.cjs');
+    });
+
+    let hooksChanged = false;
+    if (!alreadyHooked) {
+      hooksObj.hooks.PreToolUse.push({
+        matcher: 'Bash|Edit|Write|apply_patch',
+        hooks: [
+          {
+            type: 'command',
+            command: hookCmd,
+            timeout: 10
+          }
+        ]
+      });
+      hooksChanged = true;
+    }
+
+    if (hooksChanged || !hooksBytes) {
+      const nextHooksText = JSON.stringify(hooksObj, null, 2) + '\n';
+      if (hooksBytes) publish(hooksPath + '.bak-carlos-' + new Date().toISOString().replace(/[:.]/g, '-'), hooksBytes, null);
+      publish(hooksPath, nextHooksText, oldHooks, hooksBytes || undefined);
+    }
+
+    return {
+      ok: true,
+      target: 'codex',
+      config: cfgPath,
+      hooks: hooksPath,
+      config_changed: tomlChanged,
+      hooks_changed: hooksChanged
+    };
+  };
   const installOpenCode = (homeDir) => {
     const ocDir = join(homeDir, '.config', 'opencode');
     const cfgPath = join(ocDir, 'opencode.json');
@@ -1333,6 +1441,8 @@ async function runInit() {
       exported = installClaudeCode(home);
     } else if (target === 'kimi') {
       exported = installKimi(home);
+    } else if (target === 'codex') {
+      exported = installCodex(home);
     } else if (target === 'workbuddy') {
       // 显式要求安装/部署 WorkBuddy 专用插件包
       const { buildWorkbuddy, deployWorkbuddy, DEFAULT_INSTALL_DIR } = await import('../scripts/build-workbuddy.mjs');

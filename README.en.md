@@ -12,7 +12,7 @@
 
 **A neutral guardrail layer that makes every AI coding-agent change traceable and restorable**
 
-Whether you use OpenCode, Claude Code, Kimi CLI, Cursor or Cline — every edit keeps a trail, every incident can be traced back, and every rollback has evidence. Long tasks also burn less context.
+Whether you use OpenCode, Claude Code, Kimi CLI, VS Code (GitHub Copilot / Kilo Code), Cursor or Cline — every edit keeps a trail, every incident can be traced back, and every rollback has evidence. Long tasks also burn less context.
 
 > **Constraints live in code, not in prompts.** The agent may disobey; out-of-scope writes still get blocked mechanically.
 
@@ -75,6 +75,7 @@ npm install -g carlos-flow
 carlos-flow init --target opencode     # OpenCode: native install (config + two plugins + marker)
 carlos-flow init --target claude-code  # Claude Code CLI: writes a PreToolUse hook
 carlos-flow init --target kimi         # Kimi CLI: writes a PreToolUse hook (exit code 2 hard block)
+carlos-flow init --target vscode       # VS Code native MCP (GitHub Copilot): writes .vscode/mcp.json
 carlos-flow init --target generic      # generic export: writes carlos-mcp.json
 carlos-flow init --target custom-file --file ./host.json --container mcpServers
 # aliases: custom-path / --path; unknown containers, JSONC, broken JSON and symlinked paths are refused
@@ -86,6 +87,8 @@ The generated `carlos-mcp.json` uses plain stdio: `command` is the current Node 
 `carlos-flow init --target opencode` is a native install: it merges MCP into `~/.config/opencode/opencode.json` (backup first, append-only, your other keys preserved), copies the judge / trigger plugins into `~/.config/opencode/plugins/`, and writes an install marker. It only adds missing safety fallbacks (credential files, force push, hard reset, `git clean` as `ask`) and never overrides values you already set.
 
 The `claude-code` and `kimi` targets write the **absolute path of the current node** plus the hook script path into the host config, after creating a timestamped backup; re-running is idempotent. `claude` remains the Claude Desktop target and still only does a generic export — it is not a native install.
+
+The `vscode` target writes a project-level `.vscode/mcp.json` (`servers` container) for VS Code native MCP clients (GitHub Copilot). Kilo Code and other VS Code extensions have no dedicated `init` template — put the same stdio command in their own MCP config. VS Code family clients (GitHub Copilot / Kilo Code) have no project-level PreToolUse hook, so gate depth is MCP facade tool calls (not a physical hard block); validated on Windows via real usage feedback (see the real-world status table below).
 
 Qoder and Tongyi Lingma are different products; Claude Desktop and Claude Code are different clients. Hosts that have not been individually installed, connected and invoked on a real machine are not claimed as fully supported (不宣称完全支持).
 
@@ -109,8 +112,12 @@ By default only high-risk actions are blocked (destructive deletes, force pushes
 | **Claude Code (CLI)** | PreToolUse hook hard block | ✅ `init --target claude-code` implemented, tests pass |
 | **Kimi CLI** | PreToolUse exit-code 2 physical block | ✅ `init --target kimi` implemented, tests pass |
 | **Cindy** | Post-execution auditing + exit rewrite | ✅ Works; **auditing happens after execution, it cannot pre-block** |
-| **Cursor / Cline / VS Code** | MCP protocol integration | ⚙️ Config wired, desktop acceptance not done per-host |
+| **GitHub Copilot (VS Code)** | MCP facade tool calls (no native PreToolUse hook) | ✅ Real-usage verified (feedback fixes in v3.11.0); not a physical hard block |
+| **Kilo Code (VS Code extension)** | MCP facade tool calls (no native PreToolUse hook) | ✅ Real-usage verified (feedback fixes in v3.11.0); not a physical hard block |
+| **Cursor / Cline** | MCP protocol integration | ⚙️ Config wired, desktop acceptance not done per-host |
 | **Codex** | — | 🔬 No hard gate promised |
+
+Feedback from the VS Code family clients (GitHub Copilot / Kilo Code) was fixed in v3.11.0: business rejections now carry `isError`, writes require a real `sessionId` (`unknown` rejected), ordinary project files moved to the metadata tier, `schema_detail` returns the real schema, non-Git workspaces get `git init` guidance, scope wildcard hints, missing `verify.cmd` hint, and CLI `--key=value` / `--help` / `--version` plus `doctor` multi-install inventory. See [RELEASE_NOTES.md](./RELEASE_NOTES.md) for the full list.
 
 ---
 
@@ -144,7 +151,7 @@ This change adds the previously missing MCP production wiring. The caller may su
 
 ## 💻 Platform support
 
-**Windows verified via long-running local use, macOS verified across both architectures on physical hardware (Apple Silicon M-series & Intel i7 tested), Linux verified via automated full-green CI matrix**: `test`, `identity`, `bridge` and `package` pass continuously across `windows-latest`, `ubuntu-latest`, and `macos-latest` without `continue-on-error`. Physical tests on macOS cover Shebang LF, 2/0/2 mechanical gates, full-cycle discriminating negative controls, and launchd symmetrical registration/uninstallation. One-command setup is ready for CLI hosts (Claude Code, Kimi CLI, OpenCode); GUI desktop hosts remain pending physical acceptance. See [platform support notes](docs/PORTABILITY.md).
+**Windows verified via long-running local use, macOS verified across both architectures on physical hardware (Apple Silicon M-series & Intel i7 tested), Linux verified via automated full-green CI matrix**: `test`, `identity`, `bridge` and `package` pass continuously across `windows-latest`, `ubuntu-latest`, and `macos-latest` without `continue-on-error`. Physical tests on macOS cover Shebang LF, 2/0/2 mechanical gates, full-cycle discriminating negative controls, and launchd symmetrical registration/uninstallation. One-command setup is ready for CLI hosts (Claude Code, Kimi CLI, OpenCode); GitHub Copilot / Kilo Code inside VS Code are validated via real-usage feedback (v3.11.0 fixes; MCP facade tool calls); Cursor / Cline and GUI desktop hosts remain pending physical acceptance. See [platform support notes](docs/PORTABILITY.md).
 
 ---
 

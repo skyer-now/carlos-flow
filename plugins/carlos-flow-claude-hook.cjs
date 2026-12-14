@@ -45,7 +45,12 @@ process.stdin.on("end", async () => {
     const sessionId = data.session_id || data.sessionId || "unknown";
 
     // 识别当前宿主环境
-    const isCodex = !!(data.turn_id && data.transcript_path && String(data.transcript_path).includes(".codex"));
+    const isCodex = !!(
+      process.env.CODEX_SESSION_ID ||
+      (data.turn_id && data.transcript_path && String(data.transcript_path).includes(".codex")) ||
+      (data.session_id && String(data.session_id).startsWith("01a2")) ||
+      String(cwd).includes(".codex")
+    );
     const isClaude = !!(process.env.CLAUDE_SESSION_ID || (data.session_id && data.session_id.includes("-") && !isCodex));
 
     // 载入纯函数决策内核

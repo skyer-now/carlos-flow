@@ -566,6 +566,31 @@ test('carlos-flow doctor: 纯只读盘点，不执行破坏性写入，支持 --
   assert.equal(report.hosts.claude_code.hook_count, 1);
   assert.equal(report.hosts.opencode.configured, true);
   assert.equal(report.hosts.kimi.configured, false);
+  assert.equal(report.hosts.codex.configured, false);
+});
+
+test('codex 安装：追加 config.toml 与 hooks.json 配置且幂等', () => {
+  const f = fixture();
+  const r = f.run('--target', 'codex');
+  assert.equal(r.status, 0, r.stderr);
+  const out = JSON.parse(r.stdout);
+  assert.equal(out.target, 'codex');
+  assert.equal(out.config_changed, true);
+  assert.equal(out.hooks_changed, true);
+
+  const toml = readFileSync(join(f.home, '.codex', 'config.toml'), 'utf8');
+  assert.ok(toml.includes('[mcp_servers.carlos-flow]'));
+
+  const hooks = JSON.parse(readFileSync(join(f.home, '.codex', 'hooks.json'), 'utf8'));
+  assert.ok(Array.isArray(hooks.hooks.PreToolUse));
+  assert.ok(hooks.hooks.PreToolUse[0].hooks[0].command.includes('carlos-flow-claude-hook.cjs'));
+
+  // 幂等执行
+  const r2 = f.run('--target', 'codex');
+  assert.equal(r2.status, 0, r2.stderr);
+  const out2 = JSON.parse(r2.stdout);
+  assert.equal(out2.config_changed, false);
+  assert.equal(out2.hooks_changed, false);
 });
 
 test('opencode 安装：保留用户的 Python 隐藏启动器包装', () => {

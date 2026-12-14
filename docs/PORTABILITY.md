@@ -22,7 +22,7 @@
 
 ---
 
-## 一、跨平台覆盖清单（2026-12-14 复核，基线 v3.10.5）
+## 一、跨平台覆盖清单（2026-12-15 复核，基线 v3.11.2）
 
 **macOS 真机冒烟（命令行，2026-12-14）**：冒烟通过不等于完整验收。
 
@@ -32,6 +32,7 @@
   - **Claude Code 真机物理硬拦截**：真实 `claude -p` 发起写文件工具调用被钩子以退出码 2 阻断，宿主回执 `permission_denials=[Write]`，审计记账 `no_card`；去掉 hooks 的负对照下文件正常写入；开卡后写文件与 Bash 重定向放行；
   - **OpenCode 桌面插件加载**：`--log-level debug` 下 judge / trigger 两个插件正常挂载，无报错；
   - 抓到并修复 2 个真缺陷：macOS `/tmp` → `/private/tmp` 软链别名路径未归一化导致误拦（`realKey` 折叠，v3.11.0）；缺省 `sessionId` 落在共享 `unknown` 槽位（写操作现在直接拒绝）。
+- **VS Code 系客户端实测反馈（2026-12-14，v3.11.0 修复）**：在 VS Code 内运行 GitHub Copilot 与 Kilo Code 作为 MCP stdio 客户端，暴露并修复了业务拒绝缺 `isError`、写操作缺省或 `unknown` 的 `sessionId`、元数据级敏感误判、`schema_detail` 返回静态文本、非 Git 仓库缺指引等问题；两者没有原生 PreToolUse 钩子，门禁深度为 MCP 门面工具调用（非物理硬拦截），Linux / macOS 未实测。
 - **尚未真机验证**：超时整树回收（C2）在真实宿主下的表现、launchd plist 中的 node 路径、GUI 桌面宿主。
 
 **Linux 仍只有 CI 证据**，本机未实机验收。
@@ -88,7 +89,8 @@
 | D2 | macOS 桌面软件找不到 `node` | 🔧 | 所有接入模板写的是 `"command": "node"`；从程序坞 / 启动台打开的 Claude Desktop、Cursor 等不继承终端环境变量，nvm / Homebrew 装的 node 找不到，门禁服务无法启动 | `init` 渲染模板时把 `node` 替换为当前 node 的绝对路径（`process.execPath`） |
 | D3 | Claude Desktop 配置目录 | ✅ | Windows `%APPDATA%\Claude`、macOS `~/Library/Application Support/Claude`、其它 `~/.config/Claude` | Linux 没有官方 Claude Desktop，支持矩阵标"不适用" |
 | D4 | OpenCode 配置目录 | ✅ | 三系统统一 `~/.config/opencode/opencode.json`（2026-12-10 Windows 实测） | macOS / Linux 实测 |
-| D5 | 其它模板（cursor、cline、vscode、trae、qoder、codex） | 🧪 | 路径用 `__ROOT__` 占位渲染，本身不分系统；各工具在 macOS / Linux 上的实际加载未验证 | 按需实测，未实测前标"待实测" |
+| D5 | 其它模板（cursor、cline、trae、qoder、codex） | 🧪 | 路径用 `__ROOT__` 占位渲染，本身不分系统；各工具在 macOS / Linux 上的实际加载未验证 | 按需实测，未实测前标"待实测" |
+| D5b | VS Code 系 MCP 客户端（GitHub Copilot / Kilo Code） | ✅（Windows 实机使用反馈） | `init --target vscode` 生成 `.vscode/mcp.json`（VS Code 原生 MCP，供 GitHub Copilot 使用）；Kilo Code 在自身 MCP 配置填同一 stdio 命令；2026-12-14 反馈问题已在 v3.11.0 修复（isError、sessionId 必填、元数据级敏感、schema_detail、非 Git 指引等）；无原生 PreToolUse 钩子（MCP 门面工具调用，非物理硬拦截） | Linux / macOS 未实测；不宣称物理硬拦截；回归测试 `test:ux-fixes` / `test:facade-surface` / `test:platform-init` |
 | D6 | WorkBuddy 适配 | ⛔ | `adapters/workbuddy/` 含 Windows 专用逻辑；按维护约定不碰 | CI 中 macOS / Linux 跳过其测试 |
 
 ### E. 遥测（了解用户都用哪些系统和工具）
@@ -163,6 +165,7 @@
 | OpenCode | CI 自动验证（一键接入） | 已验证（M5 插件加载实测 + CI 自动验证） | 配置路径三系统统一，已有一键接入 |
 | Kimi 命令行 | CI 自动验证（一键接入） | 已验证（M系列+Intel 真机实测） | 硬门禁；`init --target kimi` 一键接入 |
 | Cindy 插件 | 待实测 | 待实测 | 插件本身不分系统；只能执行后旁听记账，不能事前拦截 |
+| VS Code 系客户端（GitHub Copilot / Kilo Code） | 待实测 | 待实测 | Windows 已由实机使用反馈验证（v3.11.0 修复）；MCP 门面工具调用，非物理硬拦截；`init --target vscode` 生成 `.vscode/mcp.json`（Copilot），Kilo Code 用自身 MCP 配置 |
 | Cursor、Claude Desktop 等桌面软件 | 待实测 | 待实测 | 需真机；按阶段 0 上线后的分系统数据决定是否投入 |
 
 "支持"的口径：该系统 CI 全量测试通过，且该工具有一键接入入口。真机未验证的部分不写"已验证"。

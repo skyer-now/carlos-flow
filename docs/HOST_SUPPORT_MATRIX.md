@@ -20,14 +20,16 @@
 | **Cindy** (桌面端) | `chip` 沙箱 + `will-user-message` + `did-tool-execution` + `will-assistant-message` | **旁听记账 + 出口改写** | 智能触发自动登记占位卡、执行后审计流水记账、回合末状态检查与改写 | 旁听发生在工具执行后，不能事前物理硬拦；Orca 协同会话宿主不派发消息钩子 |
 | **Claude Code** (CLI) | 进程内 Hook (`PreToolUse`) | **硬门禁** | 越界文件写入、破坏性 shell 拦截、系统配置防篡改 | 需配置对应 hook 脚本 |
 | **Codex** | MCP Stdio | **不承诺硬门禁** | 任务卡状态机、流水记账、只读检查 | 处于沙箱与只读限制，不承诺外部物理硬门禁 |
-| **Cursor / VS Code / Cline** | MCP Stdio (`templates/`) | **待实机充分验收** | 标准 MCP 四门面工具调用、状态管理 | 仅提供标准模板与协议支持，硬门禁取决于宿主原生策略 |
+| **GitHub Copilot (VS Code)** | MCP Stdio（`init --target vscode` → `.vscode/mcp.json`） | **MCP 门面工具调用（非物理硬拦截）** | 标准 MCP 四门面工具调用、任务卡状态机、留痕/验证/复核 | 无原生 PreToolUse 钩子，不能事前物理拦截；Windows 实机使用验证（v3.11.0 修复反馈问题），Linux/macOS 待实测 |
+| **Kilo Code (VS Code 扩展)** | MCP Stdio（在自身 MCP 配置填同一 stdio 命令，无专用 `init` 模板） | **MCP 门面工具调用（非物理硬拦截）** | 标准 MCP 四门面工具调用、任务卡状态机、留痕/验证/复核 | 同上：无原生 PreToolUse 钩子；Windows 实机使用验证（v3.11.0 修复反馈问题），Linux/macOS 待实测 |
+| **Cursor / Cline** | MCP Stdio (`templates/`) | **待实机充分验收** | 标准 MCP 四门面工具调用、状态管理 | 仅提供标准模板与协议支持，硬门禁取决于宿主原生策略 |
 | **Bridge 快速客户端** (`client/carlos.js`) | 本地 TCP (`127.0.0.1:19099`) | **内部受信守护通道** | 跨进程状态查询、CLI 初始化、管理操作 | 仅本地访问，随机 Token 挑战握手鉴权，30 分钟空闲自退 |
 
 ---
 
 ## 二之一、操作系统维度
 
-当前核心矩阵（test / bridge / identity / package）已接入 Windows / Linux / macOS 三系统 CI 自动化测试。核心命令行工具（Claude Code / OpenCode / Kimi CLI）已具备跨平台一键接入能力；GUI 桌面软件待实机充分验收。跨平台覆盖清单与开发计划见 [`docs/PORTABILITY.md`](./PORTABILITY.md)。
+当前核心矩阵（test / bridge / identity / package）已接入 Windows / Linux / macOS 三系统 CI 自动化测试。核心命令行工具（Claude Code / OpenCode / Kimi CLI）已具备跨平台一键接入能力；VS Code 内 GitHub Copilot / Kilo Code 已在 Windows 通过实机使用反馈验证（MCP 门面工具调用，非物理硬拦截）；GUI 桌面软件待实机充分验收。跨平台覆盖清单与开发计划见 [`docs/PORTABILITY.md`](./PORTABILITY.md)。
 
 | 宿主 / 通道 | Windows | Linux | macOS |
 |---|---|---|---|
@@ -36,8 +38,27 @@
 | **Kimi CLI / Kimi Code** | 已验证 | CI 自动验证（一键接入） | 已验证（M系列+Intel真机实测） |
 | **Cindy** (桌面端) | 已验证 | 待实测 | 待实测 |
 | **Codex** | 不承诺硬门禁 | 待实测 | 待实测 |
-| **Cursor / VS Code / Cline** | 待实机充分验收 | 待实测 | 待实测 |
+| **GitHub Copilot (VS Code)** | 已验证（实机使用反馈，v3.11.0 修复） | 待实测 | 待实测 |
+| **Kilo Code (VS Code 扩展)** | 已验证（实机使用反馈，v3.11.0 修复） | 待实测 | 待实测 |
+| **Cursor / Cline** | 待实机充分验收 | 待实测 | 待实测 |
 | **Claude Desktop** | 待实机充分验收 | 不适用（无官方 Linux 版） | 待实测 |
+
+## 二之二、VS Code 系客户端实测反馈与修复（v3.11.0）
+
+2026-12-14 在 VS Code 内运行 GitHub Copilot 与 Kilo Code 的真实使用反馈，推动并在 v3.11.0 修复了以下问题：
+
+- **业务拒绝带 `isError:true`**：卡片/参数不合规不再在宿主里显示成「调用成功」。
+- **写操作强制真实 `sessionId`**：缺失或 `unknown` 直接拒绝并给出下一步（读操作放行，`flow_status` 返回 `session_warning`），避免多个会话共用 `unknown` 槽位互相覆盖。
+- **元数据级敏感拆分**：`package.json` / 锁文件 / `Dockerfile` / `Makefile` 不再算凭据级敏感（需确认可放行，回执单列 `metadata`）；凭据级（`.env` / `id_rsa` / `.npmrc` 等）仍硬敏感。
+- **`schema_detail` 返回真实 `inputSchema`**：不再返回静态协议文本。
+- **非 Git 仓库指引**：开卡返回 `non_git_workspace` + `next_step`（`git init` 或 `kind:"doc"`），`check_scope` 文案同步补齐。
+- **scope 通配符提示**：明确不支持 `*` / `?`，按字面路径精确匹配并给出正确写法。
+- **缺 `verify.cmd` 提示**：开卡成功但缺验证命令时返回 `verify_missing` + `next_step`（不硬拒，保持兼容）。
+- **终端/宿主可用性**：CLI 支持 `--version` / `--help` / 无参用法与 `--key=value` 扁平参数（PowerShell 无需拼 JSON 引号），`doctor` 盘点多副本与失效入口，`pickBridgePort` 先复用同身份 bridge。
+
+> 说明：这两类客户端没有项目级 `PreToolUse` 钩子，门禁深度为 **MCP 门面工具调用**，不是物理硬拦截。修复的回归由 `test/ux-fixes.test.mjs`、`test/facade-surface.test.mjs`、`test/platform-init.test.mjs`、`test/gate-path-alias.test.mjs` 与三系统 CI 保障；仓库没有自动化真实 VS Code 宿主 harness，证据是实机使用反馈 + 回归测试 + 通用 MCP 握手。
+
+---
 
 已修复（v3.9.2，2026-12-12 发布）：3.9.0 的发布包 `client/carlos.js` 首行为 CRLF（`#!/usr/bin/env node\r\n`），在 macOS / Linux 上无法直接启动。v3.9.2 加入 `.gitattributes`（`* text=auto eol=lf`）并把「入口首行无 `\r`」写进 `test/package-e2e.mjs` 断言，三系统 CI 的 `package` 任务实跑通过；`npm view carlos-flow dist-tags.latest` 现为 3.9.2。
 

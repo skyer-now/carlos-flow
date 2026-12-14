@@ -43,7 +43,9 @@
 | Claude Code (CLI) | `init --target claude-code` 已实现，测试通过 | 同上 + 相关测试套件；macOS 真实宿主已实测（退出码 2 阻断 + `permission_denials=[Write]`，2026-12-14） | 有证据（Windows + macOS 实测） |
 | Kimi CLI | `init --target kimi`，退出码 2 物理阻断 | 同上 | 有证据（同上） |
 | Cindy | 可用，但旁听发生在执行之后，不能事前拦截 | 宿主限制，文档如实标注 | 有证据（能力边界声明） |
-| Cursor / Cline / VS Code | 配置已对接，桌面端未逐一实机验收 | 仅 MCP 配置导出 | **未逐一验收** |
+| GitHub Copilot (VS Code) | 实机使用验证，MCP 门面工具调用（非物理硬拦截） | 2026-12-14 本机真实使用反馈 + v3.11.0 修复；回归测试 `test:ux-fixes` / `test:facade-surface` / `test:platform-init` + 三系统 CI | 有证据（实机使用反馈 + 回归测试；无自动化真实宿主 harness） |
+| Kilo Code (VS Code 扩展) | 实机使用验证，MCP 门面工具调用（非物理硬拦截） | 同上 | 有证据（同上） |
+| Cursor / Cline | 配置已对接，桌面端未逐一实机验收 | 仅 MCP 配置导出 | **未逐一验收** |
 | Codex | 不承诺硬门禁 | 无硬拦截实现 | 明确不承诺 |
 
 ## 四、首页「系统支持」
@@ -53,7 +55,7 @@
 | Windows / Linux / macOS 三系统 CI 矩阵全绿 | GitHub Actions `CI` 工作流，`test` / `identity` / `bridge` / `package` 四个任务三系统均 success，不使用 `continue-on-error` | 有证据（可查运行记录） |
 | Windows 另有本机长期实跑 | 本机日常开发与发布链路 | 有证据 |
 | macOS 全架构（Apple Silicon M5 + Intel i7）真机已充分验收 | 2026-12-14 物理机实测：Apple Silicon M5 (arm64, Darwin 25.3.0) 与 Intel i7 (macOS 15.7.9) 跑通安装、LF、2/0/2门禁阻断、带判别力负对照及 launchd 守护注册与对称卸载 | 有证据（详见 docs/PORTABILITY.md） |
-| GUI 桌面宿主待实机充分验收 | 无 GUI 宿主实机记录 | 明确未验收 |
+| GUI 桌面宿主（Claude Desktop / Cursor 等）待实机充分验收 | 无对应 GUI 宿主实机记录；VS Code 内 Copilot / Kilo Code 为 MCP 客户端、已按第三节记录 | 明确未验收 |
 
 ## 五、对比表（第三方两列）
 

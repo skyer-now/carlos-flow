@@ -11,7 +11,7 @@
 
 **给 AI 编程 Agent 加一层「可追溯、可核对还原」的中立护栏**
 
-不管你用 OpenCode、Claude Code、Kimi CLI、Cursor 还是 Cline——让 AI 的每次改动**留得下痕迹、追得回现场、还原有依据**，长任务还能少烧点上下文。
+不管你用 OpenCode、Claude Code、Kimi CLI、VS Code（GitHub Copilot / Kilo Code）、Cursor 还是 Cline——让 AI 的每次改动**留得下痕迹、追得回现场、还原有依据**，长任务还能少烧点上下文。
 
 > **约束写在代码里，不写在提示词里。** AI 可以不听话，但越界会被机械拦下。
 
@@ -74,6 +74,7 @@ npm install -g carlos-flow
 carlos-flow init --target opencode     # OpenCode：原生安装（配置 + 两个插件 + 安装标记）
 carlos-flow init --target claude-code  # Claude Code CLI：写入 PreToolUse 钩子
 carlos-flow init --target kimi         # Kimi CLI：写入 PreToolUse 钩子（退出码 2 物理阻断）
+carlos-flow init --target vscode       # VS Code 原生 MCP（GitHub Copilot）：写入 .vscode/mcp.json
 carlos-flow init --target generic      # 通用导出：生成 carlos-mcp.json
 carlos-flow init --target custom-file --file ./host.json --container mcpServers
 # 等价别名：custom-path / --path；未知容器、JSONC、坏 JSON 和链接路径一律拒写
@@ -85,6 +86,8 @@ carlos-flow init --all
 `carlos-flow init --target opencode` 是原生安装：把 MCP 合并进 `~/.config/opencode/opencode.json`（先备份、只增不删、保留用户其它键），把 judge / trigger 两个插件复制到 `~/.config/opencode/plugins/`，并写一份安装标记。它只补缺失的安全兜底规则（凭证文件、强推、硬重置、`git clean` 设为 `ask`），用户已有的值一律不覆盖；插件正常时由插件改判、不弹窗，插件没加载时才弹原生确认。
 
 `claude-code` 与 `kimi` 两个目标会把**当前 node 的绝对路径**和钩子脚本路径写进宿主配置，并先生成带时间戳的备份；重复执行是幂等的。`claude` 是 Claude Desktop 的旧目标，仍然只做通用导出，不等同原生安装。
+
+`vscode` 目标生成项目级 `.vscode/mcp.json`（`servers` 容器），供 VS Code 原生 MCP 客户端（GitHub Copilot）使用；Kilo Code 等 VS Code 扩展没有专用 `init` 模板，在它自己的 MCP 配置里填同一条 stdio 命令即可。VS Code 系客户端（GitHub Copilot / Kilo Code）没有项目级 PreToolUse 钩子，门禁深度为 MCP 门面工具调用（非物理硬拦截）；Windows 上已通过实机使用反馈验证（详见下方实机状态表）。
 
 Qoder 与通义灵码是不同产品；Claude Desktop 与 Claude Code 也是不同客户端。未逐一进行真实宿主安装、连接、调用验收的平台，不宣称完全支持。
 
@@ -109,8 +112,12 @@ carlos-flow flow_status '{"sessionId":"test"}'
 | **Claude Code (CLI)** | PreToolUse 钩子硬阻断 | ✅ `init --target claude-code` 已实现，测试通过 |
 | **Kimi CLI** | PreToolUse 退出码 2 物理阻断 | ✅ `init --target kimi` 已实现，测试通过 |
 | **Cindy** | 工具执行后旁听记账 + 出口改写 | ✅ 可用；**旁听发生在执行之后，不能事前拦截** |
-| **Cursor / Cline / VS Code** | MCP 协议对接 | ⚙️ 配置已对接，桌面端未逐一实机验收 |
+| **GitHub Copilot (VS Code)** | MCP 门面工具调用（无原生 PreToolUse 钩子） | ✅ 实机使用验证（v3.11.0 修复反馈问题），非物理硬拦截 |
+| **Kilo Code (VS Code 扩展)** | MCP 门面工具调用（无原生 PreToolUse 钩子） | ✅ 实机使用验证（v3.11.0 修复反馈问题），非物理硬拦截 |
+| **Cursor / Cline** | MCP 协议对接 | ⚙️ 配置已对接，桌面端未逐一实机验收 |
 | **Codex** | — | 🔬 不承诺硬门禁 |
+
+VS Code 系客户端（GitHub Copilot / Kilo Code）实测反馈的问题已在 v3.11.0 修复：业务拒绝带 `isError`、写操作强制真实 `sessionId`（`unknown` 拒绝）、普通项目文件降为元数据级、`schema_detail` 返回真实 Schema、非 Git 目录给 `git init` 指引、scope 通配符提示、缺 `verify.cmd` 提示、CLI `--key=value`/`--help`/`--version` 与 `doctor` 多副本盘点；完整清单见 [RELEASE_NOTES.md](./RELEASE_NOTES.md)。
 
 ---
 
@@ -137,8 +144,8 @@ Cindy 插件采用高效的两段式目录：
 - `list_tools` —— 查看 5 大类目（门禁主链、真实验证、双轴审查与流水、状态·协议·还原、智能触发；默认对外收敛为 4 个门面，`legacy` 面可查看全部 27 个底层操作）；
 - `call_tool` —— 执行具体门禁门面或底层操作，参数填错或缺失时自动下发大白话自纠指引。
 
-### 在 OpenCode / Cursor / VS Code 等平台中调用
-OpenCode 先跑 `carlos-flow init --target opencode` 再重启：MCP、门禁插件、自动触发一起就位；其它平台通过标准 MCP 协议接入，在对话里让 AI 助手调用门禁工具链。
+### 在 OpenCode / VS Code / Cursor 等平台中调用
+OpenCode 先跑 `carlos-flow init --target opencode` 再重启：MCP、门禁插件、自动触发一起就位；VS Code 原生 MCP（GitHub Copilot）跑 `carlos-flow init --target vscode` 生成 `.vscode/mcp.json`，Kilo Code 等扩展在自身 MCP 配置中填同一条 stdio 命令；其它平台通过标准 MCP 协议接入，在对话里让 AI 助手调用门禁工具链。
 
 ---
 
@@ -197,7 +204,7 @@ node <npm-global-root>/carlos-flow/telemetry/uploader/telemetry-push.mjs --unins
 
 ## 💻 系统支持
 
-**Windows 本地长期实跑、macOS 全架构真机充分验收（Apple Silicon M 系列与 Intel 双实测通过）、Linux CI 矩阵全绿自动化验证**：`test`、`identity`、`bridge`、`package` 四个任务在 `windows-latest`、`ubuntu-latest`、`macos-latest` 上持续全绿且无 `continue-on-error`。macOS 上已实测完成入口 LF、无卡拦(2)/卡内放(0)/卡外拦(2)、负对照状态机闭环与 launchd 守护任务注册与对称卸载；CLI 命令行宿主（Claude Code、Kimi CLI、OpenCode）已全面具备一键接入；GUI 桌面宿主待实机充分验收，详见 [平台支持说明](docs/PORTABILITY.md)。
+**Windows 本地长期实跑、macOS 全架构真机充分验收（Apple Silicon M 系列与 Intel 双实测通过）、Linux CI 矩阵全绿自动化验证**：`test`、`identity`、`bridge`、`package` 四个任务在 `windows-latest`、`ubuntu-latest`、`macos-latest` 上持续全绿且无 `continue-on-error`。macOS 上已实测完成入口 LF、无卡拦(2)/卡内放(0)/卡外拦(2)、负对照状态机闭环与 launchd 守护任务注册与对称卸载；CLI 命令行宿主（Claude Code、Kimi CLI、OpenCode）已全面具备一键接入；VS Code 内 GitHub Copilot / Kilo Code 已通过实机使用反馈验证（v3.11.0 修复问题，MCP 门面工具调用）；Cursor / Cline 与 GUI 桌面宿主待实机充分验收，详见 [平台支持说明](docs/PORTABILITY.md)。
 
 ---
 
@@ -343,7 +350,7 @@ node <npm-global-root>/carlos-flow/telemetry/uploader/telemetry-push.mjs --unins
 > 本节依据 v3.9.0 真实 Git Diff 整理，详细说明见 [RELEASE_NOTES.md](./RELEASE_NOTES.md) 与 [CHANGELOG.md](./CHANGELOG.md)。
 
 * **全宿主支持矩阵与深度分级 (`docs/HOST_SUPPORT_MATRIX.md`)**：
-  * **真实数据定性**：依据 2500+ 条门禁流水明确 Kimi（物理硬门禁）、OpenCode（减速带）、Cindy（旁听改写）、Claude Code（进程内阻断）、Codex（不承诺硬门禁）、Cursor/VS Code（待充分实测）以及 Bridge（内部守护通道）深度分级，不将模板对接冒充验收。
+  * **真实数据定性**：依据 2500+ 条门禁流水明确 Kimi（物理硬门禁）、OpenCode（减速带）、Cindy（旁听改写）、Claude Code（进程内阻断）、Codex（不承诺硬门禁）、Cursor/VS Code（待充分实测）以及 Bridge（内部守护通道）深度分级，不将模板对接冒充验收。（该条为 v3.9.0 当时状态；v3.11.0 起 VS Code 系客户端实测状态见上方「实机状态」表。）
 * **验证失败结构化 findings 契约与死循环熔断 (`src/handlers/verify.js`)**：
   * **结构化契约下发**：测试失败时统一派生 `findings: [{ file, line, message }]`，且未探测到位置时如实返回 `null`，彻底清除硬编码回退虚拟位置逻辑。
   * **3 次失败熔断拦截**：同一卡片同一命令无改动连续 3 次失败自动阻断，防止模型盲目消耗 Token。
