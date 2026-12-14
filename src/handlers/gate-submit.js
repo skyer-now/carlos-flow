@@ -867,11 +867,37 @@ const TOOLS = [
           Array.isArray(card.scope) ? card.scope : []
         ).filter((p) => isSensitive(p))
 
+        // 非 Git 仓库：scope 越界判定与验证指纹都以仓库根为基准，这里提前说清楚，
+        // 否则用户会在 check_scope / verdict 才撞到「Git 工作区检查异常」而不知道要先 git init。
+        let nonGitWorkspace = false
+        try {
+          const probe = spawnSync('git', ['rev-parse', '--is-inside-work-tree'], {
+            cwd: execDir || process.cwd(),
+            encoding: 'utf8',
+            windowsHide: true,
+            timeout: 5000,
+          })
+          nonGitWorkspace = !(probe.status === 0 && String(probe.stdout || '').trim() === 'true')
+        } catch {
+          nonGitWorkspace = true
+        }
         // 开卡成功 ≠ 验证就绪：没有 verify.cmd 的代码卡，后面 carlos_verify(run) 一定被拒。
         // 与其等到代码写完才暴露，不如开卡当场说清楚（文档卡不要求代码验证）。
         const verifyMissing =
           card.kind !== 'doc' &&
           !(card.verify && typeof card.verify.cmd === 'string' && card.verify.cmd.trim())
+        const advisories = []
+        if (nonGitWorkspace && card.kind !== 'doc')
+          advisories.push(
+            '当前目录不是 Git 仓库：越界判定与验证指纹都以仓库根为基准，' +
+              '请先 git init && git add -A && git commit（或改用 kind:"doc" 文档卡），' +
+              '否则 flow_check_scope / flow_verdict 会以「Git 工作区检查异常」拒绝。',
+          )
+        if (verifyMissing)
+          advisories.push(
+            '这张卡没有 verify.cmd：后续 carlos_verify(action:"run") 会直接拒绝，PASS 也无法成立；' +
+              '请重新提交任务卡并带上 verify: { cmd: "<可执行的验证命令>" }（例如 npm test / node test.js）。',
+          )
         return ok({
           ok: true,
           tier,
@@ -879,12 +905,11 @@ const TOOLS = [
           card,
           state,
           sensitive: sensitivePaths,
-          ...(verifyMissing
+          ...(advisories.length
             ? {
-                verify_missing: true,
-                next_step:
-                  '这张卡没有 verify.cmd：后续 carlos_verify(action:"run") 会直接拒绝，PASS 也无法成立。' +
-                  '请重新提交任务卡并带上 verify: { cmd: "<可执行的验证命令>" }（例如 npm test / node test.js）。',
+                ...(nonGitWorkspace && card.kind !== 'doc' ? { non_git_workspace: true } : {}),
+                ...(verifyMissing ? { verify_missing: true } : {}),
+                next_step: advisories.join(' '),
               }
             : {}),
         })

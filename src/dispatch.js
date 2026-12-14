@@ -3179,7 +3179,11 @@ export function enforceScope(scope, cwd, diffFiles) {
           ok: false,
           violations: [],
           checked: [],
-          message: formatError(`Git 工作区检查异常（status=${proc.status}），无法完成范围比对`),
+          message: formatError(
+            `Git 工作区检查异常（status=${proc.status}），无法完成范围比对。` +
+              '若当前目录不是 Git 仓库，越界判定与验证指纹都以仓库根为基准，' +
+              '请先 git init && git add -A && git commit，或改用 kind:"doc" 文档卡。',
+          ),
         }
       }
     } catch (e) {

@@ -64,6 +64,9 @@ describe('阶段三 · 四门面收敛', () => {
       const tool = tools.find((t) => t.name === facadeName)
       assert.ok(tool, '缺少门面：' + facadeName)
       for (const [action, target] of Object.entries(actions)) {
+        // schema_detail 不再转发到 flow_protocol：它按真实底层工具表返回 inputSchema
+        // （旧实现返回静态协议文本，却宣称是「专用参数 Schema」，属于名不副实）。
+        if (action === 'schema_detail') continue
         const res = await tool.handler({ action }, {}, {})
         assert.equal(res.routed, target, `${facadeName}.${action} 应路由到 ${target}`)
       }

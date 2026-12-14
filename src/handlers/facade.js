@@ -118,22 +118,7 @@ const TOOLS = [
         if (!innerToolName) {
           return fail(`未知动作 target_action: ${target}。carlos_task 支持的动作包括：${Object.keys(FACADE_ACTIONS.carlos_task).join(', ')}`)
         }
-        const protoRes = await callTool('flow_protocol', {}, context, runtime)
-        if (protoRes && protoRes.routed) return protoRes
-        return {
-          content: [{
-            type: 'text',
-            text: JSON.stringify({
-              ok: true,
-              facade: 'carlos_task',
-              action: target,
-              target_tool: innerToolName,
-              description: `carlos_task 中 action: "${target}" 的专用参数 Schema 与门禁规范`,
-              instruction: `调用 carlos_task 时指定 action: "${target}" 并传递上述字段`,
-              protocol_version: '2024-11-05',
-            }),
-          }],
-        }
+        return schemaDetailResponse('carlos_task', target, innerToolName)
       }
 
       if (action === 'pipeline_execute') {
@@ -398,26 +383,13 @@ const TOOLS = [
         if (!innerToolName) {
           return fail(`未知动作 target_action: ${target}。carlos_verify 支持的动作包括：${Object.keys(FACADE_ACTIONS.carlos_verify).join(', ')}`)
         }
-        const protoRes = await callTool('flow_protocol', {}, context, runtime)
-        if (protoRes && protoRes.routed) return protoRes
-        return {
-          content: [{
-            type: 'text',
-            text: JSON.stringify({
-              ok: true,
-              facade: 'carlos_verify',
-              action: target,
-              target_tool: innerToolName,
-              description: `carlos_verify 中 action: "${target}" 的专用参数 Schema 与门禁规范`,
-              instruction: `调用 carlos_verify 时指定 action: "${target}" 并传递对应字段`,
-              protocol_version: '2024-11-05',
-            }),
-          }],
-        }
+        return schemaDetailResponse('carlos_verify', target, innerToolName)
       }
 
       const targetTool = FACADE_ACTIONS.carlos_verify[action]
       if (!targetTool) return fail('未知 action：' + action)
+      // 注意：`text`（judge/user_message 的用户消息原文）与其它参数一样，随下面的 {...args}
+      // 原样转发给底层工具，这里不单独读取；schema 声明与转发口径保持一致。
       const forwarded = { ...args }
       delete forwarded.action
       return callTool(targetTool, forwarded, context, runtime)
@@ -522,22 +494,7 @@ const TOOLS = [
         if (!innerToolName) {
           return fail(`未知动作 target_action: ${target}。carlos_review 支持的动作包括：${Object.keys(FACADE_ACTIONS.carlos_review).join(', ')}`)
         }
-        const protoRes = await callTool('flow_protocol', {}, context, runtime)
-        if (protoRes && protoRes.routed) return protoRes
-        return {
-          content: [{
-            type: 'text',
-            text: JSON.stringify({
-              ok: true,
-              facade: 'carlos_review',
-              action: target,
-              target_tool: innerToolName,
-              description: `carlos_review 中 action: "${target}" 的专用参数 Schema 与门禁规范`,
-              instruction: `调用 carlos_review 时指定 action: "${target}" 并传递对应字段`,
-              protocol_version: '2024-11-05',
-            }),
-          }],
-        }
+        return schemaDetailResponse('carlos_review', target, innerToolName)
       }
 
       const targetTool = FACADE_ACTIONS.carlos_review[action]
@@ -606,22 +563,7 @@ const TOOLS = [
         if (!innerToolName) {
           return fail(`未知动作 target_action: ${target}。carlos_manage 支持的动作包括：${Object.keys(FACADE_ACTIONS.carlos_manage).join(', ')}`)
         }
-        const protoRes = await callTool('flow_protocol', {}, context, runtime)
-        if (protoRes && protoRes.routed) return protoRes
-        return {
-          content: [{
-            type: 'text',
-            text: JSON.stringify({
-              ok: true,
-              facade: 'carlos_manage',
-              action: target,
-              target_tool: innerToolName,
-              description: `carlos_manage 中 action: "${target}" 的专用参数 Schema 与门禁规范`,
-              instruction: `调用 carlos_manage 时指定 action: "${target}" 并传递对应字段`,
-              protocol_version: '2024-11-05',
-            }),
-          }],
-        }
+        return schemaDetailResponse('carlos_manage', target, innerToolName)
       }
 
       const targetTool = FACADE_ACTIONS.carlos_manage[action]
@@ -641,6 +583,43 @@ return TOOLS
  * 冻结口径：每个底层能力都必须能通过**恰好一个**门面动作到达，
  * 这样“外部只暴露四个门面”不等于“少了能力”。
  */
+// schema_detail 必须给**真实** inputSchema：
+// 旧实现直接返回 flow_protocol 的静态协议文本，却把描述写成「专用参数 Schema」——
+// Agent 拿到后以为参数已给出，实际仍要猜（2026-12 实测被明确指为「假 Schema」）。
+// 底层工具就在同一个包里，按名字查表即可。
+const INNER_MODULES = ['./gate.js', './verify.js', './audit.js', './infra.js', './advisory.js', './judge.js']
+async function findInnerTool(name) {
+  for (const mod of INNER_MODULES) {
+    try {
+      const m = await import(mod)
+      const hit = (m.TOOLS || []).find((t) => t && t.name === name)
+      if (hit) return hit
+    } catch {
+      /* 可吞：模块缺失时继续找下一个，最终由调用方报「找不到」 */
+    }
+  }
+  return null
+}
+
+async function schemaDetailResponse(facade, action, innerToolName) {
+  const tool = await findInnerTool(innerToolName)
+  if (!tool) return fail(`找不到底层工具 ${innerToolName} 的 Schema（门面路由表可能已过期）`)
+  return {
+    content: [{
+      type: 'text',
+      text: JSON.stringify({
+        ok: true,
+        facade,
+        action,
+        target_tool: innerToolName,
+        description: tool.description || '',
+        inputSchema: tool.inputSchema || null,
+        note: '这是底层工具的真实 inputSchema；门面调用时把同名参数放在 action 同级即可（无需 action 字段）。',
+      }),
+    }],
+  }
+}
+
 export const FACADE_ACTIONS = Object.freeze({
   carlos_task: Object.freeze({
     submit: 'flow_submit_requirement',
