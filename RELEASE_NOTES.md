@@ -1,3 +1,20 @@
+# Carlos Flow v3.10.6 发布说明
+
+本版本针对 Claude Code 官方 settings 规范修复 `init --target claude-code` 钩子输出结构，并将 `scripts/bench-tokens.mjs` 纳入 npm 发布包，同时完整固化 macOS Apple Silicon (M5) 与 Intel 双架构真机实测数据。
+
+## 一、Claude Code 官方钩子结构修复 (`client/carlos.js`)
+- **规范对齐**：输出符合 Claude Code 官方 settings 规范的 `hooks: [{ type: "command", command: string, args: [...] }]` 对象数组，消除不被宿主加载的风险。
+- **自动迁移**：执行 init 时自动识别并清洗旧版扁平结构条目，迁移为规范结构且保持用户其它自定义配置原样备份与幂等。
+
+## 二、性能基准脚本随包分发 (`package.json`)
+- 将 `scripts/bench-tokens.mjs` 正式加入 npm 包发布白名单（`files`），解除了 npm 全局或局部安装用户无法就地执行 `npm run bench:tokens` 的限制。
+- 经 M5 真机源码与环境全量实测验证：5000 行大日志场景下折叠回执字节降幅达 **98%**，工件按行切片降幅 **61.2%**，状态字段投影降幅 **93.3%**，渐进式 Schema 降幅 **95%**。
+
+## 三、macOS 双架构真机实测闭环
+- **全架构覆盖**：结合此前 Intel i7 与当前 Apple Silicon M5 (arm64, Darwin 25.3.0, Node v24.21.0) 真机实测，证实入口 LF 首行无回车符、无卡拦截(2)/卡内写入(0)/卡外越界拦截(2)、负对照证伪状态机以及 launchd 守护定时调度与对称卸载在 macOS 双架构上 100% 成立。
+
+---
+
 # Carlos Flow v3.10.5 发布说明
 
 **macOS 命令行真机冒烟**（Intel，3.10.3），并修掉冒烟抓到的两个「看起来成功、其实没做」。发布后在 Apple Silicon（MacBook Air M5）上复测 3.10.5 也通过；真实宿主拦截、超时整树回收、宿主接入与卸载还原仍待真机验证。

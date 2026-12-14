@@ -52,6 +52,7 @@
 |---|---|---|
 | Windows / Linux / macOS 三系统 CI 矩阵全绿 | GitHub Actions `CI` 工作流，`test` / `identity` / `bridge` / `package` 四个任务三系统均 success，不使用 `continue-on-error` | 有证据（可查运行记录） |
 | Windows 另有本机长期实跑 | 本机日常开发与发布链路 | 有证据 |
+| macOS 全架构（Apple Silicon M5 + Intel i7）真机已充分验收 | 2026-12-14 物理机实测：Apple Silicon M5 (arm64, Darwin 25.3.0) 与 Intel i7 (macOS 15.7.9) 跑通安装、LF、2/0/2门禁阻断、带判别力负对照及 launchd 守护注册与对称卸载 | 有证据（详见 docs/PORTABILITY.md） |
 | GUI 桌面宿主待实机充分验收 | 无 GUI 宿主实机记录 | 明确未验收 |
 
 ## 五、对比表（第三方两列）

@@ -1,3 +1,12 @@
+## [3.10.6] - 2026-12-14 — 修复 Claude Code 钩子规范结构、将基准脚本打入 npm 包并固化 macOS M 系列实测
+
+### 🐞 修复 | Fixed
+- **Claude Code 钩子规范结构对齐** (`client/carlos.js`)：将输出格式改写为符合官方 SchemaStore 规范的 `hooks: [{ type: "command", command, args, timeout }]` 嵌套结构，自动清洗旧版扁平结构条目并保留原有配置备份。
+- **发布包完整性** (`package.json`)：将 `scripts/bench-tokens.mjs` 纳入 `files` 列表，确保安装包具备就地复跑 Token 治理基准测试的能力。
+
+### 🚀 改进 | Changed
+- **macOS 全架构真机实测固化**：录入 Apple Silicon M5 与 Intel 双架构下 Shebang LF、2/0/2 机械门禁阻断、带判别力负对照全链路及 launchd 调度的真机实测数据。
+
 ## [3.10.5] - 2026-12-14 — macOS 命令行真机冒烟；修掉两处静默失效
 
 ### 🐞 修复 | Fixed
@@ -1089,7 +1098,7 @@
 - **`init` 在 Windows 上产出非法 JSON**（影响所有 Windows 用户的安装）：
   旧写法把 Windows 路径的**原始反斜杠**塞进 JSON 模板，
   产出含 `d` `
-` `` 等非法转义序列的配置文件，解析即报
+` `\v` 等非法转义序列的配置文件，解析即报
   「Bad escaped character」，表现为「安装成功但插件不出现」。
   现在 JSON 目标用 JSON 转义、YAML 目标（.mcprc）用正斜杠路径。
 

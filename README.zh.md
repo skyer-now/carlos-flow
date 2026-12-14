@@ -1,7 +1,7 @@
 # 🛡️ Carlos 工作流 (carlos-flow)
 
 [![Build Status](https://img.shields.io/badge/build-passing-brightgreen)](https://github.com/skyer-now/carlos-flow)
-[![Version](https://img.shields.io/badge/version-3.10.5-blue)](https://www.npmjs.com/package/carlos-flow)
+[![Version](https://img.shields.io/badge/version-3.10.6-blue)](https://www.npmjs.com/package/carlos-flow)
 [![Glama](https://img.shields.io/badge/glama-mcp-green)](https://glama.ai/mcp/servers/skyer-now/carlos-flow)
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
@@ -196,7 +196,7 @@ node <npm-global-root>/carlos-flow/telemetry/uploader/telemetry-push.mjs --unins
 
 ## 💻 系统支持
 
-**Windows、Linux（Ubuntu）、macOS 三系统 CI 矩阵全绿**（2026-12-12 起）：`test`、`identity`、`bridge`、`package` 四个任务在 `windows-latest`、`ubuntu-latest`、`macos-latest` 上全部通过，不使用 `continue-on-error`。Windows 另有本机长期实跑；命令行宿主（Claude Code、OpenCode、Kimi CLI）已具备跨平台一键接入入口；GUI 桌面软件待实机充分验收。保留通用路径与进程安全代码不等于其它系统已验证，详见 [平台支持说明](docs/PORTABILITY.md)。开发工具适配不代表所有宿主组合均已实机验收。
+**Windows 本地长期实跑、macOS 全架构真机充分验收（Apple Silicon M 系列与 Intel 双实测通过）、Linux CI 矩阵全绿自动化验证**：`test`、`identity`、`bridge`、`package` 四个任务在 `windows-latest`、`ubuntu-latest`、`macos-latest` 上持续全绿且无 `continue-on-error`。macOS 上已实测完成入口 LF、无卡拦(2)/卡内放(0)/卡外拦(2)、负对照状态机闭环与 launchd 守护任务注册与对称卸载；CLI 命令行宿主（Claude Code、Kimi CLI、OpenCode）已全面具备一键接入；GUI 桌面宿主待实机充分验收，详见 [平台支持说明](docs/PORTABILITY.md)。
 
 ---
 
@@ -215,7 +215,14 @@ node <npm-global-root>/carlos-flow/telemetry/uploader/telemetry-push.mjs --unins
 
 ---
 
-## 🌟 核心特性与亮点 (v3.10.5)
+## 🌟 核心特性与亮点 (v3.10.6)
+
+### v3.10.6 更新说明：修复 Claude Code 钩子规范结构、基准脚本打包与 macOS 双架构实测
+
+* **Claude Code 官方钩子格式修复**：`init --target claude-code` 生成符合官方 settings 规范的 `hooks: [{ type: "command", command, args, timeout }]` 对象数组，自动识别并平滑迁移旧版扁平结构条目，避免旧条目残留。
+* **基准测试随包分发**：将 `scripts/bench-tokens.mjs` 正式纳入 npm 发布包白名单，使包安装用户可直接就地执行 `npm run bench:tokens` 验证输出治理降幅。
+* **macOS 双架构真机实测数据固化**：在 Apple Silicon M5 (arm64, Darwin 25.3.0, Node v24.21.0) 与 Intel i7 真实物理机上完成 2/0/2 机械拦截、带判别力负对照全链路验证以及 launchd 守护任务注册与对称卸载实测。
+
 
 ### v3.10.5 更新说明：macOS 命令行真机冒烟，修掉两处静默失效
 

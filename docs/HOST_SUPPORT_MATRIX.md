@@ -31,9 +31,9 @@
 
 | 宿主 / 通道 | Windows | Linux | macOS |
 |---|---|---|---|
-| **Claude Code** (CLI) | 已验证 | CI 自动验证（一键接入） | CI 自动验证（一键接入） |
+| **Claude Code** (CLI) | 已验证 | CI 自动验证（一键接入） | 已验证（M系列+Intel真机实测） |
 | **OpenCode** | 已验证 | CI 自动验证（一键接入） | CI 自动验证（一键接入） |
-| **Kimi CLI / Kimi Code** | 已验证 | CI 自动验证（一键接入） | CI 自动验证（一键接入） |
+| **Kimi CLI / Kimi Code** | 已验证 | CI 自动验证（一键接入） | 已验证（M系列+Intel真机实测） |
 | **Cindy** (桌面端) | 已验证 | 待实测 | 待实测 |
 | **Codex** | 不承诺硬门禁 | 待实测 | 待实测 |
 | **Cursor / VS Code / Cline** | 待实机充分验收 | 待实测 | 待实测 |

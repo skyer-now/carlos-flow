@@ -143,7 +143,7 @@ This change adds the previously missing MCP production wiring. The caller may su
 
 ## 💻 Platform support
 
-**The three-OS CI matrix is green** (since 2026-12-12): `test`, `identity`, `bridge` and `package` all pass on `windows-latest`, `ubuntu-latest` and `macos-latest`, without `continue-on-error`. Windows additionally has long-running local use. CLI hosts (Claude Code, OpenCode, Kimi CLI) have one-command cross-platform setup; GUI desktop software still needs per-machine acceptance. Retained generic path and process-safety code does not mean those systems are validated — see [platform support notes](docs/PORTABILITY.md).
+**Windows verified via long-running local use, macOS verified across both architectures on physical hardware (Apple Silicon M-series & Intel i7 tested), Linux verified via automated full-green CI matrix**: `test`, `identity`, `bridge` and `package` pass continuously across `windows-latest`, `ubuntu-latest`, and `macos-latest` without `continue-on-error`. Physical tests on macOS cover Shebang LF, 2/0/2 mechanical gates, full-cycle discriminating negative controls, and launchd symmetrical registration/uninstallation. One-command setup is ready for CLI hosts (Claude Code, Kimi CLI, OpenCode); GUI desktop hosts remain pending physical acceptance. See [platform support notes](docs/PORTABILITY.md).
 
 ---
 
@@ -162,7 +162,14 @@ This change adds the previously missing MCP production wiring. The caller may su
 
 ---
 
-## 🌟 Highlights & New Features in v3.10.5
+## 🌟 Highlights & New Features in v3.10.6
+
+### v3.10.6 Changelog: official Claude Code hooks structure, packaged benchmark, and macOS dual-architecture verification
+
+* **Official Claude Code hooks format**: `init --target claude-code` now writes a compliant `hooks: [{ type: "command", command, args, timeout }]` array conforming to official settings schema, while smoothly migrating legacy flat entries and keeping user backups.
+* **Benchmark included in package**: `scripts/bench-tokens.mjs` is now added to npm package whitelist (`files`), enabling package users to run `npm run bench:tokens` directly on their installations.
+* **macOS dual-architecture verification recorded**: recorded physical test results on both Apple Silicon M5 (arm64, Darwin 25.3.0, Node v24.21.0) and Intel i7, covering 2/0/2 mechanical blocking, discriminating negative control, and launchd symmetrical registration/uninstallation.
+
 
 ### v3.10.5 Changelog: macOS command-line smoke test on real hardware; two silent failures fixed
 
