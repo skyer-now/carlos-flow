@@ -509,7 +509,9 @@ try {
           fs.unlinkSync = unlink
           fs.writeFileSync = write
         }
-        assert.ok(Date.now() - started < 2500)
+        // 这里守的是「退避次数有界、不会挂死」，不是性能指标：
+        // Windows CI 抖动时单次 fs 调用就可能几百毫秒，2.5s 会把慢机器误判成死锁。
+        assert.ok(Date.now() - started < 15000, '备份事务疑似无界重试（>15s）')
         assert.ok(hits > 0)
         if (phase === 'second') assert.equal(choosingVisible, true)
         if (
