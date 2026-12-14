@@ -7,7 +7,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { flowHome } from './home.js'
-import { normalizePath, pathKey } from './paths.js'
+import { normalizePath, pathKey, realKey } from './paths.js'
 
 const SCAN_LIMIT = 8
 export const CARD_TTL_MS = 4 * 60 * 60 * 1000
@@ -19,19 +19,20 @@ export function runsDir(env = process.env) {
 }
 
 function within(file, dir) {
-  const f = pathKey(file)
-  const d = pathKey(dir).replace(/\/$/, '')
+  // 两边都折成真实路径：/tmp/proj 与 /private/tmp/proj 是同一个目录。
+  const f = realKey(file)
+  const d = realKey(dir).replace(/\/$/, '')
   return f === d || f.startsWith(d + '/')
 }
 
 /** scope 条目（相对或绝对，可含 *）是否覆盖目标文件。 */
 export function scopeCovers(scopeList, base, filePath) {
-  const file = pathKey(filePath)
+  const file = realKey(filePath)
   for (const entry of scopeList) {
     if (typeof entry !== 'string' || !entry.trim()) continue
     const abs = normalizePath(entry.replace(/#.*$/, ''), base)
     if (!abs) continue
-    const key = pathKey(abs)
+    const key = realKey(abs)
     if (file === key || file.startsWith(key.replace(/\/$/, '') + '/')) return true
     if (key.includes('*')) {
       const re = new RegExp('^' + key.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*') + '$')

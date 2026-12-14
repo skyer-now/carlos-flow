@@ -9,8 +9,9 @@
 //      所以这里分两级：凭证类（才会触发减速带）与高影响配置类（只计入回合末检查）。
 import os from 'node:os'
 import path from 'node:path'
+import fs from 'node:fs'
 import { fileURLToPath } from 'node:url'
-import { isSensitive } from '../protocol.js'
+import { isSensitive, isMetadata } from '../protocol.js'
 import { flowHome } from './home.js'
 
 export const WRITE_TOOLS = new Set(['write', 'edit', 'patch', 'apply_patch', 'multiedit', 'notebookedit'])
@@ -80,6 +81,30 @@ export function normalizePath(p, baseDir) {
 export function pathKey(p) {
   const s = String(p || '').replace(/\\/g, '/')
   return process.platform === 'win32' ? s.toLowerCase() : s
+}
+
+/**
+ * 折成真实物理路径再取比较键。
+ *
+ * macOS 上 /tmp 是指向 /private/tmp 的符号链接：宿主上报的 cwd 可能是
+ * /private/tmp/proj，而开卡时用的是 /tmp/proj（或反过来）。两者字面不相等，
+ * 结果就是「明明开了卡却被判定为尚未开具任务卡」的误拦（2026-12 真机实测）。
+ * 文件还不存在（写新文件）时折父目录再拼回文件名，同样得到稳定的键。
+ */
+export function realKey(p) {
+  const n = normalizePath(p)
+  if (!n) return ''
+  try {
+    return pathKey(fs.realpathSync.native(n))
+  } catch {
+    try {
+      const dir = pathKey(fs.realpathSync.native(path.dirname(n)))
+      const base = path.basename(n)
+      return dir.replace(/\/$/, '') + '/' + (process.platform === 'win32' ? base.toLowerCase() : base)
+    } catch {
+      return pathKey(n)
+    }
+  }
 }
 
 /**
@@ -171,7 +196,10 @@ function isGateState(p, env) {
 function isConfig(low, base, abs) {
   if (low.includes('/.config/opencode/') || low.includes('/.claude/')) return true
   if (base === 'ghost.json' || base === 'opencode.json' || base === '.carlos.json') return true
-  return isSensitive(abs)
+  // 配置类包含两级：凭据级（isSensitive）与元数据级（isMetadata，如 package.json / 锁文件 /
+  // Dockerfile / Makefile）。v3.10.x 把元数据从 isSensitive 里拆出去之后，这里必须同时认两级，
+  // 否则改 package.json 会从 I2 掉到 I1（影响面分级失真）。
+  return isSensitive(abs) || isMetadata(abs)
 }
 
 /**

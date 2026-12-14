@@ -15,16 +15,24 @@ export const CARD_KINDS = ['code', 'doc'];
 import { isSecretBearingPath } from './secret-paths.js'
 export { isSecretBearingPath }
 
+// 凭据级（硬敏感）：会直接触发 sensitive 档位与硬拦截。
 const SENSITIVE_NAMES = new Set([
   '.env', '.env.local', '.env.development', '.env.production', '.env.test',
   'settings.json', 'settings.local.json',
-  'package.json', 'package-lock.json', 'yarn.lock', 'pnpm-lock.yaml',
-  'poetry.lock', 'requirements.txt',
-  'dockerfile', 'docker-compose.yml', 'docker-compose.yaml', 'makefile',
   // 凭证与私钥：与 protocol.js 保持同一份口径。
   // .ssh/id_rsa、.npmrc、.aws/credentials 这类凭证一律按敏感文件处理。
   'id_rsa', 'id_dsa', 'id_ecdsa', 'id_ed25519', 'id_ed448',
   '.npmrc', '.netrc', '.pgpass', 'credentials', 'known_hosts', 'authorized_keys',
+]);
+
+// 元数据级（需确认、可放行）：依赖清单 / 容器与构建定义。
+// 这些是高影响配置但不是凭据——改 package.json 的 scripts.test 是 Node 项目的日常操作，
+// 和 .env / id_rsa 放同一档会把正常开发卡死（2026-12 实测反馈）。
+// 现在它们不再进 sensitive 档位，但**改动仍需用户确认**（needsConfirm）。
+const METADATA_NAMES = new Set([
+  'package.json', 'package-lock.json', 'yarn.lock', 'pnpm-lock.yaml',
+  'poetry.lock', 'requirements.txt',
+  'dockerfile', 'docker-compose.yml', 'docker-compose.yaml', 'makefile',
 ]);
 
 const SENSITIVE_SEGMENTS = new Set([
@@ -39,6 +47,20 @@ const SENSITIVE_EXTENSIONS = new Set([
   // 密码库与签名材料：与 protocol.js 保持一致。
   '.kdbx', '.kdb', '.gpg', '.asc', '.crt', '.cer', '.der',
 ]);
+
+/** 元数据级路径：依赖清单 / 容器与构建定义（需用户确认，可放行）。 */
+export function isMetadata(rel) {
+  if (typeof rel !== 'string' || rel.length === 0) return false;
+  const normalized = rel.replace(/\\/g, '/').toLowerCase();
+  const segments = normalized.split('/').filter((s) => s.length > 0);
+  const base = segments.length ? segments[segments.length - 1] : normalized;
+  return METADATA_NAMES.has(base);
+}
+
+/** 需要用户确认的路径：凭据级 ∪ 元数据级。 */
+export function needsConfirm(rel) {
+  return isSensitive(rel) || isMetadata(rel);
+}
 
 export function isSensitive(rel) {
   if (typeof rel !== 'string' || rel.length === 0) return false;
@@ -1233,6 +1255,17 @@ export function validateCard(card, options) {
 
   if (tier === 'sensitive' && opts.sensitiveAllowed !== true && opts.confirmed !== true) {
     return { ok: false, reason: '敏感路径未通过规则检查，门禁已自动阻断', findings, tier };
+  }
+  // 元数据级（package.json / 锁文件 / Dockerfile / Makefile）：不升级为 sensitive 档位，
+  // 但同样要求用户确认，避免「改依赖脚本」被静默放行。
+  const metadataPaths = (Array.isArray(card && card.scope) ? card.scope : []).filter((p) => isMetadata(p));
+  if (metadataPaths.length > 0 && opts.sensitiveAllowed !== true && opts.confirmed !== true) {
+    return {
+      ok: false,
+      reason: '元数据文件改动需要用户确认（' + metadataPaths.join('、') + '）',
+      findings,
+      tier,
+    };
   }
 
   const hard = findings.filter((f) => !f.startsWith('WARN:'));

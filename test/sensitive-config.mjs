@@ -34,6 +34,7 @@ const check = (name, ok, detail = "") => {
 
 const {
   isSensitive,
+  isMetadata,
   riskTier,
   loadProjectSensitiveConfig,
   resetSensitiveRules,
@@ -51,7 +52,7 @@ const writeConfig = (obj) => {
 
 // 1. 无配置：内置基线
 resetSensitiveRules();
-check("1a. 内置基线：锁文件", isSensitive("package-lock.json"));
+check("1a. 内置基线：锁文件属元数据级（需确认、非凭据级）", isMetadata("package-lock.json") && !isSensitive("package-lock.json"));
 check("1b. 内置基线：私钥", isSensitive(".ssh/id_rsa"));
 check("1c. 内置基线：扩展名", isSensitive("certs/server.pem"));
 check("1d. 内置基线：目录段", isSensitive("migrations/0001_init.sql"));
@@ -74,7 +75,7 @@ check("2d. extensions 规则生效（不带点也能写）", isSensitive("backup
 check("2e. prefixes 规则生效", isSensitive("billing/ledger/2026-01.csv"));
 check("2f. prefixes 目录本身也算", isSensitive("billing/ledger"));
 check("2g. 前缀之外不误伤", !isSensitive("billing/other.csv"));
-check("2h. 新增规则后内置基线仍在", isSensitive(".env") && isSensitive("package.json"));
+check("2h. 新增规则后内置基线仍在", isSensitive(".env") && isMetadata("package.json"));
 
 const snap = sensitiveRulesSnapshot();
 check(
@@ -93,7 +94,7 @@ writeConfig({
   },
 });
 loadProjectSensitiveConfig(PROJ);
-check("3a. 否定式无法放开内置基线（!package.json）", isSensitive("package.json"));
+check("3a. 否定式无法放开内置基线（!id_rsa）", isSensitive("id_rsa"));
 check("3b. 否定式无法放开内置基线（-.env）", isSensitive(".env"));
 check(
   "3c. 否定式无法抵消同一份配置里的新增规则",

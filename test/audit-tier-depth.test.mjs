@@ -94,7 +94,7 @@ try {
 
   // 3. sensitive 档位改动 + 无 coverage_disposition -> submit 被拒
   const sidSensitive = 'sid-sens-' + Date.now()
-  fs.writeFileSync(path.join(work, 'package.json'), '{"name":"test"}\n')
+  fs.writeFileSync(path.join(work, 'settings.json'), '{"k":1}\n')
   await client.request('tools/call', {
     name: 'carlos_task',
     arguments: { action: 'add_user_msg', sessionId: sidSensitive, text: '敏感配置改动' },
@@ -107,8 +107,8 @@ try {
       sessionId: sidSensitive,
       goal: '敏感配置改动',
       quote: '敏感配置改动',
-      scope: ['package.json'],
-      files: [{ path: 'package.json', line: 1 }],
+      scope: ['settings.json'],
+      files: [{ path: 'settings.json', line: 1 }],
       acceptance: ['ok'],
       verify: { cmd: 'node -e 0' },
       confirmed: true,

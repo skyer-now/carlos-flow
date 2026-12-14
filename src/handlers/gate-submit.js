@@ -20,6 +20,7 @@ import {
   validateNewFiles,
   riskTier,
   isSensitive,
+  isMetadata,
   pathKey,
   detectProjectTestCommand,
   validateAgentMesh,
@@ -866,6 +867,11 @@ const TOOLS = [
         const sensitivePaths = (
           Array.isArray(card.scope) ? card.scope : []
         ).filter((p) => isSensitive(p))
+        // 元数据级（package.json / 锁文件 / Dockerfile / Makefile）：不进 sensitive 档位，
+        // 但仍属高影响改动，单独列出让宿主/调用方知道这些文件需要用户确认。
+        const metadataPaths = (
+          Array.isArray(card.scope) ? card.scope : []
+        ).filter((p) => isMetadata(p))
 
         // 非 Git 仓库：scope 越界判定与验证指纹都以仓库根为基准，这里提前说清楚，
         // 否则用户会在 check_scope / verdict 才撞到「Git 工作区检查异常」而不知道要先 git init。
@@ -905,6 +911,7 @@ const TOOLS = [
           card,
           state,
           sensitive: sensitivePaths,
+          ...(metadataPaths.length ? { metadata: metadataPaths } : {}),
           ...(advisories.length
             ? {
                 ...(nonGitWorkspace && card.kind !== 'doc' ? { non_git_workspace: true } : {}),

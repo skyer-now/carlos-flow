@@ -117,6 +117,7 @@ jobs:
           npm run test:platform-init
           npm run test:sentiment
           npm run test:activation-eval
+          npm run test:path-alias
           npm run test:unverifiable
           npm run test:telemetry-cli
           npm run check:test-isolation

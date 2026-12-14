@@ -63,9 +63,8 @@ auditor 报告 ≤200 字，五段式：裁定 / 失败类型 / scope 标注 / �
 const SENSITIVE_NAMES = new Set([
   ".env", ".env.local", ".env.development", ".env.production", ".env.test",
   "settings.json", "settings.local.json",
-  "package.json", "package-lock.json", "yarn.lock", "pnpm-lock.yaml",
-  "poetry.lock", "requirements.txt",
-  "dockerfile", "docker-compose.yml", "docker-compose.yaml", "makefile",
+  // 元数据级（package.json / 锁文件 / Dockerfile / Makefile）已从凭据级拆出：
+  // 它们仍需用户确认（见 card.js 的 isMetadata），但不再触发 sensitive 档位硬拦截。
   // 凭证与私钥（2026-11-14 补）：此前 .ssh/id_rsa、.npmrc、.aws/credentials
   // 这类高价值目标一律放行，executor 改它们不会触发 confirmed 确认。
   "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519", "id_ed448",
@@ -252,6 +251,25 @@ export function loadProjectSensitiveConfig(startDir) {
   }
   if (extraConfigKey) resetSensitiveRules();
   return { loaded: false, file: null };
+}
+
+// 元数据级：依赖清单 / 容器与构建定义（需用户确认，可放行；与 card.js 同一份清单）。
+const METADATA_NAMES = new Set([
+  "package.json", "package-lock.json", "yarn.lock", "pnpm-lock.yaml",
+  "poetry.lock", "requirements.txt",
+  "dockerfile", "docker-compose.yml", "docker-compose.yaml", "makefile",
+]);
+
+export function isMetadata(rel) {
+  if (typeof rel !== "string" || rel.length === 0) return false;
+  const normalized = rel.replace(/\\/g, "/").toLowerCase();
+  const segments = normalized.split("/").filter((s) => s.length > 0);
+  const base = segments.length ? segments[segments.length - 1] : normalized;
+  return METADATA_NAMES.has(base);
+}
+
+export function needsConfirm(rel) {
+  return isSensitive(rel) || isMetadata(rel);
 }
 
 export function isSensitive(rel) {

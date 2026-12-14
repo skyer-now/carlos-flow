@@ -430,6 +430,41 @@ if (toolName === "clean") {
   process.exit(r.ok ? 0 : 1);
 }
 
+// --help / -h / --version：CLI 不是"没有这些参数"，而是之前根本没实现，
+// 结果 `carlos-flow --help` 被当成工具名报 Unknown tool（2026-12 实测被吐槽）。
+const USAGE = `用法: carlos-flow <工具名> [json参数] | --key=value 扁平参数
+
+示例（PowerShell / cmd / bash 通用，不需要自己拼 JSON 引号）：
+  carlos-flow flow_status --sessionId=my-session
+  carlos-flow flow_audit --sessionId=my-session --date=2026-12-14 --limit=20
+  carlos-flow flow_submit_requirement --sessionId=my-session --goal="修 add" --quote="修一下 add" --scope=add.js --acceptance="npm test 通过" --verify.cmd="npm test" --confirmed=true
+
+也可以继续传一段 JSON：
+  carlos-flow flow_status '{"sessionId":"my-session"}'
+
+常用命令：
+  carlos-flow init --target opencode|claude-code|kimi|cursor|cline|vscode|claude|generic|...
+  carlos-flow doctor [--json]          盘点宿主配置与多份安装副本
+  carlos-flow clean --older-than 7     清理测试残留会话（默认只列不删，--apply 才删）
+  carlos-flow receipt <sessionId>      打印证据收据（Merkle 根 + 三段叶子）
+  carlos-flow --version                打印版本号
+  carlos-flow --help                   打印本帮助`;
+
+if (toolName === "--version" || toolName === "-v") {
+  try {
+    const pkg = JSON.parse(readFileSync(join(ROOT_ABS, "package.json"), "utf8"));
+    console.log(pkg.version);
+  } catch {
+    console.error("读取 package.json 失败");
+    process.exit(1);
+  }
+  process.exit(0);
+}
+if (!toolName || toolName === "--help" || toolName === "-h" || toolName === "help") {
+  console.log(USAGE);
+  process.exit(toolName ? 0 : 1);
+}
+
 if (!toolName) {
   console.error("用法: node carlos.js <工具名> [json参数]");
   console.error("      node carlos.js clean [--apply] [--older-than 7]   清理测试残留会话（默认只列不删）");
@@ -442,8 +477,56 @@ if (!toolName) {
   process.exit(1);
 }
 
+// 参数解析：第 3 个参数以 { 开头 → 按 JSON 解析（老用法）；
+// 否则按 --key=value / --key value 扁平解析（PowerShell 下不用和引号搏斗）。
+// 支持 --verify.cmd=... 这种点号路径写嵌套字段，重复键收成数组。
+function parseFlatArgs(tokens) {
+  const out = {};
+  const coerce = (raw) => {
+    if (raw === "true") return true;
+    if (raw === "false") return false;
+    if (/^-?\d+(\.\d+)?$/.test(raw)) return Number(raw);
+    return raw;
+  };
+  const assign = (key, value) => {
+    const parts = key.split(".").filter(Boolean);
+    if (!parts.length) return;
+    let cur = out;
+    for (let i = 0; i < parts.length - 1; i++) {
+      const k = parts[i];
+      if (!cur[k] || typeof cur[k] !== "object") cur[k] = {};
+      cur = cur[k];
+    }
+    const last = parts[parts.length - 1];
+    const val = coerce(value);
+    if (cur[last] === undefined) cur[last] = val;
+    else if (Array.isArray(cur[last])) cur[last].push(val);
+    else cur[last] = [cur[last], val];
+  };
+  for (let i = 0; i < tokens.length; i++) {
+    const t = tokens[i];
+    if (!t.startsWith("--")) continue;
+    const eq = t.indexOf("=");
+    if (eq > 2) {
+      assign(t.slice(2, eq), t.slice(eq + 1));
+    } else {
+      const key = t.slice(2);
+      const next = tokens[i + 1];
+      if (next !== undefined && !next.startsWith("--")) {
+        assign(key, next);
+        i++;
+      } else {
+        assign(key, "true");
+      }
+    }
+  }
+  return out;
+}
+
 let args;
-try { args = JSON.parse(argsJson); } catch (e) { console.error("JSON 解析失败:", e.message); process.exit(1); }
+try {
+  args = argsJson.trim().startsWith("{") ? JSON.parse(argsJson) : parseFlatArgs(process.argv.slice(3));
+} catch (e) { console.error("JSON 解析失败:", e.message); process.exit(1); }
 
 /**
  * 智能触发检查
