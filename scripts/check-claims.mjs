@@ -160,8 +160,12 @@ const INVARIANTS = [
   },
   {
     name: "激活占位卡未补齐时不得派发/裁定",
-    ok: () => /activation_pending/.test(indexSrc) &&
-            /activation_pending/.test(indexSrc.split("flow_dispatch")[1]?.slice(0, 4000) || ""),
+    // 按**工具块**定位，不靠「字符串第一次出现的位置」：gate 已按工具拆文件，
+    // 用 split('flow_dispatch') 取窗口会被注释/其他文件里的同名标识带偏。
+    ok: () => {
+      const block = parseTools(indexSrc).find((t) => t.name === 'flow_dispatch')
+      return Boolean(block && /activation_pending/.test(block.handler))
+    },
   },
   {
     name: "审计链必须含 prevHash 链接",

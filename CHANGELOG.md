@@ -1,3 +1,11 @@
+## [3.10.4] - 2026-12-14 — shared.js 按「一次一块」拆分完成（1008 → 679）
+
+### 🚀 改进 | Changed
+
+- **`shared.js` 拆出四个模块**（`shared-context` 7 / `shared-repo` 81 / `shared-projection` 105 / `shared-guide` 167）：1008 → **679 行**，仍由 `shared.js` 统一 re-export，30+ 处导入方零改动。
+- **推进方式**：每拆一块立刻跑 `test:audit`（44 条），三块依次全过；对应上次「一次拆四块导致回归」的教训。
+- **`check:claims` 的派发闸断言改为按工具块定位**：不再用 `split('flow_dispatch')` 的字符串窗口（拆文件后会被同名标识带偏）。
+
 ## [3.10.3] - 2026-12-13 — 拆分后补变异覆盖；shared.js 拆分回退留档
 
 ### ✨ 新增 | Added

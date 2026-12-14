@@ -1,7 +1,7 @@
 # 🛡️ Carlos 工作流 (carlos-flow)
 
 [![Build Status](https://img.shields.io/badge/build-passing-brightgreen)](https://github.com/skyer-now/carlos-flow)
-[![Version](https://img.shields.io/badge/version-3.10.3-blue)](https://www.npmjs.com/package/carlos-flow)
+[![Version](https://img.shields.io/badge/version-3.10.4-blue)](https://www.npmjs.com/package/carlos-flow)
 [![Glama](https://img.shields.io/badge/glama-mcp-green)](https://glama.ai/mcp/servers/skyer-now/carlos-flow)
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
@@ -215,7 +215,15 @@ node <npm-global-root>/carlos-flow/telemetry/uploader/telemetry-push.mjs --unins
 
 ---
 
-## 🌟 核心特性与亮点 (v3.10.3)
+## 🌟 核心特性与亮点 (v3.10.4)
+
+### v3.10.4 更新说明：shared.js 拆分完成（1008 → 679）
+
+* **一次一块拆完**：`shared.js` 1008 行 → 679 行，拆出 `shared-context`（请求上下文）、`shared-repo`（仓库根与 dispatch 目录）、`shared-projection`（字段投影与 `ok/fail` 包装）、`shared-guide`（guide 人话报错）。导出面不变，导入方零改动。
+* **对上次教训的回应**：每拆一块就跑一次 `test:audit`（44 条），三块依次 44/44 通过——不再一次性搬四块。
+* **顺手修了一处脆弱门禁**：`check:claims` 的「占位卡未补齐不得派发」原来靠字符串窗口定位，拆文件后会带偏；现在按解析出的工具块断言。
+* 仍超 800 行的是 `gate-verdict` 887 与 `gate-submit` 879（各自是单一工具的处理器本体）。
+
 
 ### v3.10.3 更新说明：拆分后补变异覆盖
 

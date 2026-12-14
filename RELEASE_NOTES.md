@@ -1,3 +1,44 @@
+# Carlos Flow v3.10.4 发布说明
+
+纯结构重构，**不改任何门禁行为**：把上次回退的 `shared.js` 按「一次一块」拆完。
+
+## 一、拆分结果
+
+| 模块 | 行数 | 职责 |
+|---|---|---|
+| `shared.js` | **1008 → 679** | 只剩验证/证据/审计轴等核心装配 |
+| `shared-context.js` | 7 | 请求级 `AsyncLocalStorage` 单例 |
+| `shared-repo.js` | 81 | 仓库根解析与 dispatch 目录判定 |
+| `shared-projection.js` | 105 | 字段投影、`ok()`/`fail()` 统一包装、数组归一 |
+| `shared-guide.js` | 167 | guide 模式的人话报错与占位卡补齐指引 |
+
+## 二、这次的推进方式（对上次教训的回应）
+
+上次一次性拆四块，`test:audit` 稳定复现 1 条失败、根因没定位，整体回退。
+这次**每拆一块就跑一次 `test:audit`（44 条）**，三块依次 44/44 通过：
+
+1. `shared-repo` → 937 行，44/44 ✓
+2. `shared-projection` + `shared-context` → 840 行，44/44 ✓
+3. `shared-guide` → **679 行**，44/44 ✓
+
+## 三、顺带修掉一处脆弱的门禁
+
+`check:claims` 里「激活占位卡未补齐时不得派发/裁定」原来靠 `indexSrc.split('flow_dispatch')[1]` 取字符串窗口——gate 拆文件后同名标识出现在别处就把窗口带偏了。现在改成**按解析出的工具块**断言 `flow_dispatch` 的 handler 引用了 `activation_pending`，不再依赖字符串位置。
+
+## 四、当前 handlers 体量
+
+| 文件 | 行数 |
+|---|---|
+| `gate-verdict.js` | 887 |
+| `gate-submit.js` | 879 |
+| 其余 21 个文件 | 均 < 800（`shared.js` 679 已达标） |
+
+## 五、验证
+- 本地 `npm run test:all`：**50 个套件全绿**；`check:claims` / `check:params` / `check:stubs` / `check:no-dead-handler` / `check:anchors`(28/28) / `check:ci-coverage`(50/50) 全过。
+- CI：三系统矩阵全绿后才打标签发布。
+
+---
+
 # Carlos Flow v3.10.3 发布说明
 
 本版本补上**拆分后的变异覆盖**，并如实记录一次被回退的重构。

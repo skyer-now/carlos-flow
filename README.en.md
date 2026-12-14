@@ -162,7 +162,15 @@ This change adds the previously missing MCP production wiring. The caller may su
 
 ---
 
-## 🌟 Highlights & New Features in v3.10.3
+## 🌟 Highlights & New Features in v3.10.4
+
+### v3.10.4 Changelog: `shared.js` split completed (1008 → 679)
+
+* **Split one block at a time**: `shared.js` went from 1008 to 679 lines via `shared-context` (request scope), `shared-repo` (repo root & dispatch dir), `shared-projection` (field projection plus `ok`/`fail` wrappers) and `shared-guide` (guide-mode human messages). The export surface is unchanged, so all importers are untouched.
+* **Answering the earlier failure**: every block was followed by a `test:audit` run (44 checks) — three blocks, 44/44 each, instead of moving four modules at once.
+* **Fixed a brittle gate**: the "placeholder card must be complete before dispatch" claim in `check:claims` used to locate code by string window; it now asserts against the parsed tool block.
+* `gate-verdict` (887) and `gate-submit` (879) are the only files still above 800 lines — each is a single tool's handler body.
+
 
 ### v3.10.3 Changelog: mutation coverage for the split seams
 

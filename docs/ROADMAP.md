@@ -67,6 +67,8 @@ Carlos Flow 是一个跑在本地、以 MCP stdio 服务端为核心的「AI 编
   · 最大单文件从 2196 降到 **1008（`shared.js`）**
   · 仍超 800 行：`shared.js` 1008（模块枢纽，30+ 处导入方共用同一导出面）、`gate-verdict` 887 与 `gate-submit` 879（各是单一工具的处理器本体，继续拆需重构函数体内聚块）
   · 后续：`shared.js` 可按「审计身份/恢复」「投影与归一」「路径基准」三块外出并 re-export；两个 gate 工具按「双轴门禁组」「越界判定组」做函数级抽取。
-  · **v3.10.3 记录**：`shared.js` 的这轮拆分**已尝试并回退**——拆出 `shared-audit/projection/guide/repo` 四个模块后，
-    `test:audit` 稳定复现 1 条失败（多进程 161 条场景），在预算内没有定位到根因；
-    为避免把回归带进发布，已整体回退，留作专项（下一步建议按「先拆 guide 单块 → 立刻跑 test:audit」的增量法推进）。
+  · **v3.10.3 记录**：`shared.js` 首次拆分**尝试后回退**——一次性拆四个模块时 `test:audit` 稳定复现 1 条失败（多进程 161 条场景），预算内未定位根因。
+  · **v3.10.4 完成**：改按「一次一块 + 拆完立刻跑 `test:audit`」推进，三块全部通过——
+    `shared.js` **1008 → 679**，拆出 `shared-context`(7) / `shared-repo`(81) / `shared-projection`(105) / `shared-guide`(167)；
+    每块拆完都单独跑过 44 条审计链用例。
+  · 仍超 800 行：`gate-verdict` 887、`gate-submit` 879（各是单一工具的处理器本体，需重构函数体内聚块）。
