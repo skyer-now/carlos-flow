@@ -16,7 +16,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, ubuntu-latest, macos-latest]
+        os: [windows-latest, ubuntu-latest]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -160,7 +160,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, ubuntu-latest, macos-latest]
+        os: [windows-latest, ubuntu-latest]
     defaults:
       run:
         shell: bash
@@ -215,7 +215,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, ubuntu-latest, macos-latest]
+        os: [windows-latest, ubuntu-latest]
     defaults:
       run:
         shell: bash
@@ -239,7 +239,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, ubuntu-latest, macos-latest]
+        os: [windows-latest, ubuntu-latest]
     defaults:
       run:
         shell: bash
@@ -265,6 +265,170 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: package-failure-logs-${{ matrix.os }}
+          path: ${{ runner.temp }}/logs/
+          if-no-files-found: warn
+
+  # macOS 合并任务：GitHub 托管 macOS runner 并发有限，原先 test/identity/bridge/package
+  # 四个 macOS 任务并行申请 runner 会排队（甚至 15 分钟超时被取消）。
+  # 合并为单任务串行执行，macOS 并发恒为 1，不再排队重跑；Windows / Linux 仍按原矩阵并行。
+  macos-combined:
+    runs-on: macos-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Check Node.js version
+        run: node --version && npm --version
+      - run: npm ci
+      - name: 准备日志目录
+        run: mkdir -p "$RUNNER_TEMP/logs"
+      - run: npm test
+      - name: E2E (Carlos workflow)
+        run: |
+          npm run test:e2e 2>&1 | tee "$RUNNER_TEMP/logs/e2e.log"
+        env:
+          CARLOS_FLOW_MCP_ROOT: ${{ github.workspace }}
+          CARLOS_FLOW_HOME: ${{ runner.temp }}/carlos-flow-home
+      - name: P0 gates
+        run: npm run test:p0
+        env:
+          CARLOS_FLOW_MCP_ROOT: ${{ github.workspace }}
+          CARLOS_FLOW_HOME: ${{ runner.temp }}/carlos-flow-home
+      - name: Mutant anchors still valid
+        run: npm run check:anchors
+      - name: End-to-end acceptance (npm-package path)
+        run: npm run test:acceptance
+      - name: A1 验证-代码状态绑定（STALE 必须阻断 PASS）
+        run: npm run test:stale 2>&1 | tee "$RUNNER_TEMP/logs/stale.log"
+        env:
+          CARLOS_FLOW_HOME: ${{ runner.temp }}/carlos-flow-acceptance
+      - name: Trigger engine E2E
+        run: npm run test:trigger
+        env:
+          CARLOS_FLOW_HOME: ${{ runner.temp }}/carlos-flow-home
+      - name: Cross-process concurrency regression
+        run: npm run test:concurrency
+        env:
+          CARLOS_FLOW_MCP_ROOT: ${{ github.workspace }}
+          CARLOS_FLOW_HOME: ${{ runner.temp }}/carlos-flow-concurrency-home
+          CONCURRENCY_RETRY: 1
+      - name: 门禁加固回归（敏感规则 / 状态锁 / 负对照还原 / MCP 协议 / 两段式分发）
+        run: |
+          exec > >(tee -a "$RUNNER_TEMP/logs/hardening.log") 2>&1
+          npm run test:sensitive
+          npm run test:lock
+          npm run test:falsify
+          npm run test:mcp
+          npm run test:dispatch
+          npm run test:hardening
+          npm run test:cas
+          npm run test:roll
+          npm run test:prune
+          npm run test:stage2
+          npm run test:worktree
+          npm run test:ast
+          npm run test:facade
+          npm run test:judge
+          npm run test:cindy-judge
+          npm run test:judge-confirm
+          npm run test:confirm-source
+          npm run build:plugin
+          npm run check:ast
+          npm run test:advisory
+          npm run test:advisory-int
+          npm run test:advisory-mut
+          npm run test:windows
+          node test/telemetry-schedule.test.mjs
+          node test/telemetry-schedule-heal.test.mjs
+          node --test test/gate-redirection-and-role.test.mjs
+          node --test test/structure-metrics.test.mjs
+          node test/audit-tier-depth.test.mjs
+          node test/role-separation.test.mjs
+          node test/gate-security-stage1.test.mjs
+          node test/audit-input-verify.mjs
+        env:
+          CARLOS_FLOW_MCP_ROOT: ${{ github.workspace }}
+          CARLOS_FLOW_HOME: ${{ runner.temp }}/carlos-flow-home
+      - name: 通信 / 平台 / 评测 / 元测试回归（此前只在 test:all 里跑）
+        run: |
+          exec > >(tee -a "$RUNNER_TEMP/logs/comm-platform.log") 2>&1
+          npm run test:comm-output
+          npm run test:comm-progress
+          npm run test:comm-pipeline
+          npm run test:platform-init
+          npm run test:sentiment
+          npm run test:activation-eval
+          npm run test:path-alias
+          npm run test:ux-fixes
+          npm run test:unverifiable
+          npm run test:unverifiable-bypass
+          npm run test:telemetry-cli
+          npm run check:test-isolation
+          npm run check:ci-coverage
+          npm run test:meta
+          npm run audit:catch -- --check
+        env:
+          CARLOS_FLOW_MCP_ROOT: ${{ github.workspace }}
+          CARLOS_FLOW_HOME: ${{ runner.temp }}/carlos-flow-home
+      - name: 上下文基准（README 数字必须可复跑）
+        run: |
+          npm run bench:tokens 2>&1 | tee "$RUNNER_TEMP/logs/bench.log"
+          npm run bench:tokens -- --json > "$RUNNER_TEMP/logs/bench.json"
+        env:
+          CARLOS_FLOW_MCP_ROOT: ${{ github.workspace }}
+      - name: 静态检查（空壳 / 死代码 / 参数兑现）
+        run: npm run lint
+      - name: Security audit（高危必须红，不能 `|| true` 吞掉）
+        run: npm audit --audit-level=high
+      - name: 钩子安装与最新状态校验（check:hooks）
+        run: npm run check:hooks
+      - name: 单包一致性检查（身份 / 版本 / 文档 / 产物）
+        run: node scripts/check-repo-parity.mjs
+      - name: 打包产物卫生检查（禁止 pid/日志/.env 混入 .cindy）
+        run: npm run check:pack
+      - name: 插件包联网体检（形态 A：.cindy 包不允许出现联网代码）
+        run: npm run check:pkg-clean
+      - name: 产物全面体检（对外产物是否正确）
+        run: npm run check:full
+      - name: 模板渲染门禁（Windows 路径渲染必须可解析）
+        run: npm run check:templates
+      - name: 跨平台可移植性（路径 / 进程树 / 归一）
+        run: npm run check:portability
+      - name: 行为兑现门禁（承诺 / 参数 / 重复注册）
+        run: |
+          npm run check:claims
+          npm run check:params
+          npm run check:no-dead-handler
+      - name: 专项真实验证（scope / 审计链 / bridge 隔离）
+        run: ( npm run test:scope && npm run test:audit && npm run test:bridge ) 2>&1 | tee "$RUNNER_TEMP/logs/identity-tests.log"
+      - name: 产物语言体检（提交信息 / 注释必须中文）
+        run: npm run check:lang
+      - name: 语言体检自检（故意放英文必须被抓出）
+        run: npm run test:lang
+      - name: Gatekeeper：语法校验 + 真 RPC 往返冒烟测试
+        run: bash ./check-all.sh
+        env:
+          CARLOS_BRIDGE_TOKEN: ci-gatekeeper-token
+          CARLOS_FLOW_HOME: ${{ runner.temp }}/carlos-flow-ci-home
+      - name: 入口换行符（仓库内 LF，不得被 autocrlf 改成 CRLF）
+        run: |
+          node -e "const fs=require('fs');const l=fs.readFileSync('client/carlos.js','utf8').split('\n')[0];if(l.includes('\r')){console.error('client/carlos.js 首行含回车符');process.exit(1)}console.log('入口首行无回车符')"
+      - name: 真实 tarball 装包与 MCP 握手（含入口首行断言）
+        run: npm run test:package 2>&1 | tee "$RUNNER_TEMP/logs/package.log"
+        env:
+          CARLOS_FLOW_HOME: ${{ runner.temp }}/carlos-flow-package-home
+      - name: 失败诊断（原始失败行公开注解）
+        if: failure()
+        run: node scripts/ci-annotate-logs.mjs
+      - name: 失败输出工件（可直接下载）
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-failure-logs
           path: ${{ runner.temp }}/logs/
           if-no-files-found: warn
 
