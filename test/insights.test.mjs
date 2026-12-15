@@ -1,4 +1,5 @@
 import test from 'node:test'
+import './insights-v2.test.mjs'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
@@ -37,7 +38,7 @@ test('0 命中完全静默', () => {
   assert.equal(renderInsightsForHost([], { host: 'cindy' }), '')
 })
 
-test('七类 v1 场景各自有证据时生成洞察', () => {
+test('十类场景（v1 七类 + v2 三类）各自有证据时生成洞察', () => {
   const cases = [
     ['hardcoded_secret', baseState(), { secret_hits: [{ file: 'src/a.js', line: 7, source: 'secret_scan' }] }],
     ['vacuous_test', baseState({ last_falsify: { verdict: 'vacuous', card_ts: 123, reason: '撤掉本次改动后测试仍然通过', before: { exitCode: 0 } } }), {}],
@@ -57,7 +58,7 @@ test('七类 v1 场景各自有证据时生成洞察', () => {
     assert.ok(list[0].prompt.length > 0)
     assert.ok(list[0].id)
   }
-  assert.equal(Object.keys(INSIGHT_SCENARIOS).length, 7)
+  assert.equal(Object.keys(INSIGHT_SCENARIOS).length, 10)
 })
 
 test('去重并按严重度取 Top 2', () => {

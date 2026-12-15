@@ -3,7 +3,7 @@
 // 约束：
 // 1. 只有真实证据才生成洞察；0 命中完全静默。
 // 2. 洞察仅供用户决定，AI 不得自行执行；模块不修改裁定、不派发、不调用修复。
-// 3. 只支持 v1 七类场景；其余三类在第二版前保持静默。
+// 3. 支持 v1 七类 + v2 三类（重复实现、破坏性接口变更、构建产物残留）。
 // 4. 敏感值绝不进入事实、建议或修复 Prompt。
 
 import { isSecretBearingPath, hasSecretContent } from './secret-paths.js'
@@ -11,11 +11,14 @@ import { isSecretBearingPath, hasSecretContent } from './secret-paths.js'
 export const INSIGHT_SCENARIOS = {
   hardcoded_secret: { weight: 100, label: '凭据硬编码' },
   vacuous_test: { weight: 90, label: '测试判别力不足' },
+  breaking_api_change: { weight: 85, label: '破坏性接口变更' },
   scope_violation: { weight: 80, label: '越界写入' },
   repeated_failure: { weight: 70, label: '连续失败' },
   undeclared_dependency: { weight: 60, label: '未声明依赖' },
+  duplicate_implementation: { weight: 55, label: '重复实现' },
   format_pollution: { weight: 50, label: '格式污染' },
   silent_catch: { weight: 40, label: '空 catch' },
+  build_artifact_residue: { weight: 30, label: '构建产物残留' },
 }
 
 const BUILTIN_MODULES = new Set([
@@ -124,6 +127,56 @@ const SCENARIO_TEXT = {
       prompt: (d) => `请检查 ${d.file || '代码'}${d.line ? ` 第 ${d.line} 行` : ''} 的空 catch。不要在出错时什么都不做：至少把错误日志打印出来，或者把错误交给上层处理；改完运行测试。`,
     },
   },
+  duplicate_implementation: {
+    pro: {
+      tag: '代码维护 · 重复实现',
+      fact: (d) => (d.otherFile
+        ? `跨文件重复代码块：${d.file}:${d.startLine || d.line}-${d.endLine || d.line} 与 ${d.otherFile}:${d.otherStart}-${d.otherEnd}（${d.lines} 行规范化后一致）。`
+        : `跨文件重复代码块：${d.file || '源码'} 与其它文件存在相似逻辑。`),
+      advice: '确认两处职责是否一致；适合共享时提取单一辅助函数，避免以后改一处漏一处。',
+      prompt: (d) => (d.otherFile
+        ? `请检查 ${d.file}:${d.startLine || d.line}-${d.endLine || d.line} 与 ${d.otherFile}:${d.otherStart}-${d.otherEnd} 的重复代码块。先确认两处业务语义与边界是否一致；若确实相同，请提取为单一共享函数并保留现有公开接口与行为，补充测试；若语义不同，请不要强行合并。`
+        : `请检查 ${d.file || '源码'} 的重复代码块，确认语义后决定是否提取共享实现并补充测试。`),
+    },
+    guide: {
+      tag: '同样的代码抄了好几遍',
+      fact: (d) => (d.otherFile
+        ? `${d.file}:${d.startLine || d.line}-${d.endLine || d.line} 和 ${d.otherFile}:${d.otherStart}-${d.otherEnd} 有 ${d.lines} 行几乎一模一样。`
+        : `${d.file || '源码'} 里有重复写的代码。`),
+      advice: '如果两处做的是同一件事，可以合并成一个公用函数，以后只改一个地方。',
+      prompt: (d) => (d.otherFile
+        ? `请检查 ${d.file}:${d.startLine || d.line}-${d.endLine || d.line} 和 ${d.otherFile}:${d.otherStart}-${d.otherEnd} 重复的代码。先确认两处是不是同一用途；如果是，请合成一个公用函数并补测试；如果不是，请保留原样并说明区别。`
+        : `请检查 ${d.file || '源码'} 里的重复代码，确认后再决定是否合并。`),
+    },
+  },
+  breaking_api_change: {
+    pro: {
+      tag: '接口兼容 · 破坏性接口变更',
+      fact: (d) => `公开导出 ${d.symbol || '接口'}（${d.file || '源码'}${d.line ? `:${d.line}` : ''}）${d.reason || '签名变化可能破坏既有调用方'}。`,
+      advice: '保持旧签名兼容；如必须变更，先确认所有调用方并说明迁移方案。',
+      prompt: (d) => `请检查 ${d.file || '源码'}${d.line ? ` 第 ${d.line} 行` : ''} 的公开导出 ${d.symbol || ''}。检测到接口变更：${d.reason || '签名变化'}。请优先恢复旧调用兼容（保留原参数/导出，或提供兼容层），并运行相关测试确认既有调用方不受影响；如必须破坏性变更，请先停下说明影响范围，不要自行删除旧接口。`,
+    },
+    guide: {
+      tag: '把原来的接口改坏了',
+      fact: (d) => `${d.file || '源码'} 里的公开功能 ${d.symbol || ''} 被改得可能让旧代码报错：${d.reason || '参数或导出发生变化'}。`,
+      advice: '不要删掉旧的用法，先保留旧参数让它还能用。',
+      prompt: (d) => `请检查 ${d.file || '源码'} 里公开功能 ${d.symbol || ''} 的改动。${d.reason || '参数或导出发生变化'}：旧代码可能会调用失败。请保留旧参数和旧用法，需要新功能时在旁边增加，并运行测试确认旧用法正常。`,
+    },
+  },
+  build_artifact_residue: {
+    pro: {
+      tag: '工作区卫生 · 构建产物残留',
+      fact: (d) => `执行后新出现在构建输出目录：${d.file || '构建产物'}（${d.reason || '未被授权的新文件'}）。`,
+      advice: '将构建输出目录加入忽略规则或在测试末尾清理；不要误删普通新增源码文件。',
+      prompt: (d) => `请检查执行后新出现的构建产物 ${d.file || ''}（${d.reason || '位于构建输出目录'}）。先确认它确实不是本次授权的源码或必需的发布文件；若只是构建残留，请清理并在脚本或忽略规则中处理，不要删除未授权的普通源码，处理后重新运行验证。`,
+    },
+    guide: {
+      tag: '测试跑完留下垃圾文件',
+      fact: (d) => `运行后多出了构建临时文件：${d.file || '构建产物'}（在输出目录 ${d.dir || ''} 里）。`,
+      advice: '把自动生成的临时文件清理掉或加进忽略列表，别误删自己写的源码。',
+      prompt: (d) => `请检查运行后多出来的构建文件 ${d.file || ''}。确认它不是你写的源码或需要发布的文件后，清理它并加上忽略/清理步骤；不要误删普通文件，改完再跑一次测试。`,
+    },
+  },
 }
 
 function d_environHintAdvice() {
@@ -152,6 +205,12 @@ function normalizeEvidence(raw) {
     cardTs: Number.isFinite(raw.cardTs) ? raw.cardTs : null,
     file,
     line: normalizeLine(raw.line),
+    startLine: normalizeLine(raw.startLine),
+    endLine: normalizeLine(raw.endLine),
+    otherFile: raw.otherFile ? cleanPath(raw.otherFile) : '',
+    otherStart: normalizeLine(raw.otherStart),
+    otherEnd: normalizeLine(raw.otherEnd),
+    dir: raw.dir ? String(raw.dir).slice(0, 80) : '',
     symbol: raw.symbol ? String(raw.symbol).slice(0, 120) : '',
     dep,
     count: Number.isFinite(raw.count) ? raw.count : null,
@@ -165,7 +224,7 @@ function normalizeEvidence(raw) {
 }
 
 function evidenceId(e) {
-  return `${e.key}:${e.file || '-'}:${e.line || 0}:${e.dep || ''}`
+  return `${e.key}:${e.file || '-'}:${e.line || e.startLine || 0}:${e.otherFile || ''}:${e.otherStart || 0}:${e.symbol || ''}:${e.dep || ''}`
 }
 
 /**
@@ -270,6 +329,56 @@ export function collectEvidence(state = {}, options = {}) {
       if (typeof c === 'string') push({ key: 'silent_catch', source: 'catch_scan', file: c })
       else push({ key: 'silent_catch', source: c.source || 'catch_scan', ...c })
     }
+  }
+
+  // 重复实现：来自跨文件规范化块扫描。
+  if (Array.isArray(options.duplicate_blocks)) {
+    for (const b of options.duplicate_blocks) {
+      if (!b) continue
+      push({
+        key: 'duplicate_implementation',
+        source: b.source || 'block_scan',
+        file: b.file,
+        line: b.startLine || b.line,
+        startLine: b.startLine,
+        endLine: b.endLine,
+        otherFile: b.otherFile,
+        otherStart: b.otherStart,
+        otherEnd: b.otherEnd,
+        lines: b.lines,
+      })
+    }
+  }
+
+  // 破坏性接口变更：来自导出签名前后解析对比。
+  if (Array.isArray(options.breaking_api_changes)) {
+    for (const c of options.breaking_api_changes) {
+      if (!c) continue
+      push({
+        key: 'breaking_api_change',
+        source: c.source || 'api_contract',
+        file: c.file,
+        line: c.line,
+        symbol: c.name || c.symbol,
+        reason: c.message || c.reason,
+      })
+    }
+  }
+
+  // 构建产物残留：来自执行前后文件清单与输出目录分类。
+  const artifacts = Array.isArray(options.build_artifact_residue)
+    ? options.build_artifact_residue
+    : (Array.isArray(options.artifact_residue) ? options.artifact_residue : [])
+  for (const a of artifacts) {
+    if (!a) continue
+    if (typeof a === 'string') push({ key: 'build_artifact_residue', source: 'artifact_scan', file: a })
+    else push({
+      key: 'build_artifact_residue',
+      source: a.source || 'artifact_scan',
+      file: a.file,
+      dir: a.dir,
+      reason: a.reason,
+    })
   }
 
   return out

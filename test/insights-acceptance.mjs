@@ -6,7 +6,7 @@ import os from 'node:os'
 import assert from 'node:assert/strict'
 import { pathToFileURL } from 'node:url'
 import { extractInsights, formatInsightsText, INSIGHT_SCENARIOS } from '../src/insights.js'
-import { scanSourceFacts } from '../src/insights-evidence.js'
+import { scanSourceFacts, findDuplicateBlocks, detectBreakingApiChanges, classifyBuildArtifactResidue } from '../src/insights-evidence.js'
 import { renderInsightsForHost, renderInsightsCardUi } from '../ui/insights-renderer.js'
 import { createQuickFillController } from '../ui/quick-fill-core.js'
 import { calculateTaskReceipt } from '../src/state.js'
@@ -56,6 +56,15 @@ const cases = [
     ['undeclared_dependency', {}, { undeclared_dependencies: [{ file: 'src/a.js', line: 2, dep: 'left-pad' }] }],
     ['format_pollution', {}, { r13_violations: [{ file: 'src/a.js', lines: 420 }] }],
     ['silent_catch', {}, { silent_catches: [{ file: 'src/a.js', line: 12 }] }],
+    ['duplicate_implementation', {}, {
+      duplicate_blocks: [{ file: 'src/a.js', startLine: 2, endLine: 7, otherFile: 'src/b.js', otherStart: 2, otherEnd: 7, lines: 5 }],
+    }],
+    ['breaking_api_change', {}, {
+      breaking_api_changes: [{ file: 'src/a.js', name: 'loadOrder', line: 1, message: '公开导出 loadOrder 必填参数从 1 增至 2', kind: 'added_required_param' }],
+    }],
+    ['build_artifact_residue', {}, {
+      build_artifact_residue: [{ file: 'dist/bundle.js', dir: 'dist', reason: '执行后新出现在构建输出目录 dist/ 中' }],
+    }],
   ].map(([key, stateExtra, options]) => ({
     id: `detect-${key}`,
     request: { state: baseState(stateExtra), options },
@@ -64,7 +73,7 @@ const cases = [
       assert.equal(out.length, 1)
       assert.equal(out[0].key, key)
       assert.ok(out[0].fact && out[0].advice && out[0].prompt)
-      assert.match(out[0].prompt, /src\/|test\/|npm test/)
+      assert.match(out[0].prompt, /src\/|test\/|npm test|dist\//)
     },
   })),
   {
@@ -228,6 +237,25 @@ const normalSamples = [
   ['unknown-session', () => extractInsights(baseState({ sessionId: 'unknown' }), { scope_violations: ['src/x.js'] })],
   ['empty-options', () => extractInsights(baseState(), {})],
   ['silent-source-without-evidence', () => extractInsights(baseState(), { diff_lines: 5000 })],
+  ['duplicate-same-file-only', () => {
+    const blocks = findDuplicateBlocks({ 'src/a.js': 'const a=1\nconst b=2\nconst c=3\nconst d=4\nconst e=5\nconst f=6\n' + 'const a=1\nconst b=2\nconst c=3\nconst d=4\nconst e=5\nconst f=6\n' })
+    return extractInsights(baseState(), { duplicate_blocks: blocks })
+  }],
+  ['compatible-api-expansion', () => {
+    const changes = detectBreakingApiChanges(
+      { 'src/a.js': 'export function f(a) { return a }' },
+      { 'src/a.js': 'export function f(a, b = 1) { return a + b }' },
+    )
+    return extractInsights(baseState(), { breaking_api_changes: changes })
+  }],
+  ['authorized-artifact-and-source', () => {
+    const hits = classifyBuildArtifactResidue({
+      beforeFiles: ['src/a.js'],
+      afterFiles: ['src/a.js', 'dist/authorized.js', 'src/new.js'],
+      authorizedNewFiles: ['dist/authorized.js'],
+    })
+    return extractInsights(baseState(), { build_artifact_residue: hits })
+  }],
 ].map(([id, run]) => ({ id: `normal-${id}`, run }))
 
 async function main() {
