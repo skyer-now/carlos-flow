@@ -304,6 +304,8 @@ function buildInsight(evidence, mode) {
  * 提取洞察：去重、按严重度排序、最多 Top 2；0 命中返回 []。
  */
 export function extractInsights(state = {}, options = {}) {
+  const sessionId = options.sessionId || (state && state.sessionId) || ''
+  if (!sessionId || sessionId === 'unknown') return []
   const mode = options.mode === 'guide' || state.mode === 'guide' ? 'guide' : 'pro'
   const evidence = collectEvidence(state, options)
   if (!evidence.length) return []

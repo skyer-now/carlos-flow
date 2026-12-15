@@ -77,12 +77,14 @@ test('去重并按严重度取 Top 2', () => {
   assert.equal(list[1].key, 'scope_violation')
 })
 
-test('跨卡和过期证据不生成洞察', () => {
+test('跨卡、过期和未知会话不生成洞察', () => {
   const state = baseState({
     last_falsify: { verdict: 'vacuous', card_ts: 999, before: { exitCode: 0 } },
     verify_loop_tracker: { cmd: 'npm test', card_ts: 999, fail_count: 5 },
   })
   assert.deepEqual(extractInsights(state), [])
+  assert.deepEqual(extractInsights(baseState({ sessionId: 'unknown' }), { scope_violations: ['src/x.js'] }), [])
+  assert.deepEqual(extractInsights(baseState({ sessionId: '' }), { scope_violations: ['src/x.js'] }), [])
 })
 
 test('敏感值不进入事实与修复 Prompt', () => {

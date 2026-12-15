@@ -4,6 +4,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import os from 'node:os'
 import assert from 'node:assert/strict'
+import { pathToFileURL } from 'node:url'
 import { extractInsights, formatInsightsText, INSIGHT_SCENARIOS } from '../src/insights.js'
 import { scanSourceFacts } from '../src/insights-evidence.js'
 import { renderInsightsForHost, renderInsightsCardUi } from '../ui/insights-renderer.js'
@@ -182,6 +183,53 @@ const cases = [
   },
 ]
 
+const normalSamples = [
+  ['builtin-and-declared-deps', () => {
+    const facts = scanSourceFacts({
+      fileContents: { 'src/a.js': "import fs from 'node:fs'\nimport x from './local.js'\nimport y from 'left-pad'" },
+      packageJson: { dependencies: { 'left-pad': '1.0.0' } },
+    })
+    return extractInsights(baseState(), facts)
+  }],
+  ['local-imports', () => {
+    const facts = scanSourceFacts({
+      fileContents: { 'src/a.js': "import x from './x.js'\nimport y from '../y.js'\nimport z from '/abs/path.js'" },
+      packageJson: {},
+    })
+    return extractInsights(baseState(), facts)
+  }],
+  ['non-empty-catch', () => {
+    const facts = scanSourceFacts({
+      fileContents: { 'src/a.js': "try { run() } catch (e) { console.error(e) }" },
+      packageJson: {},
+    })
+    return extractInsights(baseState(), facts)
+  }],
+  ['catch-text-in-string-and-comment', () => {
+    const facts = scanSourceFacts({
+      fileContents: { 'src/a.js': "const s = 'catch (e) {}'\n// catch (e) {}\nrun()" },
+      packageJson: {},
+    })
+    return extractInsights(baseState(), facts)
+  }],
+  ['meaningful-falsify', () => extractInsights(baseState({
+    last_falsify: { verdict: 'meaningful', card_ts: 20261215, before: { exitCode: 1 }, after: { exitCode: 0 } },
+  }), {})],
+  ['vacuous-other-card', () => extractInsights(baseState({
+    last_falsify: { verdict: 'vacuous', card_ts: 1, before: { exitCode: 0 } },
+  }), {})],
+  ['two-failures', () => extractInsights(baseState({
+    verify_loop_tracker: { cmd: 'npm test', card_ts: 20261215, fail_count: 2 },
+  }), {})],
+  ['failure-other-card', () => extractInsights(baseState({
+    verify_loop_tracker: { cmd: 'npm test', card_ts: 1, fail_count: 5 },
+  }), {})],
+  ['no-secret-evidence', () => extractInsights(baseState(), { diffText: '+const x = 1' })],
+  ['unknown-session', () => extractInsights(baseState({ sessionId: 'unknown' }), { scope_violations: ['src/x.js'] })],
+  ['empty-options', () => extractInsights(baseState(), {})],
+  ['silent-source-without-evidence', () => extractInsights(baseState(), { diff_lines: 5000 })],
+].map(([id, run]) => ({ id: `normal-${id}`, run }))
+
 async function main() {
   fs.mkdirSync(runDir, { recursive: true })
   createEvidenceRun(runDir, {
@@ -255,25 +303,67 @@ async function main() {
   })
   if (!assertionNegativeControlCaught) failed++
 
-  // 实现变异负对照：模拟检测器被破坏（恒返回空数组），保持同一验收断言必须失败。
+  // 实现变异负对照：真实复制源码并打补丁（检测器恒返回 []），保持同一验收断言必须失败。
   let brokenDetectorCaught = false
+  let sourceMutationApplied = false
+  const mutationDir = fs.mkdtempSync(path.join(os.tmpdir(), 'carlos-insights-mutation-'))
   try {
-    const broken = () => []
-    const out = broken(baseState(), { scope_violations: ['src/x.js'] })
-    assert.equal(out.length, 1)
-    assert.equal(out[0].key, 'scope_violation')
-  } catch {
-    brokenDetectorCaught = true
+    fs.mkdirSync(path.join(mutationDir, 'src'), { recursive: true })
+    fs.writeFileSync(path.join(mutationDir, 'package.json'), JSON.stringify({ type: 'module' }))
+    fs.copyFileSync(path.resolve('src/insights.js'), path.join(mutationDir, 'src', 'insights.js'))
+    fs.copyFileSync(path.resolve('src/secret-paths.js'), path.join(mutationDir, 'src', 'secret-paths.js'))
+    const mutatedFile = path.join(mutationDir, 'src', 'insights.js')
+    const original = fs.readFileSync(mutatedFile, 'utf8')
+    const target = 'return sorted.slice(0, 2).map((e) => buildInsight(e, mode))'
+    const replacement = 'return []'
+    if (original.includes(target)) {
+      fs.writeFileSync(mutatedFile, original.replace(target, replacement))
+      sourceMutationApplied = true
+      const mod = await import(pathToFileURL(mutatedFile).href + '?v=' + Date.now())
+      try {
+        const out = mod.extractInsights(baseState(), { scope_violations: ['src/x.js'] })
+        assert.equal(out.length, 1)
+        assert.equal(out[0].key, 'scope_violation')
+      } catch {
+        brokenDetectorCaught = true
+      }
+    }
+  } finally {
+    fs.rmSync(mutationDir, { recursive: true, force: true })
   }
   writeJsonAtomic(path.join(runDir, 'negative-controls', 'broken-detector.json'), {
     id: 'broken-detector',
-    mutation: 'extractInsights 恒返回 []',
+    mutation: '将 src/insights.js 的 extractInsights 顶层返回改为 []',
+    applied: sourceMutationApplied,
     expected: '同一验收断言失败',
     caught: brokenDetectorCaught,
   })
-  if (!brokenDetectorCaught) failed++
+  if (!sourceMutationApplied || !brokenDetectorCaught) failed++
+
+  // 独立正常样本集：记录误报与未知/未分析数量（非外部盲验，结果如实标注）。
+  const normalResults = []
+  for (const sample of normalSamples) {
+    try {
+      const out = await sample.run()
+      const ok = Array.isArray(out) && out.length === 0
+      normalResults.push({ id: sample.id, ok, outputCount: Array.isArray(out) ? out.length : null })
+      if (!ok) failed++
+    } catch (e) {
+      normalResults.push({ id: sample.id, ok: false, error: e && e.message ? e.message : String(e) })
+      failed++
+    }
+  }
+  const normalStats = {
+    kind: 'independent-normal-sample-set',
+    externalBlind: false,
+    total: normalResults.length,
+    falsePositive: normalResults.filter((r) => !r.ok).length,
+    notAnalyzed: 0,
+    samples: normalResults,
+  }
+  writeJsonAtomic(path.join(runDir, 'normal-samples.json'), normalStats)
   const { receipt } = finalizeEvidenceRun(runDir)
-  const summary = { ok: failed === 0, failed, total: cases.length, runDir, receipt }
+  const summary = { ok: failed === 0, failed, total: cases.length, normalSamples: normalResults.length, runDir, receipt }
   console.log(JSON.stringify(summary, null, 2))
   if (failed > 0) process.exitCode = 1
 }
