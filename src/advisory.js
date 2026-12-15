@@ -6,7 +6,7 @@
  * 设计约束：
  * - 纯规则、零模型调用、<5ms：分类器不能拖慢普通请求；
  * - 判定可解释：每次返回 matched_rules 与 reason；
- * - 不改变 T0/T1/T2 主路由，也不参与 T2 的 PASS 双轴门禁；
+ * - 不改变 T0/T1/T2 主路由，也不参与 T2 的 PASS 交叉复核门禁；
  * - 冷却与预算只做降级（dual → single），不静默丢弃审核。
  */
 
@@ -73,7 +73,7 @@ export function classifyAdvisory(input = {}) {
   let downgraded = false
   let reason = level === 'none'
     ? '常规核查，不触发互审'
-    : level === 'single' ? '单轴复核（调研或时效事实）' : '双轴互审（高风险/方案决策）'
+    : level === 'single' ? '单轴复核（调研或时效事实）' : '交叉复核（高风险/方案决策）'
 
   if (level === 'dual') {
     if (lastDualSameTopic(log, hash, now - DUAL_COOLDOWN_MS)) {

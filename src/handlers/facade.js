@@ -22,7 +22,7 @@ const TOOLS = [
         sessionId: { type: 'string', description: '会话 ID' },
         goal: { type: 'string', description: '任务目标' },
         quote: { type: 'string', description: '用户原话摘录' },
-        kind: { type: 'string', enum: ['code', 'doc'], description: '任务卡类型（submit/start/pipeline_start）：缺省/code=代码卡；doc=纯文档卡，仅限已授权文档路径、不带 verify.cmd、免代码验证与负对照，范围与双轴审查照常；自报 doc 不能绕过路径与源码验证' },
+        kind: { type: 'string', enum: ['code', 'doc'], description: '任务卡类型（submit/start/pipeline_start）：缺省/code=代码卡；doc=纯文档卡，仅限已授权文档路径、不带 verify.cmd、免代码验证与负对照，范围与交叉复核照常；自报 doc 不能绕过路径与源码验证' },
         scope: { type: 'array', items: { type: 'string' }, description: '允许修改的文件范围' },
         newFiles: { type: 'array', items: { type: 'string' }, description: '获授权新建的文件' },
         newFilesReason: { type: 'string', description: '新建文件授权说明' },
@@ -404,8 +404,8 @@ const TOOLS = [
 {
     name: 'carlos_review',
     description:
-      '【高阶复合门面】统一派发双轴独立审查、提交审查结论与记录最终裁定。' +
-      '支持 action: "axes"（派发审查）/ "submit"（提交单轴结论）/ "guard"（双轴自查）/ "verdict"（记录裁定）。',
+      '【高阶复合门面】统一派发交叉复核独立审查、提交审查结论与记录最终裁定。' +
+      '支持 action: "axes"（派发审查）/ "submit"（提交单轴结论）/ "guard"（交叉复核自查）/ "verdict"（记录裁定）。',
     inputSchema: {
       type: 'object',
       properties: {

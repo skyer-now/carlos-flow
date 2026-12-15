@@ -48,7 +48,7 @@ var CATEGORIES = [
   },
   {
     name: 'audit',
-    label: '双轴审查与流水',
+    label: '交叉复核与流水',
     summary: 'Standards / Spec 两轴取证 + 审计流水查询',
     rules: [
       'PASS 前两轴（standards、spec）都必须有结论，且 card_ts 与当前卡一致（旧卡结论不算数）。',

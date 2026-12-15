@@ -51,7 +51,7 @@ carlos-flow flow_status --sessionId=test
 只改 src/add.js 让 npm test 通过。
 先 carlos_task(start) 开卡：goal=修 add.js，quote=引用我这句话，
 scope 只放 src/add.js，acceptance=只改一个文件且 npm test 通过，verify.cmd=npm test。
-改完先 carlos_verify(run) 跑真实验证，再 falsify 做负对照，最后 carlos_review 走双轴再给裁定。
+改完先 carlos_verify(run) 跑真实验证，再 falsify 做负对照，最后 carlos_review 走交叉复核再给裁定。
 ```
 
 正常节奏：`carlos_task(start)` → 改文件 → `carlos_verify(run)` → `falsify` → `carlos_review(axes/submit)` → `carlos_review(verdict)`。

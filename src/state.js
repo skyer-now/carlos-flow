@@ -267,7 +267,7 @@ export const CURRENT_SCHEMA_VERSION = 6
  * v1 → v2：新增 last_falsify（负对照记录）。
  *   · 旧状态没有这个字段 → 补 null（表示「还没做负对照」，裁定会拒绝 PASS）
  *
- * v2 → v3：新增 audit_axes / audit_axes_ts（双轴审查证据）。
+ * v2 → v3：新增 audit_axes / audit_axes_ts（交叉复核审查证据）。
  *   · 旧状态没有这两个字段 → 补默认结构（两轴均为 null = 尚未审查，裁定会拒绝 PASS）
  *   · audit_axes 存在但结构不全时也在此补齐，避免读到半初始化对象
  *
@@ -275,9 +275,9 @@ export const CURRENT_SCHEMA_VERSION = 6
  *   · 旧状态没有这个字段 → 补 null（仅影响可观测性，不影响门禁判定）
  *
  * v4 → v5：新增 advisory / advisory_log（调研与方案的轻量互审）。
- *   · 两者都是可选能力，旧状态补 null / [] 即可；不影响 T2 的卡、双轴与裁定。
+ *   · 两者都是可选能力，旧状态补 null / [] 即可；不影响 T2 的卡、交叉复核与裁定。
  *
- * v5 → v6：新增 audit_batch（T16 双轴审查批次服务端签发与一致性校验）。
+ * v5 → v6：新增 audit_batch（T16 交叉复核审查批次服务端签发与一致性校验）。
  *   · 补 null（表示尚未签发批次或沿用旧卡，裁定消费时按兼容逻辑核验）。
  */
 export function migrate(parsed) {
@@ -382,7 +382,7 @@ export function defaultState() {
     // 负对照要求：改动前必须失败、改动后必须通过，才证明这个测试真的在测本次改动。
     // null = 还没做负对照（此时 flow_verdict 拒绝 PASS）。
     last_falsify: null,
-    // 双轴审查证据（flow_audit_submit 写入）。
+    // 交叉复核审查证据（flow_audit_submit 写入）。
     // 结构：{ standards: {verdict,findings,evidence,card_ts,ts,batch_id} | null, spec: {...} | null }
     //
     // 为什么按轴绑定 card_ts，而不是只用一个全局时间戳：
@@ -392,7 +392,7 @@ export function defaultState() {
     audit_axes: { standards: null, spec: null },
     // 两轴最后提交时间（审计链留痕用；不参与冒充校验，校验看 card_ts）。
     audit_axes_ts: 0,
-    // 双轴审查批次身份凭证（flow_audit_axes 签发，T16）。
+    // 交叉复核审查批次身份凭证（flow_audit_axes 签发，T16）。
     // 结构：{ batch_id, card_ts, files: [], acceptance: [], artifact_sha256, issued_at } | null
     audit_batch: null,
     // 本条裁定是谁落的（"auditor" | "executor" | null）。
@@ -400,7 +400,7 @@ export function defaultState() {
     // verdict_role 是「实际写下这条裁定时传进来的 role」，直接回答「这条 PASS 是谁落的」。
     // 审计流水里也有 role，但那是日志；这是状态层的持久记录，可用 flow_status 直接查。
     verdict_role: null,
-    // 调研/方案的轻量互审（v5）。结构与 T2 的双轴完全独立：
+    // 调研/方案的轻量互审（v5）。结构与 T2 的交叉复核完全独立：
     // 它不参与 flow_verdict 的 PASS 门禁，只服务于“回答前的交付检查”。
     // 记录形状：互审编号、强度（single/dual）、问题原文与主题哈希、创建与过期时间、
     // 两轴结论（evidence / feasibility，初始为空）、以及交付方声明清单（文本、状态、证据引用）。

@@ -216,7 +216,7 @@ export function onToolBefore(ctx) {
           if (adds.length && total >= N && !findCardScope(adds[0].path, env, now)) {
             nag = {
               code: 'scale_escalation', mode: cfg.features.scale, key: 'scale|' + Math.floor(total / N),
-              detail: `本会话已改到 ${total} 个代码文件（阈值 ${N}），改动规模较大且没有任务卡。请先向用户简述改动范围；需要留痕与双轴审查时调用 carlos_task 提交任务卡；若不需要，原样重试即可继续（仅提示一次）。`,
+              detail: `本会话已改到 ${total} 个代码文件（阈值 ${N}），改动规模较大且没有任务卡。请先向用户简述改动范围；需要留痕与交叉复核时调用 carlos_task 提交任务卡；若不需要，原样重试即可继续（仅提示一次）。`,
             }
           }
         }

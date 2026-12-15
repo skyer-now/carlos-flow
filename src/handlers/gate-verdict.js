@@ -61,7 +61,7 @@ const TOOLS = [
     description:
       '记录 auditor 的裁定结果（PASS / DIRECTION / LOCAL）。只有 PASS 会把 completed_ok 置为 true。' +
       'DIRECTION 表示方向对但需返工，LOCAL 表示问题局限在局部。在向用户汇报完成前必须先落裁定，否则视为未复核。' +
-      '【双轴门禁】记 PASS 前必须先 flow_audit_axes 派发 Standards/Spec 两轴、由 subagent 取证后 flow_audit_submit 提交两轴结论；任一轴 FAIL 会被拒，WARN 不硬拦。',
+      '【交叉复核门禁】记 PASS 前必须先 flow_audit_axes 派发 Standards/Spec 两轴、由 subagent 取证后 flow_audit_submit 提交两轴结论；任一轴 FAIL 会被拒，WARN 不硬拦。',
     inputSchema: {
           type: 'object',
           properties: {
@@ -78,7 +78,7 @@ const TOOLS = [
               type: 'array',
               description:
                 '仅 PASS 可用：逐项声明「验收项无法机器验证」，必须写原因，item 必须是卡上验收项原文且开卡时已在 unverifiableAcceptance 中显式标记（最多 20 项）。' +
-                '声明不会放宽任何门禁（验证 / 负对照 / 双轴审查照旧必须齐备），只做如实记账并出现在交付单里。',
+                '声明不会放宽任何门禁（验证 / 负对照 / 交叉复核照旧必须齐备），只做如实记账并出现在交付单里。',
               items: {
                 type: 'object',
                 properties: {
@@ -106,9 +106,9 @@ const TOOLS = [
         // 裁定闸门的分组与顺序与 docs/TOOL_CONTRACTS.md 第 1.2 节严格一致：
         //   【无条件 2 组】1 有卡 · 2 占位卡已补齐
         //   【仅 PASS 7 组】3 派发过 · 4 验证有效 · 5 验证未过期 · 6 无越界
-        //                 · 7 role=auditor · 8 负对照 · 9 双轴齐且无 FAIL
+        //                 · 7 role=auditor · 8 负对照 · 9 交叉复核齐且无 FAIL
         // 顺序不可调换：先证实验证有效（4/5）→ 再证改动合规（6/7）→ 再证测试有判别力（8）
-        // → 再证审查到位（9）。错位会让「未验证」被「双轴未齐」掩盖，调用方拿到不可操作的下一步。
+        // → 再证审查到位（9）。错位会让「未验证」被「交叉复核未齐」掩盖，调用方拿到不可操作的下一步。
         // 另有 8e「既有负对照结论可作废」：它是**前置否决闸**（先于 3~9 求值）——
         // 标记存在就意味着旧结论不可信，任何 PASS 都不该落；先说它是因为
         // 它给出的下一步最具体（先修状态存储，再重做负对照）。
@@ -566,7 +566,7 @@ const TOOLS = [
           //   · 还原到派发时（改动前）跑同一命令 → 必须失败
           //   · 还原回改动后跑同一命令 → 必须通过
           // 只有「改动前失败 + 改动后通过」才说明这个测试有判别力。
-          // 文档卡不跑代码负对照（flow_falsify 只对代码验证有意义）；内容验收走门禁 9/9 的双轴证据。
+          // 文档卡不跑代码负对照（flow_falsify 只对代码验证有意义）；内容验收走门禁 9/9 的交叉复核证据。
           if (!docCardPass) {
             const lf = state.last_falsify
             if (!lf || typeof lf !== 'object') {
@@ -647,13 +647,13 @@ const TOOLS = [
             }
           }
 
-          // ── 门禁 9/9（仅 PASS）：双轴审查齐且无 FAIL ──
+          // ── 门禁 9/9（仅 PASS）：交叉复核齐且无 FAIL ──
           //
           // 位置说明（重要）：必须放在负对照**之后**。语义顺序是
           // 「先证实验证有效 → 再证审查到位」，九道门（2 无条件 + 7 仅 PASS）
           // 各自独立、互不掩盖。
           // 若前置，会让「未验证」「未派发」「未做负对照」这些更基础的问题被
-          // 双轴错误信息掩盖，调用方拿到的是不可操作的下一步。
+          // 交叉复核错误信息掩盖，调用方拿到的是不可操作的下一步。
           //
           // 判定口径：
           //   · 两轴都必须有结论，且 card_ts 与当前卡一致（防旧卡审查结果冒充新卡，
@@ -664,7 +664,7 @@ const TOOLS = [
           const axisOk = (a) =>
             ax && ax[a] && ax[a].verdict && ax[a].card_ts === state.card_ts
           // 本批次实际派发了哪些轴：single_file / read_only 只派 spec（见 flow_audit_axes 的 resolveAuditAxes）。
-          // 缺省（旧批次或未派发）时按双轴要求，保持 fail-closed。
+          // 缺省（旧批次或未派发）时按交叉复核要求，保持 fail-closed。
           const requiredAxes = Array.isArray(state.audit_batch?.axes) && state.audit_batch.axes.length > 0
             ? state.audit_batch.axes
             : ['standards', 'spec']

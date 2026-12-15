@@ -263,7 +263,7 @@ node test/worktree-isolation.test.mjs
 node test/check-ast-assertions.test.mjs
 ```
 
-再加一次真实任务闭环：留痕 → 领取 → 派发 → 验证 → 负对照 → 双轴 → 裁定，重点观察：
+再加一次真实任务闭环：留痕 → 领取 → 派发 → 验证 → 负对照 → 交叉复核 → 裁定，重点观察：
 - 验证命令确实在 `/bin/sh` 下执行、失败退出码被正确识别；
 - 超时后 `node` 子进程没有残留（`ps -ef | grep carlos`）；
 - 状态锁在 APFS 上并发写不丢更新（`test:concurrency`）；

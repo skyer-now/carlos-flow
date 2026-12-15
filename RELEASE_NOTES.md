@@ -248,7 +248,7 @@
 
 ## 一、无法机器验证的验收项（`unverifiable`）
 - **逐项声明，必须写原因**：`flow_verdict(verdict=PASS, unverifiable=[{item, reason}])`；`item` 必须是卡上 `acceptance` 的原文，不做模糊匹配，`reason` 必填。
-- **不放宽任何门禁**：验证、负对照、双轴审查照旧必须齐备；声明只是把「这项没法用命令证明」写进状态、审计链与交付单，而不是拿它顶替失败项。
+- **不放宽任何门禁**：验证、负对照、交叉复核照旧必须齐备；声明只是把「这项没法用命令证明」写进状态、审计链与交付单，而不是拿它顶替失败项。
 - **强约束**：只能随 PASS；最多 20 项、item ≤200 字 / reason ≤300 字、总长 ≤4096 字节；重复项、凭空造项、空原因一律拒绝。
 - **卡绑定**：落盘为 `{ card_ts, items }`；换卡不继承，非 PASS 清除。
 
@@ -259,7 +259,7 @@
 - **附注加固**：非字符串 notes 不再渲染成 `[object Object]`。
 
 ## 三、测试与门禁
-- 新增 `test/unverifiable.test.mjs`（27 条）：纯函数校验（合法/凭空造项/空原因/重复/超限/无验收项）、真实工具拒绝路径、**真实 PASS 全链路落盘**（提交→派发→验证→负对照→双轴→带声明 PASS→读状态→交付单投影）。
+- 新增 `test/unverifiable.test.mjs`（27 条）：纯函数校验（合法/凭空造项/空原因/重复/超限/无验收项）、真实工具拒绝路径、**真实 PASS 全链路落盘**（提交→派发→验证→负对照→交叉复核→带声明 PASS→读状态→交付单投影）。
 - 该套件已接入 `test:all` 与 CI，`check:ci-coverage` 现为 50/50。
 
 ## 四、验证
@@ -317,7 +317,7 @@
 ## 一、融合方案：底层拦截精度、结构侵蚀度量与自批阻断
 - **空洞重定向过滤 (`src/judge/gate-eval.js`)**：精准剥除 `2>/dev/null`、`2>&1`、`1>/dev/null`、`>/dev/null`、`&>/dev/null`、`2>nul` 等无目标重定向，`echo hello > out.txt 2>/dev/null` 等真实写入 100% 保持机械阻断。
 - **Auditor 角色只读硬拦截 (`src/judge/gate-eval.js`)**：会话处于 `claimed_role === 'auditor'` 审查态时，硬阻断所有写文件工具与写文件 Shell 命令。
-- **结构侵蚀度量与分档派发 (`src/judge/structure.js` / `src/handlers/audit.js`)**：零新增依赖（复用包内 `vendor/acorn.mjs`）度量新增 Diff 圈复杂度（`cc_added`）与重复行（`dup_lines`）；`read_only`/`single_file` 仅派发 `spec` 轴，`cross_module`/`sensitive` 派发双轴。
+- **结构侵蚀度量与分档派发 (`src/judge/structure.js` / `src/handlers/audit.js`)**：零新增依赖（复用包内 `vendor/acorn.mjs`）度量新增 Diff 圈复杂度（`cc_added`）与重复行（`dup_lines`）；`read_only`/`single_file` 仅派发 `spec` 轴，`cross_module`/`sensitive` 派发交叉复核两轴。
 - **敏感档位强处置与防假绿实测校验 (`src/handlers/audit.js` / `src/handlers/gate.js`)**：`sensitive` 档位强制要求 `coverage_disposition` 回执；`PASS` 结论与裁定强制校验物理实测证据（命令退出码、断言、耗时），硬阻断 `executor` 自批与无实测伪共识。
 - **交付单证据硬度标识 (`ui/narrator.js`)**：自动推断 `[真实命令实测]`、`[AST结构守卫]`、`[静态核查]` 或 `[逻辑推演]`。
 - **审查独立性契约固化 (`docs/TOOL_CONTRACTS.md`)**：固化单向信道隔离（Prompt Diode）与独立取证边界。

@@ -147,7 +147,7 @@ const TOOLS = [
         const structureMetrics = analyzeStructure(pureDiff, allTargets)
 
         // 按任务卡档位决定派出轴
-        // read_only / single_file → 只派 spec；cross_module / sensitive → 双轴
+        // read_only / single_file → 只派 spec；cross_module / sensitive → 交叉复核两轴
         function resolveAuditAxes(tier) {
           if (tier === 'read_only' || tier === 'single_file') return ['spec']
           return ['standards', 'spec']
@@ -339,7 +339,7 @@ const TOOLS = [
 {
     name: 'flow_audit_guard',
     description:
-      '校验两轴是否已通过且证据齐全（与 flow_verdict 内的双轴门禁同口径）。' +
+      '校验两轴是否已通过且证据齐全（与 flow_verdict 内的交叉复核门禁同口径）。' +
       '主 Agent 落 PASS 前可主动自查；flow_verdict 不受此调用影响，仍会再拦一道。',
     inputSchema: {
       type: 'object',
@@ -350,7 +350,7 @@ const TOOLS = [
         const sid = args.sessionId || 'unknown'
         const state = loadState(sid)
         const ax = state.audit_axes
-        // 口径与 flow_verdict 的双轴门禁完全一致：
+        // 口径与 flow_verdict 的交叉复核门禁完全一致：
         // 两轴都有 verdict（不能缺失/空）、card_ts 与当前卡一致、且无轴 FAIL。
         const axisOk = (a) =>
           ax && ax[a] && ax[a].verdict && ax[a].card_ts === state.card_ts

@@ -6,7 +6,7 @@
 >
 > 一句话说清差异：不只拦住越界改动，还能证明改动真的被验证过。
 
-Carlos Flow 是一个跑在本地、以 MCP stdio 服务端为核心的「AI 编码工作流门禁层」，挂在 Cindy、Kimi Code、OpenCode、Claude Code 等宿主之上，为 AI 的写操作、真实验证、双轴审查、交付全过程加一层确定性规则护栏。
+Carlos Flow 是一个跑在本地、以 MCP stdio 服务端为核心的「AI 编码工作流门禁层」，挂在 Cindy、Kimi Code、OpenCode、Claude Code 等宿主之上，为 AI 的写操作、真实验证、交叉复核、交付全过程加一层确定性规则护栏。
 
 - **目标群体**：使用 AI 进行严肃工程开发的个人开发者；
 - **核心壁垒**：带 `card_ts` 隔离的任务卡状态机、真实验证证据、负对照证伪（证明测试本身有判别力）、大工件句柄化治理；
@@ -71,7 +71,7 @@ Carlos Flow 是一个跑在本地、以 MCP stdio 服务端为核心的「AI 编
   · `verify.js` 862 → `verify` 702 / `read-artifact` 167
   · 最大单文件从 2196 降到 **1008（`shared.js`）**
   · 仍超 800 行：`shared.js` 1008（模块枢纽，30+ 处导入方共用同一导出面）、`gate-verdict` 887 与 `gate-submit` 879（各是单一工具的处理器本体，继续拆需重构函数体内聚块）
-  · 后续：`shared.js` 可按「审计身份/恢复」「投影与归一」「路径基准」三块外出并 re-export；两个 gate 工具按「双轴门禁组」「越界判定组」做函数级抽取。
+  · 后续：`shared.js` 可按「审计身份/恢复」「投影与归一」「路径基准」三块外出并 re-export；两个 gate 工具按「交叉复核门禁组」「越界判定组」做函数级抽取。
   · **v3.10.3 记录**：`shared.js` 首次拆分**尝试后回退**——一次性拆四个模块时 `test:audit` 稳定复现 1 条失败（多进程 161 条场景），预算内未定位根因。
   · **v3.10.4 完成**：改按「一次一块 + 拆完立刻跑 `test:audit`」推进，三块全部通过——
     `shared.js` **1008 → 679**，拆出 `shared-context`(7) / `shared-repo`(81) / `shared-projection`(105) / `shared-guide`(167)；

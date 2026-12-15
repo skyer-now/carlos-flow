@@ -76,7 +76,7 @@ function renderChecklist(checklist) {
   return `${checklist.title}（逐条检查，命中即给 file:line 证据）：\n${items}\n注：${checklist.note}`
 }
 
-// Dispatcher 配置：双轴审查 prompt 配置表。
+// Dispatcher 配置：交叉复核审查 prompt 配置表。
 // 新增轴只改这里，不动 buildContractPrompt 的函数体（避免分支膨胀）。
 //
 // 判定词表必须与 flow_audit_submit 的 enum（PASS / WARN / FAIL）对齐：

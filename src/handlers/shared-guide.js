@@ -96,9 +96,9 @@ function guideError(state, technicalMsg) {
         '角色名称不对哦，只能是 executor（执行者）或 auditor（审计员）这两种。请检查后重试。',
     },
     {
-      match: /两轴审查未齐|双轴/,
+      match: /两轴审查未齐|双轴|交叉复核未齐/,
       human:
-        '在宣布任务完成之前，需要先做两项独立审查（规范审查 + 验收审查）。请先调用 flow_audit_axes 派发审查，再由审查员分别提交结论（flow_audit_submit），两轴都通过后才能记 PASS。',
+        '在宣布任务完成之前，需要先做两项独立审查（规范审查 + 验收审查）。请先调用 flow_audit_axes 派发审查，再由审查员分别提交结论（flow_audit_submit），交叉复核都通过后才能记 PASS。',
     },
     {
       match: /至少一轴\s*FAIL/,

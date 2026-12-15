@@ -1,6 +1,6 @@
 // advisory 领域：调研与方案的轻量互审（P1/P2）。
 //
-// 与 T2 的双轴（flow_audit_axes / flow_audit_submit）**完全独立**：
+// 与 T2 的交叉复核（flow_audit_axes / flow_audit_submit）**完全独立**：
 // - 不读写 card / audit_axes，不参与 flow_verdict 的 PASS 门禁；
 // - 只服务“回答前的交付检查”：调研是否真的做了、方案是否可行且能回滚；
 // - 常规核查（classifyAdvisory 判 none）不产生任何记录与 prompt。
@@ -71,7 +71,7 @@ export async function createAdvisoryRecord(input = {}) {
   let artifactReason = ''
   if (level === 'single' && !artifact && input.report) {
     effectiveLevel = 'dual'
-    artifactReason = '交付物类型不明确，保守升级为双轴'
+    artifactReason = '交付物类型不明确，保守升级为交叉复核'
   }
   const chosenArtifact = artifact || (effectiveLevel === 'single' ? 'research' : null)
   const axesToRun = effectiveLevel === 'dual'

@@ -334,7 +334,7 @@ const WARN_FINDINGS_LIMIT = 20
 //   WARN 数据本来就在 state.audit_axes 里；再落一份进 state 就得 bump
 //   schemaVersion 并写迁移分支，而派生是零迁移、零漂移的。
 //
-// 口径与双轴门禁完全一致（复用 axisOk 的 card_ts 绑定）：
+// 口径与交叉复核门禁完全一致（复用 axisOk 的 card_ts 绑定）：
 //   只认 card_ts 与当前卡一致的轴结论 —— 换卡后旧卡的 WARN 必须失效，
 //   否则「门禁判未齐、汇总却报 WARN」两种口径会打架。
 //

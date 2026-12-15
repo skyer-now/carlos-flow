@@ -17,10 +17,10 @@ export const PROTOCOL = {
 |---|---|---|
 | T0 | 讨论 / 解释 / 概念澄清 | 直接答，不派发、不填卡，0 个子 Agent，无门禁 |
 | T1 | 只读调研（摸清代码现状） | 派 explore，1 个子 Agent，免门禁 |
-| T2 | 修改代码 / 配置 / 文档 | 留痕 → 派 executor → 派 2 个 auditor（Standards / Spec 双轴），3 个子 Agent；PASS 前两轴必须齐且无 FAIL |
+| T2 | 修改代码 / 配置 / 文档 | 留痕 → 派 executor → 派 2 个 auditor（Standards / Spec 交叉复核），3 个子 Agent；PASS 前两轴必须齐且无 FAIL |
 
 判定口径：要写文件 = T2；要读文件但不写 = T1；两者都不需要 = T0。
-调研/方案另有轻量互审（classifyAdvisory：常规核查 none、时效/排障 single、高风险/方案决策 dual），它不改变 T0/T1/T2 路由，也不替代 T2 的 PASS 双轴。`,
+调研/方案另有轻量互审（classifyAdvisory：常规核查 none、时效/排障 single、高风险/方案决策 dual），它不改变 T0/T1/T2 路由，也不替代 T2 的 PASS 交叉复核。`,
 
   FOUR_CONTRACT: `四段合同（每段一行，主 Agent 必须在任务卡里写全）：
 1. objective：一句话目标。
@@ -36,7 +36,7 @@ auditor 报告 ≤200 字，五段式：裁定 / 失败类型 / scope 标注 / �
 | 基础设施故障 | 网络抖动、模型不可用、配额耗尽 | 静默降级或改用 Explore / 自读只读验证，不把原始错误喂回 |
 | Agent 故障 | 工具名错、参数错 | 把错误喂回并附恢复指引 |
 | 接管 | 同一子 Agent 连续 2 次失败 | 接管 = 只读验证，不写文件 |
-| 门禁拒绝（非错误） | 闸门拦下当前动作（如 PASS 裁定角色不对、验证未跑通、验证已过期、scope 越界、双轴未齐） | **这不是工具坏了**，是门禁在正常工作。按错误信息里的下一步修正后重试：补齐缺失动作（如先 flow_claim role=auditor）再重试。**不要重试同一调用** |`,
+| 门禁拒绝（非错误） | 闸门拦下当前动作（如 PASS 裁定角色不对、验证未跑通、验证已过期、scope 越界、交叉复核未齐） | **这不是工具坏了**，是门禁在正常工作。按错误信息里的下一步修正后重试：补齐缺失动作（如先 flow_claim role=auditor）再重试。**不要重试同一调用** |`,
 
   // 从 defaultState() 生成，保证与状态结构永远一致（漂移防护）。
   // 测试 test/protocol-consistency.mjs 会逐字段比对，手工改回常量会红。

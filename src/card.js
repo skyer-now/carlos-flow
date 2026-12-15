@@ -11,7 +11,7 @@ export const CARD_MARKER = 'FLOW_CARD:';
 
 // 任务卡类型：kind 只决定「怎么验收」，与风险档位（riskTier）互相独立。
 //   · 缺省 / 'code'：代码卡（真实 verify + 负对照）；
-//   · 'doc'：纯文档卡（免代码 verify / 负对照，范围与双轴审查照常）。
+//   · 'doc'：纯文档卡（免代码 verify / 负对照，范围与交叉复核照常）。
 export const CARD_KINDS = ['code', 'doc'];
 import { isSecretBearingPath } from './secret-paths.js'
 export { isSecretBearingPath }
@@ -602,7 +602,7 @@ function checkDocPathFs(rootNorm, rel, opts) {
 
 /**
  * 文档卡的路径复核（落卡 / 领取 / 裁定三处共用的唯一口径）。
- * 注意：它只证明「卡里列的路径现在都是安全文档」，不替代范围检查与双轴审查。
+ * 注意：它只证明「卡里列的路径现在都是安全文档」，不替代范围检查与交叉复核。
  */
 export function validateDocCardPaths(card, root) {
   const reject = (reason) => ({ ok: false, reason: reason, findings: [reason] });
@@ -1173,7 +1173,7 @@ export function validateCard(card, options) {
     }
     // 文档卡不跑验证命令：带 verify.cmd 等于把任意命令塞进「免代码验证」的卡里。
     if (card && card.verify && typeof card.verify.cmd === 'string' && card.verify.cmd.trim() !== '') {
-      findings.push('文档卡不得带 verify.cmd（内容验收走双轴审查证据）');
+      findings.push('文档卡不得带 verify.cmd（内容验收走交叉复核证据）');
       return {
         ok: false,
         reason: '文档卡不得带 verify.cmd：纯文档不跑代码验证；需要跑命令请改用代码卡（去掉 kind:"doc"）',

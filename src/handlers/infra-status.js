@@ -244,9 +244,9 @@ const TOOLS = [
           activation_pending: Array.isArray(state.activation_pending)
             ? state.activation_pending
             : [],
-          // 调研/方案互审（v3.1）：与 T2 双轴无关，只用于“回答前是否已复核”。
+          // 调研/方案互审（v3.1）：与 T2 交叉复核无关，只用于“回答前是否已复核”。
           advisory: (await import('../advisory.js')).summarizeAdvisory(state.advisory),
-          // 双轴审查证据：主 Agent 落 PASS 前可读它确认两轴状态与 card_ts 绑定。
+          // 交叉复核审查证据：主 Agent 落 PASS 前可读它确认两轴状态与 card_ts 绑定。
           // axes_ready = 两轴都有结论且 card_ts 与当前卡一致且无轴 FAIL。
           audit_axes: state.audit_axes,
           audit_axes_ts: state.audit_axes_ts,

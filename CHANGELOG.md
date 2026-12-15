@@ -108,7 +108,7 @@
 
 ### 🚀 改进 | Changed
 
-- **声明不放宽门禁**：验证 / 负对照 / 双轴审查照旧必须齐备；声明只做如实记账，不能顶替失败项。
+- **声明不放宽门禁**：验证 / 负对照 / 交叉复核照旧必须齐备；声明只做如实记账，不能顶替失败项。
 - **交付单附注加固**：非字符串 notes 不再渲染成 `[object Object]`。
 - **契约文档**（`docs/TOOL_CONTRACTS.md`）：`flow_verdict` 写字段补 `unverifiable`，并新增该声明形态、上限与投影位置说明。
 
@@ -147,7 +147,7 @@
 ### ✨ 新增 | Added
 
 - **底层空洞重定向过滤与 Auditor 只读硬拦截**（`src/judge/gate-eval.js`）：剥离 `2>/dev/null`、`2>&1`、`2>nul` 等无目标重定向，放行只读排障；会话处于 `auditor` 角色时全局硬拦截所有写文件操作。
-- **结构侵蚀度量与分档派发**（`src/judge/structure.js` / `src/handlers/audit.js`）：纯函数计算新增圈复杂度与重复行；单文件改动派发 `spec` 单轴，跨模块/敏感配置派发双轴。
+- **结构侵蚀度量与分档派发**（`src/judge/structure.js` / `src/handlers/audit.js`）：纯函数计算新增圈复杂度与重复行；单文件改动派发 `spec` 单轴，跨模块/敏感配置派发交叉复核两轴。
 - **敏感档位强处置与防假绿实测校验**（`src/handlers/audit.js` / `src/handlers/gate.js`）：`sensitive` 档位强制要求 `coverage_disposition` 回执；`PASS` 结论与裁定强制校验物理实测证据（命令退出码/断言/耗时），硬阻断 `executor` 自批与无证据伪共识。
 - **交付单证据硬度自动推断**（`ui/narrator.js`）：依据证据特征自动标注 `[真实命令实测]`、`[AST结构守卫]`、`[静态核查]` 或 `[逻辑推演]`。
 - **命令行工具跨平台一键接入**（`client/carlos.js`）：新增 `init --target claude-code` 与 `init --target kimi`，写入当前 node 绝对路径并备份。

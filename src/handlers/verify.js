@@ -366,7 +366,7 @@ const TOOLS = [
             fingerprint,
           }
           // 验证失败意味着旧裁定失效：不能让 flow_status.completed_ok 继续报绿。
-          // 只清裁定字段，不碰卡、快照与审计；重新验证通过后可重新走双轴。
+          // 只清裁定字段，不碰卡、快照与审计；重新验证通过后可重新走交叉复核。
           if (!state2.last_verify.ok) {
             state2.completed_ok = false
             state2.verdict = null

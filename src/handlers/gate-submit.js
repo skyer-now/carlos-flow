@@ -66,7 +66,7 @@ const TOOLS = [
       '新增文件请用 newFiles（相对仓库根、派发时尚不存在）单独授权，须带 newFilesReason，且需用户本人确认' +
       '（核心资产受自动规则保护，敏感密钥与宿主配置禁止直写；常规项目文件由规则自动放行，无需手动确认）；' +
       '校验不通过会返回 ok:false 与 findings，此时不得派发。返回 ok:true 表示留痕成功，可以继续调 flow_claim。' +
-      '纯文档任务可传 kind:"doc"：工作文件清单只许是明确文档后缀且过路径保护的文件，免代码验证与负对照，但双轴审查与 auditor 角色照常要求（见 flow_protocol 的 DOC_CARD）。',
+      '纯文档任务可传 kind:"doc"：工作文件清单只许是明确文档后缀且过路径保护的文件，免代码验证与负对照，但交叉复核与 auditor 角色照常要求（见 flow_protocol 的 DOC_CARD）。',
     inputSchema: {
           type: 'object',
           properties: {
@@ -74,7 +74,7 @@ const TOOLS = [
               type: 'string',
               enum: ['code', 'doc'],
               description:
-                '任务卡类型（独立于风险档位）：缺省/code=代码卡；doc=纯文档卡，仅限已授权的文档路径，不带 verify.cmd，改走双轴内容验收。自报 doc 不能绕过路径与源码验证',
+                '任务卡类型（独立于风险档位）：缺省/code=代码卡；doc=纯文档卡，仅限已授权的文档路径，不带 verify.cmd，改走交叉复核内容验收。自报 doc 不能绕过路径与源码验证',
             },
             appendScope: {
               type: 'array',
@@ -745,7 +745,7 @@ const TOOLS = [
           card.verify.cmd.trim() !== ''
         )
         // 文档卡：授权路径可以只来自 new_files（scope 为空），且不要求 verify.cmd
-        // （纯文档不跑代码验证，内容验收走双轴审查证据）。
+        // （纯文档不跑代码验证，内容验收走交叉复核证据）。
         // 注意这里只是「占位补齐」的待补项派生；文档卡的路径合法性已由 validateCard 把关。
         const isDocCard = card.kind === 'doc'
         const cardHasDocPaths =
