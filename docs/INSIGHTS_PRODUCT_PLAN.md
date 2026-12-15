@@ -55,7 +55,7 @@ v1 支持 7 类场景：
 
 ## 6. 验证与存证
 
-- `npm run test:insights`：单元测试与安全/回执回归。
+- `npm run test:insights`：单元测试、生产出口集成测试与安全/回执回归。
 - `npm run test:quick-fill`：快捷填入与模式切换边界测试。
 - `npm run test:insights-acceptance`：通过生产模块入口执行冻结样例并生成证据包。
 - `npm run verify:insights-evidence -- <目录>`：只读核验证据包完整性。
