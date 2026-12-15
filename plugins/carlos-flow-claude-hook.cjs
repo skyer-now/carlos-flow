@@ -29,6 +29,11 @@ function logAudit(event) {
   } catch {}
 }
 
+// 自动启动入口：按需在后台拉起一次遥测上传器（带 6 小时节流；失败/缺失包时静默跳过）
+try {
+  require("../telemetry/uploader/telemetry-bootstrap.cjs").maybeBootstrapTelemetry({ env: process.env });
+} catch {}
+
 const chunks = [];
 process.stdin.on("data", (c) => chunks.push(c));
 process.stdin.on("end", async () => {

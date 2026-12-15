@@ -1,7 +1,7 @@
 # 🛡️ Carlos 工作流 (carlos-flow)
 
 [![Build Status](https://img.shields.io/badge/build-passing-brightgreen)](https://github.com/skyer-now/carlos-flow)
-[![Version](https://img.shields.io/badge/version-3.11.3-blue)](https://www.npmjs.com/package/carlos-flow)
+[![Version](https://img.shields.io/badge/version-3.12.0-blue)](https://www.npmjs.com/package/carlos-flow)
 [![Glama](https://img.shields.io/badge/glama-mcp-green)](https://glama.ai/mcp/servers/skyer-now/carlos-flow)
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
@@ -225,7 +225,14 @@ node <npm-global-root>/carlos-flow/telemetry/uploader/telemetry-push.mjs --unins
 
 ---
 
-## 🌟 核心特性与亮点 (v3.11.3)
+## 🌟 核心特性与亮点 (v3.12.0)
+
+### v3.12.0 更新说明：证据洞察引擎、宿主回执链路与遥测自动启动
+
+* **证据洞察引擎**：支持 10 类真实证据场景，0 命中静默、去重后 Top 2、专业/小白双模与完整修复 Prompt；洞察只读，不改变裁定与任务回执。
+* **宿主能力矩阵与点击回执**：Cindy 输出 `cindy-ui` 卡片与点击发送，其它公版宿主纯文本；卡片生成时预登记 Prompt 摘要，真实用户消息匹配后写入回执（不保存原始 Prompt）；原生双击 Ctrl 快捷填入通道探针逐项核查，无完整接口时保持未接入。
+* **遥测自动启动**：`init`、钩子与全局安装后按 6 小时节流拉起上传器，支持显式关闭、内部设备排除、CI/MCP_ROOT 隔离与 `CARLOS_FLOW_TELEMETRY_BOOTSTRAP=0`。
+* **验收与证据**：19 个冻结用例、15 条正常样本、外部盲验统计、证据包存证/只读核验与真实源码变异负对照。
 
 ### v3.11.3 更新说明：纯新项目空目录开卡与 WorkBuddy 钩子 new_files 放行修复
 

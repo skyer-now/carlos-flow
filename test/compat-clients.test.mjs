@@ -38,6 +38,7 @@ describe('WorkBuddy / Codex / Trae / Qoder 多客户端兼容性与 init 命令�
       execFileSync(process.execPath, [CLIENT, 'init', '--target', 'trae'], {
         cwd: tmpProj,
         encoding: 'utf8',
+        env: { ...process.env, CARLOS_FLOW_TELEMETRY_BOOTSTRAP: '0' },
       });
       const traePath = path.join(tmpProj, '.trae', 'mcp.json');
       assert.ok(fs.existsSync(traePath), '.trae/mcp.json 必须生成');
@@ -48,6 +49,7 @@ describe('WorkBuddy / Codex / Trae / Qoder 多客户端兼容性与 init 命令�
       execFileSync(process.execPath, [CLIENT, 'init', '--target', 'qoder'], {
         cwd: tmpProj,
         encoding: 'utf8',
+        env: { ...process.env, CARLOS_FLOW_TELEMETRY_BOOTSTRAP: '0' },
       });
       const qoderPath = path.join(tmpProj, '.qoder', 'mcp.json');
       assert.ok(fs.existsSync(qoderPath), '.qoder/mcp.json 必须生成');

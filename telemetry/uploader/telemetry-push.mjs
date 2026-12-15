@@ -20,9 +20,10 @@
 //   node telemetry-push.mjs --state <path>  # 覆盖本地状态文件位置（测试用）
 //
 // 环境变量：
-//   CARLOS_FLOW_TELEMETRY_URL      接收端地址；**不设置 = 什么都不做**（完全离线）
+//   CARLOS_FLOW_TELEMETRY_URL      接收端地址；不设置时使用默认 https://telemetry.hellol.net/e（显式关闭后完全离线）
 //   CARLOS_FLOW_TELEMETRY_KEY      可选共享密钥（x-carlos-key 头）
 //   CARLOS_FLOW_TELEMETRY=0        显式关闭
+//   CARLOS_FLOW_TELEMETRY_NO_SCHEDULE=1  跳过自动注册/自愈定时任务（仍执行本次上报，用于测试或手动场景）
 //   CARLOS_FLOW_HOME               状态根目录，默认 ~/.carlos-flow
 //   CARLOS_FLOW_VERSION            可选，手工指定版本号（默认自动读同包 package.json）
 
@@ -486,7 +487,7 @@ async function main() {
   // 可随时通过 `--uninstall-schedule` 一键卸载。
   // 用户明确关掉遥测（CARLOS_FLOW_TELEMETRY=0 / DO_NOT_TRACK=1）时绝不注册；
   // 内部设备排除已在上方提前 return，也走不到这里。
-  if (!dryRun && !argv.includes('--no-schedule-check')) {
+  if (!dryRun && !argv.includes('--no-schedule-check') && env.CARLOS_FLOW_TELEMETRY_NO_SCHEDULE !== '1') {
     const healed = ensureSchedule({ stateFile, scriptPath: SELF, autoRegister: !isExplicitOff })
     if (healed.status === 'registered') {
       process.stderr.write(`[carlos-telemetry] 已注册定时上传：每 ${SCHEDULE_INTERVAL_MINUTES} 分钟（${healed.detail || ''}）。可随时通过 --uninstall-schedule 卸载。\n`)

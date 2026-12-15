@@ -1,3 +1,20 @@
+## [3.12.0] - 2026-12-16 — 证据洞察引擎、宿主回执链路与遥测自动启动
+
+### ✨ 新增 | Added
+- **证据洞察引擎**（`src/insights.js` / `src/insights-evidence.js`）：支持 10 类场景（测试判别力不足、连续失败、越界写入、R13 格式污染、未声明依赖、凭据硬编码、空 catch、重复实现、破坏性接口变更、构建产物残留）；0 命中静默、去重后最多展示 Top 2、专业/小白双模与完整修复 Prompt；展示记录独立保存于 `$CARLOS_FLOW_HOME/insights/shown.json`。
+- **宿主能力矩阵与点击回执**（`ui/insights-renderer.js` / `src/insights-host-receipt.js`）：仅 Cindy 输出 `cindy-ui` 交互卡片，其它公版宿主纯文本；卡片生成时预登记 Prompt 摘要，真实用户消息入口匹配后写入回执（不保存原始 Prompt）；未知宿主与跨会话/过期记录保守处理。
+- **快捷填入通道探针**（`ui/quick-fill-core.js`）：逐项检查 `supportsNativeKeys`、`getCurrentDraft`、`writeDraft`、`getInsights`；未提供完整原生通道时明确返回未接入，不注册全局监听。
+- **遥测自动启动入口**（`telemetry/uploader/telemetry-bootstrap.cjs`）：`init`、钩子与全局安装后按 6 小时节流拉起上传器；支持 `CARLOS_FLOW_TELEMETRY_BOOTSTRAP=0`、显式关闭、内部设备排除、CI/MCP_ROOT 隔离；新增 `test/telemetry-bootstrap.test.mjs` 并接入 `test:telemetry-cli`。
+- **验收与统计工具**：冻结验收脚本、证据包存证/只读核验、真实源码变异负对照、独立正常样本集与外部盲验统计工具（Node 自带 npm 源码）。
+
+### 🚀 改进 | Changed
+- `v1` 洞察扩展为 10 类并保持只读：不改变裁定与任务回执；`test:insights` 接入 4 个测试文件 36 项，`test:quick-fill` 7 项。
+- 宿主能力矩阵补齐到 10 个公版宿主键；文档同步 `docs/INSIGHTS_PRODUCT_PLAN.md`、`docs/INSIGHTS_EVIDENCE.md`、`docs/HOST_SUPPORT_MATRIX.md`、`docs/ROADMAP.md` 与三份 README。
+- `telemetry-push.mjs` 支持 `CARLOS_FLOW_TELEMETRY_NO_SCHEDULE=1`（跳过定时注册，仍可手动触发上报）。
+
+### 📝 文档 | Docs
+- 新增洞察产品说明与验收存证文档；说明真实宿主点击回执与原生双击 Ctrl 通道仍需真实宿主交互/接口，当前仅补齐捕获与探针链路。
+
 ## [3.11.3] - 2026-12-15 — 纯新项目空目录开卡与 WorkBuddy new_files 放行修复
 
 ### 🐞 修复 | Fixed

@@ -172,7 +172,14 @@ This change adds the previously missing MCP production wiring. The caller may su
 
 ---
 
-## 🌟 Highlights & New Features in v3.11.3
+## 🌟 Highlights & New Features in v3.12.0
+
+### v3.12.0 Changelog: evidence insights, host click receipts and telemetry auto-bootstrap
+
+* **Evidence insights**: 10 evidence-backed scenarios with silent zero-hit behavior, deduplicated Top 2 output, pro/guide modes and full fix prompts; insights are advisory only and never change verdicts or task receipts.
+* **Host capability matrix and click receipts**: Cindy renders `cindy-ui` cards with native send buttons, other public hosts get plain text; prompt digests are pre-registered when cards are generated and matched against real user messages to write receipts (raw prompts are not stored); the native double-Ctrl quick-fill channel probe reports unsupported when a host lacks the complete interface.
+* **Telemetry auto-bootstrap**: after init, hooks and global install, throttled every 6 hours; supports explicit opt-out, internal-device exclusion, CI/MCP_ROOT isolation and `CARLOS_FLOW_TELEMETRY_BOOTSTRAP=0`.
+* **Acceptance and evidence**: 19 frozen cases, 15 normal samples, external blind-eval statistics, evidence pack persistence/read-only verification and real-source mutation negative controls.
 
 ### v3.11.3 Changelog: pure-new-project card creation and WorkBuddy new_files write gate
 

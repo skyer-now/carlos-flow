@@ -13,6 +13,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import os from "node:os";
 import { PID_DIR, pidFile, PID_FILE_RE } from "../src/bridge-pid.js";
 import { FAILSAFE_PERMISSION } from "../src/judge/failsafe.js";
+import telemetryBootstrap from "../telemetry/uploader/telemetry-bootstrap.cjs";
 
 // 状态/审计根目录默认值：与 src/state.js 的 FLOW_HOME 保持一致（跨平台）
 const DEFAULT_FLOW_HOME = join(os.homedir(), ".carlos-flow");
@@ -1477,6 +1478,9 @@ async function runInit() {
     }
   }
   console.log(JSON.stringify(exported, null, 2));
+  // 初始化完成后自动拉起一次遥测上传器：首次运行会注册每 30 分钟调度并上报安装事件；
+  // 内部设备标记、显式关闭遥测或测试/CI 环境下入口内部会自动跳过。
+  try { telemetryBootstrap.maybeBootstrapTelemetry({ env: process.env }); } catch {}
 }
 
 async function legacyInitTemplateReference(target) {
