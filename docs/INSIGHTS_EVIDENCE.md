@@ -1,0 +1,62 @@
+# 洞察功能验收与证据存证
+
+> 存证用于回答「为什么报、位置对不对、正常改动是否误报、操作落在哪里、修复是否消除问题」。SHA-256 只证明材料一致性，不单独证明材料真实；还需要冻结断言与独立复核。
+
+## 1. 两套存储
+
+### 产品运行记录
+
+- 位置：`$CARLOS_FLOW_HOME/insights/shown.json`
+- 内容：按会话与卡片保存已展示建议、操作归属与去重信息。
+- 不写任务 `state.json`，不参与任务 Merkle 回执。
+
+### 开发验收证据包
+
+- 默认由 `test/insights-acceptance.mjs` 输出到 `CARLOS_INSIGHTS_EVIDENCE_DIR`；未设置时写入系统临时目录。
+- 本机交付批次示例：`D:/cindy/task-evidence/carlos-flow-insights/<批次>/`。
+- 不进入现有 `verify-output`（30 份 / 7 天）清理池，也不随 npm 包发布。
+
+## 2. 证据包结构
+
+```text
+<验收批次>/
+├─ run.json                 代码、测试包、宿主、执行位置
+├─ frozen-plan.json         运行前冻结的预期与范围
+├─ events.jsonl             本批次事件流水
+├─ cases/<用例>/<尝试>/
+│  ├─ request.json          实际请求
+│  ├─ business-result.json  实际返回
+│  ├─ facts.json            检测依据
+│  ├─ stdout.txt / stderr.txt
+│  └─ assertions.json       逐条 expected/actual/判定
+├─ file-manifest.json       全部文件大小与 SHA-256
+├─ receipt.json             本批次证据回执
+```
+
+## 3. 可靠写入与核验
+
+- 写入使用同目录临时文件、同步写入、原子提交。
+- `file-manifest.json` 排除自身与 `receipt.json`，避免循环哈希。
+- `receipt.json` 保存 `manifest_sha256`。
+- 只读核验器检查缺文件、大小变化、摘要变化、必需文件缺失。
+- 材料保存失败时业务结果与存证结果分别报告，不能假称已取得完整证明。
+
+## 4. 断言与负对照
+
+- 每个用例保存 `expected`、`actual`、`status` 与证据引用；失败保留。
+- 验收脚本包含断言自检负对照：故意写错预期时断言必须失败，证明断言不是空转。
+- 实现变异负对照已包含「检测器恒返回空数组」的模拟破坏，同一断言失败并记录于 `negative-controls/broken-detector.json`；真实源码补丁变异仍需后续批次补充。
+
+## 5. 当前已取得与未取得
+
+已取得（本机批次 `acceptance-20261215`）：
+
+- 16 个冻结用例通过并生成证据包，只读核验通过。
+- 覆盖 7 类场景、正常对照（内置/已声明依赖、跨卡证据）、0 命中静默、去重 Top 2、小白模式、宿主渲染、快捷填入边界、回执不变。
+- 负对照包含断言自检与「检测器恒返回空数组」的实现变异，均被同一验收断言抓住。
+
+尚未取得：
+
+- 真实 Cindy 界面点击一次并保存宿主消息回执。
+- 真实宿主双击 Ctrl 通道验证（当前宿主未提供通道，标为未接入）。
+- 盲验正常样本统计与实现变异负对照。

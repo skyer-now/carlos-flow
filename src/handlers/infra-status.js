@@ -1,5 +1,6 @@
 // infra 领域：真实工具实现与原始契约。
 import { requestDigest, userAuthorized } from '../user-grants.js'
+import { extractInsights } from '../insights.js'
 import { realTargetPath, pathKey } from '../card.js'
 import {
   audit,
@@ -279,6 +280,9 @@ const TOOLS = [
           )
         }
         if (warns.length) result.warn_findings = warns
+        const insightList = extractInsights(state, { mode: state.mode })
+        if (a.detail === 'full') result.insights = insightList
+        else result.insights_count = insightList.length
         if (state.card && !state.verdict) result.unreviewed = true
         if (state.verdict) {
           result.receipt = calculateTaskReceipt(state)

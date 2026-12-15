@@ -1,6 +1,7 @@
 import { redact } from '../src/redact.js'
 import { writeFileAtomic } from '../src/fs-atomic.js'
 import { readUnverifiable } from '../src/unverifiable.js'
+import { formatInsightsText } from '../src/insights.js'
 
 /**
  * 完工电子质检交付单生成器 (QA Sheet Generator)
@@ -9,7 +10,7 @@ import { readUnverifiable } from '../src/unverifiable.js'
  * 旧实现缺字段时直接写 PASS / exitCode=0 / 「已校验」，会把未验证的任务
  * 伪造成已验收；现在任何缺失证据都显示为「未验证」，并列入未验证清单。
  *
- * 独立审查后补强：PASS 头条由证据派生（不是只看四个标志位）；负对照与双轴
+ * 独立审查后补强：PASS 头条由证据派生（不是只看四个标志位）；负对照与交叉复核
  * 必须绑定当前卡与当前命令；过期由调用方传入真实 isStale 结果。
  */
 function clipText(text, max = 800) {
@@ -215,6 +216,9 @@ export function generateQASheet(state = {}, notes = '', options = {}) {
     `- 🛡️ 改动前快照由派发记录生成；还原入口：\`flow_revert_plan({ sessionId: "${clipText(options.sessionId || state.sessionId || '<填入会话ID>', 80)}" })\``,
     '- 💡 还原计划**不会自动执行**，需人工确认后按计划操作；',
     '- ℹ️ 本交付单只投影导出时的真实证据，不补造 PASS，也不自动重跑命令。',
+    ...(Array.isArray(options.insights) && options.insights.length
+      ? ['', formatInsightsText(options.insights)]
+      : []),
     typeof notes === 'string' && notes.trim() ? `\n> **审查员附注**：${clipText(redactSheet(notes), 500)}` : '',
   ].join('\n')
 }

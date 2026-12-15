@@ -42,6 +42,7 @@ import { requestDigest, userAuthorized, takeGrant, verifiedTurnTexts, directMode
 import { attachConfirmRequest, isConfirmRelated } from './user-auth.js'
 import { loadProjectSensitiveConfig } from '../protocol.js'
 import { normalizeUnverifiable } from '../unverifiable.js'
+import { extractInsights, formatInsightsText } from '../insights.js'
 // 文档卡（kind:'doc'）与绝对路径 scope 的项目根一致性（T7/T8）：规则本体在 card.js，唯一一份。
 import {
   CARD_KINDS,
@@ -101,6 +102,7 @@ const TOOLS = [
         })
         const sessionId = a.sessionId || 'unknown'
         const state = readAuditState(sessionId)
+        const insightOptions = {}
         const judgedSnapshot = JSON.stringify(state)
 
         // 裁定闸门的分组与顺序与 docs/TOOL_CONTRACTS.md 第 1.2 节严格一致：
@@ -476,12 +478,17 @@ const TOOLS = [
               violations: scopeCheck.violations,
               introduced: introduced.length,
             })
+            const scopeInsightText = formatInsightsText(
+              extractInsights(state, { scope_violations: scopeCheck.violations || [] }),
+              { includePrompt: false },
+            )
             return fail(
               formatError(
                 '检测到越界改动，不能记录 PASS 裁定：' +
                   (scopeCheck.violations || []).join(', ') +
                   '。这些文件不在卡片 scope 白名单内。' +
-                  '请把越界文件加入 scope（重新提交任务卡）后重试，或先撤销这些改动。',
+                  '请把越界文件加入 scope（重新提交任务卡）后重试，或先撤销这些改动。' +
+                  (scopeInsightText ? '\n\n' + scopeInsightText : ''),
               ),
             )
           }
@@ -519,6 +526,13 @@ const TOOLS = [
             const diffProc = spawnSync('git', ['diff', 'HEAD'], { cwd: scopeRootNow, encoding: 'utf8', windowsHide: true })
             if (diffProc.status === 0 && diffProc.stdout) {
               const diffRules = checkGitDiffRules(diffProc.stdout)
+              const r13 = diffRules.violations.filter((v) => v.rule === 'R13')
+              if (r13.length) {
+                insightOptions.r13_violations = r13.map((v) => ({
+                  file: (state.card.scope || [])[0] || '目标文件',
+                  message: v.message,
+                }))
+              }
               if (!diffRules.ok) {
                 const failV = diffRules.violations.find((v) => v.level === 'FAIL')
                 if (failV) {
@@ -875,6 +889,7 @@ const TOOLS = [
           await buildVerdictResponse({
             state, verdict, notes: a.notes, sessionId, findings, unverifiableList, docAcceptance,
             observesDoc: verdict === 'PASS' && state.card && state.card.kind === 'doc',
+            insightOptions,
           }),
         )
       } catch (e) {

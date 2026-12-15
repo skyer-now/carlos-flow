@@ -74,8 +74,9 @@ assert.ok(tools.some(t => t.name === 'flow_advisory_axes'), 'flow_advisory_axes 
 assert.ok(tools.some(t => t.name === 'flow_advisory_submit'), 'flow_advisory_submit 必须存在')
 assert.ok(tools.some(t => t.name === 'flow_advisory_guard'), 'flow_advisory_guard 必须存在')
 const GATE_DOMAIN_FILES = ['gate.js', 'gate-submit.js', 'gate-claim.js', 'gate-dispatch.js', 'gate-verdict.js']
+const INFRA_DOMAIN_FILES = ['infra.js', 'infra-status.js', 'infra-task.js', 'infra-trigger.js']
 for (const [domain, evidence] of Object.entries({ gate: ['validateCard(', 'snapshotFiles(', '门禁 9/9'], verify: ['runVerifyCommand(', 'runNegativeControl('], audit: ['audit_axis_submitted(', 'readAuditDetailed('], infra: ['writeUserMessage(', 'enforceScope('], facade: ['callTool(targetTool, forwarded, context, runtime)'] })) {
-  const source = (domain === 'gate' ? GATE_DOMAIN_FILES : [domain + '.js'])
+  const source = (domain === 'gate' ? GATE_DOMAIN_FILES : domain === 'infra' ? INFRA_DOMAIN_FILES : [domain + '.js'])
     .map((file) => readFileSync(path.join(root, 'src/handlers', file), 'utf8'))
     .join('\n')
   for (const token of evidence) assert.ok(source.includes(token), `${domain} 必须拥有真实领域实现 ${token}`)

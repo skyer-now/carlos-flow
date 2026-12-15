@@ -132,6 +132,31 @@ export function verifiedBypassIntent(sid, env = process.env, now = Date.now()) {
 }
 
 /** 是否存在并消费一条与该请求摘要绑定的卡片授权（单次有效）。peek=true 时只检查不消费。 */
+/**
+ * 识别用户是否发出了明确的专业/小白模式切换指令。
+ * 只接受完整、肯定的短指令；引用、否定、疑问、代码块与方案讨论一律不切换。
+ * 返回 'pro' | 'guide' | null。
+ */
+export function detectModeSwitchCommand(t) {
+  const raw = String(t == null ? '' : t).trim()
+  if (!raw) return null
+  if (/```|`[^`]+`/.test(raw)) return null
+  if (/(不要|别|无需|不需要|禁止|不能|先别|暂时别|怎么|如何|为什么|是否|能不能|可不可以|要不要)/.test(raw)) return null
+  if (/^[「『“"'].*[」』”"']$/.test(raw)) return null
+  const normalized = raw.replace(/[。！!，,；;：:\s]+$/g, '').trim()
+  const proRe = /^(?:请|请帮我|帮我|麻烦)?(?:关闭|退出|切回|切换|开启|启用|进入|恢复)(?:到)?(?:小白|新手|专业)模式$/
+  const guideRe = /^(?:请|请帮我|帮我|麻烦)?(?:开启|启用|切换|进入)(?:到)?(?:小白|新手)模式$/
+  const proText = normalized
+  if (proRe.test(proText)) {
+    if (/(?:关闭|退出)(?:小白|新手)模式$/.test(proText)) return 'pro'
+    if (/专业模式$/.test(proText)) return 'pro'
+  }
+  if (guideRe.test(proText)) {
+    if (/(?:小白|新手)模式$/.test(proText)) return 'guide'
+  }
+  return null
+}
+
 export function takeGrant(sid, kind, digest, env = process.env, { peek = false, now = Date.now() } = {}) {
   const d = load(sid, env)
   prune(d, now)

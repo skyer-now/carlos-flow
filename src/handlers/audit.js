@@ -23,6 +23,15 @@ import { presentVerifyOutput } from '../verify-output.js'
 import { redact } from '../redact.js'
 import { analyzeStructure } from '../judge/structure.js'
 
+function audit_axis_submitted(args, axisCardTs, reqBatchId) {
+  return {
+    kind: 'audit_axis_submitted', axis: args.axis, verdict: args.verdict,
+    findings: Array.isArray(args.findings) ? args.findings : [],
+    has_evidence: typeof args.evidence === 'string' && args.evidence.trim() !== '',
+    card_ts: axisCardTs, batch_id: reqBatchId,
+  }
+}
+
 /**
  * 受限异步执行 Git 命令，带超时与输出截断保护（T14）
  */
@@ -308,12 +317,7 @@ const TOOLS = [
           latest.audit_axes_ts = Date.now()
           state.audit_axes = latest.audit_axes
           state.card_ts = latest.card_ts
-          event = {
-            kind: 'audit_axis_submitted', axis: args.axis, verdict: args.verdict,
-            findings: Array.isArray(args.findings) ? args.findings : [],
-            has_evidence: typeof args.evidence === 'string' && args.evidence.trim() !== '',
-            card_ts: axisCardTs, batch_id: reqBatchId,
-          }
+          event = audit_axis_submitted(args, axisCardTs, reqBatchId)
           preflightAuditEvent('decision', sid, event)
         })
 
