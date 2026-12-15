@@ -23,8 +23,8 @@ const TOOLS = [
         goal: { type: 'string', description: '任务目标' },
         quote: { type: 'string', description: '用户原话摘录' },
         kind: { type: 'string', enum: ['code', 'doc'], description: '任务卡类型（submit/start/pipeline_start）：缺省/code=代码卡；doc=纯文档卡，仅限已授权文档路径、不带 verify.cmd、免代码验证与负对照，范围与交叉复核照常；自报 doc 不能绕过路径与源码验证' },
-        scope: { type: 'array', items: { type: 'string' }, description: '允许修改的文件范围' },
-        newFiles: { type: 'array', items: { type: 'string' }, description: '获授权新建的文件' },
+        scope: { type: 'array', items: { type: 'string' }, description: '允许修改的已存在文件范围；纯新项目（空目录）可留空，改用 newFiles 授权新文件' },
+        newFiles: { type: 'array', items: { type: 'string' }, description: '获授权新建的文件（可包含尚不存在的父目录；纯新项目可配合 scope:[] 使用）' },
         newFilesReason: { type: 'string', description: '新建文件授权说明' },
         acceptance: { type: 'array', items: { type: 'string' }, description: '验收标准' },
         unverifiableAcceptance: {

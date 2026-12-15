@@ -125,3 +125,133 @@ test('安全隔离：指定 sessionId 时不跨会话借用其他会话的 audit
   })
   assert.equal(r.allow, true, '非 auditor 会话在其合法 scope 内应放行写入，不应被其它会话的 auditor 状态阻断')
 })
+
+// ── 回归：新文件授权（new_files）在写前钩子里必须生效 ──
+// 以前共用钩子只认 card.scope：
+//   · 纯新项目卡（scope 为空、只有 new_files）→ 被判「尚未开卡」；
+//   · 普通卡里用 new_files 授权的新文件 → 被判「越界」。
+// new_files 是开卡时逐项校验过的精确路径，放行它不等于放宽：卡外文件必须照旧拦截。
+function writeCard(sid, card) {
+  const runs = path.join(home, 'gate-state', 'runs')
+  fs.mkdirSync(path.join(runs, sid), { recursive: true })
+  fs.writeFileSync(path.join(runs, sid, 'state.json'), JSON.stringify({
+    card_ts: Date.now(),
+    card: { goal: 'g', env: { project: cwd }, ...card },
+    claimed_role: 'executor',
+    stale: false,
+    cwd
+  }))
+}
+const writeAs = (sid, file) => evaluateToolCall({ tool: 'Write', input: { file_path: path.join(cwd, file), content: 'x' }, cwd, env, sessionId: sid })
+const bashAs = (sid, command) => evaluateToolCall({ tool: 'Bash', input: { command }, cwd, env, sessionId: sid })
+
+test('纯新项目卡（scope 为空、只有 new_files）：授权新文件可写，卡外文件仍拦截', () => {
+  const sid = 'pure-new-project-card'
+  writeCard(sid, { scope: [], new_files: ['main.py', 'src/flows/order.py'] })
+  for (const f of ['main.py', 'src/flows/order.py']) {
+    const r = writeAs(sid, f)
+    assert.equal(r.allow, true, `授权新文件应放行：${f} → ${JSON.stringify(r)}`)
+  }
+  const evil = writeAs(sid, 'evil.py')
+  assert.equal(evil.allow, false, '卡外文件必须拦截')
+  assert.equal(evil.kind, 'scope_violation', `卡外文件应判越界而不是无卡：${evil.kind}`)
+  assert.equal(bashAs(sid, 'echo x > main.py').allow, true, 'shell 重定向写授权新文件应放行')
+  assert.equal(bashAs(sid, 'echo x > evil.py').allow, false, 'shell 重定向写卡外文件必须拦截')
+})
+
+test('普通卡 + new_files：scope 内文件与授权新文件都可写，其余拦截', () => {
+  const sid = 'mixed-card-with-new-files'
+  writeCard(sid, { scope: ['src/app.js'], new_files: ['src/new-module.js'] })
+  assert.equal(writeAs(sid, 'src/app.js').allow, true)
+  assert.equal(writeAs(sid, 'src/new-module.js').allow, true, 'new_files 授权的新文件不得被判越界')
+  const r = writeAs(sid, 'src/other.js')
+  assert.equal(r.allow, false)
+  assert.equal(r.kind, 'scope_violation')
+})
+
+test('既无 scope 也无 new_files 的卡仍按「没有卡」拦截（空授权不放宽）', () => {
+  const sid = 'empty-authorization-card'
+  writeCard(sid, { scope: [], new_files: [] })
+  const r = writeAs(sid, 'main.py')
+  assert.equal(r.allow, false)
+  assert.equal(r.kind, 'no_card')
+})
+
+// ── WorkBuddy 场景还原：真实 MCP 服务开卡 + 宿主钩子子进程（stdin 载荷与 WorkBuddy 一致） ──
+// 用户现场：WorkBuddy 里空目录新建 Python 项目，scope:[] + newFiles 开卡后写文件。
+// 链路与宿主一致：PreToolUse(carlos_task) 由钩子注入可信 sessionId → MCP 开卡/领取/派发
+// → PreToolUse(Write/Bash) 由 adapters/workbuddy/hook.mjs 判定，exit 2 = 拦截。
+test('WorkBuddy 场景：空目录纯新项目开卡后，授权新文件可写、卡外文件被拦', async () => {
+  const { startMcpClient } = await import('./_mcp-client.mjs')
+  const { spawnSync } = await import('node:child_process')
+  const { fileURLToPath } = await import('node:url')
+  const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
+  const wbHome = fs.mkdtempSync(path.join(os.tmpdir(), 'carlos-wb-home-'))
+  const proj = fs.mkdtempSync(path.join(os.tmpdir(), 'carlos-wb-newproj-'))
+  const wbEnv = { CARLOS_FLOW_HOME: wbHome, CARLOS_FLOW_STATE_DIR: path.join(wbHome, 'gate-state') }
+  const hostSid = 'wb-host-session-' + Date.now()
+  const hook = (payload) => {
+    const r = spawnSync(process.execPath, [path.join(root, 'adapters', 'workbuddy', 'hook.mjs')], {
+      input: JSON.stringify({ session_id: hostSid, cwd: proj, ...payload }),
+      env: { ...process.env, ...wbEnv },
+      encoding: 'utf8',
+      windowsHide: true,
+    })
+    let out = {}
+    try { out = JSON.parse(r.stdout || '{}') } catch { out = { raw: r.stdout } }
+    return { code: r.status, out: out.hookSpecificOutput || out, stderr: r.stderr }
+  }
+  const preWrite = (file) => hook({ hook_event_name: 'PreToolUse', tool_name: 'Write', tool_input: { file_path: path.join(proj, file), content: 'x' } })
+
+  // 开卡前：钩子必须拦（没有卡）
+  const before = preWrite('main.py')
+  assert.equal(before.code, 2, '开卡前写文件必须被拦')
+  assert.equal(before.out.permissionDecision, 'deny')
+
+  const server = startMcpClient({ entry: path.join(root, 'src', 'index.js'), cwd: proj, env: wbEnv, surface: 'default' })
+  try {
+    await server.initialize()
+    // 模型自报一个假的 sessionId，钩子必须改写成宿主会话 ID（与 WorkBuddy 真实链路一致）
+    const carlosTask = async (args) => {
+      const pre = hook({ hook_event_name: 'PreToolUse', tool_name: 'mcp__carlos-flow__carlos_task', tool_input: { ...args, sessionId: 'model-made-up' } })
+      assert.equal(pre.code, 0, `carlos_task 调用应放行：${JSON.stringify(pre.out)}`)
+      assert.equal(pre.out.updatedInput.sessionId, hostSid, '钩子必须注入宿主会话 ID')
+      const res = await server.request('tools/call', { name: 'carlos_task', arguments: pre.out.updatedInput })
+      const text = res.result && res.result.content && res.result.content[0] ? res.result.content[0].text : ''
+      return JSON.parse(text)
+    }
+    const quote = '把现有影刀流程重构为独立 Python 自动化脚本，保留原应用不动，另建项目'
+    await carlosTask({ action: 'add_user_msg', text: quote })
+    const card = await carlosTask({
+      action: 'start', goal: '新建独立 Python 自动化项目', quote, cwd: proj, confirmed: true,
+      scope: [], newFiles: ['main.py', 'src/flows/order.py'], newFilesReason: quote,
+      acceptance: ['main.py 可运行'], verify: { cmd: 'node --version' },
+    })
+    assert.equal(card.ok, true, `纯新项目开卡应成功：${JSON.stringify(card).slice(0, 200)}`)
+    assert.equal((await carlosTask({ action: 'claim', role: 'executor' })).ok, true)
+    assert.equal((await carlosTask({ action: 'dispatch', role: 'executor', run: false, cwd: proj })).ok, true)
+  } finally {
+    await server.close()
+  }
+
+  for (const f of ['main.py', 'src/flows/order.py']) {
+    const r = preWrite(f)
+    assert.equal(r.code, 0, `WorkBuddy 写授权新文件应放行：${f} → ${JSON.stringify(r.out)}`)
+    assert.equal(r.out.permissionDecision, 'allow')
+  }
+  const evil = preWrite('evil.py')
+  assert.equal(evil.code, 2, '卡外文件必须拦截')
+  assert.match(String(evil.out.permissionDecisionReason), /越界/, `应按越界拦截而非无卡：${evil.out.permissionDecisionReason}`)
+  const shellOk = hook({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'echo x > main.py' } })
+  assert.equal(shellOk.code, 0, `shell 重定向写授权新文件应放行：${JSON.stringify(shellOk.out)}`)
+  const shellBad = hook({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'echo x > evil.py' } })
+  assert.equal(shellBad.code, 2, 'shell 重定向写卡外文件必须拦截')
+  // 相对路径按宿主工作目录解析后，敏感保护不得因此放宽（钩子进程目录与项目目录不同也一样）
+  for (const cmd of ['echo x > .env', 'echo x > .git/config', 'echo x > .workbuddy/settings.json']) {
+    const r = hook({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: cmd } })
+    assert.equal(r.code, 2, `相对路径的敏感目标必须拦截：${cmd} → ${JSON.stringify(r.out)}`)
+  }
+
+  fs.rmSync(proj, { recursive: true, force: true })
+  fs.rmSync(wbHome, { recursive: true, force: true })
+})

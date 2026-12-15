@@ -316,7 +316,8 @@ try {
 
   // P5 新文件授权（new_files）门禁层用例：
   //    「派发时尚不存在的新文件」必须走**独立字段**精确授权，
-  //    缺确认 / 缺授权说明 / 路径非法 / 越界 / 已存在 / 父目录不存在 → 一律拒绝且不落卡。
+  //    缺确认 / 缺授权说明 / 路径非法 / 越界 / 已存在 → 一律拒绝且不落卡；
+  //    纯新项目（空目录）允许 scope:[] + newFiles，父目录可随新文件创建。
   const nfRepo = path.join(HOME, 'newfile-project');
   fs.mkdirSync(nfRepo, { recursive: true });
   fs.writeFileSync(path.join(nfRepo, 'existing.txt'), 'original\n');
@@ -346,7 +347,6 @@ try {
     ['绝对路径越界', { newFiles: ['C:/Windows/win.ini'], newFilesReason: '用户同意新建' }, /相对路径|仓库/],
     ['已存在文件', { newFiles: ['other-existing.txt'], newFilesReason: '用户同意新建' }, /已存在/],
     ['已存在目录', { newFiles: ['sub'], newFilesReason: '用户同意新建' }, /目录/],
-    ['父目录不存在', { newFiles: ['missing-dir/new-b.txt'], newFilesReason: '用户同意新建' }, /父目录/],
   ];
   for (const [label, extra, matcher] of nfCases) {
     const sid = 'nf-' + Date.now() + '-' + label;
@@ -392,6 +392,46 @@ try {
     check('P5 派发合同 prompt 的任务边界列出获授权的新文件',
       /获授权新建文件/.test(promptText) && /new-ok\.txt/.test(promptText),
       promptText.split('\n').filter((l) => l.includes('boundaries')).join(' | ').slice(0, 160));
+  }
+
+  // 纯新项目：空目录 + scope:[] + newFiles（含尚不存在的父目录）→ 可正常落卡与派发
+  {
+    const emptyRepo = path.join(HOME, 'pure-new-project');
+    fs.mkdirSync(emptyRepo, { recursive: true });
+    const sid = 'nf-pure-new-' + Date.now();
+    const quote2 = '新建独立 Python 项目';
+    const reason2 = '用户原话：允许新建 main.py 与 src/lib/app.py';
+    await nfCall('flow_add_user_msg', { sessionId: sid, text: quote2 });
+    await nfCall('flow_add_user_msg', { sessionId: sid, text: reason2 });
+    const res = await nfCall('flow_submit_requirement', {
+      sessionId: sid,
+      goal: '新建独立 Python 项目',
+      quote: quote2,
+      scope: [],
+      newFiles: ['main.py', 'src/lib/app.py'],
+      newFilesReason: reason2,
+      acceptance: ['脚本可运行'],
+      verify: { cmd: 'python --version' },
+      cwd: emptyRepo,
+      confirmed: true,
+    });
+    check(
+      'P5 纯新项目：空 scope + newFiles（含新父目录）可落卡',
+      res.payload?.ok === true &&
+        Array.isArray(res.payload?.card?.new_files) &&
+        res.payload.card.new_files.includes('main.py') &&
+        res.payload.card.new_files.includes('src/lib/app.py'),
+      JSON.stringify(res.payload?.reason || res.payload?.card?.new_files || res.text).slice(0, 160),
+    );
+    check('P5 纯新项目：风险档按新文件数判为 cross_module', res.payload?.tier === 'cross_module', String(res.payload?.tier));
+    await nfCall('flow_claim', { sessionId: sid, role: 'executor' });
+    const d = await nfCall('flow_dispatch', { sessionId: sid, role: 'executor', run: false, cwd: emptyRepo });
+    const snap = d.payload?.snapshot || [];
+    check(
+      'P5 纯新项目：派发快照把新文件记为 created:true',
+      d.payload?.ok === true && snap.filter((e) => e.created === true).length >= 2,
+      JSON.stringify(d.payload?.reason || snap).slice(0, 160),
+    );
   }
 
   // 敏感密钥类新文件阻断

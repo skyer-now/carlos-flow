@@ -47,25 +47,25 @@ assert.deepEqual(auditSubmitSchema.required, ['batch_id', 'axis', 'verdict'], 'B
 for (const field of auditSubmitSchema.required) assert.ok(field in auditSubmitSchema.properties, 'B01：required 字段必须在 properties 中声明：' + field)
 const first22WithoutB01 = structuredClone(first22BeforeA)
 delete first22WithoutB01.find(t => t.name === 'flow_audit_submit').inputSchema.required
-assert.equal(sha(first22WithoutB01.filter(t => t.name !== 'flow_submit_requirement')), 'c6b14afb14d09ff0c2ecdd221b4bef5555438613c9b23d19f982b7fd181535f8', 'B01：除 required 外其余 21 个底层操作与旧摘要逐项一致')
-assert.equal(sha(first22WithoutB01), 'c6fa8f662098a391d9a663b894b8ae65ab6f32c4be667741ef2bc5ab18470918', 'B01：除 required 外底层 22 个操作与旧摘要逐项一致')
-assert.equal(sha(first22BeforeA.filter(t => t.name !== 'flow_submit_requirement')), 'ea6eed37cf3e0b4413bb438ad8b167f9ac542854997e224bcd980f1e5609126d', '除 flow_bypass 描述外其余 21 个底层操作与 HEAD 逐项一致')
-assert.equal(sha(first22.filter(t => t.name !== 'flow_submit_requirement')), '29726445db4de147cb14c5b6c33ac942cfebfa5cc71b018cb479bc4b89932b06', '其余 21 个底层操作固定摘要（含 A：flow_bypass 无授权直接拒绝的新描述）')
+assert.equal(sha(first22WithoutB01.filter(t => t.name !== 'flow_submit_requirement')), '89b176284d19156a871fc7c052a0b523a9b7908be62a46dc91c3bd843abe0664', 'B01：除 required 外其余 21 个底层操作与旧摘要逐项一致')
+assert.equal(sha(first22WithoutB01), 'ecefd3e6bd2530ac48182261e42b84b54a294cb713a679a1192384ea5d013203', 'B01：除 required 外底层 22 个操作与旧摘要逐项一致')
+assert.equal(sha(first22BeforeA.filter(t => t.name !== 'flow_submit_requirement')), '0781b912e2218b133a85928e369b4acaa2028e5e6020e534e882513859244a30', '除 flow_bypass 描述外其余 21 个底层操作与 HEAD 逐项一致')
+assert.equal(sha(first22.filter(t => t.name !== 'flow_submit_requirement')), 'b6fa1dcea2bd420899ef888398e3990ad7fb7b821df5fe706bd1470b675b5c87', '其余 21 个底层操作固定摘要（含 A：flow_bypass 无授权直接拒绝的新描述）')
 const submitContract = structuredClone(first22.find(t => t.name === 'flow_submit_requirement'))
 assert.equal(Object.keys(submitContract.inputSchema.properties)[0], 'kind', 'kind 是 flow_submit_requirement 的首个属性')
 assert.deepEqual(submitContract.inputSchema.properties.kind, {
   type: 'string',
   enum: ['code', 'doc'],
-  description: '任务卡类型（独立于风险档位）：缺省/code=代码卡；doc=纯文档卡，仅限已授权的文档路径，不带 verify.cmd，改走双轴内容验收。自报 doc 不能绕过路径与源码验证',
+  description: '任务卡类型（独立于风险档位）：缺省/code=代码卡；doc=纯文档卡，仅限已授权的文档路径，不带 verify.cmd，改走交叉复核内容验收。自报 doc 不能绕过路径与源码验证',
 })
-const kindSuffix = '纯文档任务可传 kind:"doc"：工作文件清单只许是明确文档后缀且过路径保护的文件，免代码验证与负对照，但双轴审查与 auditor 角色照常要求（见 flow_protocol 的 DOC_CARD）。'
+const kindSuffix = '纯文档任务可传 kind:"doc"：工作文件清单只许是明确文档后缀且过路径保护的文件，免代码验证与负对照，但交叉复核与 auditor 角色照常要求（见 flow_protocol 的 DOC_CARD）。'
 assert.ok(submitContract.description.endsWith(kindSuffix), 'kind 描述后缀逐字固定')
 assert.ok(!submitContract.inputSchema.required, 'kind 是可选参数：缺省必须等价于代码卡，不得变成必填')
 submitContract.description = submitContract.description.slice(0, -kindSuffix.length)
 delete submitContract.inputSchema.properties.kind
-assert.equal(sha(submitContract), 'a66f70fbe2c5c860391501a7d58e5f4ce29c86b5a9fa7e071a53297cb5c4ceb2', 'flow_submit_requirement 去掉 kind 新增后的剩余契约')
-assert.equal(sha(first22BeforeA), '317cc93b73a63371eac1f59ba6b1750cdc148383186bc903b2e524a4e669aab9', '除 flow_bypass 描述外底层 22 个操作与 HEAD 摘要逐项一致')
-assert.equal(sha(first22), 'e8c456ce426fe4553e52cae5c31c491cdd516e568074c768b361085e08954b20', '底层 22 个操作的顺序、描述、Schema 固定摘要（含 kind、B01 required 与 A 的 flow_bypass 新描述）')
+assert.equal(sha(submitContract), 'c27966d96791ec692a0d42253239ed32db366259600661dcbe75029a3a592682', 'flow_submit_requirement 去掉 kind 新增后的剩余契约')
+assert.equal(sha(first22BeforeA), 'fc4cb1224c4e7c4527521ca2863a403b841f73964991685d961651ebb6a1bedc', '除 flow_bypass 描述外底层 22 个操作与 HEAD 摘要逐项一致')
+assert.equal(sha(first22), '9e555259f4861167ab788180ca11ad94250f88ef91d1e241b467c2b2a143cde2', '底层 22 个操作的顺序、描述、Schema 固定摘要（含 kind、B01 required 与 A 的 flow_bypass 新描述）')
 const facadeNames = tools.filter(t => t.name.startsWith('carlos_')).map(t => t.name)
 assert.deepEqual(facadeNames, ['carlos_task', 'carlos_verify', 'carlos_review', 'carlos_manage'], '四个门面顺序固定')
 assert.ok(tools.some(t => t.name === 'flow_read_artifact'), '工件读取工具 flow_read_artifact 必须存在')
@@ -73,8 +73,11 @@ assert.ok(tools.some(t => t.name === 'flow_judge'), 'flow_judge 必须存在')
 assert.ok(tools.some(t => t.name === 'flow_advisory_axes'), 'flow_advisory_axes 必须存在')
 assert.ok(tools.some(t => t.name === 'flow_advisory_submit'), 'flow_advisory_submit 必须存在')
 assert.ok(tools.some(t => t.name === 'flow_advisory_guard'), 'flow_advisory_guard 必须存在')
-for (const [domain, evidence] of Object.entries({ gate: ['validateCard(', 'snapshotFiles(', '门禁 9/9'], verify: ['runVerifyCommand(', 'runNegativeControl('], audit: ['audit_axis_submitted', 'readAuditDetailed('], infra: ['writeUserMessage(', 'enforceScope('], facade: ['callTool(targetTool, forwarded, context, runtime)'] })) {
-  const source = readFileSync(path.join(root, 'src/handlers', domain + '.js'), 'utf8')
+const GATE_DOMAIN_FILES = ['gate.js', 'gate-submit.js', 'gate-claim.js', 'gate-dispatch.js', 'gate-verdict.js']
+for (const [domain, evidence] of Object.entries({ gate: ['validateCard(', 'snapshotFiles(', '门禁 9/9'], verify: ['runVerifyCommand(', 'runNegativeControl('], audit: ['audit_axis_submitted(', 'readAuditDetailed('], infra: ['writeUserMessage(', 'enforceScope('], facade: ['callTool(targetTool, forwarded, context, runtime)'] })) {
+  const source = (domain === 'gate' ? GATE_DOMAIN_FILES : [domain + '.js'])
+    .map((file) => readFileSync(path.join(root, 'src/handlers', file), 'utf8'))
+    .join('\n')
   for (const token of evidence) assert.ok(source.includes(token), `${domain} 必须拥有真实领域实现 ${token}`)
   assert.ok(!source.includes('toolObj.handler('), '门面不得绕过统一校验')
 }
@@ -172,10 +175,12 @@ assert.equal(raceReplies.find(r => r.id === 3).result.isError, true, '显式异�
   const byId = new Map(out.stdout.trim().split('\n').map(line => JSON.parse(line)).map(r => [r.id, r.result]))
   const body = id => JSON.parse(byId.get(id).content[0].text)
   const noKind = body(3), codeKind = body(4), docVerify = body(5), docCode = body(6), codeOk = body(7), noKindOk = body(8)
-  assert.equal(noKind.ok, false, '缺省（代码卡）空 scope 授权新文件必须仍被拒绝')
-  assert.match(noKind.reason, /空 scope|fail-closed/)
-  assert.equal(codeKind.ok, false, "显式 kind:'code' 与缺省一样，不得因此放宽空 scope 新文件授权")
-  assert.equal(codeKind.reason, noKind.reason, "kind:'code' 与缺省的拒绝口径逐字一致")
+  assert.equal(noKind.ok, true, '缺省（代码卡）空 scope + newFiles 应允许纯新项目授权')
+  assert.equal(codeKind.ok, true, "显式 kind:'code' 同样允许纯新项目授权")
+  assert.deepEqual(noKind.card.new_files, ['docs/new.md'], '缺省代码卡应落盘 new_files')
+  assert.deepEqual(codeKind.card.new_files, ['docs/new.md'], "显式 code 应落盘 new_files")
+  assert.equal(noKind.tier, 'single_file', '纯新项目单文件风险档应为 single_file')
+  assert.ok(!('kind' in noKind.card) && !('kind' in codeKind.card), 'code 与缺省等价：卡上都不落 kind 字段')
   assert.equal(docVerify.ok, false, '文档卡不得带 verify.cmd')
   assert.match(docVerify.reason, /verify\.cmd/)
   assert.equal(docCode.ok, false, '自报 doc 不能把代码文件当文档')

@@ -63,7 +63,8 @@ const TOOLS = [
       '可以传结构化参数（goal/quote/scope/newFiles/newFilesReason/acceptance/unknowns/assumptions/files/verify/confirmed），' +
       '也可以直接传 cardText（形如 FLOW_CARD:{...} 的单行 JSON）。' +
       '本工具会做锚点校验（quote 必须能在用户原话里定位）、scope 路径存在性校验、必填字段校验、敏感路径确认；' +
-      '新增文件请用 newFiles（相对仓库根、派发时尚不存在）单独授权，须带 newFilesReason，且需用户本人确认' +
+      '新增文件请用 newFiles（相对仓库根、派发时尚不存在）单独授权，须带 newFilesReason，且需用户本人确认；' +
+      '纯新项目（空目录）可用 scope: [] + newFiles 授权，父目录可随新文件创建' +
       '（核心资产受自动规则保护，敏感密钥与宿主配置禁止直写；常规项目文件由规则自动放行，无需手动确认）；' +
       '校验不通过会返回 ok:false 与 findings，此时不得派发。返回 ok:true 表示留痕成功，可以继续调 flow_claim。' +
       '纯文档任务可传 kind:"doc"：工作文件清单只许是明确文档后缀且过路径保护的文件，免代码验证与负对照，但交叉复核与 auditor 角色照常要求（见 flow_protocol 的 DOC_CARD）。',
@@ -90,7 +91,7 @@ const TOOLS = [
             scope: {
               type: 'array',
               items: { type: 'string' },
-              description: '只准改动的文件清单（相对 cwd 的路径）',
+              description: '只准改动的已存在文件清单（相对 cwd 的路径）；纯新项目没有已存在文件时可留空，改用 newFiles 授权新文件',
             },
             acceptance: {
               type: 'array',
@@ -139,7 +140,7 @@ const TOOLS = [
               items: { type: 'string' },
               description:
                 '获授权可新建的文件路径（相对仓库根，派发时尚不存在）。' +
-                '须带 newFilesReason 并经用户本人确认（确认卡片）；已存在的文件请放进 scope',
+                '须带 newFilesReason；已存在的文件请放进 scope；纯新项目可用 scope: [] + newFiles，父目录可以尚不存在（随文件创建）',
             },
             newFilesReason: {
               type: 'string',
@@ -678,7 +679,10 @@ const TOOLS = [
         // 15条通用防撞规则：在提交层前置校验白名单敏感资产 (R1~R3, R15)
         // 占位卡阶段（空 scope）或只读调研不阻断
         const isActivationInit = a.activation === true || card.activation === true
-        if (!isActivationInit && Array.isArray(card.scope) && card.scope.length > 0) {
+        const hasAnyAuthorizedPath =
+          (Array.isArray(card.scope) && card.scope.length > 0) ||
+          (Array.isArray(card.new_files) && card.new_files.length > 0)
+        if (!isActivationInit && hasAnyAuthorizedPath) {
           const scopeRulesCheck = checkCardScopeRules(card.scope, card.new_files, {
             credentialConfirmed: false,
             lockfileAllowed: true,
@@ -744,19 +748,21 @@ const TOOLS = [
           typeof card.verify.cmd === 'string' &&
           card.verify.cmd.trim() !== ''
         )
-        // 文档卡：授权路径可以只来自 new_files（scope 为空），且不要求 verify.cmd
-        // （纯文档不跑代码验证，内容验收走交叉复核证据）。
-        // 注意这里只是「占位补齐」的待补项派生；文档卡的路径合法性已由 validateCard 把关。
+        // 文档卡与纯新项目（代码卡）的授权路径都可以只来自 new_files（scope 为空）。
+        // 注意这里只是「占位补齐」的待补项派生；路径合法性已由 validateCard 把关。
         const isDocCard = card.kind === 'doc'
-        const cardHasDocPaths =
-          Array.isArray(card.new_files) && card.new_files.length > 0
+        const cardHasValidNewFiles =
+          Array.isArray(card.new_files) &&
+          card.new_files.length > 0 &&
+          card.new_files.every((x) => typeof x === 'string' && x.trim() !== '')
+        const cardHasAuthorizedPaths = cardHasScope || cardHasValidNewFiles
         const currentMissing = isDocCard
           ? [
-              ...(!cardHasScope && !cardHasDocPaths ? ['scope'] : []),
+              ...(!cardHasAuthorizedPaths ? ['scope'] : []),
               ...(!cardHasAcceptance ? ['acceptance'] : []),
             ]
           : [
-              ...(!cardHasScope ? ['scope'] : []),
+              ...(!cardHasAuthorizedPaths ? ['scope'] : []),
               ...(!cardHasAcceptance ? ['acceptance'] : []),
               ...(!cardHasVerify ? ['verify.cmd'] : []),
             ]

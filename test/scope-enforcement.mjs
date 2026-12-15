@@ -381,8 +381,8 @@ try { rmSync(join(repo, "sneaky-new-file.txt"), { force: true }); } catch {}
   try { rmSync(join(repo, "introduced-untracked.txt"), { force: true }); } catch {}
 }
 
-// ---- 用例 8：空 scope 仍然 fail-closed ----
-// new_files 是独立字段，但它**不能**把「空 scope = 什么都不许改」的口径改宽。
+// ---- 用例 8：空 scope 只按 new_files 精确授权，不授予其他路径 ----
+// 纯新项目允许 scope:[] + newFiles；空 scope 本身仍不代表任何其他路径可写。
 {
   const sid8 = "scope-empty-" + Date.now();
   await tool("flow_add_user_msg", { sessionId: sid8, text: QUOTE });
@@ -395,15 +395,19 @@ try { rmSync(join(repo, "sneaky-new-file.txt"), { force: true }); } catch {}
   check("用例8：空 scope 仍 fail-closed（任何改动都算越界）",
     empty.__isError === false && empty.ok === false && (empty.violations || []).length > 0,
     JSON.stringify(empty).slice(0, 160));
-  // 空 scope 时不允许授权新文件
+  // 纯新项目：空 scope + newFiles 可落卡（但只授权列出的新文件）
   const sub8b = await tool("flow_submit_requirement", {
     sessionId: sid8, goal: "空 scope 卡加新文件", quote: QUOTE,
-    scope: [], cwd: repo, confirmed: true,
+    scope: [], acceptance: ["新文件可创建"], cwd: repo, confirmed: true,
     newFiles: ["should-not-pass.txt"], newFilesReason: "用户同意新建",
   });
-  check("用例8：空 scope 不允许授权新文件",
-    sub8b.ok === false && /scope/.test(String(sub8b.reason || "")),
+  check("用例8：纯新项目空 scope + newFiles 可落卡",
+    sub8b.ok === true && Array.isArray(sub8b.card?.new_files) && sub8b.card.new_files.includes("should-not-pass.txt"),
     String(sub8b.reason || "").slice(0, 120));
+  const emptyNew = await tool("flow_check_scope", { sessionId: sid8, cwd: repo, paths: ["anything-else.txt"] });
+  check("用例8：空 scope + newFiles 仍不授予其他路径",
+    emptyNew.__isError === false && emptyNew.ok === false && (emptyNew.violations || []).length > 0,
+    JSON.stringify(emptyNew).slice(0, 160));
 }
 
 // ---- 用例 4：flow_check_scope 不传 paths 时自动跑 git diff ----
@@ -752,8 +756,9 @@ console.log("\n── 文档卡（kind:doc）全链路 ──");
       sessionId: sid, goal: "g", quote: NEW_REASON, scope: [], acceptance: ["a"], cwd: repo, confirmed: true,
       newFiles: ["docs/new-note.md"], newFilesReason: NEW_REASON,
     });
-    check("用例17g：代码卡（无 kind）空 scope 仍不能授权新文件（未被文档卡放宽）",
-      r.ok !== true && /空 scope|fail-closed/.test(r.reason || r.__raw || ""), r.reason || r.__raw || "竟然放行");
+    check("用例17g：代码卡（无 kind）纯新项目空 scope + newFiles 允许授权",
+      r.ok === true && Array.isArray(r.card?.new_files) && r.card.new_files.includes("docs/new-note.md"),
+      r.reason || r.__raw || "被误拒");
   }
 
   // ---- 17h：夹带代码 / 增量改动不放行 ----

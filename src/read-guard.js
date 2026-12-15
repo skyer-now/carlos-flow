@@ -15,19 +15,24 @@ export function normalizeKey(p) {
 
 /** 解析真实路径（用于边界与别名判定）。 */
 export function resolveReal(p) {
-  try {
-    return { path: fs.realpathSync.native(p) }
-  } catch (e) {
-    if (e && (e.code === 'ENOENT' || e.code === 'ENOTDIR')) {
-      // 文件不存在：把父目录解析掉再拼回来，用于 created:true 的判定。
-      const dir = path.dirname(p)
-      try {
-        return { path: path.join(fs.realpathSync.native(dir), path.basename(p)) }
-      } catch {
+  const abs = path.resolve(String(p || ''))
+  let cur = abs
+  const tail = []
+  for (;;) {
+    try {
+      const real = fs.realpathSync.native(cur)
+      let out = real
+      for (const seg of tail) out = path.join(out, seg)
+      return { path: out }
+    } catch (e) {
+      if (!e || (e.code !== 'ENOENT' && e.code !== 'ENOTDIR')) {
         return { error: (e && e.message) || String(e) }
       }
     }
-    return { error: (e && e.message) || String(e) }
+    const parent = path.dirname(cur)
+    if (parent === cur) return { error: '无法解析路径的已存在祖先：' + String(p) }
+    tail.unshift(path.basename(cur))
+    cur = parent
   }
 }
 

@@ -344,16 +344,10 @@ function newFilesPreconditions(raw, scope, root, opts) {
   const rootNorm = rootRaw.replace(/\\/g, '/').replace(/\/+$/, '');
   const rootKey = pathKey(rootNorm);
 
-  // ③ 空 scope = fail-closed：不允许在「什么都不许改」的卡上开新文件的口子。
-  //    例外：文档卡（docOnly）允许「scope 为空、只授权若干新文档」——
-  //    但每个新文档仍须逐路径过文档白名单（checkNewFileEntry），且 scope:[] 不授予任何其他路径。
+  // ③ scope 可以为空：纯新项目（空目录）本来就没有已存在文件。
+  //    空 scope 不授予任何其他路径，只按 newFiles 的逐项路径规则精确授权新文件；
+  //    文档卡仍额外过文档白名单（checkNewFileEntry 的 docOnly 分支）。
   const scopeArr = Array.isArray(scope) ? scope : [];
-  if (scopeArr.length === 0 && opts.docOnly !== true) {
-    return reject(
-      'scope 为空时不允许授权新文件（空 scope 按 fail-closed 处理）',
-      '空 scope 不能授权新文件',
-    );
-  }
 
   // ④ 授权说明必须非空。
   const reason = typeof opts.reason === 'string' ? opts.reason.trim() : '';
@@ -471,18 +465,35 @@ function checkNewFileEntry(p, ctx, opts) {
         '新文件授权路径已存在：' + p,
       );
     }
-    const slash = resolved.lastIndexOf('/');
-    const parent = slash > 0 ? resolved.slice(0, slash) : ctx.rootNorm;
-    let parentOk = false;
-    try {
-      parentOk = fs.statSync(parent).isDirectory();
-    } catch {
-      parentOk = false;
+    // 纯新项目：父目录可以尚不存在（写文件时随路径创建），
+    // 但沿路径向上找到的**最近已存在祖先**必须是目录——
+    // 如果已有同名普通文件占位（a.txt/b.txt 里的 a.txt 是文件）则拒绝；
+    // 符号链接逃逸已由上面的 realBoundaryCheck 拦住。
+    let probe = resolved;
+    let ancestorOk = false;
+    for (;;) {
+      try {
+        const st = fs.statSync(probe);
+        ancestorOk = st.isDirectory();
+        break;
+      } catch (e) {
+        if (e && e.code !== 'ENOENT' && e.code !== 'ENOTDIR') {
+          return reject(
+            '新文件授权路径的父级无法解析（按保守口径拒绝）：' + p,
+            '新文件授权路径的父级无法解析：' + p,
+          );
+        }
+      }
+      const idx = probe.lastIndexOf('/');
+      if (idx <= 0) break;
+      const parent = idx === 0 ? '/' : probe.slice(0, idx);
+      if (parent === probe) break;
+      probe = parent;
     }
-    if (!parentOk) {
+    if (!ancestorOk) {
       return reject(
-        '新文件授权路径的父目录不存在（本轮只授权文件，不授权新建目录）：' + p,
-        '新文件授权路径的父目录不存在：' + p,
+        '新文件授权路径的父级不是目录（已有同名文件占位）：' + p,
+        '新文件授权路径的父级不是目录：' + p,
       );
     }
   }
@@ -770,10 +781,16 @@ export async function docContentTokens(root, allowedFiles) {
 // 绝不会因为 scope 为空（只授权新文档）而落到 read_only。
 export function cardTier(card) {
   const scope = card && Array.isArray(card.scope) ? card.scope : [];
+  const newFiles = card && Array.isArray(card.new_files) ? card.new_files : [];
   if (card && card.kind === 'doc') {
-    const n = scope.length + (Array.isArray(card.new_files) ? card.new_files.length : 0);
+    const n = scope.length + newFiles.length;
     if (n === 0) return 'read_only';
     return n === 1 ? 'single_file' : 'cross_module';
+  }
+  // 纯新项目：scope 为空、仅用 new_files 授权时，风险档按新文件数量判定，
+  // 不能因为 scope=[] 就误判成 read_only（那会放宽必填字段与提示）。
+  if (scope.length === 0 && newFiles.length > 0) {
+    return newFiles.length === 1 ? 'single_file' : 'cross_module';
   }
   return riskTier(scope);
 }
@@ -1074,7 +1091,9 @@ export function validateCard(card, options) {
     };
   }
   const isDoc = kindRaw === 'doc';
-  const tier = isDoc ? cardTier(card) : riskTier(scope);
+  const newFilesForTier = card && Array.isArray(card.new_files) ? card.new_files : [];
+  const isPureNewCode = !isDoc && scope.length === 0 && newFilesForTier.length > 0;
+  const tier = isDoc || isPureNewCode ? cardTier(card) : riskTier(scope);
 
   for (const p of scope) {
     if (typeof p !== 'string' || p.trim() === '') {
@@ -1206,12 +1225,16 @@ export function validateCard(card, options) {
 
   // 文档卡：路径授权已由上面的 validateDocCardPaths 保证非空（scope 与 new_files 至少其一），
   // 这里只要求目标 / 原话 / 内容验收标准；scope 允许为空（只授权新文档）。
-  const required = isDoc ? ['goal', 'quote', 'acceptance'] : {
-    read_only: ['goal', 'quote'],
-    single_file: ['goal', 'quote', 'scope'],
-    cross_module: ['goal', 'quote', 'scope', 'acceptance', 'files'],
-    sensitive: ['goal', 'quote', 'scope', 'acceptance'],
-  }[tier] || ['goal', 'quote'];
+  const required = isDoc
+    ? ['goal', 'quote', 'acceptance']
+    : isPureNewCode
+      ? ['goal', 'quote', 'acceptance']
+      : {
+          read_only: ['goal', 'quote'],
+          single_file: ['goal', 'quote', 'scope'],
+          cross_module: ['goal', 'quote', 'scope', 'acceptance', 'files'],
+          sensitive: ['goal', 'quote', 'scope', 'acceptance'],
+        }[tier] || ['goal', 'quote'];
   for (const f of required) {
     const v = card ? card[f] : undefined;
     let missing;

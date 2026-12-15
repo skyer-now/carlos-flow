@@ -1,7 +1,7 @@
 // 在 Carlos 的任务卡状态里按"目标文件所属项目"找当前有效的 scope（只读）。
 //
 // 口径与现有闸门的 readMcpScope 一致，保证两边对"有没有卡、在不在范围内"结论相同：
-//   · 只看最近修改的 8 份会话状态；跳过已过期（stale）、无 scope、超过 4 小时的卡；
+//   · 只看最近修改的 8 份会话状态；跳过已过期（stale）、既无 scope 也无 new_files、超过 4 小时的卡；
 //   · 卡所属项目目录必须包含目标文件（避免别的项目的卡串台）。
 // 找不到返回 null——调用方据此视为"没有卡"，不做任何放行或拦截以外的推断。
 import fs from 'node:fs'
@@ -58,13 +58,23 @@ export function findCardScope(filePath, env = process.env, now = Date.now(), ses
       try { st = JSON.parse(fs.readFileSync(file, 'utf8')) } catch { return null }
       if (!st || st.stale === true) return null
       const card = st.card
-      if (!card || !Array.isArray(card.scope) || card.scope.length === 0) return null
+      if (!card) return null
+      // 可写范围 = 已存在文件（scope）+ 获授权新建的文件（new_files）。
+      // 以前只看 scope：纯新项目卡（scope 为空、只有 new_files）被判成「没有卡」，
+      // 普通卡里用 new_files 授权的新文件被判成「越界」。两者都会拦下已授权的写入。
+      // new_files 是开卡时逐项校验过的精确文件路径，并进来不会放宽到卡外文件。
+      const scopeList = Array.isArray(card.scope) ? card.scope : []
+      const newFiles = Array.isArray(card.new_files)
+        ? card.new_files.filter((x) => typeof x === 'string' && x.trim() !== '')
+        : []
+      const allowed = [...scopeList, ...newFiles]
+      if (allowed.length === 0) return null
       const ts = Number(st.card_ts) || (tryMtime(file) || now)
       if (now - ts > CARD_TTL_MS) return null
       const base = (card.env && card.env.project) || st.cwd || null
       if (!base) return null
       if (filePath && !within(normalizePath(filePath, base) || '', base)) return null
-      return { scope: card.scope.slice(0, 200), base, cardTs: ts, goal: String(card.goal || '').slice(0, 80) }
+      return { scope: allowed.slice(0, 200), base, cardTs: ts, goal: String(card.goal || '').slice(0, 80) }
     }
 
     function tryMtime(f) {

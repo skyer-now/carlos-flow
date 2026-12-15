@@ -89,7 +89,7 @@
     "test:ast": "node test/ast-negative-control.test.mjs && node test/check-ast-assertions.test.mjs",
     "test:facade": "node test/facade-surface.test.mjs",
     "build:plugin": "node scripts/build-plugin.mjs",
-    "test:judge": "node --test test/judge-core.test.mjs test/judge-handler.test.mjs",
+    "test:judge": "node --test test/judge-core.test.mjs test/judge-handler.test.mjs test/gate-eval.test.mjs",
     "test:judge-live": "node --test test/judge-opencode-live.test.mjs",
     "test:cindy-judge": "node test/cindy-activation-resume.mjs && node test/cindy-judge-hooks.mjs",
     "check:ast": "node scripts/check-ast-assertions.mjs",

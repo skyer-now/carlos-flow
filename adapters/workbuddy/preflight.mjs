@@ -43,7 +43,13 @@ const allow = (reason) => ({ allowed: true, permissionDecision: 'allow', reason 
  */
 export function isSensitiveConfigPath(p, { cwd } = {}) {
   try {
-    return hostConfigPath(p, { repoRoot: cwd }) || isSecretForWrite(p)
+    // 相对路径（多见于 shell 重定向：echo x > main.py）必须按宿主上报的工作目录解析。
+    // 以前直接交给真实路径解析：它按钩子进程自己的目录理解相对路径，
+    // 对尚不存在的单段文件名（新建文件）又找不到已存在祖先 → 一律按敏感拦截，
+    // 导致在任务卡范围内用 shell 新建文件也被误拦；已存在的相对路径则可能判到别处的同名文件上。
+    const raw = String(p === null || p === undefined ? '' : p)
+    const abs = raw && !path.isAbsolute(raw) ? path.resolve(cwd || process.cwd(), raw) : raw
+    return hostConfigPath(abs, { repoRoot: cwd }) || isSecretForWrite(abs)
   } catch {
     return true
   }
@@ -128,8 +134,16 @@ function judgeWriteTargets(ctx, targets, label) {
   const isControlled = isControlledWorkspace(cwd)
   if (isControlled === null) return deny('[Carlos 阻断] 无法判定工作区是否受控（IO 异常），fail-closed 拦截写入。')
 
-  const hasScope = !!(card && Array.isArray(card.scope) && card.scope.length > 0)
-  if (!hasScope) {
+  // 「有卡」= 卡上登记过任一授权路径：已存在文件（scope）或获授权新建的文件（new_files）。
+  // 纯新项目（空目录）只有 new_files、scope 为空，以前这里只看 scope，
+  // 会把已开卡、已派发的会话误判成「尚未开卡」并拦下授权过的新文件。
+  // 只放宽「是否开过卡」的判定；具体能写哪些文件仍由下方 checkScope 按 scope + new_files 逐项精确校验，
+  // 卡外文件照旧越界拦截。
+  const hasAuthorizedPaths = !!(card && (
+    (Array.isArray(card.scope) && card.scope.length > 0) ||
+    (Array.isArray(card.new_files) && card.new_files.length > 0)
+  ))
+  if (!hasAuthorizedPaths) {
     // 显式免检（会话内说「开启免检」由 UserPromptSubmit 钩子落盘）才允许无卡写入。
     // 免检是**可见**的：钩子层会写审计，理由里也会标出来。
     let bypassed = false

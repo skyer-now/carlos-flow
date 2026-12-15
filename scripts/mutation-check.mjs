@@ -16,7 +16,7 @@ export const MUTANTS = [
   mutant('M2-claim闸门失效', '领取的外层与锁内占位检查均失效，保留卡代和额度CAS', 'src/index.js', /\/\/ 激活占位卡闸门：占位卡未补齐字段时不允许领取派发名额[\s\S]*?latest\.claimed = true/, (s) => s.replace(gate, 'false').replace('latest.activation_pending?.length', 'false')),
   mutant('M3-verdict闸门失效', '裁定不再检查占位卡', 'src/index.js', /if \(\s*Array\.isArray\(state\.activation_pending\)\s*&&\s*state\.activation_pending\.length > 0\s*\) \{\s*audit\('decision', sessionId, \{\s*kind: 'verdict_denied'/, (s) => s.replace(gate, 'false')),
   mutant('M4-会话撞名', '删除清洗后会话哈希后缀', 'src/trigger.js', "return safe + '-' + suffix;", 'return safe;'),
-  mutant('M5-scope不算补齐项', '缺失项忽略scope', 'src/index.js', "...(!cardHasScope ? ['scope'] : []),", "...(false ? ['scope'] : []),"),
+  mutant('M5-scope不算补齐项', '缺失项忽略scope', 'src/index.js', 'const cardHasAuthorizedPaths = cardHasScope || cardHasValidNewFiles', 'const cardHasAuthorizedPaths = false || cardHasValidNewFiles'),
   mutant('M6-半补齐绕过闸门', '曾激活会话提交就解闸', 'src/index.js', /else if \(wasActivatedBefore\) \{[\s\S]*?activationPending = currentMissing/, (s) => s.replace('activationPending = currentMissing', 'activationPending = []')),
   mutant('M9-闸门派生回退', '普通卡回退上一轮pending传递', 'src/index.js', /\/\/ 此处再加闸门会误伤 T1 只读调研。\s*activationPending = \[\]/, (s) => s.replace('activationPending = []', 'activationPending = prevPendingBefore')),
   mutant('M10-普通卡也上闸', '普通卡也派生待补项', 'src/index.js', /\/\/ 普通卡（未标 activation，且本会话从未激活过）：不上闸门。[\s\S]*?activationPending = \[\]/, (s) => s.replace('activationPending = []', 'activationPending = currentMissing')),
