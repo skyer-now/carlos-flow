@@ -13,7 +13,7 @@ const BUILTINS = new Set([
   'crypto', 'dgram', 'diagnostics_channel', 'dns', 'domain', 'events', 'fs', 'http', 'http2',
   'https', 'inspector', 'module', 'net', 'os', 'path', 'perf_hooks', 'process', 'punycode',
   'querystring', 'readline', 'repl', 'stream', 'string_decoder', 'timers', 'tls', 'trace_events',
-  'tty', 'url', 'util', 'v8', 'vm', 'wasi', 'worker_threads', 'zlib', 'test',
+  'tty', 'url', 'util', 'v8', 'vm', 'wasi', 'worker_threads', 'zlib', 'test', 'sqlite',
 ])
 
 function stripNodePrefix(name) {
@@ -170,11 +170,13 @@ export function findSilentCatches(code) {
             depth--
             if (depth === 0) {
               const body = text.slice(bodyStart, k)
+              const comments = body.match(/\/\*[\s\S]*?\*\/|\/\/[^\n]*/g) || []
+              const hasRationaleComment = comments.some((c) => c.replace(/[\/*\s]/g, '').length > 0)
               const meaningful = body
                 .replace(/\/\*[\s\S]*?\*\//g, '')
                 .replace(/\/\/[^\n]*/g, '')
                 .replace(/[\s;]/g, '')
-              if (!meaningful) out.push({ line: lineAt(start) })
+              if (!meaningful && !hasRationaleComment) out.push({ line: lineAt(start) })
               i = k + 1
               break
             }

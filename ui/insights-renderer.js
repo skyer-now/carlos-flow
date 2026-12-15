@@ -3,13 +3,60 @@
 
 import { formatInsightsText } from '../src/insights.js'
 
+const HOST_LABELS = {
+  cindy: 'Cindy',
+  opencode: 'OpenCode',
+  'claude-code': 'Claude Code',
+  kimi: 'Kimi CLI / Kimi Code',
+  codex: 'Codex',
+  cursor: 'Cursor',
+  cline: 'Cline',
+  vscode: 'VS Code (GitHub Copilot)',
+  kilo: 'Kilo Code (VS Code)',
+  generic: '通用 MCP / CLI',
+}
+
+const BASE_PLAIN = {
+  card: false,
+  clickSend: false,
+  display: 'plain-text',
+  nativeQuickFill: 'unsupported',
+  quickFillReason: '未接入：公开接口未提供可验证的主输入框原生按键与安全草稿写入通道',
+}
+
+/**
+ * 洞察交互能力矩阵（只记录当前可核实的能力，不把未实测写成已接入）。
+ * card：是否输出 cindy-ui 交互卡片；clickSend：是否使用宿主原生按钮 send；
+ * nativeQuickFill：verified / unverified / unsupported。
+ */
 export const INSIGHTS_HOST_CAPABILITY = {
-  cindy: { card: true, clickSend: true, nativeQuickFill: 'unverified' },
-  opencode: { card: false, clickSend: false, nativeQuickFill: 'unsupported' },
-  'claude-code': { card: false, clickSend: false, nativeQuickFill: 'unsupported' },
-  kimi: { card: false, clickSend: false, nativeQuickFill: 'unsupported' },
-  codex: { card: false, clickSend: false, nativeQuickFill: 'unsupported' },
-  workbuddy: { card: false, clickSend: false, nativeQuickFill: 'unsupported' },
+  cindy: {
+    ...BASE_PLAIN,
+    label: HOST_LABELS.cindy,
+    card: true,
+    clickSend: true,
+    display: 'cindy-ui',
+    nativeQuickFill: 'unverified',
+    quickFillReason: '未接入：当前无已验证的主输入框原生按键/草稿通道',
+    basis: '公版宿主交互卡片与按钮协议；卡片渲染有测试，真实点击回执尚未取得',
+  },
+  opencode: { ...BASE_PLAIN, label: HOST_LABELS.opencode, basis: '公版渲染契约：纯文本，无卡片/快捷填入通道' },
+  'claude-code': { ...BASE_PLAIN, label: HOST_LABELS['claude-code'], basis: '公版渲染契约：纯文本，无卡片/快捷填入通道' },
+  kimi: { ...BASE_PLAIN, label: HOST_LABELS.kimi, basis: '公版渲染契约：纯文本，无卡片/快捷填入通道' },
+  codex: { ...BASE_PLAIN, label: HOST_LABELS.codex, basis: '公版渲染契约：纯文本，无卡片/快捷填入通道' },
+  cursor: { ...BASE_PLAIN, label: HOST_LABELS.cursor, basis: '公版渲染契约：纯文本，无卡片/快捷填入通道' },
+  cline: { ...BASE_PLAIN, label: HOST_LABELS.cline, basis: '公版渲染契约：纯文本，无卡片/快捷填入通道' },
+  vscode: { ...BASE_PLAIN, label: HOST_LABELS.vscode, basis: '公版渲染契约：纯文本，无卡片/快捷填入通道' },
+  kilo: { ...BASE_PLAIN, label: HOST_LABELS.kilo, basis: '公版渲染契约：纯文本，无卡片/快捷填入通道' },
+  generic: { ...BASE_PLAIN, label: HOST_LABELS.generic, basis: '通用 MCP/CLI：只保证纯文本与数据，不假定交互能力' },
+}
+
+export const INSIGHTS_KNOWN_HOSTS = Object.freeze(Object.keys(INSIGHTS_HOST_CAPABILITY))
+
+export function getHostInsightCapability(host) {
+  const key = String(host || '').trim().toLowerCase()
+  if (key && INSIGHTS_HOST_CAPABILITY[key]) return INSIGHTS_HOST_CAPABILITY[key]
+  return { ...BASE_PLAIN, label: key || 'unknown', basis: '未知宿主：保守降级为纯文本' }
 }
 
 export function renderInsightsCardUi(insights = []) {
@@ -63,10 +110,10 @@ export function renderInsightsPlainText(insights = [], options = {}) {
   if (!Array.isArray(insights) || insights.length === 0) return ''
   const text = formatInsightsText(insights, { includePrompt: options.includePrompt !== false })
   const host = options.host || 'unknown'
-  const cap = INSIGHTS_HOST_CAPABILITY[host] || { nativeQuickFill: 'unsupported' }
+  const cap = getHostInsightCapability(host)
   const lines = [text]
   if (cap.nativeQuickFill !== 'verified') {
-    lines.push('', `> 快捷填入状态：未接入（${host} 未提供可验证的原生输入通道）`)
+    lines.push('', `> 快捷填入状态：未接入（${cap.label || host} 未提供可验证的原生输入通道）`)
   }
   return lines.join('\n')
 }
@@ -74,8 +121,8 @@ export function renderInsightsPlainText(insights = [], options = {}) {
 export function renderInsightsForHost(insights = [], options = {}) {
   if (!Array.isArray(insights) || insights.length === 0) return ''
   const host = options.host || 'unknown'
-  const cap = INSIGHTS_HOST_CAPABILITY[host]
-  if (host === 'cindy' && options.allowCard !== false && cap && cap.card) {
+  const cap = getHostInsightCapability(host)
+  if (options.allowCard !== false && cap.card === true && cap.display === 'cindy-ui') {
     return renderInsightsCardUi(insights)
   }
   return renderInsightsPlainText(insights, { host })

@@ -147,6 +147,7 @@ test('依赖扫描排除内置模块、相对路径、已声明依赖，并定�
         "import fs from 'node:fs'",
         "import x from './local.js'",
         "import y from 'left-pad'",
+        "import sqlite from 'node:sqlite'",
         "const z = require('@scope/pkg/sub')",
       ].join('\n'),
     },
@@ -157,17 +158,17 @@ test('依赖扫描排除内置模块、相对路径、已声明依赖，并定�
   assert.equal(facts.undeclared_dependencies[0].line, 3)
 })
 
-test('空 catch 扫描跳过字符串与注释，只命中真正空块', () => {
+test('空 catch 扫描跳过字符串，并把带说明注释的容错视为已处理', () => {
   const code = [
     'try { run() } catch (e) {}',
     'try { run() } catch { /* 允许的容错 */ }',
+    'try { run() } catch (e) { // 可吞：清理失败不影响主流程\n}',
     'try { run() } catch (e) { console.error(e) }',
     'const s = "catch (e) {}"',
   ].join('\n')
   const hits = findSilentCatches(code)
-  assert.equal(hits.length, 2)
+  assert.equal(hits.length, 1)
   assert.equal(hits[0].line, 1)
-  assert.equal(hits[1].line, 2)
 })
 
 test('已展示记录独立保存并可按会话与卡片过滤', () => {

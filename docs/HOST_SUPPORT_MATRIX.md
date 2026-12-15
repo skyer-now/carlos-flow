@@ -78,6 +78,29 @@
 
 ---
 
+## 二之四、洞察交互能力矩阵核实（2026-12-15）
+
+本节只记录公版洞察模块当前可核实的交互能力，不把模板或未实测能力写成已接入。核对方式：`ui/insights-renderer.js` 的能力矩阵、`test/insights-host-matrix.test.mjs` 的逐宿主渲染断言，以及 `ui/quick-fill-core.js` 对宿主原生接口的显式要求。
+
+| 宿主 | 展示 | 点击发送 | 双击 Ctrl 快捷填入 | 核实结论 |
+|---|---|---|---|---|
+| **Cindy** | `cindy-ui` 交互卡片 | 宿主原生按钮 `send` | 待实测且当前未接入 | `card:true`、`clickSend:true`；仅完成卡片渲染测试，真实界面点击回执尚未取得 |
+| **OpenCode** | 纯文本 | 不提供 | 未接入 | 无此洞察卡片/原生草稿通道声明 |
+| **Claude Code** | 纯文本 | 不提供 | 未接入 | 公版钩子只做门禁，不提供洞察卡片/草稿通道 |
+| **Kimi CLI / Kimi Code** | 纯文本 | 不提供 | 未接入 | 公版钩子只做门禁，不提供洞察卡片/草稿通道 |
+| **Codex** | 纯文本 | 不提供 | 未接入 | 公版接入为 MCP/钩子，不提供洞察卡片/草稿通道 |
+| **Cursor / Cline** | 纯文本 | 不提供 | 未接入 | 标准 MCP 合同，无洞察交互能力 |
+| **VS Code Copilot / Kilo Code** | 纯文本 | 不提供 | 未接入 | MCP 门面工具调用，无洞察交互能力 |
+| **通用 MCP / CLI** | 纯文本 | 不提供 | 未接入 | 保守降级，不假定交互能力 |
+
+核实限制：
+
+- 真实界面点击回执仍未取得；以上“Cindy 卡片/按钮”为公版渲染与测试层核实，不宣称真实宿主点击已验收。
+- 所有宿主的原生双击 Ctrl 快捷填入均为“未接入/待实测”；没有宿主公开通道时不注册全局键盘监听、不伪造独立面板。
+- 未知宿主一律降级为纯文本；相关行为由 `test/insights-host-matrix.test.mjs` 验证。
+
+---
+
 已修复（v3.9.2，2026-12-12 发布）：3.9.0 的发布包 `client/carlos.js` 首行为 CRLF（`#!/usr/bin/env node\r\n`），在 macOS / Linux 上无法直接启动。v3.9.2 加入 `.gitattributes`（`* text=auto eol=lf`）并把「入口首行无 `\r`」写进 `test/package-e2e.mjs` 断言，三系统 CI 的 `package` 任务实跑通过；`npm view carlos-flow dist-tags.latest` 现为 3.9.2。
 
 ---

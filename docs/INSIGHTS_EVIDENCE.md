@@ -58,6 +58,29 @@
 - 负对照包含断言自检与真实源码变异（复制 `src/insights.js` 后把顶层返回改为 `[]`，不改变验收断言，验收失败被抓住）。
 - 独立正常样本集 15 条：误报 0，未分析 0；标注为非外部盲验。
 
+## 6. 外部盲验统计（2026-12-16）
+
+工具：`node test/insights-blind-eval.mjs [--corpus <目录> --out <stats.json>]`；只读扫描，不执行语料代码。
+
+### 外部门户语料（Node 发行版自带 npm 源码）
+
+- 结果文件：`D:/cindy/task-evidence/carlos-flow-insights/blind-eval-20261216/stats.json`
+- 语料：`external-node-npm-source`（`.../node_modules/npm/lib`），`externalBlind:true`
+- 文件数 109，扫描字节 425950，package.json 已找到
+- 重复实现候选 10（需人工逐条复核；已抽查 `commands/adduser.js` 与 `commands/login.js` 为真实近似重复实现）
+- 空 catch 命中 0（带说明注释的 catch 已按容错排除）
+- 未声明依赖命中 0
+- ESM 导出签名解析数 0；全部 109 个文件为 CommonJS，说明当前签名解析器不覆盖 CJS `module.exports`，这是已知边界、不计作零误报
+- 接口自比较误报 0；构建产物基线误报 0
+
+### 本仓公开源码诊断（非外部盲验）
+
+- 结果文件：`D:/cindy/task-evidence/carlos-flow-insights/blind-eval-20261216/repo-src-stats.json`
+- 文件数 76，扫描字节 1232482，`externalBlind:false`
+- 重复实现候选 10；空 catch 候选 38（未带注释说明的空 catch，属于诊断候选而非人工确认的缺陷）
+- 未声明依赖命中 0；ESM 导出签名 312（52 个文件有导出）；接口自比较误报 0；构建产物基线误报 0
+- 修复：`node:sqlite` 已识别为内置模块；带说明注释的 catch 不再按空 catch 误报
+
 尚未取得：
 
 - 真实宿主界面点击一次并保存宿主消息回执。

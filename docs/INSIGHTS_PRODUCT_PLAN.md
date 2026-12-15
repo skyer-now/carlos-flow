@@ -39,7 +39,10 @@
 | 宿主 | 展示 | 点击发送 | 双击 Ctrl 快捷填入 |
 |---|---|---|---|
 | Cindy | 原生 `cindy-ui` 卡片与按钮 | 使用宿主原生按钮 `send` | 未接入：当前没有可验证的主输入框原生按键/草稿通道 |
-| 其它公版宿主 | 纯文本 | 不提供卡片按钮 | 未接入 |
+| OpenCode / Claude Code / Kimi / Codex | 纯文本 | 不提供卡片按钮 | 未接入 |
+| Cursor / Cline / VS Code Copilot / Kilo Code / 通用 MCP/CLI | 纯文本 | 不提供卡片按钮 | 未接入 |
+
+详细核实依据与逐宿主行见 [`docs/HOST_SUPPORT_MATRIX.md`](./HOST_SUPPORT_MATRIX.md) 的「洞察交互能力矩阵核实」一节；代码侧矩阵为 `ui/insights-renderer.js` 的 `INSIGHTS_HOST_CAPABILITY`。
 
 - 不注册全局键盘监听，不启动常驻进程，不打开独立面板冒充双击 Ctrl。
 - `ui/quick-fill-core.js` 只接收宿主转交的原生按键事件；宿主未提供 `supportsNativeKeys`、`getCurrentDraft`、`writeDraft`、`getInsights` 时返回 `supported:false` 并明确原因。
@@ -59,6 +62,7 @@
 - `npm run test:insights`：单元测试（含第二版三类场景）、生产出口集成测试与安全/回执回归。
 - `npm run test:quick-fill`：快捷填入与模式切换边界测试。
 - `npm run test:insights-acceptance`：通过生产模块入口执行冻结样例并生成证据包。
+- `node test/insights-blind-eval.mjs`：在第三方真实源码语料上运行外部盲验统计；可传 `--corpus <目录> --out <stats.json>`。
 - `npm run verify:insights-evidence -- <目录>`：只读核验证据包完整性。
 
 证据格式与落盘规则见 `docs/INSIGHTS_EVIDENCE.md`。

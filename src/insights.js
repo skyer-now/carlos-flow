@@ -25,7 +25,7 @@ const BUILTIN_MODULES = new Set([
   'assert', 'buffer', 'child_process', 'cluster', 'crypto', 'dgram', 'dns', 'events',
   'fs', 'http', 'http2', 'https', 'module', 'net', 'os', 'path', 'perf_hooks', 'process',
   'querystring', 'readline', 'stream', 'string_decoder', 'timers', 'tls', 'tty', 'url',
-  'util', 'v8', 'vm', 'worker_threads', 'zlib', 'test', 'node:test',
+  'util', 'v8', 'vm', 'worker_threads', 'zlib', 'test', 'sqlite', 'node:test',
 ])
 
 const SCENARIO_TEXT = {
