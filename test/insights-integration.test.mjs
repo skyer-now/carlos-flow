@@ -1,6 +1,12 @@
-import test from 'node:test'
+import test, { after } from 'node:test'
 import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
 import { buildVerdictResponse } from '../src/handlers/gate-verdict-tail.js'
+
+const receiptHome = fs.mkdtempSync(path.join(os.tmpdir(), 'carlos-insight-receipt-'))
+after(() => { try { fs.rmSync(receiptHome, { recursive: true, force: true }) } catch { /* 可吞：测试临时目录清理失败不影响结果 */ } })
 
 function liveState(extra = {}) {
   const now = Date.now()
@@ -54,6 +60,7 @@ test('裁定出口在有真实证据时返回洞察与原生卡片，并写入�
     docAcceptance: null,
     observesDoc: false,
     insightOptions: {},
+    flowHome: receiptHome,
   })
   assert.equal(result.ok, true)
   assert.equal(result.insights.length, 1)
@@ -62,6 +69,10 @@ test('裁定出口在有真实证据时返回洞察与原生卡片，并写入�
   assert.match(result.qa_sheet, /质量与架构洞察/)
   assert.match(result.qa_sheet, /仅供用户决定，AI 不得自行执行/)
   assert.match(result.qa_sheet, /src\/a\.js|test\/a\.test\.mjs/)
+  const pendingFile = path.join(receiptHome, 'insights', 'pending-prompts.json')
+  assert.equal(fs.existsSync(pendingFile), true)
+  const pendingText = fs.readFileSync(pendingFile, 'utf8')
+  assert.ok(!pendingText.includes(result.insights[0].prompt))
 })
 
 test('裁定出口在 0 命中时完全静默，不返回洞察字段', async () => {
@@ -86,6 +97,7 @@ test('裁定出口在 0 命中时完全静默，不返回洞察字段', async ()
     docAcceptance: null,
     observesDoc: false,
     insightOptions: {},
+    flowHome: receiptHome,
   })
   assert.equal(result.ok, true)
   assert.ok(!('insights' in result))
@@ -106,6 +118,7 @@ test('裁定出口透传 R13 证据给洞察，但不改变原裁定返回', asy
     docAcceptance: null,
     observesDoc: false,
     insightOptions: { r13_violations: [{ lines: 480, message: 'R13 格式污染' }] },
+    flowHome: receiptHome,
   })
   assert.equal(result.ok, true)
   assert.equal(result.verdict, 'PASS')

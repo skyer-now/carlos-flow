@@ -19,6 +19,7 @@ import path from 'node:path'
 import { createHash, randomBytes } from 'node:crypto'
 import { flowHome, safeId } from './judge/home.js'
 import { isHostManagedWorker } from './host-context.js'
+import { recordUserMessageClickReceipt } from './insights-host-receipt.js'
 
 export const GRANT_TTL_MS = 10 * 60 * 1000
 export const TURN_TTL_MS = 30 * 60 * 1000
@@ -108,6 +109,11 @@ export function recordVerifiedTurn(sid, text, env = process.env, now = Date.now(
   d.turns.push({ ts: now, text: t })
   prune(d, now)
   save(sid, d, env)
+  try {
+    recordUserMessageClickReceipt(sid, text, { host: 'cindy', env, now })
+  } catch {
+    /* 可吞：点击回执记录失败不影响用户消息授权登记 */
+  }
 }
 
 /** 本会话近期的可验证用户原话（供「授权说明须能在用户原话中定位」使用）。 */

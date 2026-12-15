@@ -81,8 +81,18 @@
 - 未声明依赖命中 0；ESM 导出签名 312（52 个文件有导出）；接口自比较误报 0；构建产物基线误报 0
 - 修复：`node:sqlite` 已识别为内置模块；带说明注释的 catch 不再按空 catch 误报
 
+## 7. 点击回执与宿主通道补齐（2026-12-15）
+
+已实现：
+
+- `src/insights-host-receipt.js`：预登记 Prompt SHA-256、匹配真实用户消息、写入与核验回执；不保存原始 Prompt 正文，跨会话/过期/已消费消息不生成回执。
+- 接线：`src/handlers/gate-verdict-tail.js` 生成洞察卡片时预登记；`src/user-grants.js` 的 `recordVerifiedTurn`（真实宿主用户消息入口）匹配后记录回执。
+- 回执存储：`$CARLOS_FLOW_HOME/insights/host-click-receipts.jsonl`；待登记：`$CARLOS_FLOW_HOME/insights/pending-prompts.json`。
+- `ui/quick-fill-core.js` 新增 `probeHostQuickFillCapability` 逐项检查宿主原生通道。
+- 测试：`test/insights-host-receipt.test.mjs` 5 项通过；`test:insights` 36 项通过。
+
 尚未取得：
 
-- 真实宿主界面点击一次并保存宿主消息回执。
-- 真实宿主双击 Ctrl 原生通道验证（当前宿主未提供通道，标为未接入）。
+- 真实宿主界面点击一次产生的真实回执：捕获链路与测试已就位，但本轮没有用户在真实界面点击，暂无真实点击回执文件。
+- 真实宿主双击 Ctrl 原生通道：探针已实现，当前公版宿主未提供完整接口，保持未接入。
 - 外部盲验正常样本统计（当前只有本轮独立正常样本集）。

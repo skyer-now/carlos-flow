@@ -114,7 +114,7 @@
     "test:telemetry-cli": "node test/telemetry-cli-entry.test.mjs && node test/telemetry-bootstrap.test.mjs",
     "test:path-alias": "node test/gate-path-alias.test.mjs",
     "test:ux-fixes": "node --test test/ux-fixes.test.mjs",
-    "test:insights": "node --test test/insights.test.mjs test/insights-integration.test.mjs test/insights-host-matrix.test.mjs",
+    "test:insights": "node --test test/insights.test.mjs test/insights-integration.test.mjs test/insights-host-matrix.test.mjs test/insights-host-receipt.test.mjs",
     "test:quick-fill": "node --test test/quick-fill.test.mjs",
     "test:insights-acceptance": "node test/insights-acceptance.mjs",
     "verify:insights-evidence": "node scripts/verify-insights-evidence.mjs"

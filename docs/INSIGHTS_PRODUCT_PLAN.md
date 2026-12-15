@@ -48,19 +48,23 @@
 - `ui/quick-fill-core.js` 只接收宿主转交的原生按键事件；宿主未提供 `supportsNativeKeys`、`getCurrentDraft`、`writeDraft`、`getInsights` 时返回 `supported:false` 并明确原因。
 - 只在当前输入框为空草稿、已聚焦且版本号有效时填入，不覆盖已有文字，不自动发送。
 - 本功能不增加系统级全局键盘钩子；没有公开按键通道的宿主标为未接入。
+- 宿主通道探针：`probeHostQuickFillCapability(host)` 逐项检查 `supportsNativeKeys`、`getCurrentDraft`、`writeDraft`、`getInsights`；任何一项缺失都返回 `supported:false` 并列出缺少项，不注册监听。
+- 点击回执捕获链路：洞察卡片生成时预登记 Prompt 的 SHA-256（不存正文）；真实宿主用户消息入口 `recordVerifiedTurn` 匹配到相同摘要时写入 `$CARLOS_FLOW_HOME/insights/host-click-receipts.jsonl`；支持 `verifyClickReceipt` 核验和 `card-action` 事件回执。真实界面点击产生的回执尚未取得。
 
 ## 5. 兼容与安全约束
 
 - 洞察模块不调用宿主、不联网、不执行修复、不派发任务，也不提供修改授权。
 - 洞察字段不进入任务 Merkle 回执（`calculateTaskReceipt` 只计算卡、验证、审查三叶）。
 - 「已展示」记录独立保存于 `$CARLOS_FLOW_HOME/insights/shown.json`，不写任务 `state.json`。
+- 点击回执待登记保存于 `$CARLOS_FLOW_HOME/insights/pending-prompts.json`（只存 Prompt 哈希）；实际回执追加到 `$CARLOS_FLOW_HOME/insights/host-click-receipts.jsonl`（不存原始 Prompt）。
 - 原门禁规则、PASS 条件与 `unverifiable` 记账保持不变。
 - 仅 Cindy 渲染交互卡片；其它宿主使用纯文本，且不嵌入 `cindy-ui` 代码块。
 
 ## 6. 验证与存证
 
 - `npm run test:insights`：单元测试（含第二版三类场景）、生产出口集成测试与安全/回执回归。
-- `npm run test:quick-fill`：快捷填入与模式切换边界测试。
+- `npm run test:quick-fill`：快捷填入、宿主通道探针与模式切换边界测试。
+- `test/insights-host-receipt.test.mjs`：预登记、真实用户消息匹配、跨会话/过期拒绝、回执核验与通道探针。
 - `npm run test:insights-acceptance`：通过生产模块入口执行冻结样例并生成证据包。
 - `node test/insights-blind-eval.mjs`：在第三方真实源码语料上运行外部盲验统计；可传 `--corpus <目录> --out <stats.json>`。
 - `npm run verify:insights-evidence -- <目录>`：只读核验证据包完整性。

@@ -8,6 +8,31 @@
 
 export const DEFAULT_DOUBLE_CTRL_INTERVAL_MS = 400
 export const QUICK_FILL_UNSUPPORTED_REASON = '未接入：宿主未提供原生按键与当前输入框安全写入通道'
+export const QUICK_FILL_HOST_CONTRACT = Object.freeze({
+  nativeKeys: 'supportsNativeKeys === true',
+  currentDraft: 'getCurrentDraft()',
+  writeDraft: 'writeDraft(payload)',
+  insights: 'getInsights({sessionId})',
+})
+
+/**
+ * 宿主原生快捷填入通道探针：逐项检查必须由宿主显式提供的接口。
+ * 只读检查，不注册监听、不创建面板、不自动发送。
+ */
+export function probeHostQuickFillCapability(host) {
+  const checks = {
+    nativeKeys: Boolean(host && host.supportsNativeKeys === true),
+    currentDraft: Boolean(host && typeof host.getCurrentDraft === 'function'),
+    writeDraft: Boolean(host && typeof host.writeDraft === 'function'),
+    insights: Boolean(host && typeof host.getInsights === 'function'),
+  }
+  const missing = Object.keys(checks).filter((key) => !checks[key])
+  const supported = missing.length === 0
+  const reason = supported
+    ? ''
+    : (host ? `${QUICK_FILL_UNSUPPORTED_REASON}（缺少：${missing.join('、')}）` : QUICK_FILL_UNSUPPORTED_REASON)
+  return { supported, checks, missing, reason, contract: QUICK_FILL_HOST_CONTRACT }
+}
 
 export function isControlKeyEvent(event) {
   if (!event || typeof event !== 'object') return false
@@ -111,17 +136,13 @@ export function canApplySuggestion(draft) {
  */
 export function createQuickFillController(options = {}) {
   const host = options.host
-  const supported = Boolean(
-    host &&
-    host.supportsNativeKeys === true &&
-    typeof host.getCurrentDraft === 'function' &&
-    typeof host.writeDraft === 'function' &&
-    typeof host.getInsights === 'function'
-  )
+  const probe = probeHostQuickFillCapability(host)
+  const supported = probe.supported
   if (!supported) {
     return {
       supported: false,
-      reason: QUICK_FILL_UNSUPPORTED_REASON,
+      reason: probe.reason,
+      probe,
       handleKeyDown() { return false },
       handleKeyUp() {},
       handleBlur() {},

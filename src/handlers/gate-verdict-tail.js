@@ -1,6 +1,7 @@
 // gate-verdict 的两段收尾逻辑（从 gate-verdict.js 拆出，行为不变）。
 import { collectAxisWarnings, isStale, loadState, observeDocAcceptance, generateQASheet, FLOW_HOME } from './shared.js'
 import { extractInsights, renderInsightsCardUi } from '../insights.js'
+import { registerPendingInsightPrompts } from '../insights-host-receipt.js'
 
 async function postVerdictSideEffects(state, verdict) {
   // 裁定落盘后任务结束：清掉工作区运行标记，允许后续受控清理。
@@ -22,7 +23,7 @@ async function postVerdictSideEffects(state, verdict) {
   }
 }
 
-async function buildVerdictResponse({ state, verdict, notes, sessionId, findings, unverifiableList, docAcceptance, observesDoc, insightOptions = {} }) {
+async function buildVerdictResponse({ state, verdict, notes, sessionId, findings, unverifiableList, docAcceptance, observesDoc, insightOptions = {}, flowHome = FLOW_HOME }) {
   const warns = collectAxisWarnings(state)
   const result = {
     ok: true,
@@ -62,6 +63,11 @@ async function buildVerdictResponse({ state, verdict, notes, sessionId, findings
     qaOptions.insights = insightList
     result.qa_sheet = generateQASheet(state, notes, qaOptions)
     if (insightList.length > 0) {
+      try {
+        registerPendingInsightPrompts(insightList, { sessionId, cardTs: state.card_ts, host: 'cindy', flowHome })
+      } catch {
+        /* 可吞：回执预登记失败不影响裁定与卡片输出 */
+      }
       result.insights = insightList
       result.insights_card = renderInsightsCardUi(insightList)
     }
