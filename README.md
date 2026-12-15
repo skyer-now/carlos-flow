@@ -1,7 +1,7 @@
 # 🛡️ Carlos 工作流 (carlos-flow)
 
 [![Build Status](https://img.shields.io/badge/build-passing-brightgreen)](https://github.com/skyer-now/carlos-flow)
-[![Version](https://img.shields.io/badge/version-3.11.2-blue)](https://www.npmjs.com/package/carlos-flow)
+[![Version](https://img.shields.io/badge/version-3.11.3-blue)](https://www.npmjs.com/package/carlos-flow)
 [![Glama](https://img.shields.io/badge/glama-mcp-green)](https://glama.ai/mcp/servers/skyer-now/carlos-flow)
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
@@ -224,7 +224,14 @@ node <npm-global-root>/carlos-flow/telemetry/uploader/telemetry-push.mjs --unins
 
 ---
 
-## 🌟 核心特性与亮点 (v3.11.2)
+## 🌟 核心特性与亮点 (v3.11.3)
+
+### v3.11.3 更新说明：纯新项目空目录开卡与 WorkBuddy 钩子 new_files 放行修复
+
+* **空目录纯新项目可正常开卡**：`scope: []` + `newFiles` 即可授权新建文件，父目录可随文件创建；`scope` 与 `newFiles` 同路径仍拒绝，越界/链接/已存在/敏感路径拦截不变。
+* **WorkBuddy 钩子放行 `new_files`**：写前钩子与共用 `card-scope` 都认 `new_files`；修复 shell 相对路径写入被误判为敏感路径。
+* **嵌套新目录快照**：新目录中的新文件派发时正确记录 `created:true`，负对照/还原可用。
+
 
 ### v3.11.2 更新说明：修正 3.11.1 发布说明的计数笔误
 

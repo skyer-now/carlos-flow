@@ -171,7 +171,14 @@ This change adds the previously missing MCP production wiring. The caller may su
 
 ---
 
-## 🌟 Highlights & New Features in v3.11.2
+## 🌟 Highlights & New Features in v3.11.3
+
+### v3.11.3 Changelog: pure-new-project card creation and WorkBuddy new_files write gate
+
+* **Empty-directory projects can open a card**: `scope: []` + `newFiles` now authorizes new files, and missing parent directories may be created with the file; overlapping scope/newFiles, out-of-root/link/existing/sensitive paths remain blocked.
+* **WorkBuddy hooks accept `new_files`**: both the pre-write hook and shared `card-scope` include `new_files`; shell relative-path writes are no longer misclassified as sensitive paths.
+* **Nested new-directory snapshots**: new files under new directories are correctly recorded as `created:true` for dispatch snapshots.
+
 
 ### v3.11.2 Changelog: fix a typo in the 3.11.1 release notes
 

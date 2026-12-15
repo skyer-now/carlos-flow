@@ -1,3 +1,10 @@
+## [3.11.3] - 2026-12-15 — 纯新项目空目录开卡与 WorkBuddy new_files 放行修复
+
+### 🐞 修复 | Fixed
+- **纯新项目开卡** (`src/card.js` / `src/handlers/gate-submit.js` / `src/handlers/facade.js`)：允许 `scope: []` + `newFiles` 授权，新文件父目录可随文件创建；风险档按新文件数量判定，仍保留越界/链接/已存在/重复/凭据路径拦截。
+- **WorkBuddy 钩子** (`adapters/workbuddy/preflight.mjs` / `src/judge/card-scope.js`)：`scope` 或 `new_files` 任一非空即视为已开卡，`new_files` 并入可写范围；修复 shell 相对路径写入被误判敏感路径。
+- **嵌套新目录快照** (`src/read-guard.js`)：`resolveReal` 逐级上溯已存在祖先，派发快照正确记 `created:true`。
+
 ## [3.11.2] - 2026-12-15 — 修正 3.11.1 发布说明的计数笔误
 
 ### 📝 文档 | Docs
