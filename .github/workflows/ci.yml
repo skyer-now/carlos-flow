@@ -268,10 +268,11 @@ jobs:
           path: ${{ runner.temp }}/logs/
           if-no-files-found: warn
 
-  # macOS 合并任务：GitHub 托管 macOS runner 并发有限，原先 test/identity/bridge/package
-  # 四个 macOS 任务并行申请 runner 会排队（甚至 15 分钟超时被取消）。
-  # 合并为单任务串行执行，macOS 并发恒为 1，不再排队重跑；Windows / Linux 仍按原矩阵并行。
-  macos-combined:
+  # macOS 拆成 2 个并发任务（上限 2）：
+  # 原先 4 个 macOS 任务并行申请 runner 会互相排队甚至超时取消；合并成 1 个后
+  # test + identity/bridge/package 串行又要 8.5 分钟。现在拆成「测试主体」与
+  # 「身份/桥接/装包」两个并发任务，既不再 4 路抢 runner，也压缩 macOS 关键路径。
+  macos-test:
     runs-on: macos-latest
     defaults:
       run:
@@ -384,6 +385,32 @@ jobs:
         run: npm run lint
       - name: Security audit（高危必须红，不能 `|| true` 吞掉）
         run: npm audit --audit-level=high
+      - name: 失败诊断（原始失败行公开注解）
+        if: failure()
+        run: node scripts/ci-annotate-logs.mjs
+      - name: 失败输出工件（可直接下载）
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-test-failure-logs
+          path: ${{ runner.temp }}/logs/
+          if-no-files-found: warn
+
+  macos-support:
+    runs-on: macos-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Check Node.js version
+        run: node --version && npm --version
+      - run: npm ci
+      - name: 准备日志目录
+        run: mkdir -p "$RUNNER_TEMP/logs"
       - name: 钩子安装与最新状态校验（check:hooks）
         run: npm run check:hooks
       - name: 单包一致性检查（身份 / 版本 / 文档 / 产物）
@@ -428,7 +455,7 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: macos-failure-logs
+          name: macos-support-failure-logs
           path: ${{ runner.temp }}/logs/
           if-no-files-found: warn
 
