@@ -100,7 +100,7 @@ Cindy 0.1.150 对应官方 tag 提交 `49da5e4cefdedc7b486e1371c8e8bc5e5dcf2815`
 
 ### 调研/方案互审
 
-`flow_advisory_*` 与门面 `carlos_review` 的 advisory 动作详见 `docs/ADVISORY_REVIEW.md`：不改变 T0/T1/T2 路由，不参与 PASS 双轴门禁，只对结构化调研/方案做交付前检查。
+`flow_advisory_*` 与门面 `carlos_review` 的 advisory 动作详见 `docs/ADVISORY_REVIEW.md`：不改变 T0/T1/T2 路由，不参与 PASS 交叉复核门禁，只对结构化调研/方案做交付前检查。
 
 ### 验证输出解码（Windows 中文）
 
@@ -122,7 +122,7 @@ Cindy 0.1.150 对应官方 tag 提交 `49da5e4cefdedc7b486e1371c8e8bc5e5dcf2815`
 
 ## 阶段一领域化定位（2.28.1，本地准备）
 
-原 26 项（22 原子 + 4 门面）工具的顺序、描述与 inputSchema 保持冻结；v3.1 追加 3 个调研/方案互审内部操作（flow_advisory_*），底层 22 项摘要不变，摘要由 `test/handler-parity.mjs` 对照 42b19d6 固定。真实实现移至 `src/handlers/`：gate 留痕/领取/派发/裁定，verify 验证/负对照，audit 双轴/审计查询，infra 状态/触发/辅助操作，facade 只做明确路由；catalog 拒绝重复、遗漏与未登记工具；shared 不依赖任何领域模块或入口。
+原 26 项（22 原子 + 4 门面）工具的顺序、描述与 inputSchema 保持冻结；v3.1 追加 3 个调研/方案互审内部操作（flow_advisory_*），底层 22 项摘要不变，摘要由 `test/handler-parity.mjs` 对照 42b19d6 固定。真实实现移至 `src/handlers/`：gate 留痕/领取/派发/裁定，verify 验证/负对照，audit 交叉复核/审计查询，infra 状态/触发/辅助操作，facade 只做明确路由；catalog 拒绝重复、遗漏与未登记工具；shared 不依赖任何领域模块或入口。
 
 门面统一经过 `callTool` 的原子工具 Schema 校验、Host 能力故障检查与同一 AsyncLocalStorage 审计补偿口径，不直接调用底层 handler。参数拒绝新增 `structuredContent={ok:false,code:INVALID_TOOL_ARGUMENTS,tool,error,missing,schema,originalArguments,instructions}`；占位卡 guide 拒绝新增 `ACTIVATION_INCOMPLETE` 与 missing/preservedCard/澄清说明，不生成授权、范围或验收事实。pro 的占位卡文本路径保持原状。
 
@@ -276,14 +276,14 @@ node test/count-tool-calls.mjs   # 每个工具：真调用总次数
               6. 无越界改动（当前 diff - dispatch_baseline ⊆ scope）
               7. role 必须是 auditor（claimed_role === "auditor"）
               8. 负对照通过（verdict === "meaningful" + 证据哈希一致）
-              9. 双轴齐且无 FAIL（两轴 card_ts 与当前卡一致）
+              9. 交叉复核齐且无 FAIL（两轴 card_ts 与当前卡一致）
               【前置否决闸 · 仅 PASS】8e 既有负对照结论可作废
               （作废失败时状态写不进「已作废」，由状态目录里的持久标记作证；
                 标记也写不进去时由进程内硬拒名单兜底）
 ```
 
 > **门禁顺序是有意的**：先证实验证有效（4/5）→ 再证改动合规（6/7）→ 再证测试有判别力（8）→ 再证审查到位（9）。
-> 若调换顺序，「未验证」这类更基础的问题会被「双轴未齐」的错误信息掩盖，调用方拿到不可操作的下一步。
+> 若调换顺序，「未验证」这类更基础的问题会被「交叉复核未齐」的错误信息掩盖，调用方拿到不可操作的下一步。
 >
 > **注释编号口径**：`src/index.js` 里的注释统一写成
 > `门禁 N/9（无条件|仅 PASS）：...`，与本表的 9 组一一对应。
@@ -718,7 +718,7 @@ v2.15.0 在 ubuntu CI 上挂的两处（`URL.pathname` 取路径、超时只杀�
 
 | 维度 | 内容 |
 |---|---|
-| **状态门** | 双轴审查的入口。生成两段审计合同 prompt |
+| **状态门** | 交叉复核的入口。生成两段审计合同 prompt |
 | **问题层** | 把"审查"拆成两个独立视角：**Standards 轴**（仓库规范 + 18 项坏味道基线）与 **Spec 轴**（验收标准忠实度 + 越界）。分开审比一份报告更可靠 |
 | **读写字段** | 读：`card`。写：无 state。外部：`runs/<sid>/dispatch/*.prompt.txt`（两份合同） |
 | **测试覆盖** | 4 个文件：`e2e-carlos.mjs`、`package-e2e.mjs`、`scope-enforcement.mjs`、`verify-stale.test.mjs`（5 处调用） |
@@ -735,7 +735,7 @@ v2.15.0 在 ubuntu CI 上挂的两处（`URL.pathname` 取路径、超时只杀�
 
 | 维度 | 内容 |
 |---|---|
-| **状态门** | 双轴审查的提交口。PASS 前必须两轴都提交 |
+| **状态门** | 交叉复核的提交口。PASS 前必须两轴都提交 |
 | **问题层** | ① 让审计结论落盘可查（此前只躺在对话里）② **按 card_ts 绑定** —— 防止旧卡结论冒充新卡、防止两轴跨卡拼接（卡A的 standards + 卡B的 spec 不算数） |
 | **读写字段** | 读：`card`、`card_ts`。写：`audit_axes[axis]{verdict, findings, evidence, card_ts, ts}`、`audit_axes_ts` |
 | **测试覆盖** | 4 个文件：`e2e-carlos.mjs`、`package-e2e.mjs`、`scope-enforcement.mjs`、`verify-stale.test.mjs`（9 处调用） |
@@ -784,8 +784,8 @@ v2.15.0 在 ubuntu CI 上挂的两处（`URL.pathname` 取路径、超时只杀�
 | 8c | 仅 PASS | 负对照还原核对通过 | `last_falsify.restore.ok === false` |
 | 8d | 仅 PASS | 负对照证据一致 | `last_verify.output_hash !== last_falsify.after.hash` |
 | 8e | 仅 PASS | 既有负对照结论**可作废** | 作废失败标记存在（`falsify_invalidation_failed.json`） |
-| 9a | 仅 PASS | 双轴已齐 | 两轴 `card_ts` 与当前卡不一致 |
-| 9b | 仅 PASS | 双轴无 FAIL | `standards` 或 `spec` 判 FAIL |
+| 9a | 仅 PASS | 交叉复核已齐 | 两轴 `card_ts` 与当前卡不一致 |
+| 9b | 仅 PASS | 交叉复核无 FAIL | `standards` 或 `spec` 判 FAIL |
 
 > **编号说明**：`4a~4d`、`8a~8e`、`9a~9b` 在代码里是独立的 `return fail` 点（共 17 个），
 > 本表按语义归为 9 组。统计数据时请以 17 个判断点为准。
@@ -800,7 +800,7 @@ v2.15.0 在 ubuntu CI 上挂的两处（`URL.pathname` 取路径、超时只杀�
 - 形态：`unverifiable: [{ item, reason }]`，**只能随 PASS** 提交；非 PASS 时出现即拒。
 - `item` 必须是当前卡 `acceptance` 的原文（不做模糊匹配），**且必须在开卡时通过 `flow_submit_requirement` 的 `unverifiableAcceptance`（cardText 里为 `unverifiable_acceptance`）显式标记过**；未标记的普通可验证项（如「代码能跑通」）事后不能标成无法验证，`unverifiableAcceptance` 自身也只能引用 `acceptance` 原文，否则开卡即拒。
 - `reason` 必填；最多 20 项、单项 item ≤200 字 / reason ≤300 字、总长 ≤4096 字节，重复项与超限一律拒绝。
-- **不放宽任何门禁**：验证、负对照、双轴审查照旧必须齐备，它只是把「无法机器验证」变成可追溯记录。
+- **不放宽任何门禁**：验证、负对照、交叉复核照旧必须齐备，它只是把「无法机器验证」变成可追溯记录。
 - **无关闭开关**：`src/unverifiable.js` 不读取任何 `process.env` / 配置文件；环境变量（`CARLOS_RULES_BYPASS`、`CARLOS_RULES_MODE`、`CARLOS_JUDGE` 等）、服务器启动参数和工具调用参数尝试关闭校验一律无效（反向回归由 `test/unverifiable-bypass.test.mjs` 守护）。同理，`src/rules.js` 的 16 条规则已移除 `CARLOS_RULES_MODE` / `CARLOS_RULES_BYPASS` / `rules-config.json mode` 降级，恒为 `enforce`。
 - 落盘形态：`unverifiable = { card_ts, items: [{ item, reason }] }`，与卡绑定；换卡不继承，非 PASS 清除。
 - 投影位置：裁定回执的 `unverifiable_count` / `unverifiable`，交付单第 4b 节，审计链 `resolution/verdict` 事件。
@@ -850,7 +850,7 @@ v2.15.0 在 ubuntu CI 上挂的两处（`URL.pathname` 取路径、超时只杀�
 
 阶段由真实卡及证据派生：无卡启动，缺目标停目标，范围/验收/命令或占位待补项停范围；没有验证证据时执行状态待确认，派发次数不是执行完成。验证必须绑定当前 `card_ts`、命令与时间，真实 `ok`、退出码、输出哈希及本次权威采样均有效，才检查负对照。负对照须有当前命令/时间、改动前真实非零退出、改动后成功及匹配哈希，并明确还原核对成功。现有负对照无独立卡代，使用其时间、命令与当前验证输出哈希关联；显式旧卡代拒绝，缺失/空证据/超时不算有效。
 
-审查须两轴当前卡代、时间不早于验证、有证据且结论属于 PASS/WARN；FAIL 阻塞，WARN 以计数保留。最终完成还要求真实 `completed_ok`、auditor PASS、派发记录及不早于验证和双轴的最终裁定时间。审计待确认、还原失败、陈旧任务、免检均阻塞。自报步骤、缓存、`verified`、executor 自批与未知结果不参与推进。投影是状态存储内的保守一致性摘要，不证明文件未被外部伪造，也不代替后端裁定、审计链核验或 Host 授权。
+审查须两轴当前卡代、时间不早于验证、有证据且结论属于 PASS/WARN；FAIL 阻塞，WARN 以计数保留。最终完成还要求真实 `completed_ok`、auditor PASS、派发记录及不早于验证和交叉复核的最终裁定时间。审计待确认、还原失败、陈旧任务、免检均阻塞。自报步骤、缓存、`verified`、executor 自批与未知结果不参与推进。投影是状态存储内的保守一致性摘要，不证明文件未被外部伪造，也不代替后端裁定、审计链核验或 Host 授权。
 
 验证：`test/verify-ui.mjs` 保留原 narrator 风格断言，新增完整正负矩阵及真实 stdio `flow_status` fixture（无卡、占位卡、非 Git 指纹不可用），逐字节确认工具不写 fixture 状态。真实 Host 页面、启动工具及点击续接属于后续 Phase2，Phase1 不声称完整桌面向导验收。
 
@@ -1027,7 +1027,7 @@ v2.15.0 在 ubuntu CI 上挂的两处（`URL.pathname` 取路径、超时只杀�
 | **读写字段** | 读：`audit_axes`、`card_ts`。不写 state |
 | **测试覆盖** | 1 个文件：`e2e-carlos.mjs`（3 处调用，**浅**） |
 
-> **冗余说明**：其 `axisOk` 逻辑与 `flow_verdict` 内部的「门禁 9/9（双轴审查）」完全一致（仅 28 行）。
+> **冗余说明**：其 `axisOk` 逻辑与 `flow_verdict` 内部的「门禁 9/9（交叉复核）」完全一致（仅 28 行）。
 > 保留它作为"提前自查"的便利入口，删除收益约等于零。
 
 ---

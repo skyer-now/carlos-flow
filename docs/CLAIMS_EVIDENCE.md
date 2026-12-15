@@ -71,7 +71,7 @@
 - **Merkle 交付根哈希 (Merkle Root)**：`9471b3cd69c9f047ac74d086d9c08f0672527823e4e7d535e58cdc1ab3f968d6`
   - `leaf_card`（卡片叶哈希）：`c64cd7404184485b0781934a38beb5fa5642f042fbe07016614483a151e404fe`
   - `leaf_verify`（验证叶哈希）：`4fae0e0baf382a2b5d151c62131d7b2103f1fb655c0cea11fde5607d0dd6588f`
-  - `leaf_audit`（双轴审查叶哈希）：`8b4fbab0c1643f8e1cc76a5cf8d2acea88c7e57f2aef581591cf25341ec23514`
+  - `leaf_audit`（交叉复核审查叶哈希）：`8b4fbab0c1643f8e1cc76a5cf8d2acea88c7e57f2aef581591cf25341ec23514`
   - 裁定状态：`LOCAL`
 
 ### 1. 核心修复与安全增强明细

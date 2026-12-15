@@ -47,7 +47,7 @@
 | 改动审计留痕 | ✅ 哈希链 | 部分（本地 SQLite 记录 + 审计导出，无哈希链） | 部分（每次出报告，无持久链） | ❌ 无内置 |
 | 还原计划 | ✅（生成计划，人工执行） | ❌ 未见 | ❌ 未见 | ❌ 无内置 |
 | 上下文治理 | ✅ 工件切片 | 部分（token 预算与循环检测，无大输出切片） | ❌ 无 | ❌ 无内置 |
-| 写改分离 · 独立复核 | ✅ 双轴（规范 / 验收） | ❌ 无 | 部分（规则 + 你的 AI + 反驳式复核） | ❌ 无内置 |
+| 写改分离 · 独立复核 | ✅ 交叉复核（规范 / 验收） | ❌ 无 | 部分（规则 + 你的 AI + 反驳式复核） | ❌ 无内置 |
 | 真实验证驱动 | ✅ 负对照须有判别力 | ❌ 不执行验证命令 | ❌ 不跑测试，仅静态查「断言为空的测试」 | ❌ 无内置 |
 | 跨平台统一 | ✅ 多宿主共用同一内核 | ✅ 8 个 agent | ✅ git hook / Claude Code / GitHub Actions | ❌ 仅自家生态 |
 
@@ -100,7 +100,7 @@ carlos-flow flow_status '{"sessionId":"test"}'
 ```
 输出包含 `"ok": true` 即表示门禁服务已就绪。
 
-默认只拦高危操作（破坏性删除、强推、改凭据文件），日常读改不打扰。任务卡、负对照、双轴审查在需要时由 AI 调用门面工具启用。
+默认只拦高危操作（破坏性删除、强推、改凭据文件），日常读改不打扰。任务卡、负对照、交叉复核在需要时由 AI 调用门面工具启用。
 
 ---
 
@@ -128,8 +128,8 @@ VS Code 系客户端（GitHub Copilot / Kilo Code）实测反馈的问题已在 
 (记录目标与范围)  →  (领 executor 名额) → (自动生成代码快照)
                                                  │
                                                  ▼
-  6. 完工交付        5. 双轴独立审查       4. 真实命令验证
-(PASS 或一键还原) ← (规范轴与验收轴复核) ← (真跑测试拿有效证据)
+  6. 完工交付        5. 交叉复核独立审查       4. 真实命令验证
+(PASS 或一键还原) ← (规范与验收交叉复核) ← (真跑测试拿有效证据)
 ```
 *(💡 使用高阶门面 `carlos_task(action: "pipeline_start")` 可一键完成第 1~3 步)*
 
@@ -141,7 +141,7 @@ VS Code 系客户端（GitHub Copilot / Kilo Code）实测反馈的问题已在 
 
 ### 在 Cindy 桌面端中调用
 Cindy 插件采用高效的两段式目录：
-- `list_tools` —— 查看 5 大类目（门禁主链、真实验证、双轴审查与流水、状态·协议·还原、智能触发；默认对外收敛为 4 个门面，`legacy` 面可查看全部 27 个底层操作）；
+- `list_tools` —— 查看 5 大类目（门禁主链、真实验证、交叉复核与流水、状态·协议·还原、智能触发；默认对外收敛为 4 个门面，`legacy` 面可查看全部 27 个底层操作）；
 - `call_tool` —— 执行具体门禁门面或底层操作，参数填错或缺失时自动下发大白话自纠指引。
 
 ### 在 OpenCode / VS Code / Cursor 等平台中调用
@@ -295,9 +295,9 @@ node <npm-global-root>/carlos-flow/telemetry/uploader/telemetry-push.mjs --unins
 
 ### v3.10.0 更新说明：无法机器验证的验收项与交付单扩展
 
-* **无法机器验证的验收项**：`flow_verdict` 记 PASS 时可逐项声明 `unverifiable: [{ item, reason }]`——item 必须是卡上验收项原文、reason 必须写清楚。它**不放宽任何门禁**（验证/负对照/双轴照旧齐备），只把「这项没法用命令证明」记进状态、审计链与交付单；最多 20 项、总长 4KB，凭空造项与空原因一律拒绝。
+* **无法机器验证的验收项**：`flow_verdict` 记 PASS 时可逐项声明 `unverifiable: [{ item, reason }]`——item 必须是卡上验收项原文、reason 必须写清楚。它**不放宽任何门禁**（验证/负对照/交叉复核照旧齐备），只把「这项没法用命令证明」记进状态、审计链与交付单；最多 20 项、总长 4KB，凭空造项与空原因一律拒绝。
 * **交付单更可读可用**：验证失败会列出 `file:line` 定位（findings，最多 8 条）；新增第 4b 节列出无法机器验证项及其原因，PASS 头条注明「另有 N 项无法机器验证」；还原入口变成可直接复制的 `flow_revert_plan({ sessionId: "..." })`。
-* **测试**：新增 27 条断言，含真实全链路（提交→派发→验证→负对照→双轴→带声明 PASS→读状态→交付单投影）；该套件已进 CI，覆盖检查 50/50。
+* **测试**：新增 27 条断言，含真实全链路（提交→派发→验证→负对照→交叉复核→带声明 PASS→读状态→交付单投影）；该套件已进 CI，覆盖检查 50/50。
 
 
 ### v3.9.4 更新说明：补上 CI 覆盖缺口与文档矛盾
@@ -327,7 +327,7 @@ node <npm-global-root>/carlos-flow/telemetry/uploader/telemetry-push.mjs --unins
 
 * **融合方案：底层拦截精度、结构侵蚀度量与自批阻断**
   * **空洞重定向剥离与 Auditor 只读硬拦截 (`src/judge/gate-eval.js`)**：剥除 `2>/dev/null`、`2>&1`、`2>nul` 等无目标重定向以放行只读排障；对 `claimed_role === 'auditor'` 的审查会话硬阻断一切写操作。
-  * **结构侵蚀度量与分档审查 (`src/judge/structure.js` / `src/handlers/audit.js`)**：零新增依赖度量 Diff 圈复杂度与重复行；单文件改动只派 `spec` 轴，跨模块 / 敏感配置派双轴。
+  * **结构侵蚀度量与分档审查 (`src/judge/structure.js` / `src/handlers/audit.js`)**：零新增依赖度量 Diff 圈复杂度与重复行；单文件改动只派 `spec` 轴，跨模块 / 敏感配置派交叉复核。
   * **防假绿物理实测校验与自批阻断 (`src/handlers/audit.js` / `src/handlers/gate.js`)**：`sensitive` 档位强制 `coverage_disposition`；`PASS` 必须附物理实测证据，硬阻断 `executor` 自批。
   * **交付单证据硬度推断 (`ui/narrator.js`)**：自动标注 `[真实命令实测]` / `[AST结构守卫]` / `[静态核查]` / `[逻辑推演]`。
 * **跨平台发布链路与一键接入**
@@ -429,7 +429,7 @@ node <npm-global-root>/carlos-flow/telemetry/uploader/telemetry-push.mjs --unins
 * **四大高阶复合门面工具 (High-Level Facades)**：
   * **`carlos_task`**：聚合管理任务的留痕、开卡、角色认领、复合派发与结果保存 (`submit` / `claim` / `dispatch` / `start` / `pipeline_start` / `protocol` / `add_user_msg` / `save_result`)；
   * **`carlos_verify`**：聚合管理真实验证执行、反向负对照证伪、越界自查与触发检查 (`run` / `falsify` / `check_scope` / `trigger_check` / `diff_hunks`)；
-  * **`carlos_review`**：聚合管理双轴独立审查、审查结论提交、最终裁定与调研互审 (`axes` / `submit` / `guard` / `verdict` / `audit` / `advisory_axes` / `advisory_submit` / `advisory_guard`)；
+  * **`carlos_review`**：聚合管理交叉复核独立审查、审查结论提交、最终裁定与调研互审 (`axes` / `submit` / `guard` / `verdict` / `audit` / `advisory_axes` / `advisory_submit` / `advisory_guard`)；
   * **`carlos_manage`**：聚合管理状态查询、一键人话撤销、回滚计划与存储度量 (`status` / `cancel` / `revert` / `stats` / `bypass` / `mode`)。
 
 ### 3. 专用 MCP 服务端启动入口与多平台规范配置 (v3.3.3)
@@ -465,7 +465,7 @@ node <npm-global-root>/carlos-flow/telemetry/uploader/telemetry-push.mjs --unins
 ### 7. 调研与方案轻量互审体系与会话身份自动继承 (v3.1.0 ~ v3.2.1)
 * **Evidence 调研轴**：复核是否真的执行了查询、引用来源是否真实支撑结论、声明与证据是否一一对应。
 * **Feasibility 方案轴**：复核方案合理性、技术可行性、影响面评估以及可执行的回滚方案。
-* **纯规则轻量触发决策引擎**：支持中英双语语义识别，常规查询（`none`）静默不打扰，时效/排障问题单轴（`single`），高风险架构/发布方案决策双轴（`dual`）。
+* **纯规则轻量触发决策引擎**：支持中英双语语义识别，常规查询（`none`）静默不打扰，时效/排障问题单轴（`single`），高风险架构/发布方案决策交叉复核（`dual`）。
 * **会话身份自动继承 (session_context)**：支持宿主环境自动注入 `carlosContext.session_id`，调用方未手填时自动补位，彻底消除状态落到 `unknown` 导致任务卡与审计记录互不可见的问题；显式指定优先。
 
 ---
