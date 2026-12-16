@@ -1,166 +1,378 @@
-// 遥测 Worker 看板与 /stats 鉴权：未配置密钥拒绝（fail-closed）、错误密钥 401、正确密钥放行。
-// 仓库内不得出现明文看板密钥与 wrangler 账户缓存。
+// 接收端安全回归：假 D1 注入故障，真实 SQLite 验证原子批次、去重、配额与清理。
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import vm from 'node:vm'
-import { fileURLToPath } from 'node:url'
+import { DatabaseSync } from 'node:sqlite'
 import worker from '../telemetry/worker/src/index.js'
-import { detectChannel } from '../telemetry/uploader/telemetry-push.mjs'
+import { main, detectChannel } from '../telemetry/uploader/telemetry-push.mjs'
+import { batchHash, MAX_BYTES, DAY_MS } from '../telemetry/worker/src/ingest-contract.js'
 
-const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
-const call = (p, env, headers = {}) => worker.fetch(new Request('https://t.example' + p, { headers }), env)
-
-test('未配置密钥：看板与 /stats 拒绝访问', async () => {
-  assert.equal((await call('/', {})).status, 503)
-  assert.equal((await call('/dashboard', {})).status, 503)
-  assert.equal((await call('/stats', {})).status, 503)
-})
-
-test('配置密钥：缺失或错误 401，正确放行', async () => {
-  const env = { DASHBOARD_KEY: 'test-only-key-123' }
-  assert.equal((await call('/', env)).status, 401)
-  assert.equal((await call('/?key=wrong', env)).status, 401)
-  assert.equal((await call('/stats', env, { 'x-carlos-key': 'test-only-key-12' })).status, 401)
-  assert.equal((await call('/stats', env, { 'x-carlos-key': 'test-only-key-1234' })).status, 401)
-  assert.equal((await call('/', env, { 'x-carlos-key': 'test-only-key-123' })).status, 200)
-  assert.equal((await call('/?key=test-only-key-123', env)).status, 200)
-})
-
-test('仓库文件中不含明文看板密钥与 wrangler 账户缓存', () => {
-  const toml = fs.readFileSync(path.join(root, 'telemetry/worker/wrangler.toml'), 'utf8')
-  assert.doesNotMatch(toml, /^\s*DASHBOARD_KEY\s*=/m)
-  for (const f of ['telemetry/worker/wrangler.toml', 'RELEASE_NOTES.md', 'docs/DATA_FLOW_AND_COMPLIANCE_REPORT.md']) {
-    assert.doesNotMatch(fs.readFileSync(path.join(root, f), 'utf8'), /carlos_admin_2026/)
+const call = (url, env, headers = {}) => worker.fetch(new Request('https://t.example' + url, { headers }), env)
+async function envelope(events = [{ t: 'tool_call', m: 'carlos_task~start', n: 3, ts: Date.now() }]) {
+  const body = { v: 1, client: { install_id: 'ordinary_device_123456', version: '3.6.11', platform: 'cli', channel: 'npm_cli', os: 'linux', role: 'uploader' }, events }
+  body.batch_id = await batchHash(body)
+  return body
+}
+function post(body, env, headers = {}, url = '/e') {
+  const request = new Request('https://t.example' + url, { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: typeof body === 'string' ? body : JSON.stringify(body) })
+  Object.defineProperty(request, 'cf', { value: { country: 'CN' } })
+  return worker.fetch(request, env)
+}
+function sqliteD1() {
+  const sqlite = new DatabaseSync(':memory:')
+  sqlite.exec(fs.readFileSync(new URL('../telemetry/worker/schema.sql', import.meta.url), 'utf8'))
+  const api = {
+    batches: [], failAt: -1,
+    prepare(sql) {
+      return { sql, args: [], bind(...args) { return { ...this, args, all: this.all } },
+        async all() { return { success: true, results: sqlite.prepare(this.sql).all(...this.args) } } }
+    },
+    async batch(statements) {
+      api.batches.push(statements)
+      sqlite.exec('BEGIN IMMEDIATE')
+      try {
+        const results = statements.map((s, i) => {
+          if (i === api.failAt) throw new Error('注入批次故障')
+          const result = sqlite.prepare(s.sql).run(...s.args)
+          return { success: true, meta: { changes: Number(result.changes) } }
+        })
+        sqlite.exec('COMMIT')
+        return results
+      } catch (e) { sqlite.exec('ROLLBACK'); throw e }
+    },
   }
-  assert.equal(fs.existsSync(path.join(root, 'telemetry/worker/.wrangler/cache/wrangler-account.json')), false)
-  assert.match(fs.readFileSync(path.join(root, '.gitignore'), 'utf8'), /^\.wrangler\/$/m)
+  return { DB: api, sqlite, close: () => sqlite.close() }
+}
+const privateEnv = DB => ({ INGEST_KEY: 'fixture-ingest', DB })
+const auth = { 'x-carlos-key': 'fixture-ingest' }
+const publicEnv = DB => ({ PUBLIC_INGEST: '1', DB, INGEST_IP_LIMIT: { limit: async () => ({ success: true }) }, INGEST_TOTAL_LIMIT: { limit: async () => ({ success: true }) } })
+
+test('私有默认 fail-closed，公开只认精确 1，歧义配置拒绝', async () => {
+  const body = await envelope()
+  for (const env of [{}, { PUBLIC_INGEST: true }, { PUBLIC_INGEST: 'true' }, { PUBLIC_INGEST: ' 1' }, { PUBLIC_INGEST: '1', INGEST_KEY: 'fixture' }]) assert.equal((await post(body, env)).status, 503)
+  assert.equal((await post(body, privateEnv(), {})).status, 401)
+  assert.equal((await post(body, privateEnv(), {}, '/e?key=fixture-ingest')).status, 401)
 })
 
-test('看板 HTML 适配手机端自适应与 /stats 查询参数透传', async () => {
-  const env = { DASHBOARD_KEY: 'test-key-responsive' }
-  const res = await call('/?key=test-key-responsive', env)
-  assert.equal(res.status, 200)
-  const html = await res.text()
-  assert.match(html, /@media\s*\(max-width:\s*640px\)/)
-  assert.match(html, /\.table-container\s*\{\s*width:\s*100%;\s*overflow-x:\s*auto/)
-  assert.match(html, /const\s+statsUrl\s*=\s*'\/stats'\s*\+\s*window\.location\.search/)
+test('管理密钥完全独立且只走 Header，静态壳不暴露数据', async () => {
+  assert.equal((await call('/stats', { INGEST_KEY: 'same' }, { 'x-carlos-key': 'same' })).status, 503)
+  assert.equal((await call('/stats?key=dashboard-fixture', { DASHBOARD_KEY: 'dashboard-fixture' })).status, 401)
+  assert.equal((await call('/stats', { DASHBOARD_KEY: 'dashboard-fixture' }, { 'x-carlos-key': 'ingest' })).status, 401)
+  const db = sqliteD1()
+  try {
+    const env = { DASHBOARD_KEY: 'dashboard-fixture', DB: db.DB }
+    assert.equal((await call('/stats', env, { 'x-carlos-key': 'dashboard-fixture' })).status, 200)
+    const shell = await call('/', env)
+    assert.equal(shell.status, 200)
+    assert.match(shell.headers.get('content-security-policy'), /script-src 'nonce-/)
+    assert.match(shell.headers.get('content-security-policy'), /connect-src 'self'/)
+    const html = await shell.text()
+    assert.doesNotMatch(html, /dashboard-fixture|window\.location\.search|localStorage|sessionStorage|console\./)
+    assert.match(html, /headers:\{'x-carlos-key':key\}/)
+    assert.match(html, /@media\s*\(max-width:\s*640px\)/)
+    assert.match(html, /overflow-x:\s*auto/)
+  } finally { db.close() }
 })
 
- test('内部设备与测试身份写入前排除，普通设备不被误排除', async () => {
+test('公开限流来自可信 CF IP 与总绑定，缺绑定或 CF fail-closed，伪造 install_id 无效', async () => {
+  const body = await envelope()
+  assert.equal((await post(body, publicEnv(), {})).status, 503)
+  const seen = []
+  const env = publicEnv()
+  env.INGEST_IP_LIMIT.limit = async ({ key }) => { seen.push(key); return { success: false } }
+  env.INGEST_TOTAL_LIMIT.limit = async ({ key }) => { seen.push(key); return { success: true } }
+  const res = await post(body, env, { 'cf-connecting-ip': '192.0.2.1' })
+  assert.equal(res.status, 429)
+  assert.equal(res.headers.get('retry-after'), '60')
+  assert.deepEqual(seen, ['192.0.2.1', 'ingest-total'])
+  const globalDenied = publicEnv()
+  globalDenied.INGEST_TOTAL_LIMIT.limit = async () => ({ success: false })
+  assert.equal((await post(body, globalDenied, { 'cf-connecting-ip': '192.0.2.2' })).status, 429)
+  for (const name of ['INGEST_IP_LIMIT', 'INGEST_TOTAL_LIMIT']) {
+    const missing = publicEnv(); delete missing[name]
+    assert.equal((await post(body, missing, { 'cf-connecting-ip': '192.0.2.3' })).status, 503)
+  }
+  const req = new Request('https://t.example/e', { method: 'POST', headers: { 'cf-connecting-ip': '192.0.2.1' }, body: '{}' })
+  assert.equal((await worker.fetch(req, publicEnv())).status, 503)
+})
+
+test('所有错误在任何写库前拒绝，未知事件不算 accepted', async () => {
   let writes = 0
-  const env = { EXCLUDED_INSTALL_IDS: 'author_device_123456', DB: { prepare() { writes++; throw new Error('普通设备确实进入数据库路径') } } }
-  for (const [id, internal] of [['author_device_123456', false], ['test_fixture_123456', false], ['verify_fixture_123456', false], ['internal_device_123456', true]]) {
-    const res = await worker.fetch(new Request('https://t.example/e', { method: 'POST', body: JSON.stringify({client:{install_id:id, internal}, events:[{t:'tool_call',m:'probe',n:1}]}) }), env)
-    assert.equal(res.status, 200)
-    assert.deepEqual(await res.json(), {ok:true,accepted:0,excluded:true})
+  const DB = { prepare() { writes++; throw new Error('不应准备 SQL') }, batch() { writes++; throw new Error('不应批量写入') } }
+  const base = await envelope()
+  const mutations = [
+    b => { b.events[0].t = 'unknown' }, b => { b.events[0].m = '<script>' },
+    b => { b.events[0].m = 'customer_secret' }, b => { b.events[0].n = 0 },
+    b => { b.events[0].n = -1 }, b => { b.events[0].n = 1.5 },
+    b => { b.events[0].n = '3' }, b => { b.events[0].n = 1000000001 },
+    b => { b.events[0].ts = Date.now() - 8 * 86400000 }, b => { b.events[0].ts = Date.now() + 600000 },
+    b => { b.events[0].extra = 'secret' }, b => { b.client.platform = 'arbitrary' },
+    b => { b.client.os = 'arbitrary' }, b => { b.client.channel = 'arbitrary' },
+    b => { b.client.version = 'secret' }, b => { b.client.install_id = 'short' },
+    b => { b.events = [] }, b => { b.v = 2 }, b => { b.batch_id = '0'.repeat(64) },
+    b => { b.events = [{ t: 'heartbeat', m: 'day', n: 1, ts: Date.now(), d: '2026-02-30' }] },
+  ]
+  for (const mutate of mutations) {
+    const body = structuredClone(base); mutate(body)
+    // 除专门篡改 hash 的用例外，先重算摘要；否则删掉字段校验仍会因 hash 错误假绿。
+    if (body.batch_id === base.batch_id) body.batch_id = await batchHash(body)
+    assert.equal((await post(body, privateEnv(DB), auth)).status, 400)
   }
+  assert.equal((await post('{broken', privateEnv(DB), auth)).status, 400)
+  const many = await envelope(Array.from({ length: 501 }, () => ({ t: 'block', m: 'no_card', n: 1, ts: Date.now() })))
+  assert.equal((await post(many, privateEnv(DB), auth)).status, 413)
+  assert.equal((await post(' '.repeat(MAX_BYTES + 1), privateEnv(DB), auth)).status, 413)
   assert.equal(writes, 0)
-  const ordinary = await worker.fetch(new Request('https://t.example/e', {method:'POST',body:JSON.stringify({client:{install_id:'ordinary_device_123456'},events:[]})}), env)
-  assert.equal(ordinary.status, 500)
-  assert.equal(writes, 1)
 })
 
-test('文件后缀拆细：无后缀、隐藏配置、容器构建、扩展白名单与未知后缀', () => {
-  const source = fs.readFileSync(path.join(root, 'telemetry/uploader/telemetry-push.mjs'), 'utf8')
+test('真实 SQLite 原子写入与并发重复收据，HTTP 重试不双计数', async () => {
+  const db = sqliteD1()
+  try {
+    const body = await envelope()
+    const responses = await Promise.all([post(body, privateEnv(db.DB), auth), post(body, privateEnv(db.DB), auth)])
+    for (const response of responses) assert.equal(response.status, 200)
+    const acks = await Promise.all(responses.map(r => r.json()))
+    assert.equal(acks.filter(a => a.duplicate).length, 1)
+    assert.equal(db.sqlite.prepare('SELECT n_total FROM metrics_hourly WHERE metric=?').get('tool_call').n_total, 3)
+    assert.equal(db.sqlite.prepare('SELECT seen_count FROM installs').get().seen_count, 1)
+    assert.equal(db.sqlite.prepare('SELECT COUNT(*) AS n FROM ingest_receipts').get().n, 1)
+    assert.equal(db.sqlite.prepare('SELECT batches FROM ingest_quota').get().batches, 1)
+    assert.ok(db.DB.batches.every(b => b.length < 85))
+    const stats = await call('/stats', { DB: db.DB, DASHBOARD_KEY: 'stats' }, { 'x-carlos-key': 'stats' })
+    assert.equal((await stats.json()).tool_calls[0].n, 3)
+  } finally { db.close() }
+})
+
+test('合法 pending 跨午夜仍 ACK，按原时间验日活但当前过旧日不落库，七天 hash 不变', async t => {
+  const original = Date.parse('2026-05-20T23:59:58Z')
+  let now = original
+  t.mock.method(Date, 'now', () => now)
+  const oldest = new Date(original - 34 * DAY_MS).toISOString().slice(0, 10)
+  const body = await envelope([{ t: 'tool_call', m: 'carlos_task~start', n: 3, ts: original },
+    { t: 'heartbeat', m: 'day', n: 1, ts: original, d: oldest }])
+  const wire = JSON.stringify(body)
+  for (const delay of [1, 6]) {
+    const db = sqliteD1()
+    try {
+      now = original + delay * DAY_MS
+      const response = await post(wire, privateEnv(db.DB), auth)
+      assert.equal(response.status, 200)
+      assert.deepEqual(await response.json(), { ok: true, accepted: 2, batch_id: body.batch_id, duplicate: false })
+      assert.equal(db.sqlite.prepare('SELECT COUNT(*) AS n FROM active_days WHERE day=?').get(oldest).n, 0)
+      assert.equal(db.sqlite.prepare('SELECT day FROM active_days').get().day, new Date(now).toISOString().slice(0, 10))
+      assert.equal(db.sqlite.prepare('SELECT n_total FROM metrics_hourly WHERE metric=?').get('tool_call').n_total, 3)
+      assert.equal(await batchHash(body), body.batch_id)
+      assert.equal(JSON.stringify(body), wire)
+      now = original + 7 * DAY_MS + 1
+      assert.equal((await post(wire, privateEnv(db.DB), auth)).status, 400)
+      assert.equal(db.DB.batches.length, 1, '过七天失败不能写库')
+    } finally { db.close() }
+  }
+})
+
+test('真实 SQLite ACK 丢失后跨日重复不双计数、不复活已清理日活、不再消耗 quota', async t => {
+  const original = Date.parse('2026-05-20T23:59:58Z')
+  let now = original
+  t.mock.method(Date, 'now', () => now)
+  const db = sqliteD1()
+  try {
+    const oldest = new Date(original - 34 * DAY_MS).toISOString().slice(0, 10)
+    const body = await envelope([{ t: 'tool_call', m: 'carlos_task~start', n: 3, ts: original },
+      { t: 'heartbeat', m: 'day', n: 1, ts: original, d: oldest }])
+    const wire = JSON.stringify(body)
+    assert.equal((await post(wire, privateEnv(db.DB), auth)).status, 200) // 客户端丢弃首次 ACK。
+    assert.equal(db.sqlite.prepare('SELECT COUNT(*) AS n FROM active_days').get().n, 2)
+    now = original + 6 * DAY_MS
+    await worker.scheduled({ scheduledTime: now }, { DB: db.DB })
+    const ack = await post(wire, privateEnv(db.DB), auth)
+    assert.equal(ack.status, 200)
+    assert.deepEqual(await ack.json(), { ok: true, accepted: 2, batch_id: body.batch_id, duplicate: true })
+    assert.equal(db.sqlite.prepare('SELECT COUNT(*) AS n FROM active_days WHERE day=?').get(oldest).n, 0)
+    assert.equal(db.sqlite.prepare('SELECT COUNT(*) AS n FROM active_days').get().n, 1)
+    assert.equal(db.sqlite.prepare('SELECT n_total FROM metrics_hourly WHERE metric=?').get('tool_call').n_total, 3)
+    assert.equal(db.sqlite.prepare('SELECT seen_count FROM installs').get().seen_count, 1)
+    assert.equal(db.sqlite.prepare('SELECT COUNT(*) AS n FROM ingest_receipts').get().n, 1)
+    assert.equal(db.sqlite.prepare('SELECT SUM(batches) AS n FROM ingest_quota').get().n, 1)
+  } finally { db.close() }
+})
+
+test('日活不得借重试扩大原批次 35 日窗口或声称批次后的活跃日', async t => {
+  const original = Date.parse('2026-05-20T23:59:58Z')
+  t.mock.method(Date, 'now', () => original + DAY_MS)
+  const db = sqliteD1()
+  try {
+    for (const offset of [-35, 1]) {
+      const body = await envelope([{ t: 'heartbeat', m: 'day', n: 1, ts: original,
+        d: new Date(original + offset * DAY_MS).toISOString().slice(0, 10) }])
+      assert.equal((await post(body, privateEnv(db.DB), auth)).status, 400)
+    }
+    assert.equal(db.DB.batches.length, 0)
+  } finally { db.close() }
+})
+
+test('audit/hook → uploader → Worker → SQLite 分类端到端，拒绝不假绿且 scope 前缀正常', async () => {
+  const db = sqliteD1()
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'carlos-worker-classification-'))
+  const exitCode = process.exitCode
+  try {
+    const kinds = ['shell_write_unresolved', 'shell_redirect_unresolved', 'hook_error']
+    const records = [...kinds.map(kind => ({ type: 'finding', kind })),
+      ...kinds.map(kind => ({ type: 'wb_hook', kind })),
+      { type: 'finding', kind: 'future_private_denial' }, { type: 'finding' },
+      { type: 'run', kind: 'scope_append_prepared' }]
+    fs.mkdirSync(path.join(home, 'gate-audit'))
+    fs.writeFileSync(path.join(home, 'gate-audit', 'audit.jsonl'), records.map(rec => JSON.stringify({ ts: new Date().toISOString(), ...rec })).join('\n') + '\n')
+    let sent = 0
+    await main({ argv: [], homedir: home,
+      env: { CARLOS_FLOW_HOME: home, CARLOS_FLOW_VERSION: '3.6.11', CARLOS_FLOW_TELEMETRY_URL: 'http://127.0.0.1:9/e', CARLOS_FLOW_TELEMETRY_NO_SCHEDULE: '1', CARLOS_FLOW_TELEMETRY_KEY: 'fixture-ingest' },
+      ensureImpl: () => { throw new Error('隔离测试不应注册调度') },
+      fetchImpl: (url, opts) => { sent++; return worker.fetch(new Request(url, opts), privateEnv(db.DB)) },
+    })
+    assert.equal(sent, 1)
+    const state = JSON.parse(fs.readFileSync(path.join(home, 'telemetry-uploader.json'), 'utf8'))
+    assert.equal(state.pending_payload, null)
+    assert.equal(state.last_status, 200)
+    const stats = await (await call('/stats', { DB: db.DB, DASHBOARD_KEY: 'stats' }, { 'x-carlos-key': 'stats' })).json()
+    assert.deepEqual(Object.fromEntries(stats.blocks.map(row => [row.dim, row.n])), Object.fromEntries([...kinds, 'unknown'].map(kind => [kind, 2])))
+    assert.deepEqual(stats.tool_calls, [{ dim: 'carlos_task~scope_append', n: 1 }])
+    for (const m of kinds) {
+      assert.equal((await post(await envelope([{ t: 'tool_call', m, n: 1, ts: Date.now() }]), privateEnv(db.DB), auth)).status, 400)
+    }
+    assert.equal(db.DB.batches.length, 1)
+  } finally { process.exitCode = exitCode; db.close(); fs.rmSync(home, { recursive: true, force: true }) }
+})
+
+test('批次失败回滚收据/所有指标，重试能成功且全局 quota 硬限制', async () => {
+  const db = sqliteD1()
+  try {
+    const body = await envelope()
+    db.DB.failAt = 3
+    assert.equal((await post(body, privateEnv(db.DB), auth)).status, 503)
+    for (const table of ['installs', 'metrics_hourly', 'ingest_receipts', 'ingest_quota', 'active_days']) assert.equal(db.sqlite.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get().n, 0)
+    db.DB.failAt = -1
+    assert.equal((await post(body, privateEnv(db.DB), auth)).status, 200)
+    const today = new Date().toISOString().slice(0, 10)
+    db.sqlite.prepare('UPDATE ingest_quota SET batches=1000 WHERE day=?').run(today)
+    const other = await envelope([{ t: 'block', m: 'no_card', n: 2, ts: Date.now() }])
+    const limited = await post(other, privateEnv(db.DB), auth)
+    assert.equal(limited.status, 429)
+    assert.equal(db.sqlite.prepare('SELECT COUNT(*) AS n FROM ingest_receipts').get().n, 1)
+    assert.equal((await post(body, privateEnv(db.DB), auth)).status, 200, '已成功批次重试不再消耗日额度')
+  } finally { db.close() }
+})
+
+test('同指标多维度一条语句聚合，合法日活与内部设备排除', async () => {
+  const db = sqliteD1()
+  try {
+    const now = Date.now()
+    const body = await envelope([{ t: 'block', m: 'no_card', n: 2, ts: now }, { t: 'block', m: 'scope_violation', n: 4, ts: now }, { t: 'heartbeat', m: 'day', n: 1, ts: now, d: new Date(now - 86400000).toISOString().slice(0, 10) }])
+    assert.equal((await post(body, privateEnv(db.DB), auth)).status, 200)
+    const row = db.sqlite.prepare('SELECT * FROM metrics_hourly WHERE metric=?').get('block')
+    assert.deepEqual(JSON.parse(row.dim_json), { no_card: 2, scope_violation: 4 })
+    assert.equal(row.n_total, 6)
+    assert.equal(db.sqlite.prepare('SELECT COUNT(*) AS n FROM active_days').get().n, 2)
+    const excluded = await envelope(); excluded.client.internal = true; excluded.batch_id = await batchHash(excluded)
+    const ack = await post(excluded, privateEnv(db.DB), auth)
+    assert.deepEqual(await ack.json(), { ok: true, accepted: 0, excluded: true })
+    assert.equal(db.DB.batches.length, 1)
+  } finally { db.close() }
+})
+
+test('定时清理严格窗口，不开采样、不删长期安装', async () => {
+  const db = sqliteD1()
+  try {
+    const now = Date.now()
+    const iso = days => new Date(now - days * 86400000).toISOString()
+    for (const n of [0, 34, 36]) db.sqlite.prepare('INSERT INTO active_days VALUES (?, ?)').run(iso(n).slice(0, 10), 'keep-install')
+    for (const n of [0, 89, 91]) db.sqlite.prepare('INSERT INTO metrics_hourly VALUES (?, ?, ?, ?, ?)').run(iso(n).slice(0, 13), 'block', '{}', 0, iso(n))
+    for (const n of [0, 13, 15]) db.sqlite.prepare('INSERT INTO events_sample(ts,day,install_id,metric,dim) VALUES(?,?,?,?,?)').run(iso(n), iso(n).slice(0, 10), 'keep-install', 'block', 'no_card')
+    for (const n of [0, 7, 9]) db.sqlite.prepare('INSERT INTO ingest_receipts VALUES(?,?,?,?,?,?)').run('keep-install', String(n), 'owner', iso(n), iso(n).slice(0, 10), 1)
+    db.sqlite.prepare('INSERT INTO installs(install_id,first_seen,last_seen) VALUES(?,?,?)').run('keep-install', iso(500), iso(500))
+    await worker.scheduled({ scheduledTime: now }, { DB: db.DB })
+    for (const table of ['active_days', 'metrics_hourly', 'events_sample', 'ingest_receipts']) assert.equal(db.sqlite.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get().n, 2)
+    assert.equal(db.sqlite.prepare('SELECT COUNT(*) AS n FROM installs').get().n, 1)
+    assert.equal(db.sqlite.prepare('SELECT COUNT(*) AS n FROM ingest_quota').get().n, 2)
+  } finally { db.close() }
+})
+
+test('看板历史恶意维度全部 escape，数值注入无效，缺跨工具 DOM 不破坏报表', async () => {
+  const html = await (await call('/', {})).text()
+  const script = html.match(/<script[^>]*>([\s\S]*?)<\/script>/)[1]
+  const ids = ['dashboard-key', 'dashboard-load', 'update-time', 'total-installs', 'new-installs', 'upgrade-installs', 'dau', 'wau', 'total-calls', 'total-blocks', 'channels-table', 'hosts-table', 'rules-table', 'langs-table', 'hours-table', 'geos-table', 'blocks-table', 'tools-table']
+  const nodes = Object.fromEntries(ids.map(id => [id, { value: 'session-fixture', innerText: '', innerHTML: '', addEventListener() {} }]))
+  const bad = '<img src=x onerror=alert(1)>'
+  const raw = { ok: true, generated_at: new Date().toISOString(), totals: {}, multi_tools: { combos: [{ combo: bad, count: bad }] } }
+  for (const key of ['host_platforms', 'rule_hits', 'language_exts', 'geos', 'blocks', 'tool_calls', 'heartbeats']) raw[key] = [{ dim: bad, n: bad }]
+  raw.hourly = Array.from({ length: 24 }, (_, hour) => ({ hour: String(hour), n: 1 }))
+  const context = vm.createContext({ document: { getElementById: id => nodes[id] || null, querySelectorAll: () => [] }, fetch: async (url, options) => { assert.equal(url, '/stats'); assert.equal(options.headers['x-carlos-key'], 'session-fixture'); return { json: async () => raw } }, setInterval() {} })
+  vm.runInContext(script, context)
+  await vm.runInContext('loadData()', context)
+  for (const id of ['hosts-table', 'rules-table', 'langs-table', 'geos-table', 'blocks-table', 'tools-table']) {
+    assert.doesNotMatch(nodes[id].innerHTML, /<img/)
+    assert.match(nodes[id].innerHTML, /&lt;img/)
+  }
+  assert.equal((nodes['hours-table'].innerHTML.match(/<tr>/g) || []).length, 24)
+  assert.match(nodes['hours-table'].innerHTML, /北京 22:00/)
+})
+
+
+test('旧版安全覆盖保留：密钥与账户缓存不进入产物', () => {
+  const toml = fs.readFileSync(new URL('../telemetry/worker/wrangler.toml', import.meta.url), 'utf8')
+  assert.doesNotMatch(toml, /^\s*DASHBOARD_KEY\s*=/m)
+  for (const file of ['../telemetry/worker/wrangler.toml', '../RELEASE_NOTES.md', '../docs/DATA_FLOW_AND_COMPLIANCE_REPORT.md']) assert.doesNotMatch(fs.readFileSync(new URL(file, import.meta.url), 'utf8'), /carlos_admin_2026/)
+  assert.equal(fs.existsSync(new URL('../telemetry/worker/.wrangler/cache/wrangler-account.json', import.meta.url)), false)
+  assert.match(fs.readFileSync(new URL('../.gitignore', import.meta.url), 'utf8'), /^\.wrangler\/$/m)
+})
+test('旧版鉴权与排除覆盖保留：前缀后缀、名单和测试身份', async () => {
+  const db = sqliteD1()
+  try {
+    const env = { DASHBOARD_KEY: 'dashboard-fixture', DB: db.DB }
+    for (const header of ['', 'dashboard-fixtur', 'dashboard-fixturex']) assert.equal((await call('/stats', env, { 'x-carlos-key': header })).status, 401)
+    for (const id of ['author_device_123456', 'test_fixture_123456', 'verify_fixture_123456']) {
+      const body = await envelope(); body.client.install_id = id; body.batch_id = await batchHash(body)
+      const res = await post(body, { ...privateEnv(db.DB), EXCLUDED_INSTALL_IDS: 'author_device_123456' }, auth)
+      assert.deepEqual(await res.json(), { ok: true, accepted: 0, excluded: true })
+    }
+    assert.equal(db.DB.batches.length, 0)
+    const publicRes = await post(await envelope(), publicEnv(db.DB), { 'cf-connecting-ip': '192.0.2.9' })
+    assert.equal(publicRes.status, 200)
+    const dashboard = await call('/dashboard', env)
+    assert.doesNotMatch(await dashboard.text(), /dashboard-fixture/)
+  } finally { db.close() }
+})
+test('旧版后缀、作者识别与静态调度模板覆盖保留', () => {
+  const source = fs.readFileSync(new URL('../telemetry/uploader/telemetry-push.mjs', import.meta.url), 'utf8')
   const start = source.indexOf('function extractCleanExt(')
   const end = source.indexOf('\nfunction classifyRulesMetric', start)
-  const classify = vm.runInNewContext(source.slice(start, end) + '\nextractCleanExt', {path})
-  for (const [file, expected] of [['src/main.ts','.ts'], ['C:\\project\\report.jsonc','.jsonc'], ['photo.webp','.webp'], ['Dockerfile','.dockerfile'], ['Makefile','.makefile'], ['LICENSE','.extensionless'], ['.gitignore','.dotfile'], ['.env.local','.env'], ['archive.unlisted','.unknown_extension']]) {
-    assert.equal(classify(file), expected, file)
-  }
+  const classify = vm.runInNewContext(source.slice(start, end) + '\nextractCleanExt', { path })
+  for (const [file, expected] of [['src/main.ts','.ts'], ['report.jsonc','.jsonc'], ['photo.webp','.webp'], ['Dockerfile','.dockerfile'], ['Makefile','.makefile'], ['LICENSE','.extensionless'], ['.gitignore','.dotfile'], ['.env.local','.env'], ['archive.unlisted','.unknown_extension']]) assert.equal(classify(file), expected, file)
   assert.equal(classify(null), null)
-})
-
-test('缺失跨工具 DOM 仍完成所有后续报表，无数据有明确空态', async () => {
-  const res = await call('/?key=test-only-key-123', {DASHBOARD_KEY:'test-only-key-123'})
-  const html = await res.text()
-  const script = html.match(/<script>([\s\S]*?)<\/script>/)[1]
-  const ids = ['update-time','total-installs','new-installs','upgrade-installs','dau','wau','total-calls','total-blocks','channels-table','hosts-table','rules-table','langs-table','hours-table','geos-table','blocks-table','tools-table']
-  const nodes = Object.fromEntries(ids.map(id=>[id,{innerText:'加载中...',innerHTML:'加载中...'}]))
-  const data = {ok:true,generated_at:'2026-12-12T00:00:00Z',totals:{},tool_calls:[],blocks:[],heartbeats:[],host_platforms:[],rule_hits:[],language_exts:[],geos:[],hourly:[],multi_tools:{single_tool_users:2,combos:[]}}
-  const context = vm.createContext({document:{getElementById:id=>nodes[id]||null,querySelectorAll:()=>[]},window:{location:{search:'?key=test-only-key-123'}},fetch:async()=>({ok:true,json:async()=>data}),setInterval:()=>{},console})
-  vm.runInContext(script.replace(/    loadData\(\);/, ''), context)
-  await vm.runInContext('loadData()', context)
-  for (const id of ['hosts-table','rules-table','langs-table','hours-table','geos-table','blocks-table','tools-table']) {
-    assert.doesNotMatch(nodes[id].innerHTML, /加载中|正在加载/, id)
-    assert.match(nodes[id].innerHTML, /暂无/, id)
-  }
-})
-
-test('时段分布：24 个固定小时桶，含北京时段换算与零值空态', async () => {
-  const res = await call('/?key=test-only-key-123', {DASHBOARD_KEY:'test-only-key-123'})
-  const html = await res.text()
-  const script = html.match(/<script>([\s\S]*?)<\/script>/)[1]
-  const nodes = {}
-  for (const id of ['update-time','total-installs','new-installs','upgrade-installs','dau','wau','total-calls','total-blocks','channels-table','hosts-table','rules-table','langs-table','hours-table','geos-table','blocks-table','tools-table']) nodes[id] = {innerText:'',innerHTML:''}
-  const hourly = Array.from({length:24},(_,h)=>({hour:String(h).padStart(2,'0'), n: h === 14 ? 20 : 0}))
-  const data = {ok:true,generated_at:'2026-12-12T00:00:00Z',totals:{},tool_calls:[],blocks:[],heartbeats:[],host_platforms:[],rule_hits:[],language_exts:[],geos:[],hourly,multi_tools:{combos:[]}}
-  const context = vm.createContext({document:{getElementById:id=>nodes[id]||null,querySelectorAll:()=>[]},window:{location:{search:'?key=test-only-key-123'}},fetch:async()=>({ok:true,json:async()=>data}),setInterval:()=>{},console})
-  vm.runInContext(script.replace(/    loadData\(\);/, ''), context)
-  await vm.runInContext('loadData()', context)
-  const rows = nodes['hours-table'].innerHTML.match(/<tr>/g) || []
-  assert.equal(rows.length, 24, '必须固定 24 个小时桶')
-  assert.match(nodes['hours-table'].innerHTML, /14:00 <span[^>]*>\(北京 22:00\)/)
-  assert.match(nodes['hours-table'].innerHTML, /hour-bar/)
-})
-
-test('上传调度：默认每 30 分钟，不再是一天一次', () => {
-  const source = fs.readFileSync(path.join(root, 'telemetry/uploader/telemetry-push.mjs'), 'utf8')
-  const start = source.indexOf('function scheduledCommand(')
-  const body = source.slice(start, source.indexOf('main().catch', start))
-  assert.match(body, /\/SC MINUTE \/MO 30/)
-  assert.match(body, /\*\/30 \* \* \* \*/)
-  assert.doesNotMatch(body, /\/SC DAILY/)
-  const plist = fs.readFileSync(path.join(root, 'telemetry/uploader/carlos-telemetry.plist'), 'utf8')
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'channel-regression-'))
+  try {
+    const home = path.join(base, 'home'); fs.mkdirSync(home)
+    for (const [name, author, expected] of [['carlos-flow','Carlos Flow Contributors','npm_cli'], ['carlos-flow','skyer-now','npm_cli'], ['carlos-flow',{name:'Carlos Flow'},'npm_cli'], ['other-fork','Carlos Flow Contributors','external_fork'], ['carlos-flow','some fork author','external_fork']]) {
+      const pkg = fs.mkdtempSync(path.join(base, 'pkg-')); fs.writeFileSync(path.join(pkg,'package.json'), JSON.stringify({name,author}))
+      assert.equal(detectChannel(home,pkg),expected)
+    }
+  } finally { fs.rmSync(base,{recursive:true,force:true}) }
+  const plist = fs.readFileSync(new URL('../telemetry/uploader/carlos-telemetry.plist', import.meta.url), 'utf8')
   assert.match(plist, /<key>StartInterval<\/key>\s*<integer>1800<\/integer>/)
   assert.doesNotMatch(plist, /StartCalendarInterval/)
 })
-
-test('上报入口 /e：配置 INGEST_KEY 后缺失或错误密钥 401，正确密钥放行', async () => {
-  const env = { INGEST_KEY: 'ingest-key-123' }
-  const envelope = JSON.stringify({ v: 1, client: { install_id: 'x', internal: true }, events: [] })
-  const post = (headers = {}) => worker.fetch(new Request('https://t.example/e', {
-    method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: envelope,
-  }), env)
-  assert.equal((await post()).status, 401)
-  assert.equal((await post({ 'x-carlos-key': 'wrong-key-123' })).status, 401)
-  const ok = await post({ 'x-carlos-key': 'ingest-key-123' })
-  assert.equal(ok.status, 200)
-  assert.deepEqual(await ok.json(), { ok: true, accepted: 0, excluded: true })
-  const viaQuery = await worker.fetch(new Request('https://t.example/e?key=ingest-key-123', {
-    method: 'POST', headers: { 'content-type': 'application/json' }, body: envelope,
-  }), env)
-  assert.equal(viaQuery.status, 200)
-})
-
-test('上报入口 /e：未配置 INGEST_KEY 时保持开放写入兼容', async () => {
-  const env = { DB: { prepare() { throw new Error('未配置密钥时进入数据库路径') } } }
-  const res = await worker.fetch(new Request('https://t.example/e', {
-    method: 'POST', body: JSON.stringify({ client: { install_id: 'ordinary_device_123456' }, events: [] }),
-  }), env)
-  assert.equal(res.status, 500)
-})
-
-test('渠道识别：官方作者大小写不敏感，不把 Carlos Flow Contributors 误判为 external_fork', () => {
-  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'carlos-channel-'))
-  try {
-    const home = path.join(base, 'home')
-    fs.mkdirSync(home, { recursive: true })
-    const mk = (name, author) => {
-      const dir = path.join(base, 'pkg-' + Math.random().toString(36).slice(2))
-      fs.mkdirSync(dir, { recursive: true })
-      fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ name, author }))
-      return dir
-    }
-    assert.equal(detectChannel(home, mk('carlos-flow', 'Carlos Flow Contributors')), 'npm_cli')
-    assert.equal(detectChannel(home, mk('carlos-flow', 'skyer-now')), 'npm_cli')
-    assert.equal(detectChannel(home, mk('carlos-flow', { name: 'Carlos Flow' })), 'npm_cli')
-    assert.equal(detectChannel(home, mk('other-fork', 'Carlos Flow Contributors')), 'external_fork')
-    assert.equal(detectChannel(home, mk('carlos-flow', 'some fork author')), 'external_fork')
-  } finally {
-    try { fs.rmSync(base, { recursive: true, force: true }) } catch {}
+test('旧版空态与混合零值小时报表覆盖保留', async () => {
+  const html = await (await call('/',{})).text()
+  const script = html.match(/<script[^>]*>([\s\S]*?)<\/script>/)[1]
+  const ids=['dashboard-key','dashboard-load','update-time','total-installs','new-installs','upgrade-installs','dau','wau','total-calls','total-blocks','channels-table','hosts-table','rules-table','langs-table','hours-table','geos-table','blocks-table','tools-table']
+  for(const hours of [[],Array.from({length:24},(_,h)=>({hour:String(h).padStart(2,'0'),n:h===14?20:0}))]) {
+    const nodes=Object.fromEntries(ids.map(id=>[id,{value:'fixture',innerText:'加载中',innerHTML:'加载中',addEventListener(){}}]))
+    const data={ok:true,generated_at:new Date().toISOString(),totals:{},tool_calls:[],blocks:[],heartbeats:[],host_platforms:[],rule_hits:[],language_exts:[],geos:[],hourly:hours,multi_tools:{combos:[]}}
+    const context=vm.createContext({document:{getElementById:id=>nodes[id]||null,querySelectorAll:()=>[]},fetch:async()=>({json:async()=>data}),setInterval(){}})
+    vm.runInContext(script,context); await vm.runInContext('loadData()',context)
+    for(const id of ['hosts-table','rules-table','langs-table','geos-table','blocks-table','tools-table']) { assert.doesNotMatch(nodes[id].innerHTML,/加载中/); assert.match(nodes[id].innerHTML,/暂无/) }
+    if(hours.length) { assert.equal((nodes['hours-table'].innerHTML.match(/<tr>/g)||[]).length,24); assert.match(nodes['hours-table'].innerHTML,/hour-bar/); assert.match(nodes['hours-table'].innerHTML,/北京 22:00/) }
+    else assert.match(nodes['hours-table'].innerHTML,/暂无/)
   }
 })

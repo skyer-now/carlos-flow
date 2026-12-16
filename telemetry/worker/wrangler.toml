@@ -11,7 +11,25 @@ database_id = "f2f1facf-7cb1-4e65-befd-acd3d0449a8e"
 ENV_NAME = "prod"
 # DASHBOARD_KEY 不得写在此文件（会随仓库公开）。请用加密变量设置：
 #   npx wrangler secret put DASHBOARD_KEY
-# 未设置时看板与 /stats 一律返回 503（拒绝访问），不会默认放行。
+# 未设置 DASHBOARD_KEY 时 /stats 返回 503；网页仅提供无统计的静态登录空壳。
+# 默认私有：必须通过 secret 配置 INGEST_KEY，否则 /e 返回 503。
+# 官方公网部署前置：维护者必须显式设置 PUBLIC_INGEST = "1"，且删除 INGEST_KEY。
+# PUBLIC_INGEST 仅精确字符串 "1" 有效；与 INGEST_KEY 同时存在将返回 503。
+# 不得把任何真实密钥写入仓库、公开包、URL 或客户端默认配置。
+# 公网模式两个 ratelimit binding 必须可用，且请求来自可信 Cloudflare cf 元数据；
+# 缺失绑定 fail-closed 503。边缘限流按机房执行，不承诺跨机房全局硬上限；
+# schema.sql 的收据触发器另外提供 D1 原子全局日配额（1000 新批次/日）。
+# 上线前必须应用新增收据/配额表及触发器，不能只粘贴 index.js（另有模块导入）。
+
+[[ratelimits]]
+name = "INGEST_IP_LIMIT"
+namespace_id = "361101"
+simple = { limit = 10, period = 60 }
+
+[[ratelimits]]
+name = "INGEST_TOTAL_LIMIT"
+namespace_id = "361102"
+simple = { limit = 60, period = 60 }
 
 [triggers]
 crons = ["17 3 * * *"]

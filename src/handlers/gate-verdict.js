@@ -10,7 +10,7 @@ import {
   auditRequests,
   readAuditState,
   ok,
-  fail,
+  fail as baseFail,
   guideError,
   resolveRepoRoot,
   dispatchDirInsideProject,
@@ -42,7 +42,7 @@ import { requestDigest, userAuthorized, takeGrant, verifiedTurnTexts, directMode
 import { attachConfirmRequest, isConfirmRelated } from './user-auth.js'
 import { loadProjectSensitiveConfig } from '../protocol.js'
 import { normalizeUnverifiable } from '../unverifiable.js'
-import { extractInsights, formatInsightsText } from '../insights.js'
+import { attachInsightFailure, hostForInsights } from '../insights-runtime.js'
 // 文档卡（kind:'doc'）与绝对路径 scope 的项目根一致性（T7/T8）：规则本体在 card.js，唯一一份。
 import {
   CARD_KINDS,
@@ -92,6 +92,10 @@ const TOOLS = [
           },
         },
     handler: async (args, context, runtime) => {
+      let insightState
+      const sessionId = args?.sessionId || 'unknown'
+      const insightOptions = {}
+      const fail = (message) => attachInsightFailure(baseFail(message), insightState, { sessionId, host: hostForInsights(context, sessionId), insightOptions })
       try {
         const a = args || {}
         // 必须早于失效旧完成/负对照等任何业务写；超长 notes 不能留下半次裁定。
@@ -100,9 +104,8 @@ const TOOLS = [
           kind: 'verdict', verdict: a.verdict, notes: a.notes, role: a.role,
           card_ts: Number.MAX_SAFE_INTEGER,
         })
-        const sessionId = a.sessionId || 'unknown'
         const state = readAuditState(sessionId)
-        const insightOptions = {}
+        insightState = state
         const judgedSnapshot = JSON.stringify(state)
 
         // 裁定闸门的分组与顺序与 docs/TOOL_CONTRACTS.md 第 1.2 节严格一致：
@@ -478,17 +481,13 @@ const TOOLS = [
               violations: scopeCheck.violations,
               introduced: introduced.length,
             })
-            const scopeInsightText = formatInsightsText(
-              extractInsights(state, { scope_violations: scopeCheck.violations || [] }),
-              { includePrompt: false },
-            )
+            insightOptions.scope_violations = scopeCheck.violations || []
             return fail(
               formatError(
                 '检测到越界改动，不能记录 PASS 裁定：' +
                   (scopeCheck.violations || []).join(', ') +
                   '。这些文件不在卡片 scope 白名单内。' +
-                  '请把越界文件加入 scope（重新提交任务卡）后重试，或先撤销这些改动。' +
-                  (scopeInsightText ? '\n\n' + scopeInsightText : ''),
+                  '请把越界文件加入 scope（重新提交任务卡）后重试，或先撤销这些改动。',
               ),
             )
           }
@@ -529,7 +528,7 @@ const TOOLS = [
               const r13 = diffRules.violations.filter((v) => v.rule === 'R13')
               if (r13.length) {
                 insightOptions.r13_violations = r13.map((v) => ({
-                  file: (state.card.scope || [])[0] || '目标文件',
+                  file: v.file || '',
                   message: v.message,
                 }))
               }
@@ -889,7 +888,7 @@ const TOOLS = [
           await buildVerdictResponse({
             state, verdict, notes: a.notes, sessionId, findings, unverifiableList, docAcceptance,
             observesDoc: verdict === 'PASS' && state.card && state.card.kind === 'doc',
-            insightOptions,
+            insightOptions, host: hostForInsights(context, sessionId),
           }),
         )
       } catch (e) {

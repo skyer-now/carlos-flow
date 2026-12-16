@@ -52,7 +52,8 @@ describe('任务2：7天终态会话异步无感自动归档调度器实测与�
     fs.utimesSync(activeStateFile, new Date(eightDaysAgoMs), new Date(eightDaysAgoMs));
 
     // 触发自动归档调度器
-    const customArchiveRoot = path.join(FLOW_HOME, 'test-auto-archive');
+    // 归档目标必须在 FLOW_HOME 外，不能让旧夹具被真实安全边界拒绝后误称调度失败。
+    const customArchiveRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'carlos-test-auto-archive-'));
     scheduleAutoPrune({ olderThanDays: 7, archiveRoot: customArchiveRoot, force: true });
 
     // 等待异步非阻塞定时器执行完毕 (100ms timer + IO)

@@ -14,7 +14,7 @@
 
 Whether you use OpenCode, Claude Code, Kimi CLI, VS Code (GitHub Copilot / Kilo Code), Cursor or Cline — every edit keeps a trail, every incident can be traced back, and every rollback has evidence. Long tasks also burn less context.
 
-> **Constraints live in code, not in prompts.** The agent may disobey; out-of-scope writes still get blocked mechanically.
+> **Constraints live in code, not in prompts.** Mechanical pre-write denial requires a loaded native hook. Speed bumps, MCP facades and post-operation auditing are not universal hard interception.
 
 ---
 
@@ -22,7 +22,7 @@ Whether you use OpenCode, Claude Code, Kimi CLI, VS Code (GitHub Copilot / Kilo 
 
 | Typical failure | What carlos-flow does |
 |---|---|
-| You asked for one endpoint fix; it refactored half the repo | **Scope gate**: a task card pins the allowed files (down to function level). Out-of-scope writes are blocked *before* the tool runs — no reliance on agent goodwill |
+| You asked for one endpoint fix; it refactored half the repo | **Scope gate**: a task card pins allowed files (down to function level). Hosts with loaded pre-write hooks can deny execution; other channels use facade checks, speed bumps or post-operation auditing |
 | It says "all tests pass" without running anything | **Evidence gate**: no real process exit code plus a negative control proving the test can actually fail means it cannot be marked complete; items inherently impossible to verify via machine commands (e.g. aesthetic tone, UX feel) must be explicitly recorded as `unverifiable` with concrete reasons, refusing verbal hand-waving |
 | Tens of thousands of log lines blow up the context | **Output governance**: large output is persisted as an artifact and read back by line ranges; only metadata stays in context |
 
@@ -49,7 +49,7 @@ Whether you use OpenCode, Claude Code, Kimi CLI, VS Code (GitHub Copilot / Kilo 
 | Change audit trail | ✅ hash chain | partial (local SQLite + audit export, no hash chain) | partial (a report per review, no persistent chain) | ❌ none built in |
 | Restore plan | ✅ (plan only, human executes) | ❌ not found | ❌ not found | ❌ none built in |
 | Context governance | ✅ artifact slicing | partial (token budget + loop detection, no large-output slicing) | ❌ none | ❌ none built in |
-| Write/review separation | ✅ dual-axis (standards / spec) | ❌ none | partial (rules + your AI + skeptic pass) | ❌ none built in |
+| Write/review separation | ✅ cross-review (standards / spec) | ❌ none | partial (rules + your AI + skeptic pass) | ❌ none built in |
 | Verification-driven | ✅ negative control must be meaningful | ❌ does not run verify commands | ❌ does not run tests; only flags tests with no assertions | ❌ none built in |
 | Cross-platform unity | ✅ one kernel, many hosts | ✅ 8 agents | ✅ git hook / Claude Code / GitHub Actions | ❌ vendor only |
 
@@ -172,7 +172,16 @@ This change adds the previously missing MCP production wiring. The caller may su
 
 ---
 
-## 🌟 Highlights & New Features in v3.12.1
+## 🌟 Highlights & New Features in v3.12.2
+
+### v3.12.2 Changelog: safety boundaries, production insights and installed-package verification
+
+* Reject wildcard new-file authorization, validate every write target and deny hook failures; opaque scripts belong in the controlled verification entry.
+* Bind insights to the current task and bounded incremental evidence. Keep full evidence separate from Top 2; status reads do not consume suggestions, and issued responses or message matches do not prove a click.
+* Keep default telemetry scheduling while adding persistent opt-out and no automatic reinstall after schedule removal. Ingest mode is explicit, dashboard permission is separate, requests are bounded, writes are idempotent and retention cleanup has a scheduled entry.
+* Share the test plan with CI; stop publication on registry uncertainty and verify package initialization, generated configuration and real MCP calls after installation.
+* Native quick-fill and real host clicks remain evidence-dependent; anonymous device identifiers do not prove user counts.
+
 
 ### v3.12.1 Changelog: telemetry channel classification fix and /e ingest authentication
 

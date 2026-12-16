@@ -279,7 +279,7 @@ export function checkNewFilesBoundary(root, files) {
       return { ok: false, reason: '新文件授权复核遇到无效路径：' + String(p) };
     }
     const rel = normalizeRelPath(p);
-    if (!rel || isAbsoluteLikePath(rel) || escapesRootPath(rel)) {
+    if (!rel || /[*?]/.test(rel) || isAbsoluteLikePath(rel) || escapesRootPath(rel)) {
       return {
         ok: false,
         reason: '新文件授权路径必须是仓库内相对路径：' + p,
@@ -395,6 +395,10 @@ function checkNewFileEntry(p, ctx, opts) {
   const rel = normalizeRelPath(p);
   if (!rel) {
     return reject('新文件授权包含无效路径', '新文件授权包含无效路径');
+  }
+  // 与 scope 同一口径：授权只能列字面路径，不能把通配符变成全仓授权。
+  if (/[*?]/.test(rel)) {
+    return reject('new_files 不支持通配符（* / ?）：' + p, '新文件授权包含通配符：' + p);
   }
   if (isAbsoluteLikePath(rel)) {
     return reject(

@@ -108,6 +108,11 @@ export function verifyEvidenceRun(rootDir) {
   if (!fs.existsSync(manifestFile)) errors.push('缺少 file-manifest.json')
   if (!fs.existsSync(receiptFile)) errors.push('缺少 receipt.json')
   if (errors.length) return { ok: false, errors }
+  const realRoot = fs.realpathSync(rootDir)
+  for (const file of [manifestFile, receiptFile]) {
+    if (!fs.lstatSync(file).isFile() || !fs.realpathSync(file).startsWith(realRoot + path.sep)) errors.push('证据入口不是目录内普通文件')
+  }
+  if (errors.length) return { ok: false, errors }
   let manifest, receipt
   try { manifest = JSON.parse(fs.readFileSync(manifestFile, 'utf8')) } catch (e) { errors.push('file-manifest.json 无法解析：' + e.message) }
   try { receipt = JSON.parse(fs.readFileSync(receiptFile, 'utf8')) } catch (e) { errors.push('receipt.json 无法解析：' + e.message) }
@@ -115,7 +120,11 @@ export function verifyEvidenceRun(rootDir) {
   const actualManifestSha = sha256File(manifestFile)
   if (receipt.manifest_sha256 !== actualManifestSha) errors.push('receipt.json 与 file-manifest.json 摘要不一致')
   for (const entry of manifest.files || []) {
-    const full = path.join(rootDir, entry.path)
+    if (typeof entry.path !== 'string' || path.isAbsolute(entry.path) || entry.path.split(/[\\/]/).includes('..')) { errors.push('清单路径越界'); continue }
+    const root = fs.realpathSync(rootDir)
+    const full = path.resolve(root, entry.path)
+    if (!full.startsWith(root + path.sep)) { errors.push('清单路径越界'); continue }
+    if (fs.existsSync(full) && (!fs.lstatSync(full).isFile() || !fs.realpathSync(full).startsWith(root + path.sep))) { errors.push('证据文件不是目录内普通文件'); continue }
     if (!fs.existsSync(full)) { errors.push('缺少文件：' + entry.path); continue }
     const stat = fs.statSync(full)
     if (stat.size !== entry.bytes) errors.push('文件大小变化：' + entry.path)

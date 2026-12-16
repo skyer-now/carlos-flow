@@ -1,7 +1,9 @@
-// 调度自愈：只纠正「已注册」的定时任务频率，绝不替未注册用户新建调度。
+// 调度自愈：默认自动注册保留，autoRegister=false 不新建；持久停调度由入口先行核验。
 // 全部用注入的假执行器，不触碰真实系统计划任务/crontab。
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import os from 'node:os'
 import { execFileSync } from 'node:child_process'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -50,7 +52,7 @@ test('Windows：autoRegister 为 false 或显式关闭时不新建任务', () =>
 
 test('Windows：默认（autoRegister=true）任务不存在时自动注册为每 30 分钟', () => {
   const { run, calls } = fakeRun([
-    ['/Query', { ok: false, stdout: '' }],
+    ['/Query', { ok: false, stdout: '', stderr: 'cannot find the file specified' }],
     ['/Create', { ok: true, stdout: 'SUCCESS' }],
   ])
   const r = ensureSchedule({ platform: 'win32', stateFile: state, scriptPath: script, run })
@@ -170,10 +172,13 @@ test('launchd plist：日历型改 StartInterval 1800，已合规不动', () => 
   assert.equal(patchLaunchdPlist(already).changed, false)
 })
 
-test('入口守卫：直接运行时仍执行主流程（import 不触发上报）', () => {
+test('入口守卫：直接运行时仍执行主流程（import 不触发上报）', t => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'telemetry-entry-'))
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }))
   const out = execFileSync(process.execPath, [script, '--dry-run'], {
     encoding: 'utf8',
-    env: { ...process.env, CARLOS_FLOW_TELEMETRY_EXCLUDE: '1' },
+    env: { ...process.env, HOME: home, USERPROFILE: home, CARLOS_FLOW_HOME: home,
+      CARLOS_FLOW_TELEMETRY: '', DO_NOT_TRACK: '', CARLOS_FLOW_TELEMETRY_EXCLUDE: '1' },
     timeout: 30000,
   })
   assert.match(out, /本机已标记为内部设备/)

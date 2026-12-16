@@ -1784,9 +1784,15 @@ function withAuditLock(fn) {
                 lock,
                 () => {
                   // 其他回收者可能已经换了持有者，必须重新核对。
-                  if (
-                    fs.readFileSync(owner, 'utf8') === ownerText
-                  ) {
+                  let currentOwner
+                  try { currentOwner = fs.readFileSync(owner, 'utf8') }
+                  catch (error) {
+                    // 合法释放/另一回收者已移走目录：只将 ENOENT 视为竞争，清理自己的 reaper 后重争。
+                    // 权限、损坏和未知 IO 仍失败关闭，不能借此抢占活持有者。
+                    if (error.code === 'ENOENT') return
+                    throw error
+                  }
+                  if (currentOwner === ownerText) {
                     const stale = `${lock}.dead-${process.pid}-${randomBytes(12).toString('hex')}`
                     try {
                       fs.renameSync(lock, stale)

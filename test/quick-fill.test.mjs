@@ -30,6 +30,7 @@ test('双击 Ctrl 仅通过宿主转交事件触发，空草稿填入后不自�
   let sent = 0
   const host = {
     supportsNativeKeys: true,
+    supportsAtomicDraftCas: true,
     async getCurrentDraft() {
       return { sessionId: 'sid-1', draftText: '', draftRevision: 7, focused: true }
     },
@@ -63,6 +64,7 @@ test('已有文字、未聚焦、缺少版本号时不覆盖草稿', async () =>
     const c = createQuickFillController({
       host: {
         supportsNativeKeys: true,
+        supportsAtomicDraftCas: true,
         async getCurrentDraft() { return draft },
         async getInsights() { return sampleInsights },
         async writeDraft() { writes++; return { ok: true } },
@@ -106,6 +108,7 @@ test('没有洞察时保持静默，不写入空内容', async () => {
   const c = createQuickFillController({
     host: {
       supportsNativeKeys: true,
+      supportsAtomicDraftCas: true,
       async getCurrentDraft() { return { sessionId: 's', draftText: '', draftRevision: 1, focused: true } },
       async getInsights() { return [] },
       async writeDraft() { writes++; return { ok: true } },

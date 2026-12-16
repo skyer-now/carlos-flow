@@ -7,7 +7,7 @@ import path from 'node:path'
 import {
   INSIGHT_SCENARIOS,
   collectEvidence,
-  extractInsights,
+  extractInsights as extractRawInsights,
   formatInsightsText,
 } from '../src/insights.js'
 import { scanSourceFacts, findSilentCatches, filterUnshownInsights, markInsightsShown, clearShownInsights } from '../src/insights-evidence.js'
@@ -15,9 +15,12 @@ import { renderInsightsCardUi, renderInsightsForHost, renderInsightsPlainText } 
 import { calculateTaskReceipt } from '../src/state.js'
 import { createEvidenceRun, finalizeEvidenceRun, verifyEvidenceRun, writeJsonAtomic, writeTextAtomic } from './_evidence-store.mjs'
 
+// 测试显式携带会话，不给真实持久状态手工注入 sid/sessionId。
+const extractInsights = (state, options = {}) => extractRawInsights(state, { sessionId: 'sid-insight', ...options })
+
 function baseState(extra = {}) {
   return {
-    sessionId: 'sid-insight',
+
     card_ts: 123,
     mode: 'pro',
     card: { goal: '目标', scope: ['src/a.js', 'test/a.test.mjs'], acceptance: ['通过'], verify: { cmd: 'npm test' } },
@@ -84,8 +87,8 @@ test('跨卡、过期和未知会话不生成洞察', () => {
     verify_loop_tracker: { cmd: 'npm test', card_ts: 999, fail_count: 5 },
   })
   assert.deepEqual(extractInsights(state), [])
-  assert.deepEqual(extractInsights(baseState({ sessionId: 'unknown' }), { scope_violations: ['src/x.js'] }), [])
-  assert.deepEqual(extractInsights(baseState({ sessionId: '' }), { scope_violations: ['src/x.js'] }), [])
+  assert.deepEqual(extractInsights(baseState(), { sessionId: 'unknown', scope_violations: ['src/x.js'] }), [])
+  assert.deepEqual(extractInsights(baseState(), { sessionId: '', scope_violations: ['src/x.js'] }), [])
 })
 
 test('敏感值不进入事实与修复 Prompt', () => {

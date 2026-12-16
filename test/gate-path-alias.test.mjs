@@ -14,6 +14,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const { startMcpClient } = await import(pathToFileURL(path.join(ROOT, 'test', '_mcp-client.mjs')).href)
 const { evaluateToolCall } = await import(pathToFileURL(path.join(ROOT, 'src', 'judge', 'gate-eval.js')).href)
+const { scopeCovers } = await import(pathToFileURL(path.join(ROOT, 'src', 'judge', 'card-scope.js')).href)
 
 const base = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'alias-'))
 const flowHome = path.join(base, 'flow')
@@ -42,6 +43,18 @@ const call = async (name, args) => {
   try { data = JSON.parse(text) } catch { data = null }
   return { isError: !!r.result?.isError, text, data }
 }
+
+await test('字面范围保留精确文件、目录、符号后缀与路径别名，通配符不覆盖隐藏文件', () => {
+  assert.equal(scopeCovers(['*'], realProj, path.join(realProj, '.env')), false)
+  assert.equal(scopeCovers(['?'], realProj, path.join(realProj, 'a.txt')), false)
+  assert.equal(scopeCovers(['a.txt#符号'], realProj, path.join(realProj, 'a.txt')), true)
+  assert.equal(scopeCovers(['a.txt'], realProj, path.join(realProj, 'b.txt')), false)
+  assert.equal(scopeCovers([realProj], realProj, path.join(realProj, 'a.txt')), true)
+  if (aliasProj) assert.equal(scopeCovers([realProj], realProj, path.join(aliasProj, 'a.txt')), true)
+  if (process.platform !== 'win32') {
+    assert.equal(scopeCovers(['a/b.txt'], realProj, path.join(realProj, 'a\\b.txt')), false)
+  }
+})
 
 try {
   await client.initialize()

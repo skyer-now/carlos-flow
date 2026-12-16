@@ -83,3 +83,29 @@ CREATE TABLE IF NOT EXISTS install_platforms (
   PRIMARY KEY (install_id, platform)
 );
 CREATE INDEX IF NOT EXISTS idx_install_platforms_id ON install_platforms(install_id);
+
+-- 收据与统计在同一个原子 batch 提交；owner 防止并发重复批次二次计数。
+CREATE TABLE IF NOT EXISTS ingest_receipts (
+  install_id TEXT NOT NULL,
+  batch_id TEXT NOT NULL,
+  owner TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  day TEXT NOT NULL,
+  accepted INTEGER NOT NULL CHECK (accepted BETWEEN 1 AND 500),
+  PRIMARY KEY (install_id, batch_id)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS idx_ingest_receipts_created ON ingest_receipts(created_at);
+
+-- D1 全局日配额是硬上限；边缘 ratelimit 是额外的请求/IP 保护，不代替全局计数。
+-- 每日最多 1000 个新批次（每批最多 85 条有界语句）；维护者调额度需显式迁移。
+CREATE TABLE IF NOT EXISTS ingest_quota (
+  day TEXT PRIMARY KEY,
+  batches INTEGER NOT NULL CHECK (batches >= 0)
+) WITHOUT ROWID;
+CREATE TRIGGER IF NOT EXISTS ingest_receipt_quota AFTER INSERT ON ingest_receipts
+BEGIN
+  INSERT INTO ingest_quota(day, batches) VALUES (NEW.day, 1)
+    ON CONFLICT(day) DO UPDATE SET batches = batches + 1;
+  SELECT CASE WHEN (SELECT batches FROM ingest_quota WHERE day = NEW.day) > 1000
+    THEN RAISE(ABORT, 'ingest quota exceeded') END;
+END;

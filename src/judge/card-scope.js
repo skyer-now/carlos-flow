@@ -22,22 +22,19 @@ function within(file, dir) {
   // 两边都折成真实路径：/tmp/proj 与 /private/tmp/proj 是同一个目录。
   const f = realKey(file)
   const d = realKey(dir).replace(/\/$/, '')
-  return f === d || f.startsWith(d + '/')
+  return !!f && !!d && (f === d || f.startsWith(d + '/'))
 }
 
-/** scope 条目（相对或绝对，可含 *）是否覆盖目标文件。 */
+/** scope 条目仅按字面文件或目录前缀覆盖；符号后缀仍由后续 AST 门禁核对。 */
 export function scopeCovers(scopeList, base, filePath) {
   const file = realKey(filePath)
-  for (const entry of scopeList) {
-    if (typeof entry !== 'string' || !entry.trim()) continue
+  if (!file) return false
+  for (const entry of Array.isArray(scopeList) ? scopeList : []) {
+    if (typeof entry !== 'string' || !entry.trim() || /[*?]/.test(entry)) continue
     const abs = normalizePath(entry.replace(/#.*$/, ''), base)
     if (!abs) continue
     const key = realKey(abs)
-    if (file === key || file.startsWith(key.replace(/\/$/, '') + '/')) return true
-    if (key.includes('*')) {
-      const re = new RegExp('^' + key.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*') + '$')
-      if (re.test(file)) return true
-    }
+    if (key && (file === key || file.startsWith(key.replace(/\/$/, '') + '/'))) return true
   }
   return false
 }

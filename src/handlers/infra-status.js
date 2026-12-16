@@ -1,6 +1,7 @@
 // infra 领域：真实工具实现与原始契约。
 import { requestDigest, userAuthorized } from '../user-grants.js'
-import { extractInsights } from '../insights.js'
+import { getRuntimeInsights, hostForInsights } from '../insights-runtime.js'
+import { renderInsightsForHost } from '../../ui/insights-renderer.js'
 import { realTargetPath, pathKey } from '../card.js'
 import {
   audit,
@@ -280,9 +281,17 @@ const TOOLS = [
           )
         }
         if (warns.length) result.warn_findings = warns
-        const insightList = extractInsights(state, { mode: state.mode })
-        if (a.detail === 'full') result.insights = insightList
-        else result.insights_count = insightList.length
+        // status 只读：完整证据计数与过滤后的 Top2 分开；绝不签发、消费或 markShown。
+        const projection = getRuntimeInsights(state, { sessionId })
+        result.insights_count = projection.all.length
+        if (a.detail === 'full') {
+          result.insights = projection.visible
+          result.insights_text = renderInsightsForHost(projection.visible, { host: hostForInsights(context, sessionId) })
+        }
+        if (projection.diagnostics.length) {
+          result.insights_evidence_state = projection.evidenceState
+          result.insights_diagnostics = projection.diagnostics
+        }
         if (state.card && !state.verdict) result.unreviewed = true
         if (state.verdict) {
           result.receipt = calculateTaskReceipt(state)

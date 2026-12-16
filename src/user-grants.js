@@ -19,7 +19,7 @@ import path from 'node:path'
 import { createHash, randomBytes } from 'node:crypto'
 import { flowHome, safeId } from './judge/home.js'
 import { isHostManagedWorker } from './host-context.js'
-import { recordUserMessageClickReceipt } from './insights-host-receipt.js'
+import { recordUserMessageClickReceipt, loadPendingInsightPrompts, promptSha256 } from './insights-host-receipt.js'
 
 export const GRANT_TTL_MS = 10 * 60 * 1000
 export const TURN_TTL_MS = 30 * 60 * 1000
@@ -102,18 +102,22 @@ export function recordGrant(sid, requestId, env = process.env, now = Date.now())
 }
 
 /** 记录一条可验证的真实用户消息（宿主钩子 / OpenCode 进程内钩子）。 */
-export function recordVerifiedTurn(sid, text, env = process.env, now = Date.now()) {
+export function recordVerifiedTurn(sid, text, env = process.env, now = Date.now(), options = {}) {
   const d = load(sid, env)
   prune(d, now)
-  const t = String(text || '').slice(0, MAX_TEXT)
-  d.turns.push({ ts: now, text: t })
+  let insightPrompt = false
+  try {
+    const sha = promptSha256(text)
+    insightPrompt = Object.values(loadPendingInsightPrompts({ env, now }).entries).some((e) => e.sessionId === sid && e.promptSha256 === sha)
+    recordUserMessageClickReceipt(sid, text, { ...options, host: options.host || (isHostManagedWorker() ? 'cindy' : 'unknown'), env, now })
+  } catch {
+    /* 可吞：消息摘要回执失败不影响其它用户授权；不把它宣称为点击 */
+  }
+  // 洞察指令仅存摘要，不在授权历史中重复保存原始 Prompt。
+  if (insightPrompt) d.turns.push({ ts: now, text: '', insightPromptSha256: promptSha256(text) })
+  else d.turns.push({ ts: now, text: String(text || '').slice(0, MAX_TEXT) })
   prune(d, now)
   save(sid, d, env)
-  try {
-    recordUserMessageClickReceipt(sid, text, { host: 'cindy', env, now })
-  } catch {
-    /* 可吞：点击回执记录失败不影响用户消息授权登记 */
-  }
 }
 
 /** 本会话近期的可验证用户原话（供「授权说明须能在用户原话中定位」使用）。 */

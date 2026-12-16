@@ -1,7 +1,36 @@
 // ui/insights-renderer.js — 洞察的宿主无关渲染
 // 只有明确支持 cindy-ui 的宿主才输出交互组件；其它宿主退回纯文本。
 
-import { formatInsightsText } from '../src/insights.js'
+import { redact } from '../src/redact.js'
+
+// 所有字段先整段脱敏再裁剪，避免截断秘密导致漏遮；不改内部证据路径。
+export function sanitizeInsight(item = {}) {
+  return Object.fromEntries(Object.entries(item).map(([key, value]) => [key, typeof value === 'string'
+    ? redact(value).replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g, '').slice(0, key === 'prompt' || key === 'send' ? 4000 : 1200)
+    : value]))
+}
+
+function markdownField(value) {
+  return String(value || '').replace(/\r?\n/g, ' ').replace(/[\\`*_{}\[\]()<>#!|~]/g, '\\$&')
+}
+
+function fenced(value, language = 'text') {
+  const runs = String(value).match(/`+/g) || []
+  const fence = '`'.repeat(Math.max(3, ...runs.map((s) => s.length + 1)))
+  return `${fence}${language}\n${value}\n${fence}`
+}
+
+export function formatInsightsText(insights = [], options = {}) {
+  if (!Array.isArray(insights) || !insights.length) return ''
+  const title = insights[0]?.mode === 'guide' ? '### 质量与安全提示' : '### 质量与架构洞察'
+  const lines = [title, '', '> 以下内容仅供用户决定，AI 不得自行执行；不会改变本次裁定。', '']
+  insights.forEach((raw, i) => {
+    const item = sanitizeInsight(raw)
+    lines.push(`${i + 1}. **${markdownField(item.tag)}**`, `   - 事实：${markdownField(item.fact)}`, `   - 建议：${markdownField(item.advice)}`)
+    if (options.includePrompt !== false && item.prompt) lines.push('   - 完整修复指令：', '', fenced(item.prompt), '')
+  })
+  return lines.join('\n').trimEnd()
+}
 
 const HOST_LABELS = {
   cindy: 'Cindy',
@@ -74,7 +103,8 @@ export function renderInsightsCardUi(insights = []) {
     },
   ]
   let seq = 3
-  insights.forEach((item, i) => {
+  insights.forEach((raw, i) => {
+    const item = sanitizeInsight(raw)
     const n = i + 1
     ops.push({
       seq: seq++,
@@ -91,7 +121,7 @@ export function renderInsightsCardUi(insights = []) {
       kind: 'markdown',
       parent: `ci_box_${n}`,
       props: {
-        text: `**${item.tag}**\n\n- 事实：${item.fact}\n- 建议：${item.advice}\n\n> 仅供用户决定，AI 不得自行执行；不会改变本次裁定。`,
+        text: `**${markdownField(item.tag)}**\n\n- 事实：${markdownField(item.fact)}\n- 建议：${markdownField(item.advice)}\n\n> 仅供用户决定，AI 不得自行执行；不会改变本次裁定。`,
       },
     })
     ops.push({
@@ -103,7 +133,8 @@ export function renderInsightsCardUi(insights = []) {
       props: { label: mode === 'guide' ? '一键发送修复指令' : '一键发送修复指令', send: item.prompt },
     })
   })
-  return '```cindy-ui\n' + ops.map((o) => JSON.stringify(o)).join('\n') + '\n```'
+  // JSON 仍是 JSON，绝不对协议整体作 Markdown 转义；仅外层栅栏按内容选长度。
+  return fenced(ops.map((o) => JSON.stringify(o)).join('\n'), 'cindy-ui')
 }
 
 export function renderInsightsPlainText(insights = [], options = {}) {
@@ -125,5 +156,5 @@ export function renderInsightsForHost(insights = [], options = {}) {
   if (options.allowCard !== false && cap.card === true && cap.display === 'cindy-ui') {
     return renderInsightsCardUi(insights)
   }
-  return renderInsightsPlainText(insights, { host })
+  return renderInsightsPlainText(insights, { ...options, host })
 }

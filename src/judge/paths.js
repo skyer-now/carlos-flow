@@ -14,7 +14,7 @@ import { fileURLToPath } from 'node:url'
 import { isSensitive, isMetadata } from '../protocol.js'
 import { flowHome } from './home.js'
 
-export const WRITE_TOOLS = new Set(['write', 'edit', 'patch', 'apply_patch', 'multiedit', 'notebookedit'])
+export const WRITE_TOOLS = new Set(['write', 'edit', 'editfiles', 'patch', 'apply_patch', 'multiedit', 'notebookedit'])
 export const SHELL_TOOLS = new Set(['shell', 'bash'])
 const READ_TOOLS = new Set([
   'read', 'grep', 'glob', 'list', 'ls', 'lsp', 'webfetch', 'websearch', 'skill',
@@ -35,7 +35,7 @@ export function toolClass(name) {
  * 解析 patch 文本里的目标文件。
  * 主格式（OpenCode 的 apply_patch）：
  *   *** Add File: x / *** Update File: x / *** Delete File: x / *** Move to: y
- * 兜底格式（统一 diff）：`+++ b/x`。
+ * 兜底格式（统一 diff）：同时核对旧路径与新路径，删除和移动源不能漏检。
  */
 export function parsePatchPaths(patchText) {
   const out = []
@@ -49,13 +49,18 @@ export function parsePatchPaths(patchText) {
     m = /^\*\*\* Move to:\s*(.+?)\s*$/.exec(line)
     if (m) out.push({ op: 'move', path: m[1] })
   }
-  if (out.length === 0) {
-    for (const line of patchText.split(/\r?\n/)) {
-      const m = /^\+\+\+ (?:b\/)?(.+?)\s*$/.exec(line)
-      if (m && m[1] !== '/dev/null') out.push({ op: 'update', path: m[1] })
-    }
+  // 混合格式也逐头核对，不能因前面有一个合法头就忽略后面的目标。
+  for (const line of patchText.split(/\r?\n/)) {
+    const m = /^(---|\+\+\+) (?:[ab]\/)?(.+?)\s*$/.exec(line)
+    if (m && m[2] !== '/dev/null') out.push({ op: 'update', path: m[2].split('\t')[0] })
   }
-  return out
+  const seen = new Set()
+  return out.filter((entry) => {
+    const key = entry.op + ':' + entry.path
+    if (seen.has(key)) return false
+    seen.add(key)
+    return true
+  })
 }
 
 /** 归一化成正斜杠绝对路径；相对路径按 baseDir（缺省当前目录）解析。
@@ -79,8 +84,8 @@ export function normalizePath(p, baseDir) {
 
 /** 路径比较用的键：Windows 下大小写不敏感。 */
 export function pathKey(p) {
-  const s = String(p || '').replace(/\\/g, '/')
-  return process.platform === 'win32' ? s.toLowerCase() : s
+  const s = String(p || '')
+  return process.platform === 'win32' ? s.replace(/\\/g, '/').toLowerCase() : s
 }
 
 /**
@@ -89,56 +94,97 @@ export function pathKey(p) {
  * macOS 上 /tmp 是指向 /private/tmp 的符号链接：宿主上报的 cwd 可能是
  * /private/tmp/proj，而开卡时用的是 /tmp/proj（或反过来）。两者字面不相等，
  * 结果就是「明明开了卡却被判定为尚未开具任务卡」的误拦（2026-12 真机实测）。
- * 文件还不存在（写新文件）时折父目录再拼回文件名，同样得到稳定的键。
+ * 文件还不存在时递归解析父目录及悬空链接的目标；无法确认或预算耗尽返回空键，不能字面放行。
  */
 export function realKey(p) {
+  // 点点路径与符号链接拓扑组合无法用先词法折叠证明，保守拒绝。
+  if (typeof p === 'string' && p.split(/[\\/]/).includes('..')) return ''
   const n = normalizePath(p)
   if (!n) return ''
-  try {
-    return pathKey(fs.realpathSync.native(n))
-  } catch {
-    /* 可吞：文件/多层目录尚不存在 → 改走下面的「上溯已存在祖先」路径，不是静默失败。 */
-  }
-  const parts = []
-  let cur = n
-  for (;;) {
-    const parent = path.dirname(cur)
-    parts.unshift(path.basename(cur))
-    if (parent === cur) break
-    try {
-      const real = pathKey(fs.realpathSync.native(parent))
-      const rest = parts.join('/')
-      return pathKey((real.replace(/\/$/, '') + '/' + rest) || real)
-    } catch {
-      cur = parent
+  let steps = 256, links = 40
+  const resolve = (cur) => {
+    if (--steps < 0) return ''
+    try { return fs.realpathSync.native(cur) } catch (e) {
+      // 只有不存在才能继续解析；权限、循环及非目录错误均不能冒充新文件。
+      if (e.code !== 'ENOENT') return ''
     }
+    let stat
+    try { stat = fs.lstatSync(cur) } catch (e) {
+      if (e.code !== 'ENOENT') return ''
+    }
+    if (stat) {
+      if (!stat.isSymbolicLink() || --links < 0) return ''
+      // junction 的 readlink 也返回目标；相对目标从真实父目录解析，读取失败不能字面回退。
+      try {
+        const target = fs.readlinkSync(cur)
+        // 只允许从已物理解引用的父目录逐个上溯前导 ..；路径中段 .. 可能跨另一个链接，拒绝猜测。
+        const segments = target.split(/[\\/]/).filter(Boolean)
+        if (path.isAbsolute(target)) return segments.includes('..') ? '' : resolve(target)
+        let parent = resolve(path.dirname(cur))
+        while (segments[0] === '..') { if (!parent) return ''; parent = path.dirname(parent); segments.shift() }
+        if (segments.includes('..')) return ''
+        return parent ? resolve(path.join(parent, ...segments)) : ''
+      } catch { return '' }
+    }
+    const parent = path.dirname(cur)
+    if (parent === cur) return ''
+    const real = resolve(parent)
+    return real ? path.join(real, path.basename(cur)) : ''
   }
-  return pathKey(n)
+  return pathKey(resolve(n))
 }
 
 /**
  * 从写类工具的入参里取出目标文件。
  * 返回 { targets: [{path, op}], unknown }：unknown=true 表示写类工具却没解析出任何路径
- * （此时只记账本缺口，不据此拦截——拦不拦由上层按 agent 是否受管决定）。
+ * 写前门禁必须拒绝 unknown；账本调用方可据此记录解析缺口。
  */
 export function extractWriteTargets(tool, input, baseDir) {
   const t = String(tool || '').toLowerCase()
   if (!WRITE_TOOLS.has(t)) return { targets: [], unknown: false }
   const inp = input && typeof input === 'object' ? input : {}
-  let raw = []
-  if (t === 'patch' || t === 'apply_patch') {
-    raw = parsePatchPaths(inp.patchText ?? inp.patch ?? inp.input ?? '')
-  } else {
-    const v = inp.path ?? inp.filePath ?? inp.file_path ?? inp.file ?? inp.notebook_path
-    if (typeof v === 'string') raw = [{ op: t === 'write' ? 'write' : 'update', path: v }]
+  const raw = []
+  let unresolved = !input || typeof input !== 'object' || Array.isArray(input)
+  const collect = (value) => {
+    if (typeof value === 'string') { raw.push({ op: t === 'write' ? 'write' : 'update', path: value }); return }
+    if (!value || typeof value !== 'object' || Array.isArray(value)) { unresolved = true; return }
+    let found = false, directPath = false
+    for (const key of ['path', 'filePath', 'file_path', 'file', 'notebook_path']) {
+      if (key in value) { found = true; directPath = true; collect(value[key]) }
+    }
+    for (const key of ['files', 'edits']) {
+      if (!(key in value)) continue
+      // 单文件 edits 是替换列表，不含路径；多文件 edits 每项必须有目标。
+      if (key === 'edits' && directPath && Array.isArray(value[key])) {
+        // 常规单文件替换没有路径；一旦夹带多文件项，其目标仍须全部核对。
+        value[key].filter(x => x && typeof x === 'object' && ['path', 'filePath', 'file_path', 'file', 'notebook_path', 'files'].some(k => k in x)).forEach(collect)
+        continue
+      }
+      found = true
+      if (!Array.isArray(value[key]) || !value[key].length) unresolved = true
+      else value[key].forEach(collect)
+    }
+    if (!found) unresolved = true
   }
+  if (t === 'patch' || t === 'apply_patch') {
+    const patches = typeof input === 'string' ? [input] : ['patchText', 'patch', 'input'].filter(key => key in inp).map(key => inp[key])
+    unresolved = false
+    for (const patch of patches) {
+      raw.push(...parsePatchPaths(patch))
+      // 有损坏的补丁头时，不能只授权解析成功的那一部分。
+      if (typeof patch !== 'string' || patch.split(/\r?\n/).some(line => /^\*\*\* (?:Add|Update|Delete) File:|^\*\*\* Move to:|^(?:---|\+\+\+) /.test(line) && !parsePatchPaths(line).length && !/^(?:---|\+\+\+) \/dev\/null\s*$/.test(line))) unresolved = true
+    }
+    // 宿主若同时提供显式文件列表与补丁，不得只检查其中一个。
+    if (['path', 'filePath', 'file_path', 'file', 'notebook_path', 'files', 'edits'].some(key => key in inp)) collect(inp)
+  } else collect(inp)
   const targets = []
-  let unresolved = false
   for (const r of raw) {
     // 没有基准目录又是相对路径（例如 Cindy 事件不带工作目录）：无法确定真实位置，记缺口，不猜。
     if (!baseDir && typeof r.path === 'string' && !path.isAbsolute(r.path.trim()) && !r.path.trim().startsWith('file://')) { unresolved = true; continue }
+    if (typeof r.path !== 'string' || r.path.split(/[\\/]/).includes('..')) { unresolved = true; continue }
     const p = normalizePath(r.path, baseDir)
-    if (p) targets.push({ path: p, op: r.op })
+    if (p && !/[\0*?]/.test(r.path)) targets.push({ path: p, op: r.op })
+    else unresolved = true
   }
   return { targets, unknown: targets.length === 0 || unresolved }
 }

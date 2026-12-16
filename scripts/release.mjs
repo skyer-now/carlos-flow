@@ -1,223 +1,60 @@
 #!/usr/bin/env node
-// release.mjs — 一键发布 carlos-flow 到 GitHub + npm
-//
-// 用法：
-//   node scripts/release.mjs --version 2.5.9
-//   node scripts/release.mjs --version 2.5.9 --dry-run
-//   node scripts/release.mjs --version 2.5.9 --print-push-sequence
-//
-// 说明：
-//   · 单包统一发布：carlos-flow（包含 Cindy / OpenCode / Cursor / Cline / VS Code / Claude Desktop 适配）
-//   · 读取 package.json.name 确认身份，必须为 "carlos-flow"
-//   · 推送 main + tag，GitHub Actions 自动创建 Release 并发布 npm
+// 发布所有检查、tag 与推送绑定同一提交；旧 tag 不移动，文档不在推送后回写。
+import { execFileSync } from 'node:child_process'
+import { readFileSync } from 'node:fs'
+import { dirname, resolve } from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+import { parseSemver } from './publish-gate.mjs'
+const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 
-import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync, rmSync } from "node:fs";
-import { resolve, dirname, join } from "node:path";
-import { tmpdir } from "node:os";
-import { fileURLToPath } from "node:url";
-
-const here = dirname(fileURLToPath(import.meta.url));
-const root = resolve(here, "..");
-
-const EXPECTED_REPO_NAME = "carlos-flow";
-const SELF_REPO_NAME = (() => {
-  try {
-    return JSON.parse(readFileSync(resolve(root, "package.json"), "utf8")).name || "";
-  } catch {
-    return "";
-  }
-})();
-
-if (SELF_REPO_NAME !== EXPECTED_REPO_NAME) {
-  console.error(`  ✗ 无法识别本仓身份：package.json.name = "${SELF_REPO_NAME || "(空)"}"`);
-  console.error(`    期望 ${EXPECTED_REPO_NAME}（统一分发包）`);
-  process.exit(1);
+export function validateReleaseIdentity({ branch, head, main, remote, tagCommit = null, dirty = false, ancestor = false }) {
+  if (dirty) throw new Error('工作区不干净，不能发布')
+  if (branch !== 'main' || head !== main) throw new Error('发布必须在 main 且 HEAD 指向待发布提交')
+  if (!/^[a-f0-9]{40}$/.test(head || '') || !/^[a-f0-9]{40}$/.test(remote || '')) throw new Error('发布提交或远端基线无法确认')
+  if (head !== remote && !ancestor) throw new Error('本地提交不是已核实远端 main 的快进后继')
+  if (tagCommit && tagCommit !== head) throw new Error('既有 tag 未指向发布提交，拒绝移动')
+  return { head, remote, tagCommit }
 }
-
-const version = (() => {
-  const i = process.argv.indexOf("--version");
-  return i > 0 ? process.argv[i + 1] : null;
-})();
-const dryRun = process.argv.includes("--dry-run");
-const printPushSequence = process.argv.includes("--print-push-sequence");
-
-
-// --print-push-sequence 仅打印推送顺序后退出，不做任何校验（供测试断言）
-if (printPushSequence) {
-  const PUSH_SEQUENCE = [
-    { repo: "carlos-flow", desc: "推送 main + tag" },
-  ];
-  console.log(JSON.stringify(PUSH_SEQUENCE, null, 2));
-  process.exit(0);
+const git = (args) => execFileSync('git', args, { cwd: root, encoding: 'utf8', windowsHide: true, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } }).trim()
+const npm = (args) => execFileSync('npm', args, { cwd: root, stdio: 'inherit', windowsHide: true, shell: process.platform === 'win32', env: { ...process.env, CARLOS_FLOW_TELEMETRY_BOOTSTRAP: '0', CARLOS_FLOW_MCP_ROOT: root } })
+export function inspectRelease(version) {
+  parseSemver(version)
+  const pkg = JSON.parse(readFileSync(resolve(root, 'package.json'), 'utf8'))
+  const lock = JSON.parse(readFileSync(resolve(root, 'package-lock.json'), 'utf8'))
+  const ghost = JSON.parse(readFileSync(resolve(root, 'ghost.json'), 'utf8'))
+  if (pkg.name !== "carlos-flow" || pkg.version !== version || lock.version !== version || ghost.version !== version) throw new Error('包身份与版本不一致')
+  const changelog = readFileSync(resolve(root, 'CHANGELOG.md'), 'utf8')
+  const notes = readFileSync(resolve(root, 'RELEASE_NOTES.md'), 'utf8')
+  if (!changelog.startsWith(`# Changelog`) && !changelog.includes(`## [${version}]`)) throw new Error('缺少当前版本 CHANGELOG')
+  if (!new RegExp(`^## \\[${version.replace(/\./g, '\\.')}\\]`, 'm').test(changelog) || !notes.startsWith(`# Carlos Flow v${version}`)) throw new Error('版本文档未定稿')
+  const head = git(['rev-parse', 'HEAD'])
+  const main = git(['rev-parse', 'refs/heads/main'])
+  const branch = git(['branch', '--show-current'])
+  const remoteLine = git(['ls-remote', '--exit-code', 'origin', 'refs/heads/main'])
+  const remote = remoteLine.split(/\s/)[0]
+  let ancestor = head === remote
+  try { git(['merge-base', '--is-ancestor', remote, head]); ancestor = true } catch { /* 可吞：非快进返回 false，下面拒绝发布 */ }
+  let tagCommit = null
+  try { tagCommit = git(['rev-parse', '--verify', `refs/tags/v${version}^{commit}`]) } catch { /* 可吞：首次新 tag 不存在，稍后创建 */ }
+  validateReleaseIdentity({ branch, head, main, remote, tagCommit, ancestor, dirty: Boolean(git(['status', '--porcelain=v1'])) })
+  return { version, head, remote, tagCommit }
 }
-const run = (cmd, args, opts = {}) => {
-  const isWin = process.platform === "win32";
-  const needsShell = isWin && /^(npm|npx|git)$/i.test(cmd);
-  const out = execFileSync(cmd, args, {
-    cwd: opts.cwd || root,
-    encoding: "utf8",
-    stdio: ["ignore", "pipe", "pipe"],
-    shell: needsShell,
-    env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
-  });
-  return out.trim();
-};
-
-const step = (msg) => console.log(`\n▶ ${msg}`);
-const ok = (msg) => console.log(`  ✓ ${msg}`);
-
-const runOrFail = (cmd, args, opts = {}, label = "") => {
-  try {
-    return run(cmd, args, opts);
-  } catch (e) {
-    const name = label || `${cmd} ${(args || []).join(" ")}`;
-    console.error(`  ✗ ${name} 失败`);
-    const out = `${(e.stdout || "")}${e.stderr || ""}`.trim();
-    const tail = out.split("\n").filter((l) => l.trim()).slice(-12);
-    if (tail.length) {
-      console.error("    ---- 失败输出末段 ----");
-      for (const l of tail) console.error("    " + l);
-      console.error("    ----------------------");
-    }
-    process.exit(1);
-  }
-};
-
-const verifyRepo = (repoRoot, label) => {
-  const pkgPath = resolve(repoRoot, "package.json");
-  if (!existsSync(pkgPath)) {
-    console.error(`  ✗ ${label}: 找不到 package.json (${pkgPath})`);
-    process.exit(1);
-  }
-  const rPkg = JSON.parse(readFileSync(pkgPath, "utf8"));
-  if (rPkg.version !== version) {
-    console.error(`  ✗ ${label}: package.json 版本是 ${rPkg.version}，与 --version ${version} 不一致`);
-    process.exit(1);
-  }
-  const lockPath = resolve(repoRoot, "package-lock.json");
-  let lockVer = null;
-  if (existsSync(lockPath)) {
-    const lock = JSON.parse(readFileSync(lockPath, "utf8"));
-    lockVer = lock.version || (lock.packages && lock.packages[""] && lock.packages[""].version);
-    if (lockVer !== rPkg.version) {
-      console.error(`  ✗ ${label}: package-lock.json 版本是 ${lockVer}，与 package.json ${rPkg.version} 不一致`);
-      console.error(`    （release.yml 的 \`npm ci\` 会因此失败，请先同步 lock 文件版本）`);
-      process.exit(1);
-    }
-  }
-  const rChangelog = readFileSync(resolve(repoRoot, "CHANGELOG.md"), "utf8");
-  const rTopVer = (rChangelog.match(/^## \[(\d+\.\d+\.\d+)\]/m) || [])[1];
-  if (rTopVer !== version) {
-    console.error(`  ✗ ${label}: CHANGELOG.md 顶部版本是 ${rTopVer}，与 ${version} 不一致`);
-    process.exit(1);
-  }
-  const rDirty = run("git", ["status", "--porcelain"], { cwd: repoRoot });
-  if (rDirty) {
-    console.error(`  ✗ ${label}: 工作区有未提交改动：`);
-    console.error(rDirty);
-    process.exit(1);
-  }
-  // ghost.json 版本一致性
-  const ghostPath = resolve(repoRoot, "ghost.json");
-  if (existsSync(ghostPath)) {
-    const ghost = JSON.parse(readFileSync(ghostPath, "utf8"));
-    if (ghost.version !== rPkg.version) {
-      console.error(`  ✗ ${label}: ghost.json 版本是 ${ghost.version}，与 package.json ${rPkg.version} 不一致`);
-      console.error("    （Cindy 插件市场会显示这个版本号，bump 时必须同步改）");
-      process.exit(1);
-    }
-  }
-  ok(`${label}: version=${rPkg.version} / lock=${lockVer} / CHANGELOG=${rTopVer} / 工作区干净`);
-  return rPkg;
-};
-
-step(`发布前检查 v${version}`);
-
-const pkg = JSON.parse(readFileSync(resolve(root, "package.json"), "utf8"));
-if (pkg.version !== version) {
-  console.error(`  ✗ package.json 版本是 ${pkg.version}，与 --version ${version} 不一致`);
-  process.exit(1);
+async function main() {
+  if (process.argv.includes('--print-push-sequence')) { console.log(JSON.stringify([{ repo: 'carlos-flow', desc: '推送 main + tag' }])); return }
+  const at = process.argv.indexOf('--version')
+  const version = at < 0 ? JSON.parse(readFileSync(resolve(root, 'package.json'), 'utf8')).version : process.argv[at + 1]
+  const identity = inspectRelease(version)
+  npm(['run', 'check:readme'])
+  if (process.argv.includes('--dry-run')) { console.log(JSON.stringify({ ...identity, executed: false })); return }
+  npm(['run', 'test:all']); npm(['run', 'check:all']); npm(['run', 'test:package'])
+  const latest = inspectRelease(version)
+  if (latest.head !== identity.head || latest.remote !== identity.remote) throw new Error('验证期间发布基线变化，停止推送')
+  if (!identity.tagCommit) git(['tag', '-a', `v${version}`, '-m', `发布公版 v${version}`, identity.head])
+  const tagCommit = git(['rev-parse', `v${version}^{commit}`])
+  if (tagCommit !== identity.head) throw new Error('tag 提交不一致，停止')
+  git(['push', '--atomic', 'origin', 'HEAD:refs/heads/main', `refs/tags/v${version}`])
+  console.log(JSON.stringify({ ...identity, tagCommit, pushed: true, note: '已推送；发布结果必须继续核实 GitHub Actions、registry 和真实安装' }))
 }
-ok(`package.json version = ${pkg.version}`);
-
-step("本仓校验");
-verifyRepo(root, SELF_REPO_NAME);
-
-step("校验双语 README");
-runOrFail("npm", ["run", "check:readme"], {}, "check:readme");
-ok("README.md / README.zh.md / README.en.md 一致 + TRIGGER_GUIDE.md 版本号一致");
-
-step("检查 npm 包内容");
-const packOut = runOrFail("npm", ["pack", "--dry-run"], {}, "npm pack --dry-run");
-const suspicious = packOut
-  .split("\n")
-  .filter((l) => /\.npmrc|secret\.json|\.b64|fix_|debug_|\.bak|\.patch/.test(l));
-if (suspicious.length) {
-  console.error("  ✗ 包内含可疑文件：");
-  suspicious.forEach((l) => console.error("    " + l));
-  process.exit(1);
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  try { await main() } catch (error) { console.error('发布中止：' + error.message); process.exitCode = 1 }
 }
-ok("包内无敏感/临时文件");
-
-if (printPushSequence) {
-  console.log(JSON.stringify([{ repo: SELF_REPO_NAME, desc: "推送 main + tag" }], null, 2));
-  process.exit(0);
-}
-
-if (dryRun) {
-  console.log("\n[dry-run] 推送顺序：");
-  console.log(`  ${SELF_REPO_NAME.padEnd(15)} —— 推送 main + tag`);
-  console.log("\n[dry-run] 以上检查全部通过，未执行推送与发布。");
-  process.exit(0);
-}
-
-step("运行测试套件（隔离状态目录）");
-process.env.CARLOS_FLOW_MCP_ROOT = process.env.CARLOS_FLOW_MCP_ROOT || root;
-const releaseHome = join(tmpdir(), "carlos-flow-release-home");
-rmSync(releaseHome, { recursive: true, force: true });
-process.env.CARLOS_FLOW_HOME = releaseHome;
-runOrFail("npm", ["run", "test:all"], { cwd: root }, "test:all");
-ok("test:all 通过");
-rmSync(releaseHome, { recursive: true, force: true });
-
-step(`推送 ${SELF_REPO_NAME} v${version}`);
-try {
-  run("git", ["push", "origin", "main"], { cwd: root });
-  ok(`${SELF_REPO_NAME} main 已推送`);
-} catch (e) {
-  console.error(`  ✗ ${SELF_REPO_NAME} 推送失败：`, e.stderr ? e.stderr.toString().trim() : e.message);
-  process.exit(1);
-}
-
-const tag = `v${version}`;
-try {
-  run("git", ["tag", tag], { cwd: root });
-  ok(`${SELF_REPO_NAME} 已打 tag ${tag}`);
-} catch (e) {
-  console.log(`  · ${SELF_REPO_NAME} tag ${tag} 已存在，跳过`);
-}
-run("git", ["push", "origin", tag], { cwd: root });
-ok(`${SELF_REPO_NAME} ${tag} 已推送（GitHub Actions 将自动创建 Release 并发布 npm）`);
-
-step("完成");
-console.log(`  关注 CI：https://github.com/${pkg.repository.url.split("github.com/")[1]?.replace(".git", "") || "skyer-now/carlos-flow"}/actions`);
-// Auto-hook: 同步审计归档与更新版本记录
-function autoSyncDocs() { 
-  console.log("▶ 同步文档与多语言副本...");
-  try {
-    runOrFail("node", ["scripts/sync-readme.mjs"], { cwd: root }, "sync-readme");
-    ok("多语言 README 一致性同步完成");
-  } catch (e) {
-    console.error("  ✗ sync-readme 执行异常：", e.message);
-  }
-}
-
-// GitHub Release 由 GitHub Actions 统一创建（softprops/action-gh-release + body_path: RELEASE_NOTES.md）。
-//
-// 为什么不在本机脚本里直连 api.github.com：
-//   本插件包会分发到 npm 与 Cindy 插件市场，任何「从本机 Git 凭据管理器读取 password/token
-//   并携带该凭据请求 api.github.com」的逻辑都属于凭据外泄面，且与门禁工作流功能无关。
-//   插件未声明任何联网域名，更不能带联网发布逻辑。发布走 CI 即可，无需本地双保险。
-autoSyncDocs();
-console.log("  · GitHub Release 由 GitHub Actions 自动创建（本机不再直连 GitHub API）");

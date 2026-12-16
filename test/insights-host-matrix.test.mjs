@@ -14,7 +14,7 @@ import { evaluateCorpus, collectCorpusFiles } from './insights-blind-eval.mjs'
 
 function sampleState() {
   return {
-    sessionId: 'sid-host-matrix',
+
     card_ts: 20261216,
     mode: 'pro',
     card: { goal: '矩阵测试', scope: ['src/a.js'], acceptance: ['通过'], verify: { cmd: 'npm test' } },
@@ -42,7 +42,7 @@ test('宿主能力矩阵覆盖公版公开宿主，且只把 Cindy 标为交互�
 })
 
 test('渲染输出与能力矩阵逐宿主一致，非卡片宿主不出现 cindy-ui', () => {
-  const insights = extractInsights(sampleState(), { silent_catches: [{ file: 'src/a.js', line: 3 }] })
+  const insights = extractInsights(sampleState(), { sessionId: 'sid-host-matrix', silent_catches: [{ file: 'src/a.js', line: 3 }] })
   for (const host of INSIGHTS_KNOWN_HOSTS) {
     const cap = INSIGHTS_HOST_CAPABILITY[host]
     const out = renderInsightsForHost(insights, { host })
@@ -62,7 +62,7 @@ test('未知宿主保守降级为纯文本，快捷填入能力不被虚报', as
   const cap = getHostInsightCapability('future-host')
   assert.equal(cap.card, false)
   assert.equal(cap.nativeQuickFill, 'unsupported')
-  const insights = extractInsights(sampleState(), { silent_catches: [{ file: 'src/a.js', line: 1 }] })
+  const insights = extractInsights(sampleState(), { sessionId: 'sid-host-matrix', silent_catches: [{ file: 'src/a.js', line: 1 }] })
   const out = renderInsightsForHost(insights, { host: 'future-host' })
   assert.ok(!out.includes('cindy-ui'))
   assert.match(out, /快捷填入状态：未接入/)

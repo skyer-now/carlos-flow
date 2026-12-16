@@ -17,7 +17,8 @@
 // 依赖：网络（从 registry 装依赖）。离线环境可用 --local 跳过安装步骤。
 import { createHash } from 'node:crypto'
 import { parseTools } from '../scripts/check-no-dead-handler.mjs'
-import { execFileSync, spawn } from "node:child_process";
+import { smokeInstalledPackage } from '../scripts/verify-release-install.mjs'
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync, readdirSync, statSync, mkdirSync, copyFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve, dirname } from "node:path";
@@ -84,7 +85,7 @@ try {
   // GNU tar 将 Windows 盘符当远程主机；在归档目录用相对名，跨平台一致。
   const tarEntries = new Set(run('tar', ['-tzf', tarball.slice(tmp.length + 1)], { cwd: tmp }).split(/\r?\n/).filter(Boolean));
   if (evidence) writeFileSync(join(evidence, 'tar-entries.json'), JSON.stringify([...tarEntries].sort(), null, 2));
-  for (const resource of ['ui/narrator.js', 'settings.html', 'settings.js', 'vendor/acorn.mjs']) {
+  for (const resource of ['ui/narrator.js', 'settings.html', 'settings.js', 'vendor/acorn.mjs', 'scripts/prune.mjs', 'scripts/bench-tokens.mjs', 'scripts/runtime-mcp-client.mjs', 'docs/ROADMAP.md', 'docs/HOST_SUPPORT_MATRIX.md', 'docs/QUICKSTART_OPENCODE.md', 'docs/INSIGHTS_PRODUCT_PLAN.md', 'docs/INSIGHTS_EVIDENCE.md']) {
     check(`真实 tarball 含运行资源 ${resource}`, tarEntries.has('package/' + resource));
   }
 
@@ -103,6 +104,10 @@ try {
     run('tar', ['-xzf', tarball.slice(tmp.length + 1), '-C', 'unpacked'], { cwd: tmp })
     pkgRoot = join(unpacked, 'package')
   }
+
+  const installReceipt = await smokeInstalledPackage(pkgRoot, join(tmp, 'init-project'), { ...process.env, ...isolatedEnv, CARLOS_FLOW_TELEMETRY_BOOTSTRAP: '0' }, JSON.parse(readFileSync(join(pkgRoot, 'package.json'), 'utf8')).version);
+  check('安装包 init → 生成配置 → 握手 → 四门面与拒绝链路', installReceipt.init && installReceipt.negative);
+  if (evidence) writeFileSync(join(evidence, 'install-receipt.json'), JSON.stringify(installReceipt, null, 2));
 
   // 负对照必须从干净基线开始；发现旧标记立即失败，不能悄悄沿用污染数据。
   if (readFileSync(join(pkgRoot, 'README.md'), 'utf8').includes('PKG-E2E-CHANGED')) {
@@ -171,11 +176,16 @@ try {
     }
   }
   const pathSeparator = process.platform === 'win32' ? '\\' : '/';
-  for (const entry of ['src/index.js', 'client/carlos.js', 'bridge/mcp-bridge.js', 'plugins/carlos-flow-trigger.js', 'settings.js', 'ui/narrator.js']) verifyRuntimeClosure(entry);
+  for (const entry of ['src/index.js', 'client/carlos.js', 'bridge/mcp-bridge.js', 'plugins/carlos-flow-trigger.js', 'settings.js', 'ui/narrator.js', 'telemetry/uploader/telemetry-push.mjs', 'telemetry/uploader/telemetry-bootstrap.cjs']) verifyRuntimeClosure(entry);
   check(`真实运行包本地依赖 closure 完整（${visited.size} 文件）`, moduleClosure);
   // 豁免不能过期：开发期专用模块必须**确实**不在包里，否则豁免应被删除而不是默默生效。
   for (const devOnly of OPTIONAL_DEV_ONLY_IMPORTS) {
     check(`开发期专用模块未随包分发（${devOnly}）`, !tarEntries.has('package/' + devOnly));
+  }
+
+  for (const [name, args] of [['prune', [join(pkgRoot, 'client/carlos.js'), 'prune']], ['bench', [join(pkgRoot, 'scripts/bench-tokens.mjs'), '--json']]]) {
+    const result = spawnSync(process.execPath, args, { cwd: pkgRoot, env: { ...process.env, ...isolatedEnv, CARLOS_FLOW_TELEMETRY_BOOTSTRAP: '0' }, encoding: 'utf8', windowsHide: true, timeout: 60000 });
+    check(`安装包 README 命令冒烟 ${name}`, result.status === 0, String(result.stderr || result.stdout).slice(-1200));
   }
 
   // ---- 4. bin 入口有 shebang（否则全局命令不可用） ----

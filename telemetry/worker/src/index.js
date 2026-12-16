@@ -1,23 +1,18 @@
+import { readEnvelope, IngestError, DAY_MS } from './ingest-contract.js';
+
 export default {
+  async scheduled(controller, env, ctx) {
+    const cleanup = pruneTelemetry(env, controller.scheduledTime || Date.now());
+    if (ctx?.waitUntil) ctx.waitUntil(cleanup);
+    return cleanup;
+  },
   async fetch(request, env) {
     const url = new URL(request.url);
 
-    // 1. 根目录 / 或 /dashboard 展示中文可视化网页看板（内部专用权限控制）
-    if (url.pathname === "/" || url.pathname === "/dashboard") {
-      const auth = checkAdminKey(request, env, url);
-      if (auth === "unconfigured") {
-        return new Response("Dashboard disabled: admin key is not configured.", {
-          status: 503,
-          headers: { "Content-Type": "text/plain; charset=utf-8" }
-        });
-      }
-      if (auth !== "ok") {
-        return new Response("Unauthorized Dashboard Access. Carlos internal telemetry only.", {
-          status: 401,
-          headers: { "Content-Type": "text/plain; charset=utf-8" }
-        });
-      }
-      return htmlResponse(dashboardHtml());
+    // 普通浏览器只拿静态空壳；统计必须另用独立管理 Header 获取。
+    if (request.method === 'GET' && (url.pathname === '/' || url.pathname === '/dashboard')) {
+      const nonce = crypto.randomUUID().replace(/-/g, '');
+      return htmlResponse(dashboardHtml().replace('<script>', `<script nonce="${nonce}">`), nonce);
     }
 
     // 2. 健康检查
@@ -33,166 +28,99 @@ export default {
       try {
         return jsonResponse(await buildStats(env));
       } catch (e) {
-        return jsonResponse({ ok: false, error: String((e && e.message) || e) }, 500);
+        return jsonResponse({ ok: false, error: 'stats unavailable' }, 503);
       }
     }
 
-    // 4. 遥测上报入口 /e
-    if (url.pathname === "/e") {
-      if (request.method !== "POST") return jsonResponse({ ok: false, error: "method not allowed" }, 405);
-      // 配置了 INGEST_KEY 时强制校验共享写入密钥（请求头 x-carlos-key，兼容 ?key=）；
-      // 未配置时不拦截（保持与部署文档「不设则开放写入」的兼容口径）。
-      if (checkIngestKey(request, env, url) !== "ok") {
-        return jsonResponse({ ok: false, error: "unauthorized" }, 401);
-      }
-
-      try {
-        const body = await request.json();
-        const client = body && typeof body.client === "object" ? body.client : null;
-        const events = Array.isArray(body && body.events) ? body.events : null;
-        if (!client || !events) return jsonResponse({ ok: false, error: "bad envelope" }, 400);
-
-        const installId = typeof client.install_id === "string" ? client.install_id.trim() : "";
-        const version = typeof client.version === "string" ? client.version.trim() : "";
-        const platform = typeof client.platform === "string" ? client.platform.trim().toLowerCase() : "unknown";
-        const channel = typeof client.channel === "string" && client.channel ? client.channel.trim() : "npm_cli";
-        const os = typeof client.os === "string" ? client.os.trim() : "unknown";
-        const excludedIds = String(env.EXCLUDED_INSTALL_IDS || '').split(',').map(s => s.trim()).filter(Boolean);
-        if (client.internal === true || /^(?:test_|verify_)/i.test(installId) || excludedIds.includes(installId)) {
-          return jsonResponse({ ok: true, accepted: 0, excluded: true });
-        }
-        const now = Date.now();
-
-        // -------------------------------------------------------------------
-        // 三层防污染与有效性闸口清洗
-        // -------------------------------------------------------------------
-        // 第 1 层：install_id 合法性校验（至少 12 位的安全字符，防止扫描器探针）
-        const isValidInstallId = /^[a-zA-Z0-9_-]{12,64}$/.test(installId);
-        if (!isValidInstallId) {
-          return jsonResponse({ ok: false, error: "invalid_client_identity" }, 400);
-        }
-
-        // 第 2 层：数据价值门槛判定与宿主提取
-        let hasSubstantiveAction = false;
-        let totalActionCount = 0;
-        const hostHits = new Map(); // platform -> count
-
-        for (const ev of events) {
-          if (!ev || typeof ev !== "object") continue;
-          const t = ev.t;
-          const count = Number(ev.n) || 1;
-          if (t === "tool_call" || t === "block" || t === "rule_hit") {
-            hasSubstantiveAction = true;
-            totalActionCount += count;
-          }
-          if (t === "host_platform" && ev.m) {
-            const p = String(ev.m).trim().toLowerCase();
-            if (p && p !== "unknown") {
-              hostHits.set(p, (hostHits.get(p) || 0) + count);
-            }
-          }
-        }
-
-        if (platform && platform !== "unknown" && (hasSubstantiveAction || hostHits.size === 0)) {
-          hostHits.set(platform, (hostHits.get(platform) || 0) + Math.max(1, totalActionCount));
-        }
-        const today = new Date(now).toISOString().slice(0, 10);
-        const bucketHour = new Date(now).toISOString().slice(0, 13);
-
-        const cf = request.cf || {};
-        const country = typeof cf.country === "string" && cf.country ? cf.country.toUpperCase() : "XX";
-        const regionRaw = typeof cf.regionCode === "string" && cf.regionCode ? cf.regionCode : (typeof cf.region === "string" ? cf.region : "");
-        const regionClean = regionRaw.toUpperCase().replace(/^CN-/, "").trim();
-        const cityRaw = typeof cf.city === "string" ? cf.city.trim() : "";
-        const cityClean = cityRaw.replace(/[^a-zA-Z0-9_\s-]/g, "").slice(0, 32).trim().replace(/\s+/g, "_");
-
-        let geoTag = country;
-        if (regionClean) geoTag += "~" + regionClean;
-        if (cityClean) geoTag += "~" + cityClean;
-
-        let installType = null;
-        for (const ev of events) {
-          if (ev.t === "install") {
-            installType = ev.m === "upgrade" ? "upgrade" : "new";
-          }
-        }
-
-        if (installId) {
-          await env.DB.prepare(`
-            INSERT INTO installs (install_id, first_seen, last_seen, version, platform, os, install_type, seen_count)
-            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 1)
-            ON CONFLICT(install_id) DO UPDATE SET
-              last_seen = excluded.last_seen,
-              version = excluded.version,
-              platform = excluded.platform,
-              os = excluded.os,
-              seen_count = installs.seen_count + 1
-          `).bind(installId, new Date(now).toISOString(), new Date(now).toISOString(), version, platform + ":" + channel, os, installType || "new").run();
-
-          await env.DB.prepare(`
-            INSERT OR IGNORE INTO active_days (day, install_id) VALUES (?1, ?2)
-          `).bind(today, installId).run();
-
-          // 自动确保 install_platforms 表存在
-          await env.DB.prepare(`
-            CREATE TABLE IF NOT EXISTS install_platforms (
-              install_id   TEXT NOT NULL,
-              platform     TEXT NOT NULL,
-              first_seen   TEXT NOT NULL,
-              last_seen    TEXT NOT NULL,
-              call_count   INTEGER NOT NULL DEFAULT 1,
-              PRIMARY KEY (install_id, platform)
-            )
-          `).run().catch(() => {});
-
-          // 第 3 层：只有产生活跃门禁调用或有效交互的宿主平台，才归并入用户的工具链
-          for (const [pName, pCount] of hostHits.entries()) {
-            await env.DB.prepare(`
-              INSERT INTO install_platforms (install_id, platform, first_seen, last_seen, call_count)
-              VALUES (?1, ?2, ?3, ?4, ?5)
-              ON CONFLICT(install_id, platform) DO UPDATE SET
-                last_seen = excluded.last_seen,
-                call_count = install_platforms.call_count + excluded.call_count
-            `).bind(installId, pName, new Date(now).toISOString(), new Date(now).toISOString(), pCount).run().catch(() => {});
-          }
-        }
-
-        for (const ev of events) {
-          if (["tool_call", "block", "heartbeat", "install", "host_platform", "rule_hit", "language_ext"].includes(ev.t)) {
-            const metric = ev.t;
-            const dim = ev.m;
-            const count = Number(ev.n) || 1;
-            await env.DB.prepare(`
-              INSERT INTO metrics_hourly (bucket_hour, metric, dim_json, n_total, updated_at)
-              VALUES (?1, ?2, json_object(?3, ?4), ?4, ?5)
-              ON CONFLICT(bucket_hour, metric) DO UPDATE SET
-                dim_json = json_set(metrics_hourly.dim_json, '$.' || ?3, COALESCE(json_extract(metrics_hourly.dim_json, '$.' || ?3), 0) + ?4),
-                n_total = metrics_hourly.n_total + ?4,
-                updated_at = ?5
-            `).bind(bucketHour, metric, dim, count, new Date(now).toISOString()).run();
-          }
-        }
-
-        if (country && country !== "XX") {
-          await env.DB.prepare(`
-            INSERT INTO metrics_hourly (bucket_hour, metric, dim_json, n_total, updated_at)
-            VALUES (?1, 'geo', json_object(?2, 1), 1, ?3)
-            ON CONFLICT(bucket_hour, metric) DO UPDATE SET
-              dim_json = json_set(metrics_hourly.dim_json, '$.' || ?2, COALESCE(json_extract(metrics_hourly.dim_json, '$.' || ?2), 0) + 1),
-              n_total = metrics_hourly.n_total + 1,
-              updated_at = ?3
-          `).bind(bucketHour, geoTag, new Date(now).toISOString()).run();
-        }
-
-        return jsonResponse({ ok: true, accepted: events.length });
-      } catch (e) {
-        return jsonResponse({ ok: false, error: e.message }, 500);
-      }
-    }
+    if (url.pathname === '/e') return ingest(request, env);
 
     return jsonResponse({ ok: false, error: "not found" }, 404);
   }
 };
+
+async function ingest(request, env) {
+  if (request.method !== 'POST') return jsonResponse({ ok: false, error: 'method not allowed' }, 405);
+  const publicMode = env.PUBLIC_INGEST === '1';
+  const key = typeof env.INGEST_KEY === 'string' ? env.INGEST_KEY : '';
+  if ((publicMode && key) || (!publicMode && !key)) return jsonResponse({ ok: false, error: 'ingest configuration unavailable' }, 503);
+  if (!publicMode && !safeEqual(request.headers.get('x-carlos-key') || '', key)) return jsonResponse({ ok: false, error: 'unauthorized' }, 401);
+  try {
+    // 可信 IP 仅交给边缘绑定作限流，不入库、不记录；不使用客户端 install_id。
+    if (publicMode) {
+      const ip = request.headers.get('cf-connecting-ip');
+      if (!ip || !request.cf || !env.INGEST_IP_LIMIT?.limit || !env.INGEST_TOTAL_LIMIT?.limit) return jsonResponse({ ok: false, error: 'public rate limits unavailable' }, 503);
+      const perIp = await env.INGEST_IP_LIMIT.limit({ key: ip });
+      const total = await env.INGEST_TOTAL_LIMIT.limit({ key: 'ingest-total' });
+      if (!perIp.success || !total.success) return rateLimited();
+    }
+    const now = Date.now();
+    const { body, groups, days } = await readEnvelope(request, now);
+    const c = body.client;
+    const excluded = String(env.EXCLUDED_INSTALL_IDS || '').split(',').map(s => s.trim());
+    if (c.internal === true || /^(?:test_|verify_)/i.test(c.install_id) || excluded.includes(c.install_id)) return jsonResponse({ ok: true, accepted: 0, excluded: true });
+    if (!env.DB?.batch) return jsonResponse({ ok: false, error: 'database unavailable' }, 503);
+    const token = crypto.randomUUID();
+    const iso = new Date(now).toISOString();
+    const today = iso.slice(0, 10);
+    const statements = [];
+    const prepare = (sql, ...args) => env.DB.prepare(sql).bind(...args);
+    // 唯一收据与所有写入同处 D1 原子 batch；随机 owner 令重复批次所有后续写入为零。
+    // 数据库触发器额外约束全局日配额，避免边缘不同机房限流被当成全局硬上限。
+    statements.push(prepare(`INSERT INTO ingest_receipts (install_id, batch_id, owner, created_at, day, accepted)
+      VALUES (?1, ?2, ?3, ?4, ?5, ?6) ON CONFLICT(install_id, batch_id) DO NOTHING`, c.install_id, body.batch_id, token, iso, today, body.events.length));
+    const guard = 'EXISTS (SELECT 1 FROM ingest_receipts WHERE install_id = ?1 AND batch_id = ?2 AND owner = ?3)';
+    const args = [c.install_id, body.batch_id, token];
+    const installType = body.events.find(e => e.t === 'install')?.m === 'upgrade' ? 'upgrade' : 'new';
+    statements.push(prepare(`INSERT INTO installs (install_id, first_seen, last_seen, version, platform, os, install_type, seen_count)
+      SELECT ?1, ?4, ?4, ?5, ?6, ?7, ?8, 1 WHERE ${guard}
+      ON CONFLICT(install_id) DO UPDATE SET last_seen=excluded.last_seen, version=excluded.version,
+      platform=excluded.platform, os=excluded.os, seen_count=installs.seen_count+1`, ...args, iso, c.version, c.platform + ':' + c.channel, c.os, installType));
+    // 接收契约按原批次时间校验；落库仍只保留当前 35 日，不复活重试中过期日。
+    const oldestActiveDay = new Date(now - 34 * DAY_MS).toISOString().slice(0, 10);
+    for (const day of new Set([today, ...days.filter(day => day >= oldestActiveDay && day <= today)])) statements.push(prepare(`INSERT OR IGNORE INTO active_days (day, install_id) SELECT ?4, ?1 WHERE ${guard}`, ...args, day));
+    const hosts = new Map();
+    for (const ev of body.events) if (ev.t === 'host_platform' && !['unknown', '__overflow__'].includes(ev.m)) hosts.set(ev.m, (hosts.get(ev.m) || 0) + ev.n);
+    if (c.platform !== 'unknown' && body.events.some(e => ['tool_call', 'block', 'rule_hit'].includes(e.t))) hosts.set(c.platform, (hosts.get(c.platform) || 0) + 1);
+    for (const [host, n] of hosts) statements.push(prepare(`INSERT INTO install_platforms (install_id, platform, first_seen, last_seen, call_count)
+      SELECT ?1, ?4, ?5, ?5, ?6 WHERE ${guard} ON CONFLICT(install_id, platform) DO UPDATE SET
+      last_seen=excluded.last_seen, call_count=install_platforms.call_count+excluded.call_count`, ...args, host, iso, n));
+    // 地区只用 Cloudflare 国家代号，避免城市维度无限膨胀。
+    const country = request.cf?.country;
+    if (typeof country === 'string' && /^[A-Z]{2}$/.test(country) && country !== 'XX') groups.push({ bucket: iso.slice(0, 13), metric: 'geo', dims: { [country]: 1 }, total: 1 });
+    for (const g of groups) statements.push(prepare(`INSERT INTO metrics_hourly (bucket_hour, metric, dim_json, n_total, updated_at)
+      SELECT ?4, ?5, ?6, ?7, ?8 WHERE ${guard} ON CONFLICT(bucket_hour, metric) DO UPDATE SET
+      dim_json=(SELECT json_group_object(k, n) FROM (SELECT k, SUM(n) AS n FROM (
+        SELECT key AS k, CAST(value AS INTEGER) AS n FROM json_each(metrics_hourly.dim_json)
+        UNION ALL SELECT key AS k, CAST(value AS INTEGER) AS n FROM json_each(excluded.dim_json)
+      ) GROUP BY k)), n_total=metrics_hourly.n_total+excluded.n_total, updated_at=excluded.updated_at`, ...args, g.bucket, g.metric, JSON.stringify(g.dims), g.total, iso));
+    const result = await env.DB.batch(statements);
+    if (!Array.isArray(result) || result.length !== statements.length || result.some(r => r.success !== true) || !Number.isFinite(Number(result[0]?.meta?.changes))) throw new Error('batch failed');
+    const duplicate = Number(result[0]?.meta?.changes) === 0;
+    return jsonResponse({ ok: true, accepted: body.events.length, batch_id: body.batch_id, duplicate });
+  } catch (e) {
+    if (e instanceof IngestError) return jsonResponse({ ok: false, error: e.message }, e.status);
+    if (/ingest quota exceeded/.test(String(e?.message))) return rateLimited();
+    return jsonResponse({ ok: false, error: 'ingest unavailable' }, 503);
+  }
+}
+
+function rateLimited() {
+  const res = jsonResponse({ ok: false, error: 'rate limited' }, 429);
+  res.headers.set('Retry-After', '60');
+  return res;
+}
+
+async function pruneTelemetry(env, now) {
+  const cutoff = n => new Date(now - n * DAY_MS).toISOString();
+  // 不开启抽样，不清理长期 installs / install_platforms；收据保留超过七天重试窗口。
+  return env.DB.batch([
+    env.DB.prepare('DELETE FROM active_days WHERE day < ?1').bind(cutoff(34).slice(0, 10)),
+    env.DB.prepare('DELETE FROM metrics_hourly WHERE bucket_hour < ?1').bind(cutoff(90).slice(0, 13)),
+    env.DB.prepare('DELETE FROM events_sample WHERE day < ?1').bind(cutoff(14).slice(0, 10)),
+    env.DB.prepare('DELETE FROM ingest_receipts WHERE created_at < ?1').bind(cutoff(8)),
+    env.DB.prepare('DELETE FROM ingest_quota WHERE day < ?1').bind(cutoff(8).slice(0, 10)),
+  ]);
+}
 
 async function buildStats(env) {
   const rowsOf2 = (res) => (res && Array.isArray(res.results) ? res.results : []);
@@ -331,20 +259,11 @@ async function buildStats(env) {
   };
 }
 
-// 看板与统计接口的管理密钥校验。未配置密钥时一律拒绝（fail-closed），不再默认放行。
-// 密钥只能通过 `wrangler secret put DASHBOARD_KEY` 存放在 Cloudflare 加密变量里，不得写进仓库。
-function checkIngestKey(request, env, url) {
-  const requiredKey = String(env.INGEST_KEY || "");
-  if (!requiredKey) return "ok";
-  const clientKey = String(request.headers.get("x-carlos-key") || url.searchParams.get("key") || "");
-  return safeEqual(clientKey, requiredKey) ? "ok" : "denied";
-}
-
-function checkAdminKey(request, env, url) {
-  const requiredKey = String(env.DASHBOARD_KEY || env.INGEST_KEY || "");
-  if (!requiredKey) return "unconfigured";
-  const clientKey = String(request.headers.get("x-carlos-key") || url.searchParams.get("key") || "");
-  return safeEqual(clientKey, requiredKey) ? "ok" : "denied";
+// 管理密钥不回退到写入密钥，也不从 URL 读取。
+function checkAdminKey(request, env) {
+  const requiredKey = typeof env.DASHBOARD_KEY === 'string' ? env.DASHBOARD_KEY : '';
+  if (!requiredKey) return 'unconfigured';
+  return safeEqual(request.headers.get('x-carlos-key') || '', requiredKey) ? 'ok' : 'denied';
 }
 
 function safeEqual(a, b) {
@@ -356,14 +275,18 @@ function safeEqual(a, b) {
 function jsonResponse(obj, status = 200) {
   return new Response(JSON.stringify(obj, null, 2), {
     status,
-    headers: { "Content-Type": "application/json; charset=utf-8", "Access-Control-Allow-Origin": "*" }
+    headers: { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' }
   });
 }
 
-function htmlResponse(html) {
+function htmlResponse(html, nonce) {
   return new Response(html, {
     status: 200,
-    headers: { "Content-Type": "text/html; charset=utf-8" }
+    headers: {
+      'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store',
+      'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer',
+      'Content-Security-Policy': `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'`
+    }
   });
 }
 
@@ -440,6 +363,11 @@ function dashboardHtml() {
 </head>
 <body>
   <p style="font-size:13px;line-height:1.7;">统计说明：本页统计外部设备已上传的历史门禁事件，不是实时调用量；网页每 30 秒刷新不代表设备每 30 秒上报。作者设备与测试身份已排除；旧开发测试数据已归档移出统计，暂无外部数据时显示 0。地区表示上报网络出口，不代表使用者物理位置。</p>
+  <div class="card">
+    <label for="dashboard-key">管理密钥（仅本页内存，刷新即清除）</label>
+    <input id="dashboard-key" type="password" autocomplete="off" spellcheck="false">
+    <button id="dashboard-load" type="button">读取统计</button>
+  </div>
   <div class="header">
     <h1>🛡️ Carlos Flow 遥测与心跳监控 <span class="badge">已脱敏</span></h1>
     <div style="font-size: 13px; color: var(--muted);">状态刷新时间：<span id="update-time">加载中...</span></div>
@@ -681,11 +609,23 @@ function dashboardHtml() {
       "carlos_review~submit": "提交规范或验收单轴审查"
     };
 
+    // 外部维度先转义；计数字段先归一为非负有限整数，不能进入原始 HTML。
+    const escapeText = value => String(value == null ? '' : value).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+    const safeNumber = value => Number.isSafeInteger(Number(value)) && Number(value) >= 0 ? Number(value) : 0;
+    function safeStats(raw) {
+      const data = { ...raw, totals: Object.fromEntries(Object.entries(raw.totals || {}).map(([k,v]) => [k,safeNumber(v)])) };
+      for (const key of ['tool_calls','blocks','heartbeats','geos','host_platforms','rule_hits','language_exts']) data[key] = (raw[key] || []).map(r => ({dim:escapeText(r.dim),n:safeNumber(r.n)}));
+      data.hourly = (raw.hourly || []).map(r => ({hour:String(Math.min(23,safeNumber(r.hour))).padStart(2,'0'),n:safeNumber(r.n)}));
+      if (raw.multi_tools) data.multi_tools = { single_tool_users:safeNumber(raw.multi_tools.single_tool_users), dual_tool_users:safeNumber(raw.multi_tools.dual_tool_users), multi_tool_users:safeNumber(raw.multi_tools.multi_tool_users), avg_tools_per_user:Number.isFinite(Number(raw.multi_tools.avg_tools_per_user)) ? Math.max(0,Number(raw.multi_tools.avg_tools_per_user)) : 0, combos:(raw.multi_tools.combos || []).map(c => ({combo:escapeText(c.combo),count:safeNumber(c.count)})) };
+      return data;
+    }
     async function loadData() {
+      const key = document.getElementById('dashboard-key').value;
+      if (!key) return;
       try {
-        const statsUrl = '/stats' + window.location.search;
-        const res = await fetch(statsUrl);
-        const data = await res.json();
+        const statsUrl = '/stats';
+        const res = await fetch(statsUrl, {headers:{'x-carlos-key':key},cache:'no-store'});
+        const data = safeStats(await res.json());
         if (!data.ok) {
           document.getElementById('update-time').innerText = '鉴权未通过或接口错误';
           return;
@@ -871,12 +811,11 @@ function dashboardHtml() {
           }).join('');
         }
       } catch (e) {
-        console.error(e);
         document.getElementById('update-time').innerText = '数据加载失败，请刷新重试';
         document.querySelectorAll('tbody').forEach(t => { if (t.innerText.includes('加载')) t.innerText = '数据加载失败，请刷新重试'; });
       }
     }
-    loadData();
+    document.getElementById('dashboard-load').addEventListener('click', loadData);
     setInterval(loadData, 30000);
   </script>
 </body>

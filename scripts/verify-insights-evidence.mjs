@@ -23,6 +23,9 @@ function main() {
   const receiptFile = path.join(root, 'receipt.json')
   if (!fs.existsSync(manifestFile)) errors.push('缺少 file-manifest.json')
   if (!fs.existsSync(receiptFile)) errors.push('缺少 receipt.json')
+  for (const file of [manifestFile, receiptFile]) {
+    if (fs.existsSync(file) && (!fs.lstatSync(file).isFile() || !fs.realpathSync(file).startsWith(fs.realpathSync(root) + path.sep))) errors.push('证据入口不是目录内普通文件')
+  }
   if (!errors.length) {
     let manifest, receipt
     try { manifest = JSON.parse(fs.readFileSync(manifestFile, 'utf8')) } catch (e) { errors.push('file-manifest.json 无法解析：' + e.message) }
@@ -36,7 +39,10 @@ function main() {
         for (const entry of manifest.files) {
           if (!entry || typeof entry.path !== 'string') { errors.push('manifest 条目非法'); continue }
           listed.add(entry.path)
-          const full = path.join(root, entry.path)
+          if (path.isAbsolute(entry.path) || entry.path.split(/[\\/]/).includes('..') || listed.size > 10000) { errors.push('manifest 路径越界或条目超限'); continue }
+          const full = path.resolve(root, entry.path)
+          if (!full.startsWith(root + path.sep)) { errors.push('manifest 路径不在证据目录'); continue }
+          if (fs.existsSync(full) && (!fs.lstatSync(full).isFile() || !fs.realpathSync(full).startsWith(fs.realpathSync(root) + path.sep))) { errors.push('证据文件不是目录内普通文件'); continue }
           if (!fs.existsSync(full)) { errors.push('缺少文件：' + entry.path); continue }
           const stat = fs.statSync(full)
           if (stat.size !== entry.bytes) errors.push('文件大小变化：' + entry.path)

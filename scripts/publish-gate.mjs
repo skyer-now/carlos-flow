@@ -1,142 +1,78 @@
-// 发布闸 —— 判断「本次 tag 版本是否值得发到 npm」
-//
-// 为什么单独抽成脚本：
-//   1. 原实现把 semver 比较的**退出码方向写反了**，导致「版本更高」被拦截、
-//      「版本更低」被放行，与发布闸的本意完全相反（补历史 tag 会把 latest 拉回旧版，
-//      正是这道闸要防的事）。抽成脚本后可以写单元测试锁住方向。
-//   2. 判定逻辑必须能离线测试，不能只能在 CI 里用真实 npm registry 验证。
-//
-// 判定规则（唯一真源，workflow 只调用本脚本）：
-//   registry 没有任何已发布版本            → 允许发布
-//   本次版本 严格大于 registry 的 latest    → 允许发布
-//   否则（等于或小于）                     → 跳过 npm publish，只建 GitHub Release
-//
-// 用法：
-//   node scripts/publish-gate.mjs                  # 读 package.json 版本 + 查 npm
-//   node scripts/publish-gate.mjs --version 2.11.2 --latest 2.11.0
-//   node scripts/publish-gate.mjs --count 12
-//
-// 输出：向 $GITHUB_OUTPUT 写 publish=true/false（若有该环境变量），并打印人话结论。
-//
-// ===== 发布暂停开关 =====
-//   RELEASE_PAUSED=1  → 停止所有 npm publish（仅建 GitHub Release）
-//   RELEASE_PAUSED=0  → 恢复正常发布（由 deploy 方决定是否启用）
-//   本机操作时默认开闸，仅 CI 触发推送时带开关才生效
+// 发布闸：查询异常拒绝发布，只有明确首次发布或版本严格递增才放行。
+import { readFileSync, appendFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 
-import { execFileSync } from "node:child_process";
-import { readFileSync, appendFileSync } from "node:fs";
-import { join, dirname } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
-
-const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
-
-/** 语义化版本比较：a > b 返回正数，a < b 返回负数，相等返回 0 */
+export function parseSemver(value) {
+  const match = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$/.exec(String(value))
+  if (!match) throw new Error('版本号不符合 SemVer：' + value)
+  const core = match.slice(1, 4).map(Number)
+  if (core.some((part) => !Number.isSafeInteger(part))) throw new Error('版本数字超出安全范围')
+  const pre = match[4] ? match[4].split('.') : []
+  if (pre.some((part) => /^\d+$/.test(part) && part.length > 1 && part[0] === '0')) throw new Error('预发布数字不允许前导零')
+  return { core, pre }
+}
 export function semverCompare(a, b) {
-  const pa = String(a).split(/[.-]/).map((x) => Number(x) || 0);
-  const pb = String(b).split(/[.-]/).map((x) => Number(x) || 0);
-  for (let i = 0; i < 3; i++) {
-    const x = pa[i] || 0;
-    const y = pb[i] || 0;
-    if (x !== y) return x - y;
+  const left = parseSemver(a), right = parseSemver(b)
+  for (let i = 0; i < 3; i++) if (left.core[i] !== right.core[i]) return Math.sign(left.core[i] - right.core[i])
+  if (!left.pre.length || !right.pre.length) return left.pre.length === right.pre.length ? 0 : left.pre.length ? -1 : 1
+  for (let i = 0; i < Math.max(left.pre.length, right.pre.length); i++) {
+    if (left.pre[i] === undefined) return -1
+    if (right.pre[i] === undefined) return 1
+    if (left.pre[i] === right.pre[i]) continue
+    const ln = /^\d+$/.test(left.pre[i]), rn = /^\d+$/.test(right.pre[i])
+    if (ln && rn) return BigInt(left.pre[i]) > BigInt(right.pre[i]) ? 1 : -1
+    if (ln !== rn) return ln ? -1 : 1
+    return left.pre[i] > right.pre[i] ? 1 : -1
   }
-  return 0;
+  return 0
 }
-
-/** 纯函数：给定版本与 registry 现状，返回是否允许发布 */
-export function decidePublish({ version, latest, count }) {
-  if (!latest || !count || count <= 1) {
-    return { publish: true, reason: "registry 暂无已发布版本 —— 允许发布" };
+export function decidePublish({ version, latest, count, registryState = 'present' }) {
+  parseSemver(version)
+  if (registryState === 'absent') return { publish: true, reason: 'registry 明确返回包不存在，允许首次发布' }
+  if (registryState !== 'present' || !latest || !Number.isSafeInteger(count) || count < 1) {
+    return { publish: false, error: true, reason: 'registry 状态无法确认，停止发布' }
   }
-  if (version === latest) {
-    return {
-      publish: false,
-      reason: `本次版本 ${version} 等于已发布最新版 ${latest} —— 跳过 npm publish（仅建 Release）`,
-    };
-  }
-  if (semverCompare(version, latest) > 0) {
-    return {
-      publish: true,
-      reason: `本次版本 ${version} 高于已发布最新版 ${latest} —— 允许发布`,
-    };
-  }
-  return {
-    publish: false,
-    reason: `本次版本 ${version} 不高于已发布最新版 ${latest} —— 跳过 npm publish（仅建 Release）`,
-  };
+  const greater = semverCompare(version, latest) > 0
+  return { publish: greater, reason: greater ? `版本 ${version} 高于 ${latest}，允许发布` : `版本 ${version} 不高于 ${latest}，不发布 npm` }
 }
-
-/** 发布暂停指令：RELEASE_PAUSED 为非空非 0 时禁止 npm publish */
 export function releasePaused() {
-  const v = String(process.env.RELEASE_PAUSED || "").trim().toLowerCase();
-  if (!v || v === "0" || v === "false") return false;
-  return true;
+  const value = String(process.env.RELEASE_PAUSED || '').trim().toLowerCase()
+  return Boolean(value && value !== '0' && value !== 'false')
 }
-
-function argOf(name) {
-  const i = process.argv.indexOf(name);
-  return i === -1 ? null : process.argv[i + 1];
+export async function queryRegistry({ name = 'carlos-flow', fetchImpl = fetch } = {}) {
+  const res = await fetchImpl(`https://registry.npmjs.org/${encodeURIComponent(name)}`, { headers: { 'cache-control': 'no-cache' }, signal: AbortSignal.timeout(20000) })
+  if (res.status === 404) return { registryState: 'absent', latest: '', count: 0 }
+  if (!res.ok) throw new Error('registry 查询失败：HTTP ' + res.status)
+  const doc = await res.json()
+  if (!doc.versions || !doc['dist-tags']?.latest) throw new Error('registry 响应缺少版本数据')
+  const versions = Object.keys(doc.versions)
+  const latest = doc['dist-tags'].latest
+  if (!Object.hasOwn(doc.versions, latest)) throw new Error('registry latest 不在版本列表内')
+  for (const value of versions) parseSemver(value)
+  // latest 可能被手工改回旧版；按全部已发布版本的最高 SemVer 防止倒挂。
+  const highest = versions.reduce((best, value) => semverCompare(value, best) > 0 ? value : best, latest)
+  return { registryState: 'present', latest: highest, count: versions.length }
 }
-
-function pkgVersion() {
-  try {
-    return JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8")).version;
-  } catch {
-    return "";
+async function main() {
+  const arg = (name) => { const at = process.argv.indexOf(name); return at < 0 ? null : process.argv[at + 1] }
+  const version = arg('--version') || JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8')).version
+  let result
+  if (releasePaused()) result = { publish: false, reason: '发布暂停开关已启用' }
+  else {
+    const supplied = arg('--latest') !== null || arg('--count') !== null
+    const registry = supplied ? { latest: arg('--latest') || '', count: Number(arg('--count')), registryState: arg('--registry-state') || 'present' } : await queryRegistry()
+    result = decidePublish({ version, ...registry })
   }
+  console.log(JSON.stringify({ version, ...result }))
+  if (result.error) throw new Error(result.reason)
+  if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, `publish=${result.publish}\n`)
 }
-
-function npmQuery(args) {
-  try {
-    // Windows 上 npm 是 npm.cmd，必须走 shell 才能执行；
-    // 这里查询的全是固定的包名/字段名，不含用户输入，无注入风险。
-    return execFileSync("npm", args, {
-      encoding: "utf8",
-      shell: true,
-      stdio: ["ignore", "pipe", "ignore"],
-    }).trim();
-  } catch {
-    return "";
-  }
-}
-
-function main() {
-  const version = argOf("--version") || pkgVersion();
-  const latest = argOf("--latest") ?? npmQuery(["view", "carlos-flow", "dist-tags.latest", "--prefer-online"]);
-  const countRaw = argOf("--count") ?? npmQuery(["view", "carlos-flow", "versions", "--json", "--prefer-online"]);
-  let count = Number(countRaw) || 0;
-  if (!count && countRaw) {
-    try {
-      count = JSON.parse(countRaw).length;
-    } catch {
-      count = 0;
-    }
-  }
-
-  if (releasePaused()) {
-    const reason = "RELEASE_PAUSED 已设置 → 停止所有 npm publish（仅建 Release）";
-    console.log(`本次版本：${version} ｜ registry latest：${latest || "(无)"} ｜ 已发布版本数：${count}`);
-    console.log(reason);
-    if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, "publish=false\n");
-    console.log("publish=false");
-    return;
-  }
-
-  const { publish, reason } = decidePublish({
-    version,
-    latest: latest || "",
-    count,
-  });
-
-  console.log(`本次版本：${version} ｜ registry latest：${latest || "(无)"} ｜ 已发布版本数：${count}`);
-  console.log(`${publish ? "✓" : "✗"} ${reason}`);
-
-  if (process.env.GITHUB_OUTPUT) {
-    appendFileSync(process.env.GITHUB_OUTPUT, `publish=${publish}\n`);
-  }
-  console.log(`publish=${publish}`);
-}
-
-// 仅在「直接运行本文件」时执行 main()；被 import 时只导出纯函数供测试使用。
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  main();
+  try { await main() } catch (error) {
+    console.error('发布闸未确认：' + error.message)
+    if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, 'publish=false\n')
+    process.exitCode = 1
+  }
 }

@@ -7,7 +7,7 @@
 //
 // 做法：把 HOME / USERPROFILE 指向一个新建的哨兵目录、删掉 CARLOS_FLOW_HOME / CARLOS_FLOW_ROOT，
 // 跑一遍会触及 Carlos 状态的单元测试，结束后断言哨兵目录下**没有**出现 .carlos-flow。
-// 只看写入，不看测试是否通过（测试本身的通过与否由 test:all 负责）。
+// 同时检查写入边界与子进程结果；未执行、超时和测试失败均不能报告通过。
 import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
@@ -61,4 +61,9 @@ if (leaked) {
   for (const f of detail.slice(0, 30)) console.error('   - ' + f)
   process.exit(1)
 }
-console.log('✅ 零写入：未在（伪）家目录下创建 .carlos-flow')
+if (r.error || r.signal || r.status !== 0) {
+  console.error('❌ 隔离子进程未成功完成：' + (r.error?.message || r.signal || `退出码 ${r.status}`))
+  console.error(String(r.stderr || '') + '\n' + String(r.stdout || ''))
+  process.exit(1)
+}
+console.log('✅ 测试通过且零写入：未在（伪）家目录下创建 .carlos-flow')

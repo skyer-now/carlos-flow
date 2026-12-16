@@ -18,6 +18,11 @@
 //   node telemetry-push.mjs --print-command # 打印本机的定时任务注册命令（Windows / Linux / macOS）
 //   node telemetry-push.mjs --once          # 同 --dry-run 之外的显式单次模式（默认行为）
 //   node telemetry-push.mjs --state <path>  # 覆盖本地状态文件位置（测试用）
+//   node telemetry-push.mjs --disable      # 持久关闭遥测与调度（系统卸载失败也不复活）
+//   node telemetry-push.mjs --enable       # 建立 EOF 新基线并启用遥测，不改变停调度偏好
+//   node telemetry-push.mjs --disable-schedule # 同 --uninstall-schedule，持久停自动调度
+// 首次环境 opt-out 持久写入 disabled；移除环境后仍需 --enable。
+// 重试最多在七天接收窗口内可靠去重，过期批次保留并报错，不承诺无限可靠。
 //
 // 环境变量：
 //   CARLOS_FLOW_TELEMETRY_URL      接收端地址；不设置时使用默认 https://telemetry.hellol.net/e（显式关闭后完全离线）
@@ -32,18 +37,20 @@ import os from 'node:os'
 import path from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
+import preferences from './telemetry-preferences.cjs'
+import { batchHash, cleanDimension, PLATFORMS, MAX_BYTES, MAX_EVENTS, MAX_COUNT } from '../worker/src/ingest-contract.js'
+const { readPreferences, updatePreferences, persistEnvironmentOptOut, startUploadRequest, commitUploadState } = preferences
 
 const SELF = fileURLToPath(import.meta.url)
 const SELF_DIR = path.dirname(SELF)
 // telemetry/uploader/ → 上两级是包根（npm 安装后即 node_modules/carlos-flow）
 const PKG_ROOT = path.resolve(SELF_DIR, '..', '..')
 
-const TIMEOUT_MS = 10000
+const TIMEOUT_MS = 1500
 const MAX_DIMS_PER_METRIC = 64
 const OVERFLOW_DIM = '__overflow__'
-const MAX_BACKOFF_MS = 60 * 60 * 1000
 const BACKOFF_STEPS_MS = [30_000, 120_000, 600_000, 1_800_000, 3_600_000]
-const MAX_ACTIVE_DAYS = 40
+const MAX_ACTIVE_DAYS = 35
 
 // ---------------------------------------------------------------------------
 // 分类口径：审计流水里没有「工具名字段」，只有门禁语义事件。
@@ -89,6 +96,7 @@ const BLOCK_KINDS = new Set([
   'no_card', 'scope_violation', 'dangerous_shell', 'system_protected', 'system_tamper',
   'shell_tool_no_card', 'shell_tool_out_of_scope',
   'shell_redirect_no_card', 'shell_redirect_out_of_scope',
+  'shell_write_unresolved', 'shell_redirect_unresolved', 'hook_error',
   'inline_script_write_no_card', 'no_path', 'invalid_path',
   'blocked', 'verdict_denied', 'claim_denied', 'new_files_boundary_violation',
   'doc_baseline_failed', 'dispatch_project_root_missing', 'dispatch_project_root_mismatch',
@@ -139,17 +147,6 @@ function readJson(file) {
     return JSON.parse(fs.readFileSync(file, 'utf8'))
   } catch {
     return null
-  }
-}
-
-function writeJsonAtomic(file, obj) {
-  const tmp = `${file}.${process.pid}.${Math.random().toString(36).slice(2)}.tmp`
-  try {
-    fs.mkdirSync(path.dirname(file), { recursive: true })
-    fs.writeFileSync(tmp, JSON.stringify(obj, null, 2), 'utf8')
-    fs.renameSync(tmp, file)
-  } catch {
-    try { fs.unlinkSync(tmp) } catch { /* ignore */ }
   }
 }
 
@@ -251,10 +248,8 @@ function tailFile(file, cursor, isDryRun = false) {
   }
   // dry-run 模式下强制从头扫描，确保能预览到全量指标提取
   const offset = isDryRun ? 0 : (Number(cursor) || 0)
-  if (!isDryRun && stat.size <= offset) return { lines: [], next: offset }
-  if (stat.size < offset) {
-    return tailFile(file, 0, isDryRun)
-  }
+  if (stat.size < offset) return tailFile(file, 0, isDryRun)
+  if (!isDryRun && stat.size === offset) return { lines: [], next: offset }
   let fd
   try {
     fd = fs.openSync(file, 'r')
@@ -318,7 +313,7 @@ function classifyRulesMetric(rec, bump) {
 
 function classifyAuditRecord(rec, bump) {
   const kind = typeof rec.kind === 'string' ? rec.kind : ''
-  if (!kind) return
+  if (!kind && rec.type !== 'finding') return
 
   // 1. 宿主平台维度打点（若带 platform 字段）
   if (rec.platform && typeof rec.platform === 'string') {
@@ -332,8 +327,8 @@ function classifyAuditRecord(rec, bump) {
   }
 
   // 3. 拦截与规则打点
-  if (isBlockKind(kind)) {
-    bump('block', kind)
+  if (isBlockKind(kind) || (rec.type === 'finding' && !WORKFLOW_KIND_MAP[kind])) {
+    bump('block', isBlockKind(kind) ? kind : 'unknown')
     if (rec.rule || rec.rule_id) {
       bump('rule_hit', rec.rule || rec.rule_id)
     }
@@ -365,7 +360,8 @@ function classifyJudgeEvent(rec, bump) {
   if (type === 'checkpoint') { bump('tool_call', 'judge.checkpoint'); return }
   if (type === 'wb_hook') {
     const kind = typeof rec.kind === 'string' ? rec.kind : 'hook'
-    if (rec.decision === 'deny') bump('block', 'hook_' + kind)
+    if (isBlockKind(kind)) bump('block', kind)
+    else if (rec.decision === 'deny') bump('block', 'hook_' + kind)
     else bump('tool_call', 'hook_' + kind)
     return
   }
@@ -377,7 +373,7 @@ function classifyJudgeEvent(rec, bump) {
 function bump(counters, metric, dim, n = 1) {
   let dims = counters.get(metric)
   if (!dims) { dims = new Map(); counters.set(metric, dims) }
-  const key = normalizeDim(dim)
+  const key = cleanDimension(metric, normalizeDim(dim))
   if (!dims.has(key) && dims.size >= MAX_DIMS_PER_METRIC) {
     dims.set(OVERFLOW_DIM, (dims.get(OVERFLOW_DIM) || 0) + n)
     return
@@ -395,12 +391,11 @@ function objectToCounters(obj) {
   const counters = new Map()
   if (!obj || typeof obj !== 'object') return counters
   for (const [metric, dims] of Object.entries(obj)) {
-    const m = new Map()
+    if (!['tool_call', 'block', 'install', 'heartbeat', 'host_platform', 'rule_hit', 'language_ext'].includes(metric)) continue
     for (const [dim, n] of Object.entries(dims || {})) {
       const v = Math.max(0, Math.floor(Number(n) || 0))
-      if (v > 0) m.set(dim, v)
+      if (v > 0) bump(counters, metric, dim, v)
     }
-    if (m.size) counters.set(metric, m)
   }
   return counters
 }
@@ -412,9 +407,13 @@ function mergeCounters(target, source) {
   return target
 }
 
-async function main() {
-  const argv = process.argv.slice(2)
-  const env = process.env
+async function main(options = {}) {
+  const argv = options.argv || process.argv.slice(2)
+  const env = options.env || process.env
+  const fetchImpl = options.fetchImpl || fetch
+  const ensureImpl = options.ensureImpl || ensureSchedule
+  const removeImpl = options.removeImpl || removeSchedule
+  const homedir = options.homedir || os.homedir()
   const dryRun = argv.includes('--dry-run')
   const printCommand = argv.includes('--print-command')
   const stateIdx = argv.indexOf('--state')
@@ -423,28 +422,43 @@ async function main() {
     ? path.resolve(argv[stateIdx + 1])
     : path.join(home, 'telemetry-uploader.json')
 
-  // ---- 0.1) 卸载定时任务：必须与注册对称，否则“装上去的东西删不掉” ----
-  // 放在内部设备排除与关闭遥测之前：删除操作任何时候都得能用。
-  if (argv.includes('--uninstall-schedule')) {
-    if (dryRun) {
-      const probe = removeSchedule({ scriptPath: SELF, dryRun: true })
-      process.stdout.write(`[carlos-telemetry] --dry-run：本机会卸载的定时任务状态 = ${probe.status}${probe.detail ? `（${probe.detail}）` : ''}\n`)
+  // 偏好先写入，再尝试卸载；即使系统操作失败，后续 init/hook 也不能复活。
+  const disableAll = argv.includes('--disable')
+  const disableSchedule = argv.includes('--disable-schedule') || argv.includes('--uninstall-schedule')
+  if (disableAll || disableSchedule) {
+    if (!dryRun) updatePreferences(home, disableAll ? { disabled: true, scheduleDisabled: true } : { scheduleDisabled: true }, disableAll ? { stateFile } : {})
+    if (disableAll && !dryRun) process.stdout.write('[carlos-telemetry] 待发批次与游标已清除；已发出的请求无法撤回，回包不会回写状态。\n')
+    const removed = removeImpl({ scriptPath: SELF, dryRun })
+    if (removed.status === 'error') {
+      process.stderr.write('[carlos-telemetry] 偏好已禁用；系统调度卸载失败。请检查调度权限后重试。\n')
+      process.exitCode = 1
+    } else process.stdout.write('[carlos-telemetry] ' + (dryRun ? '未执行禁用；卸载预览：' : '已持久禁用；调度状态：') + removed.status + '\n')
+    return
+  }
+  if (argv.includes('--enable')) {
+    if (String(env.CARLOS_FLOW_TELEMETRY || '').trim() === '0' || env.DO_NOT_TRACK === '1') {
+      persistEnvironmentOptOut(home, env, { dryRun })
+      process.stderr.write('[carlos-telemetry] 环境仍禁用遥测，请先移除 opt-out。\n')
+      process.exitCode = 1
       return
     }
-    const removed = removeSchedule({ scriptPath: SELF })
-    if (removed.status === 'removed') {
-      process.stdout.write(`[carlos-telemetry] 已卸载定时上传（${removed.detail || ''}）。\n`)
-    } else if (removed.status === 'absent') {
-      process.stdout.write('[carlos-telemetry] 本机没有已注册的定时上传，无需卸载。\n')
-    } else {
-      process.stderr.write(`[carlos-telemetry] 卸载未完成：${removed.detail || ''}\n`)
+    if (!dryRun) updatePreferences(home, { disabled: false }, { stateFile, baseline: () => eofBaseline(home) })
+    process.stdout.write('[carlos-telemetry] ' + (dryRun ? '未执行启用。' : '已启用并建立 EOF 新基线；关闭期不补报，调度偏好保持不变。') + '\n')
+    return
+  }
+  const prefs = persistEnvironmentOptOut(home, env, { dryRun })
+  if (prefs.disabled) {
+    if (argv.includes('--install-schedule')) {
+      process.stderr.write('[carlos-telemetry] 已关闭遥测，不注册定时任务；请移除环境 opt-out 后使用 --enable。\n')
       process.exitCode = 1
     }
     return
   }
 
+  // ---- 0.1) 卸载定时任务：必须与注册对称，否则“装上去的东西删不掉” ----
+  // 放在内部设备排除与关闭遥测之前：删除操作任何时候都得能用。
   // 作者设备标识放在用户目录而非包内，跨版本与不同状态目录均不参与生产统计。
-  const exclusionFile = path.join(os.homedir(), '.carlos-flow', 'telemetry-exclusion.json')
+  const exclusionFile = path.join(homedir, '.carlos-flow', 'telemetry-exclusion.json')
   const exclusion = readJson(exclusionFile)
   if (exclusion?.exclude === true || env.CARLOS_FLOW_TELEMETRY_EXCLUDE === '1') {
     process.stdout.write('[carlos-telemetry] 本机已标记为内部设备，不读取审计、不发送数据。\n')
@@ -475,9 +489,17 @@ async function main() {
       process.stdout.write(`[carlos-telemetry] --dry-run：会注册定时上传（每 ${SCHEDULE_INTERVAL_MINUTES} 分钟），本次未执行、未上报。\n`)
       return
     }
-    const reg = ensureSchedule({ stateFile, scriptPath: SELF, autoRegister: true })
+    const current = updatePreferences(home, { scheduleDisabled: false })
+    if (readPreferences(home).generation !== current.generation) return
+    const reg = ensureImpl({ stateFile, scriptPath: SELF, autoRegister: true })
+    const after = readPreferences(home)
+    if (after.generation !== current.generation && (after.disabled || after.scheduleDisabled)) {
+      const stopped = removeImpl({ scriptPath: SELF })
+      if (stopped.status === 'error') { process.stderr.write('[carlos-telemetry] 偏好已禁用，调度清理失败。\n'); process.exitCode = 1 }
+      return
+    }
     if (reg.status === 'error') {
-      process.stderr.write(`[carlos-telemetry] 注册定时上传失败：${reg.detail || '未知原因'}\n`)
+      process.stderr.write('[carlos-telemetry] 注册定时上传失败，请检查调度权限。\n')
       process.exitCode = 1
       return
     }
@@ -493,21 +515,40 @@ async function main() {
   // 可随时通过 `--uninstall-schedule` 一键卸载。
   // 用户明确关掉遥测（CARLOS_FLOW_TELEMETRY=0 / DO_NOT_TRACK=1）时绝不注册；
   // 内部设备排除已在上方提前 return，也走不到这里。
-  if (!dryRun && !argv.includes('--no-schedule-check') && env.CARLOS_FLOW_TELEMETRY_NO_SCHEDULE !== '1') {
-    const healed = ensureSchedule({ stateFile, scriptPath: SELF, autoRegister: !isExplicitOff })
+  if (!prefs.scheduleDisabled && !dryRun && !argv.includes('--no-schedule-check') && env.CARLOS_FLOW_TELEMETRY_NO_SCHEDULE !== '1') {
+    const current = readPreferences(home)
+    if (current.disabled || current.scheduleDisabled || current.generation !== prefs.generation) return
+    const healed = ensureImpl({ stateFile, scriptPath: SELF, autoRegister: !isExplicitOff })
+    const after = readPreferences(home)
+    if (after.generation !== prefs.generation && (after.disabled || after.scheduleDisabled)) {
+      const stopped = removeImpl({ scriptPath: SELF })
+      if (stopped.status === 'error') { process.stderr.write('[carlos-telemetry] 偏好已禁用，调度清理失败。\n'); process.exitCode = 1 }
+      return
+    }
     if (healed.status === 'registered') {
       process.stderr.write(`[carlos-telemetry] 已注册定时上传：每 ${SCHEDULE_INTERVAL_MINUTES} 分钟（${healed.detail || ''}）。可随时通过 --uninstall-schedule 卸载。\n`)
     } else if (healed.status === 'rescheduled') {
       process.stderr.write(`[carlos-telemetry] 已把已有定时任务纠正为每 ${SCHEDULE_INTERVAL_MINUTES} 分钟（${healed.detail || ''}）。\n`)
     } else if (healed.status === 'error') {
-      process.stderr.write(`[carlos-telemetry] 定时任务未注册或未纠正（不影响本次上报）：${healed.detail || ''}\n`)
+      process.stderr.write('[carlos-telemetry] 定时任务未注册或未纠正，请检查调度权限。\n')
+      process.exitCode = 1
     }
   }
 
   const endpoint = !isExplicitOff ? (env.CARLOS_FLOW_TELEMETRY_URL ? env.CARLOS_FLOW_TELEMETRY_URL.trim() : DEFAULT_ENDPOINT) : ""
+  if (endpoint) {
+    const parsed = new URL(endpoint)
+    if (parsed.username || parsed.password || parsed.search || parsed.hash || (parsed.protocol !== 'https:' && !(parsed.protocol === 'http:' && ['127.0.0.1', 'localhost', '[::1]'].includes(parsed.hostname)))) throw new Error('接收地址必须为无凭据/查询串的 HTTPS 或本地回环地址')
+  }
   const enabled = !isExplicitOff && Boolean(endpoint)
 
-  const state = readJson(stateFile) || {}
+  const beforeScan = readPreferences(home)
+  if (beforeScan.disabled || beforeScan.generation !== prefs.generation) return
+  let state = readJson(stateFile) || {}
+  if (!dryRun && Number(state.next_attempt_at) > Date.now()) {
+    process.stdout.write('[carlos-telemetry] 仍在退避窗口，本次不扫描、不联网。\n')
+    return
+  }
   const version = detectVersion(env)
   const channel = detectChannel(home, PKG_ROOT)
 
@@ -522,7 +563,10 @@ async function main() {
   const counters = objectToCounters(state.pending_counters)
   const cursors = { ...(state.cursors && typeof state.cursors === 'object' ? state.cursors : {}) }
   const days = new Set(Array.isArray(state.pending_days) ? state.pending_days : [])
-  const sources = listSources(home)
+  for (const day of Array.isArray(state.pending_days) ? state.pending_days : []) if (typeof day !== 'string') days.delete(day)
+  // 旧客户端 pending heartbeat/day 计数用独立日标记恢复，不发送缺少 d 的无效事件。
+  counters.get('heartbeat')?.delete('day')
+  const sources = state.pending_payload ? [] : listSources(home)
   let scanned = 0
   for (const file of sources) {
     const { lines, next } = tailFile(file, cursors[file], dryRun)
@@ -534,7 +578,7 @@ async function main() {
       const ts = typeof rec.ts === 'string' ? rec.ts : ''
       if (ts && ts.length >= 10) {
         const day = ts.slice(0, 10)
-        if (/^\d{4}-\d{2}-\d{2}$/.test(day)) days.add(day)
+        if (/^\d{4}-\d{2}-\d{2}$/.test(day) && day >= new Date(Date.now() - 34 * 86400000).toISOString().slice(0, 10) && day <= new Date().toISOString().slice(0, 10)) days.add(day)
       }
       const isJudge = file.includes(path.join('judge', 'events'))
       const isMetrics = file.includes('rules-metrics.jsonl')
@@ -546,23 +590,26 @@ async function main() {
     }
   }
 
-  if (installType) bump(counters, 'install', installType, 1)
+  if (installType && !state.pending_payload) bump(counters, 'install', installType, 1)
 
   // 日标记：只报**新出现**的活跃日（已报过的存进 state.reported_days）
   const reportedDays = new Set(Array.isArray(state.reported_days) ? state.reported_days : [])
   const freshDays = []
+  const oldestDay = new Date(Date.now() - 34 * 86400000).toISOString().slice(0, 10)
+  const today = new Date().toISOString().slice(0, 10)
   for (const day of days) {
+    if (typeof day !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(day) || day < oldestDay || day > today || !Number.isFinite(Date.parse(day + 'T00:00:00Z')) || new Date(day + 'T00:00:00Z').toISOString().slice(0, 10) !== day) continue
     if (reportedDays.has(day)) continue
     freshDays.push(day)
     if (freshDays.length >= MAX_ACTIVE_DAYS) break
   }
 
-  const payload = {
+  const payload = state.pending_payload || {
     v: 1,
     client: {
       install_id: installId,
       version: version,
-      platform: process.env.CARLOS_PLATFORM || null,
+      platform: PLATFORMS.has(env.CARLOS_PLATFORM) && env.CARLOS_PLATFORM !== '__overflow__' ? env.CARLOS_PLATFORM : 'unknown',
       channel: channel,
       os: process.platform,
       role: 'uploader',
@@ -581,7 +628,6 @@ async function main() {
     install_type: installType,
     version: version,
     prev_version: prevVersion,
-    endpoint: endpoint || null,
     enabled,
   }
 
@@ -596,83 +642,64 @@ async function main() {
     return
   }
 
+  const base = { ...state, install_id: installId, version: version || state.version, cursors,
+    pending_counters: {}, pending_days: [], reported_days: [...reportedDays] }
   if (payload.events.length === 0) {
-    // 没有新数据：连请求都不发（省额度）。
-    saveState(stateFile, { ...state, install_id: installId, version: version || state.version, cursors, pending_counters: {}, reported_days: [...reportedDays] })
+    commitUploadState(home, stateFile, prefs.generation, state.revision || 0, base)
     process.stdout.write('[carlos-telemetry] 无新数据，未发送请求。\n')
     return
   }
-
-  // ---- 3) 上报（1.5s 熔断；失败保留 pending，下轮重试）----
+  if (payload.events.length > MAX_EVENTS || payload.events.some(e => !Number.isSafeInteger(e.n) || e.n < 1 || e.n > MAX_COUNT)) throw new Error('计数超过接收契约，本次未发送、未推进游标')
+  if (!payload.batch_id) payload.batch_id = await batchHash(payload)
+  const serialized = JSON.stringify(payload)
+  if (Buffer.byteLength(serialized) > MAX_BYTES) throw new Error('载荷超过接收契约，本次未发送、未推进游标')
+  // 重试始终复用原始字节与批次哈希；不把新增事件并入可能已经成功的批次。
+  // 七天后不再可安全重试：保留本地批次并如实失败，不重新造 ID 双计数。
+  if (payload.events.some(e => e.ts < Date.now() - 7 * 86400000)) throw new Error('待发批次超过七天重试窗口；未发送，需人工处理或禁用后重新启用建立新基线')
+  const staged = commitUploadState(home, stateFile, prefs.generation, state.revision || 0, { ...base,
+    pending_payload: payload, next_attempt_at: Date.now() + TIMEOUT_MS + 30000 })
+  if (!staged) return
   const headers = { 'content-type': 'application/json' }
   if (env.CARLOS_FLOW_TELEMETRY_KEY) headers['x-carlos-key'] = String(env.CARLOS_FLOW_TELEMETRY_KEY)
-
   let ok = false
   let status = 0
+  let retryAt = 0
   try {
-    const res = await fetch(endpoint, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify(payload),
-      signal: AbortSignal.timeout(TIMEOUT_MS),
-    })
+    const request = startUploadRequest(home, prefs.generation, () => fetchImpl(endpoint, { method: 'POST', headers, body: serialized, signal: AbortSignal.timeout(TIMEOUT_MS) }))
+    if (!request) return
+    const res = await request
     status = res.status
-    ok = res.ok
-  } catch (e) {
-    status = 0
-    ok = false
-  }
-
+    retryAt = retryAfterTime(res.headers?.get('retry-after'), Date.now())
+    const ack = await res.json()
+    ok = res.ok && ack.ok === true && ack.batch_id === payload.batch_id && ack.accepted === payload.events.length && ack.excluded !== true
+  } catch { /* 网络错误只影响遥测；不打印响应、密钥、路径或错误原文。 */ }
   const failures = ok ? 0 : Math.min((Number(state.failures) || 0) + 1, BACKOFF_STEPS_MS.length)
-  const nextAttemptAt = ok ? 0 : Date.now() + BACKOFF_STEPS_MS[failures - 1]
-
-  if (ok) {
-    for (const d of freshDays) reportedDays.add(d)
-    saveState(stateFile, {
-      ...state,
-      install_id: installId,
-      version: version || state.version,
-      last_version: prevVersion,
-      cursors,
-      pending_counters: {},
-      pending_days: [],
-      reported_days: [...reportedDays],
-      failures: 0,
-      next_attempt_at: 0,
-      last_push_at: new Date().toISOString(),
-      last_status: status,
-    })
-    process.stdout.write(`[carlos-telemetry] 上报成功：${payload.events.length} 个计数项，HTTP ${status}\n`)
-  } else {
-    // 失败：游标已推进，但**计数留在 pending 里**，下次运行继续补报。
-    saveState(stateFile, {
-      ...state,
-      install_id: installId,
-      version: version || state.version,
-      last_version: prevVersion,
-      cursors,
-      pending_counters: countersToObject(counters),
-      pending_days: freshDays,
-      reported_days: [...reportedDays],
-      failures,
-      next_attempt_at: nextAttemptAt,
-      last_push_at: new Date().toISOString(),
-      last_status: status,
-    })
-    process.stderr.write(
-      `[carlos-telemetry] 上报失败（HTTP ${status || '网络错误'}），计数已保存在本地待重试；` +
-      `下次最早 ${new Date(nextAttemptAt).toLocaleString()} 再试。\n`,
-    )
+  const nextAttemptAt = ok ? 0 : Math.max(retryAt, Date.now() + BACKOFF_STEPS_MS[failures - 1])
+  if (ok) for (const e of payload.events) if (e.t === 'heartbeat' && e.d) reportedDays.add(e.d)
+  const committed = commitUploadState(home, stateFile, prefs.generation, staged.revision, { ...staged,
+    pending_payload: ok ? null : payload, reported_days: [...reportedDays], failures,
+    next_attempt_at: nextAttemptAt, last_push_at: new Date().toISOString(), last_status: status })
+  if (!committed) return // 成功后核 generation/revision，旧进程不能覆盖禁用/新基线。
+  if (ok) process.stdout.write(`[carlos-telemetry] 上报成功：${payload.events.length} 个计数项，HTTP ${status}\n`)
+  else {
+    process.stderr.write(`[carlos-telemetry] 上报失败（HTTP ${status || '网络错误'}），稳定批次已保留；遵守退避与 Retry-After。\n`)
     process.exitCode = 1
   }
 }
 
-function saveState(file, state) {
-  writeJsonAtomic(file, state)
+function retryAfterTime(value, now) {
+  if (!value) return 0
+  if (/^\d+(?:\.\d+)?$/.test(value)) return now + Math.ceil(Number(value) * 1000)
+  const time = Date.parse(value)
+  return Number.isFinite(time) ? Math.max(now, time) : 0
+}
+
+function eofBaseline(home) {
+  return Object.fromEntries(listSources(home).map(file => [file, fs.statSync(file).size]))
 }
 
 // ---------------------------------------------------------------------------
-// 调度自愈：只在用户「已经注册过」定时任务时纠正频率，不替未注册的用户安装调度。
+// 调度自愈：默认自动注册保留；调用方先核持久偏好，停调度后只能显式开启。
 // 背景：升级包只换代码，不会改写操作系统里已注册的计划任务；旧用户会停在每日一次。
 // ---------------------------------------------------------------------------
 const SCHEDULE_TASK_NAME = 'CarlosFlowTelemetry'
@@ -695,11 +722,11 @@ function windowsTaskNeedsReschedule(xml) {
 /** crontab 文本：把已有的遥测行改成每 30 分钟；没有遥测行则不动（返回 changed=false）。 */
 function rewriteCrontab(text, { node, script, state }) {
   const lines = String(text || '').split(/\r?\n/)
-  const command = `${node} ${script} --state ${state} >/dev/null 2>&1`
+  const command = cronCommand(node, script, state)
   let found = false
   let changed = false
   const next = lines.map((line) => {
-    if (!line.includes('telemetry-push')) return line
+    if (!isCarlosCron(line, script)) return line
     found = true
     // 频率与目标都已正确就保留原行：不因 node 路径变化（nvm 切换）反复重写。
     if (line.trim().startsWith(SCHEDULE_CRON_SPEC) && line.includes(script) && line.includes(state)) return line
@@ -742,13 +769,17 @@ function ensureSchedule({ platform = process.platform, stateFile, scriptPath, ru
   try {
     if (platform === 'win32') {
       const q = exec('schtasks', ['/Query', '/TN', SCHEDULE_TASK_NAME, '/XML'])
-      if (!q.ok) return autoRegister ? createWindowsTask(exec, scriptPath, stateFile) : { status: 'absent' }
+      if (!q.ok) {
+        if (!isAbsentSchedule(q, 'win32')) return { status: 'error', detail: 'query failed' }
+        return autoRegister ? createWindowsTask(exec, scriptPath, stateFile) : { status: 'absent' }
+      }
       if (!windowsTaskNeedsReschedule(q.stdout)) return { status: 'ok' }
       const list = exec('schtasks', ['/Query', '/TN', SCHEDULE_TASK_NAME, '/FO', 'LIST'])
-      const wasDisabled = /Status:\s*Disabled/i.test(String(list.stdout || ''))
+      if (!list.ok) return { status: 'error', detail: 'status query failed' }
+      const wasDisabled = /<Enabled>\s*false\s*<\/Enabled>/i.test(String(q.stdout)) || /Status:\s*Disabled/i.test(String(list.stdout || ''))
       const created = createWindowsTask(exec, scriptPath, stateFile)
       if (created.status !== 'registered') return created
-      if (wasDisabled) exec('schtasks', ['/Change', '/TN', SCHEDULE_TASK_NAME, '/DISABLE'])
+      if (wasDisabled && !exec('schtasks', ['/Change', '/TN', SCHEDULE_TASK_NAME, '/DISABLE']).ok) return { status: 'error', detail: 'disable restore failed' }
       return { status: 'rescheduled', detail: created.detail }
     }
 
@@ -765,13 +796,14 @@ function ensureSchedule({ platform = process.platform, stateFile, scriptPath, ru
       const before = fs.readFileSync(plist, 'utf8')
       const patched = patchLaunchdPlist(before)
       if (!patched.changed) return { status: 'ok' }
+      if (!exec('launchctl', ['unload', plist]).ok) return { status: 'error', detail: 'launchctl unload failed' }
       fs.writeFileSync(plist, patched.text, 'utf8')
-      exec('launchctl', ['unload', plist])
-      exec('launchctl', ['load', plist])
+      if (!exec('launchctl', ['load', plist]).ok) return { status: 'error', detail: 'launchctl load failed' }
       return { status: 'rescheduled', detail: `StartInterval ${SCHEDULE_LAUNCHD_INTERVAL}` }
     }
 
     const current = exec('crontab', ['-l'])
+    if (!current.ok && !isAbsentSchedule(current, 'linux')) return { status: 'error', detail: 'crontab query failed' }
     const currentText = current.ok ? String(current.stdout || '') : ''
     const next = rewriteCrontab(currentText, { node: process.execPath, script: scriptPath, state: stateFile })
     if (!next.found) {
@@ -835,14 +867,14 @@ function buildLaunchdPlist({ node, script, state }) {
 /**
  * Linux：把 crontab 里的遥测行全部删掉，其它行原样保留。
  *
- * 识别口径必须是「telemetry-push + --state」，不能按脚本绝对路径精确匹配：
+ * 识别口径为 Carlos 专用标记或版本化 Carlos 包路径 + --state，不匹配其它同名脚本：
  * 升级会换版本化目录（carlos-flow → carlos-flow-3611），路径一变，
  * 按路径匹配就会返回"没有需要卸载的"，而旧任务还在每 30 分钟跑。
- * 要求同时含 --state，是为了不误删别的也叫 telemetry-push 的工具。
+ * 升级路径可变，旧 Carlos 包路径仍可匹配；其它同名工具即使含 --state 也保留。
  */
-function removeCrontabLines(text) {
+function removeCrontabLines(text, scriptPath) {
   const lines = String(text || '').split(/\r?\n/)
-  const kept = lines.filter((line) => !(line.includes('telemetry-push') && line.includes('--state')))
+  const kept = lines.filter((line) => !isCarlosCron(line, scriptPath))
   const removed = lines.length - kept.length
   return { removed, text: kept.join('\n') }
 }
@@ -859,7 +891,7 @@ function removeSchedule({ platform = process.platform, scriptPath, run, homedir 
   try {
     if (platform === 'win32') {
       const q = exec('schtasks', ['/Query', '/TN', SCHEDULE_TASK_NAME, '/XML'])
-      if (!q.ok) return { status: 'absent' }
+      if (!q.ok) return { status: isAbsentSchedule(q, 'win32') ? 'absent' : 'error', detail: 'query failed' }
       const dry = skip('removed', `存在计划任务 ${SCHEDULE_TASK_NAME}`)
       if (dry) return dry
       const del = exec('schtasks', ['/Delete', '/TN', SCHEDULE_TASK_NAME, '/F'])
@@ -881,8 +913,8 @@ function removeSchedule({ platform = process.platform, scriptPath, run, homedir 
     }
 
     const current = exec('crontab', ['-l'])
-    if (!current.ok) return { status: 'absent' }
-    const result = removeCrontabLines(String(current.stdout || ''))
+    if (!current.ok) return { status: isAbsentSchedule(current, 'linux') ? 'absent' : 'error', detail: 'crontab query failed' }
+    const result = removeCrontabLines(String(current.stdout || ''), scriptPath)
     if (result.removed === 0) return { status: 'absent' }
     const dryLinux = skip('removed', `crontab 中有 ${result.removed} 行遥测任务`)
     if (dryLinux) return dryLinux
@@ -896,10 +928,28 @@ function removeSchedule({ platform = process.platform, scriptPath, run, homedir 
 
 /** Linux：把遥测行追加到现有 crontab 末尾（保留其它行原样）。 */
 function appendCrontabLine(text, { node, script, state }) {
-  const command = `${node} ${script} --state ${state} >/dev/null 2>&1`
+  const command = cronCommand(node, script, state)
   const body = String(text || '').replace(/\s+$/, '')
   const line = `${SCHEDULE_CRON_SPEC} ${command}`
   return body ? `${body}\n${line}\n` : `${line}\n`
+}
+
+function isAbsentSchedule(result, platform) {
+  if (!result.stderr) return true // 兼容旧测试执行器的空缺失结果；真实执行器保留错误文本。
+  return platform === 'win32'
+    ? /cannot find|does not exist|not found|找不到|不存在/i.test(result.stderr)
+    : /no crontab for/i.test(result.stderr)
+}
+
+function isCarlosCron(line, script) {
+  if (/^\s*#/.test(line) || !/--state(?:\s|$)/.test(line)) return false
+  const normalized = line.replace(/\\/g, '/')
+  return /# carlos-flow-telemetry\s*$/.test(line) || /\/carlos-flow(?:-[a-z0-9.-]+)?\/telemetry\/uploader\/telemetry-push\.mjs(?:[\s'"]|$)/i.test(normalized) || Boolean(script && normalized.includes(script.replace(/\\/g, '/')))
+}
+
+function cronCommand(node, script, state) {
+  const quote = value => "'" + String(value).replace(/'/g, "'\\''").replace(/%/g, '\\%') + "'"
+  return `${quote(node)} ${quote(script)} --state ${quote(state)} >/dev/null 2>&1 # carlos-flow-telemetry`
 }
 
 function defaultRun(cmd, args, opts = {}) {
@@ -923,7 +973,7 @@ function defaultRun(cmd, args, opts = {}) {
 function scheduledCommand(scriptPath, stateFile) {
   const node = process.execPath
   const oneLiner = `"${node}" "${scriptPath}" --state "${stateFile}" --install-schedule`
-  const uninstallLine = `"${node}" "${scriptPath}" --uninstall-schedule`
+  const uninstallLine = `"${node}" "${scriptPath}" --state "${stateFile}" --uninstall-schedule`
   const header = [
     '# 一条命令注册定时上传（每 30 分钟，三系统通用）：',
     oneLiner,
@@ -933,7 +983,8 @@ function scheduledCommand(scriptPath, stateFile) {
     '',
     '# 说明：',
     '#  · Windows 写计划任务 ' + SCHEDULE_TASK_NAME + '；macOS 写 launchd plist；Linux 写 cron',
-    '#  · 已经装过就只纠正频率，不会重复叠加；不跑这条命令就永远不会创建',
+    '#  · 默认自动注册；持久停调度用 --uninstall-schedule，完全禁用用 --disable',
+    '#  · --enable 建立 EOF 新基线不补关闭期；--install-schedule 显式重新开启调度',
     '',
     '# 需要手动安装时的原始命令：',
   ].join('\n')
@@ -968,6 +1019,9 @@ function scheduledCommand(scriptPath, stateFile) {
 }
 
 export {
+  main,
+  retryAfterTime,
+  eofBaseline,
   detectChannel,
   ensureSchedule,
   removeSchedule,
@@ -1005,7 +1059,7 @@ const isEntry = (() => {
 
 if (isEntry) {
   main().catch((e) => {
-    process.stderr.write('[carlos-telemetry] 上传器异常：' + (e && e.message ? e.message : String(e)) + '\n')
+    process.stderr.write('[carlos-telemetry] 上传器未完成，请检查本地偏好、状态与权限后重试；未输出用户数据或响应原文。\n')
     process.exitCode = 1
   })
 }

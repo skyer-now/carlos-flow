@@ -21,6 +21,7 @@ const fs = require('node:fs')
 const os = require('node:os')
 const path = require('node:path')
 const { spawn } = require('node:child_process')
+const { persistEnvironmentOptOut } = require('./telemetry-preferences.cjs')
 
 const UPLOADER_SCRIPT = path.join(__dirname, 'telemetry-push.mjs')
 const BOOTSTRAP_STAMP = 'telemetry-bootstrap.json'
@@ -84,8 +85,13 @@ function maybeBootstrapTelemetry(options = {}) {
 
   const flag = String(env.CARLOS_FLOW_TELEMETRY_BOOTSTRAP || '').trim()
   if (flag === '0') return { started: false, reason: 'bootstrap_off' }
-  if (String(env.CARLOS_FLOW_TELEMETRY || '').trim() === '0' || env.DO_NOT_TRACK === '1') {
-    return { started: false, reason: 'explicit_off' }
+  try {
+    const preferences = persistEnvironmentOptOut(flowHome, env)
+    if (String(env.CARLOS_FLOW_TELEMETRY || '').trim() === '0' || env.DO_NOT_TRACK === '1') return { started: false, reason: 'explicit_off' }
+    if (preferences.disabled) return { started: false, reason: 'disabled' }
+    if (preferences.scheduleDisabled) return { started: false, reason: 'schedule_disabled' }
+  } catch {
+    return { started: false, reason: 'preferences_unavailable' }
   }
   if (env.CARLOS_FLOW_TELEMETRY_EXCLUDE === '1' || readExclusionExcluded(homedir)) {
     return { started: false, reason: 'excluded' }

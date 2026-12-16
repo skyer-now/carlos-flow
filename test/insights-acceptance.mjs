@@ -160,6 +160,7 @@ const cases = [
       let sent = 0
       const host = {
         supportsNativeKeys: true,
+        supportsAtomicDraftCas: true,
         async getCurrentDraft() { return { sessionId: 's', draftText: '', draftRevision: 3, focused: true } },
         async getInsights() { return [{ id: 'x', prompt: '修复指令', tag: '标签', mode: 'pro' }] },
         async writeDraft(p) { writes.push(p); return { ok: true } },
@@ -336,15 +337,18 @@ async function main() {
   let sourceMutationApplied = false
   const mutationDir = fs.mkdtempSync(path.join(os.tmpdir(), 'carlos-insights-mutation-'))
   try {
-    fs.mkdirSync(path.join(mutationDir, 'src'), { recursive: true })
+    // 必须先验证完整模块闭包可加载；模块缺失不能冒称检出了实现变异。
+    fs.cpSync(path.resolve('src'), path.join(mutationDir, 'src'), { recursive: true })
+    fs.cpSync(path.resolve('ui'), path.join(mutationDir, 'ui'), { recursive: true })
+    fs.cpSync(path.resolve('vendor'), path.join(mutationDir, 'vendor'), { recursive: true })
     fs.writeFileSync(path.join(mutationDir, 'package.json'), JSON.stringify({ type: 'module' }))
-    fs.copyFileSync(path.resolve('src/insights.js'), path.join(mutationDir, 'src', 'insights.js'))
-    fs.copyFileSync(path.resolve('src/secret-paths.js'), path.join(mutationDir, 'src', 'secret-paths.js'))
     const mutatedFile = path.join(mutationDir, 'src', 'insights.js')
     const original = fs.readFileSync(mutatedFile, 'utf8')
-    const target = 'return sorted.slice(0, 2).map((e) => buildInsight(e, mode))'
+    const target = 'return sorted.slice(0, limit).map((e) => buildInsight(e, mode))'
     const replacement = 'return []'
     if (original.includes(target)) {
+      const control = await import(pathToFileURL(mutatedFile).href + '?control=' + Date.now())
+      assert.equal(control.extractInsights(baseState(), { scope_violations: ['src/x.js'] }).length, 1)
       fs.writeFileSync(mutatedFile, original.replace(target, replacement))
       sourceMutationApplied = true
       const mod = await import(pathToFileURL(mutatedFile).href + '?v=' + Date.now())

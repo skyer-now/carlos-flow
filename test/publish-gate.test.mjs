@@ -51,7 +51,7 @@ check("RELEASE_PAUSED 未设置 → 允许发布", () => {
 
 console.log("▶ 发布闸：放行 / 拦截方向");
 check("registry 无版本 → 放行", () => {
-  const r = decidePublish({ version: "2.11.2", latest: "", count: 0 });
+  const r = decidePublish({ version: "2.11.2", latest: "", count: 0, registryState: 'absent' });
   assert.strictEqual(r.publish, true);
 });
 check("版本更高 → 放行（补历史 tag 必须被拦住）", () => {
@@ -66,9 +66,20 @@ check("版本更低（补历史 tag）→ 拦截，防止 latest 被拉回旧版
   const r = decidePublish({ version: "2.10.0", latest: "2.11.0", count: 12 });
   assert.strictEqual(r.publish, false);
 });
-check("版本更低但只发布过 1 个版本 → 放行（首发场景）", () => {
+check("已有一个版本也不能发布更低版", () => {
   const r = decidePublish({ version: "2.10.0", latest: "2.11.0", count: 1 });
-  assert.strictEqual(r.publish, true);
+  assert.strictEqual(r.publish, false);
+});
+check('查询数据缺失不当成首次发布', () => {
+  const r = decidePublish({ version: '2.11.2', latest: '', count: 0 });
+  assert.strictEqual(r.publish, false);
+  assert.strictEqual(r.error, true);
+});
+check('正式版高于预发布版，构建元数据不改变优先级', () => {
+  assert.ok(semverCompare('3.12.2', '3.12.2-rc.1') > 0);
+  assert.ok(semverCompare('3.12.2-rc.10', '3.12.2-rc.2') > 0);
+  assert.strictEqual(semverCompare('3.12.2+build.1', '3.12.2+build.2'), 0);
+  assert.throws(() => semverCompare('3.012.2', '3.12.2'));
 });
 
 console.log(

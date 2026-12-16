@@ -4,7 +4,7 @@ import {
   audit,
   readAuditState,
   ok,
-  fail,
+  fail as baseFail,
   fingerprintFailed,
   fingerprintError,
   evidenceIdentity,
@@ -27,6 +27,7 @@ import { presentVerifyOutput } from '../verify-output.js'
 import { TOOLS as READ_ARTIFACT_TOOLS } from './read-artifact.js'
 import { collectVerifyFailure } from '../failure-memory.js'
 import { resolveTaskWorkdir, markTaskRunning, clearTaskRunning } from '../worktree.js'
+import { attachInsightFailure, captureInsightFileList, collectRuntimeInsightOptions, issueRuntimeInsights, hostForInsights } from '../insights-runtime.js'
 
 /**
  * 从测试失败日志中提取结构化 findings: [{ file, line, message }]
@@ -115,10 +116,13 @@ const TOOLS = [
       },
     },
     handler: async (args, context, runtime) => {
+      let insightState
+      const sessionId = args?.sessionId || 'unknown'
+      const fail = (message) => attachInsightFailure(baseFail(message), insightState, { sessionId, host: hostForInsights(context, sessionId) })
       try {
         const a = args || {}
-        const sessionId = a.sessionId || 'unknown'
         const state = readAuditState(sessionId)
+        insightState = state
         if (!state.card) return fail('没有留痕，无法执行验证。')
         if (!state.card.verify || !state.card.verify.cmd)
           return fail('卡片未指定验证命令。')
@@ -284,6 +288,7 @@ const TOOLS = [
           if (!marked.ok) return fail('任务工作区运行标记写入失败：' + marked.reason)
           markedRunning = true
         }
+        const beforeArtifacts = captureInsightFileList(state, { cwd: workdir })
         let result
         try {
           result = await runVerifyCommand(verifiedCmd, workdir, {
@@ -418,10 +423,17 @@ const TOOLS = [
         }
         const presented = await presentVerifyOutput(result, { flowHome: FLOW_HOME, sessionId, outputHash })
         const findings = !result.ok ? extractVerifyFindings(result.stdout, result.stderr) : []
+        const afterArtifacts = captureInsightFileList(state, { cwd: workdir })
+        const runtimeOptions = collectRuntimeInsightOptions(readAuditState(sessionId), { sessionId, cwd: workdir, beforeFiles: beforeArtifacts.files, afterFiles: afterArtifacts.files })
+        runtimeOptions.diagnostics.push(...beforeArtifacts.diagnostics, ...afterArtifacts.diagnostics)
+        if (beforeArtifacts.diagnostics.length || afterArtifacts.diagnostics.length) runtimeOptions.build_artifact_residue = []
+        const projection = issueRuntimeInsights(readAuditState(sessionId), { sessionId, runtimeOptions, host: hostForInsights(context, sessionId) })
         return ok({
           ...presented,
           findings,
           cwd: workdir || process.cwd(),
+          ...(projection.visible.length ? { insights: projection.visible, insights_text: projection.text, insights_delivery: 'issued', insights_display_verified: false, insights_click_verified: false, insights_boundary: projection.boundary } : {}),
+          ...(projection.diagnostics.length ? { insights_evidence_state: projection.evidenceState, insights_diagnostics: projection.diagnostics } : {}),
         })
       } catch (e) {
         return fail(e && e.message ? e.message : String(e))
@@ -447,6 +459,7 @@ const TOOLS = [
       try {
         const a = args || {}
         const sessionId = a.sessionId || 'unknown'
+        const fail = baseFail
         if (sessionId === 'unknown') {
           return fail('拒绝在 unknown 会话执行负对照（防止跨会话备份与还原串扰），请提供明确的 sessionId。')
         }
@@ -693,7 +706,7 @@ const TOOLS = [
               : ''),
         })
       } catch (e) {
-        return fail(e && e.message ? e.message : String(e))
+        return baseFail(e && e.message ? e.message : String(e))
       }
     },
   },

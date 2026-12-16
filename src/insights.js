@@ -7,6 +7,10 @@
 // 4. 敏感值绝不进入事实、建议或修复 Prompt。
 
 import { isSecretBearingPath, hasSecretContent } from './secret-paths.js'
+import { createHash } from 'node:crypto'
+import { sanitizeInsight } from '../ui/insights-renderer.js'
+import { redactCredentials } from './redact.js'
+export { formatInsightsText, renderInsightsCardUi } from '../ui/insights-renderer.js'
 
 export const INSIGHT_SCENARIOS = {
   hardcoded_secret: { weight: 100, label: '凭据硬编码' },
@@ -20,13 +24,6 @@ export const INSIGHT_SCENARIOS = {
   silent_catch: { weight: 40, label: '空 catch' },
   build_artifact_residue: { weight: 30, label: '构建产物残留' },
 }
-
-const BUILTIN_MODULES = new Set([
-  'assert', 'buffer', 'child_process', 'cluster', 'crypto', 'dgram', 'dns', 'events',
-  'fs', 'http', 'http2', 'https', 'module', 'net', 'os', 'path', 'perf_hooks', 'process',
-  'querystring', 'readline', 'stream', 'string_decoder', 'timers', 'tls', 'tty', 'url',
-  'util', 'v8', 'vm', 'worker_threads', 'zlib', 'test', 'sqlite', 'node:test',
-])
 
 const SCENARIO_TEXT = {
   hardcoded_secret: {
@@ -183,11 +180,6 @@ function d_environHintAdvice() {
   return '先读错误输出：有环境/端口/网络线索时先排查环境；否则定位根因后做最小修改，不要重复空跑。'
 }
 
-function cleanPath(p) {
-  const s = String(p == null ? '' : p).replace(/[\r\n\t]/g, ' ').trim().slice(0, 200)
-  return s.replace(/[<>"'`]/g, '')
-}
-
 function normalizeLine(n) {
   return Number.isInteger(n) && n > 0 ? n : null
 }
@@ -196,30 +188,31 @@ function normalizeEvidence(raw) {
   if (!raw || typeof raw !== 'object') return null
   const key = String(raw.key || raw.scenario || '')
   if (!INSIGHT_SCENARIOS[key]) return null
-  const file = raw.file ? cleanPath(raw.file) : ''
+  // 原始路径仅用于内部定位与去重；展示时统一脱敏，不能先裁剪而改变定位。
+  const file = typeof raw.file === 'string' ? raw.file : ''
   const dep = raw.dep ? String(raw.dep).replace(/[^A-Za-z0-9@/_.-]/g, '').slice(0, 80) : ''
   return {
     key,
-    source: String(raw.source || 'unknown'),
+    source: redactCredentials(String(raw.source || 'unknown')),
     sessionId: String(raw.sessionId || ''),
     cardTs: Number.isFinite(raw.cardTs) ? raw.cardTs : null,
     file,
     line: normalizeLine(raw.line),
     startLine: normalizeLine(raw.startLine),
     endLine: normalizeLine(raw.endLine),
-    otherFile: raw.otherFile ? cleanPath(raw.otherFile) : '',
+    otherFile: typeof raw.otherFile === 'string' ? raw.otherFile : '',
     otherStart: normalizeLine(raw.otherStart),
     otherEnd: normalizeLine(raw.otherEnd),
-    dir: raw.dir ? String(raw.dir).slice(0, 80) : '',
-    symbol: raw.symbol ? String(raw.symbol).slice(0, 120) : '',
+    dir: raw.dir ? redactCredentials(raw.dir).slice(0, 80) : '',
+    symbol: raw.symbol ? redactCredentials(raw.symbol).slice(0, 120) : '',
     dep,
     count: Number.isFinite(raw.count) ? raw.count : null,
-    cmd: raw.cmd ? String(raw.cmd).replace(/[\r\n]/g, ' ').slice(0, 200) : '',
-    reason: raw.reason ? String(raw.reason).replace(/[\r\n]/g, ' ').slice(0, 240) : '',
+    cmd: raw.cmd ? redactCredentials(raw.cmd).replace(/[\r\n]/g, ' ').slice(0, 200) : '',
+    reason: raw.reason ? redactCredentials(raw.reason).replace(/[\r\n]/g, ' ').slice(0, 240) : '',
     beforeExit: Number.isInteger(raw.beforeExit) ? raw.beforeExit : null,
     lines: Number.isFinite(raw.lines) ? raw.lines : null,
     environmentHint: raw.environmentHint === true,
-    observedAt: raw.observedAt || null,
+    observedAt: typeof raw.observedAt === 'string' ? redactCredentials(raw.observedAt).slice(0, 80) : null,
   }
 }
 
@@ -235,7 +228,7 @@ export function collectEvidence(state = {}, options = {}) {
   const out = []
   const card = state && state.card && typeof state.card === 'object' ? state.card : {}
   const scope = Array.isArray(card.scope) ? card.scope : []
-  const sessionId = options.sessionId || state.sessionId || ''
+  const sessionId = options.sessionId || ''
   const cardTs = Number.isFinite(state.card_ts) ? state.card_ts : null
 
   const push = (raw) => {
@@ -264,8 +257,8 @@ export function collectEvidence(state = {}, options = {}) {
 
   // 测试判别力不足：来自真实负对照结论。
   const lf = state && state.last_falsify && typeof state.last_falsify === 'object' ? state.last_falsify : null
-  if (lf && lf.verdict === 'vacuous' && (!cardTs || !lf.card_ts || lf.card_ts === cardTs)) {
-    const testFile = scope.find((f) => /(?:^|[\\/])(?:test|tests|spec)|\.test\.|\.spec\./i.test(f)) || scope[0] || ''
+  if (lf && lf.verdict === 'vacuous' && cardTs !== null && lf.card_ts === cardTs) {
+    const testFile = scope.find((f) => /(?:^|[\\/])(?:test|tests|spec)|\.test\.|\.spec\./i.test(f)) || ''
     push({
       key: 'vacuous_test',
       source: 'falsify',
@@ -288,7 +281,7 @@ export function collectEvidence(state = {}, options = {}) {
   // 连续失败：来自持久化的验证循环计数。
   const tracker = state && state.verify_loop_tracker && typeof state.verify_loop_tracker === 'object' ? state.verify_loop_tracker : null
   if (tracker && Number.isFinite(tracker.fail_count) && tracker.fail_count >= 3 &&
-      (!cardTs || !tracker.card_ts || tracker.card_ts === cardTs)) {
+      cardTs !== null && tracker.card_ts === cardTs) {
     const hintText = [options.verify_error_text, state.last_verify && state.last_verify.findings].flat().filter(Boolean).join(' ')
     const environmentHint = /(ECONNREFUSED|EADDRINUSE|ENOTFOUND|ETIMEDOUT|timeout|port|端口|网络|服务未启动)/i.test(hintText)
     push({
@@ -315,7 +308,7 @@ export function collectEvidence(state = {}, options = {}) {
   // 格式污染 R13：来自真实 diff 规则结果。
   if (Array.isArray(options.r13_violations)) {
     for (const v of options.r13_violations) {
-      push({ key: 'format_pollution', source: 'r13', file: v.file || v, lines: v.lines, reason: v.message || '' })
+      push({ key: 'format_pollution', source: 'r13', file: typeof v === 'string' ? v : v.file || '', lines: v.lines, reason: v.message || '' })
     }
   }
   if (Array.isArray(options.format_pollution)) {
@@ -388,9 +381,9 @@ function buildInsight(evidence, mode) {
   const def = INSIGHT_SCENARIOS[evidence.key]
   const text = SCENARIO_TEXT[evidence.key]
   const branch = text && text[mode] ? text[mode] : null
-  const d = evidence
-  return {
-    id: evidenceId(evidence),
+  const d = sanitizeInsight(evidence)
+  return sanitizeInsight({
+    id: `${evidence.key}:${createHash('sha256').update(evidenceId(evidence)).digest('hex').slice(0, 24)}`,
     key: evidence.key,
     mode,
     weight: def ? def.weight : 0,
@@ -402,21 +395,22 @@ function buildInsight(evidence, mode) {
     prompt: branch && typeof branch.prompt === 'function' ? branch.prompt(d) : '',
     send: branch && typeof branch.prompt === 'function' ? branch.prompt(d) : '',
     source: evidence.source,
-    file: evidence.file,
+    file: d.file,
     line: evidence.line,
     observedAt: evidence.observedAt,
     advisoryOnly: true,
-  }
+  })
 }
 
 /**
  * 提取洞察：去重、按严重度排序、最多 Top 2；0 命中返回 []。
  */
 export function extractInsights(state = {}, options = {}) {
-  const sessionId = options.sessionId || (state && state.sessionId) || ''
+  // 仅兼容旧纯函数调用；全部生产出口显式传 sessionId，绝不向 state 写身份。
+  const sessionId = options.sessionId || state.sessionId || ''
   if (!sessionId || sessionId === 'unknown') return []
   const mode = options.mode === 'guide' || state.mode === 'guide' ? 'guide' : 'pro'
-  const evidence = collectEvidence(state, options)
+  const evidence = collectEvidence(state, { ...options, sessionId })
   if (!evidence.length) return []
   const seen = new Map()
   for (const e of evidence) {
@@ -429,43 +423,9 @@ export function extractInsights(state = {}, options = {}) {
     if (wb !== wa) return wb - wa
     return evidenceId(a).localeCompare(evidenceId(b))
   })
-  return sorted.slice(0, 2).map((e) => buildInsight(e, mode))
+  // 生产运行时取完整集合，先过滤已签发/已展示，再取 Top2。
+  const limit = options.limit === Infinity ? sorted.length : 2
+  return sorted.slice(0, limit).map((e) => buildInsight(e, mode))
 }
 
-export function formatInsightsText(insights = [], options = {}) {
-  if (!Array.isArray(insights) || insights.length === 0) return ''
-  const mode = insights[0]?.mode === 'guide' ? 'guide' : 'pro'
-  const title = mode === 'guide' ? '### 质量与安全提示' : '### 质量与架构洞察'
-  const lines = [title, '', '> 以下内容仅供用户决定，AI 不得自行执行；不会改变本次裁定。', '']
-  insights.forEach((item, i) => {
-    lines.push(`${i + 1}. **${item.tag}**`)
-    lines.push(`   - 事实：${item.fact}`)
-    lines.push(`   - 建议：${item.advice}`)
-    if (options.includePrompt !== false && item.prompt) {
-      lines.push(`   - 完整修复指令：`)
-      lines.push('')
-      lines.push('```text')
-      lines.push(item.prompt)
-      lines.push('```')
-      lines.push('')
-    }
-  })
-  return lines.join('\n').trimEnd()
-}
-
-export function renderInsightsCardUi(insights = [], options = {}) {
-  // 兼容旧导入：实际渲染在 ui/insights-renderer.js；这里做轻量转发由调用方直接引用渲染器。
-  if (!Array.isArray(insights) || insights.length === 0) return ''
-  const ops = [
-    { version: 1, seq: 1, op: 'create', id: 'carlos_insights_root', kind: 'stack', props: { style: { gap: 12 } } },
-    { seq: 2, op: 'create', id: 'carlos_insights_title', kind: 'heading', parent: 'carlos_insights_root', props: { text: '质量与架构洞察' } },
-  ]
-  let seq = 3
-  insights.forEach((item, i) => {
-    const n = i + 1
-    ops.push({ seq: seq++, op: 'create', id: `ci_box_${n}`, kind: 'group', parent: 'carlos_insights_root', props: { style: { gap: 6 } } })
-    ops.push({ seq: seq++, op: 'create', id: `ci_md_${n}`, kind: 'markdown', parent: `ci_box_${n}`, props: { text: `**${item.tag}**\n\n- 事实：${item.fact}\n- 建议：${item.advice}` } })
-    ops.push({ seq: seq++, op: 'create', id: `ci_btn_${n}`, kind: 'button', parent: `ci_box_${n}`, props: { label: '一键发送修复指令', send: item.prompt } })
-  })
-  return '```cindy-ui\n' + ops.map((o) => JSON.stringify(o)).join('\n') + '\n```'
-}
+// 旧格式化与卡片 export 在文件顶部转发；渲染实现仅 ui/insights-renderer.js 一份。

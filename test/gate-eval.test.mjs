@@ -15,11 +15,11 @@ const bash = (command) => evaluateToolCall({ tool: 'Bash', input: { command }, c
 
 test('只读命令不再被当成重定向写入', () => {
   const readOnly = [
-    "grep -cE '^(<|[>]) ' a.txt",
+    "grep -cE \"^(<|[>]) \" a.txt",
     "grep '^[<>]' a.txt",
-    'git log --format="%h -> %s"',
-    'npm test 2>&1',
-    'node build.js 2>/dev/null',
+    'git log --no-ext-diff --no-textconv --format="%h -> %s"',
+    'node --version 2>&1',
+    'node --version 2>/dev/null',
     'dir 2>NUL',
     'echo warn >&2',
     'cmd 2>&1 | head -5',
@@ -32,6 +32,30 @@ test('只读命令不再被当成重定向写入', () => {
   for (const cmd of readOnly) {
     const r = bash(cmd)
     assert.equal(r.allow, true, `应放行：${cmd} → ${JSON.stringify(r)}`)
+  }
+})
+
+test('Git 差异输出缺少禁用隐式执行的选项以及 file 编译在无卡时拒绝', () => {
+  for (const command of [
+    'git show HEAD', 'git log -p', 'git diff -- a.txt',
+    'git show --no-ext-diff HEAD', 'git log --no-textconv -p',
+    'git diff --no-ext-diff --no-textconv --ext-diff',
+    'file --compile -m magic', 'file -C -m magic',
+  ]) {
+    const r = bash(command)
+    assert.equal(r.allow, false, `隐式执行或编译应拒绝：${command}`)
+    assert.equal(r.kind, 'shell_write_unresolved', command)
+    assert.match(r.reason, /受控验证入口/)
+  }
+  assert.equal(bash('git status --short').allow, true, 'status 仍是只读')
+})
+
+test('不透明验证脚本不因空设备或描述符被误称只读，提示受控验证入口', () => {
+  for (const command of ['npm test 2>&1', 'node build.js 2>/dev/null']) {
+    const r = bash(command)
+    assert.equal(r.allow, false)
+    assert.equal(r.kind, 'shell_write_unresolved')
+    assert.match(r.reason, /受控验证入口/)
   }
 })
 
@@ -49,7 +73,6 @@ test('真实重定向在无卡时仍被拦截', () => {
     'bash -c "echo x > out.txt"',
     "sh -c 'echo x > out.txt'",
     'echo "$(echo x > out.txt)"',
-    'echo "`echo x > out.txt`"',
     // 独立审查提出的引号绕过手法（转义引号、ANSI-C 引号、注释、引号拼接、cmd 风格转义）
     "echo \\' > out.txt",
     'echo \\" > out.txt',
@@ -64,6 +87,12 @@ test('真实重定向在无卡时仍被拦截', () => {
     assert.equal(r.allow, false, `应拦截：${cmd}`)
     assert.equal(r.kind, 'shell_redirect_no_card', `拦截类型应为无卡重定向：${cmd} → ${r.kind}`)
   }
+})
+
+test('反引号二次解释的目标不确定时明确拒绝', () => {
+  const result = bash('echo "`echo x > out.txt`"')
+  assert.equal(result.allow, false)
+  assert.equal(result.kind, 'shell_redirect_unresolved')
 })
 
 test('重定向目标无法解析时 fail-closed', () => {
@@ -83,13 +112,13 @@ test('引号拼接的目标按完整词解析，写入门禁状态目录被拦�
 })
 
 test('回归：cd ... && git show ... 组合只读命令不被误判为篡改配置', () => {
-  const cmd = 'cd /c/Users/EDY && git show HEAD:CHANGELOG.md | head -n 30'
+  const cmd = 'cd /c/Users/EDY && git show --no-ext-diff --no-textconv HEAD:CHANGELOG.md | head -n 30'
   const r = bash(cmd)
   assert.equal(r.allow, true, `只读组合命令应放行：${cmd}`)
 })
 
 test('回归：只读 git diff / git show 即使包含门禁或配置状态关键词也不误判为改写状态', () => {
-  const cmd = 'git diff HEAD -- .carlos-flow/state.json'
+  const cmd = 'git diff --no-ext-diff --no-textconv HEAD -- .carlos-flow/state.json'
   const r = bash(cmd)
   assert.equal(r.allow, true, `只读 diff 不应触发 gate_tamper: ${cmd}`)
 })

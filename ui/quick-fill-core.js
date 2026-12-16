@@ -11,7 +11,7 @@ export const QUICK_FILL_UNSUPPORTED_REASON = '未接入：宿主未提供原生�
 export const QUICK_FILL_HOST_CONTRACT = Object.freeze({
   nativeKeys: 'supportsNativeKeys === true',
   currentDraft: 'getCurrentDraft()',
-  writeDraft: 'writeDraft(payload)',
+  writeDraft: 'supportsAtomicDraftCas === true；writeDraft({sessionId, expected:{sessionId, focused:true, draftText:"", draftRevision}, signal}) 必须原子比较并拒绝取消',
   insights: 'getInsights({sessionId})',
 })
 
@@ -23,7 +23,7 @@ export function probeHostQuickFillCapability(host) {
   const checks = {
     nativeKeys: Boolean(host && host.supportsNativeKeys === true),
     currentDraft: Boolean(host && typeof host.getCurrentDraft === 'function'),
-    writeDraft: Boolean(host && typeof host.writeDraft === 'function'),
+    writeDraft: Boolean(host && typeof host.writeDraft === 'function' && host.supportsAtomicDraftCas === true),
     insights: Boolean(host && typeof host.getInsights === 'function'),
   }
   const missing = Object.keys(checks).filter((key) => !checks[key])
@@ -120,8 +120,8 @@ export function buildDraftCommand(text, revision, mode = 'replace') {
 
 export function canApplySuggestion(draft) {
   if (!draft || typeof draft !== 'object') return { ok: false, reason: '缺少当前输入框状态' }
-  if (draft.focused === false) return { ok: false, reason: '当前输入框未聚焦' }
-  if (typeof draft.draftText === 'string' && draft.draftText.trim() !== '') {
+  if (draft.focused !== true) return { ok: false, reason: '当前输入框未明确聚焦' }
+  if (typeof draft.draftText !== 'string' || draft.draftText !== '') {
     return { ok: false, reason: '当前输入框已有文字，不覆盖' }
   }
   if (!Number.isFinite(draft.draftRevision)) return { ok: false, reason: '缺少草稿版本号，无法安全写入' }
@@ -156,29 +156,50 @@ export function createQuickFillController(options = {}) {
     : DEFAULT_DOUBLE_CTRL_INTERVAL_MS
   const now = typeof options.now === 'function' ? options.now : () => Date.now()
   let filling = false
+  let disposed = false
+  let generation = 0
+  let inflight = null
+  const cancel = () => { generation++; inflight?.abort() }
 
   const requestFill = async (explicitIndex) => {
+    if (disposed) return { ok: false, reason: '控制器已释放' }
     if (filling) return { ok: false, reason: '上一次填入尚未完成' }
     filling = true
+    const token = generation
+    const controller = new AbortController()
+    inflight = controller
+    const cancelled = () => disposed || generation !== token || controller.signal.aborted
     try {
       const draft = await host.getCurrentDraft()
+      if (cancelled()) return { ok: false, reason: '填入已取消' }
       const check = canApplySuggestion(draft)
       if (!check.ok) return { ok: false, reason: check.reason }
-      const insights = await host.getInsights({ sessionId: draft.sessionId })
+      const insights = await host.getInsights({ sessionId: draft.sessionId, signal: controller.signal })
+      if (cancelled()) return { ok: false, reason: '填入已取消' }
       const suggestion = getInsightSuggestion(insights, Number.isInteger(explicitIndex) ? explicitIndex : 0)
       if (!suggestion) return { ok: false, reason: '当前没有可填入的建议' }
-      const command = buildDraftCommand(suggestion.text, draft.draftRevision, 'replace')
+      // await 后必须重读；检查与真正写入之间仍由宿主原子 CAS 承担，不能用普通 setter 冒充。
+      const latest = await host.getCurrentDraft()
+      if (cancelled()) return { ok: false, reason: '填入已取消' }
+      const latestCheck = canApplySuggestion(latest)
+      if (!latestCheck.ok) return { ok: false, reason: latestCheck.reason }
+      if (latest.sessionId !== draft.sessionId || latest.draftRevision !== draft.draftRevision) return { ok: false, reason: '会话或草稿版本已变化' }
+      const command = buildDraftCommand(suggestion.text, latest.draftRevision, 'replace')
       const result = await host.writeDraft({
-        sessionId: draft.sessionId,
+        sessionId: latest.sessionId,
+        expected: { sessionId: latest.sessionId, focused: true, draftText: '', draftRevision: latest.draftRevision },
+        signal: controller.signal,
         command,
         text: suggestion.text,
         insightId: suggestion.id,
       })
-      return { ok: result && result.ok !== false, suggestion, result }
+      if (cancelled()) return { ok: false, reason: '填入已取消', result }
+      return { ok: result?.ok === true, suggestion, result }
     } catch (e) {
       return { ok: false, reason: e && e.message ? e.message : String(e) }
     } finally {
       filling = false
+      if (inflight === controller) inflight = null
     }
   }
 
@@ -193,9 +214,9 @@ export function createQuickFillController(options = {}) {
     reason: '',
     handleKeyDown(event) { return detector.handleKeyDown(event) },
     handleKeyUp(event) { detector.handleKeyUp(event) },
-    handleBlur() { detector.handleBlur() },
+    handleBlur() { cancel(); detector.handleBlur() },
     requestFill,
-    dispose() { detector.dispose() },
+    dispose() { disposed = true; cancel(); detector.dispose() },
   }
 }
 

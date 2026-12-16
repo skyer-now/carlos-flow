@@ -79,7 +79,8 @@ function makeFakeRoot(name) {
   mkdirSync(join(dir, "src"), { recursive: true });
   mkdirSync(join(dir, "bridge"), { recursive: true });
   cpSync(join(ROOT, 'src'), join(dir, 'src'), { recursive: true });
-  mkdirSync(join(dir, 'ui'), { recursive: true });
+  // 洞察运行时从 src 静态导入宿主渲染器，夹具必须带完整 ui 闭包。
+  cpSync(join(ROOT, 'ui'), join(dir, 'ui'), { recursive: true });
   const narrator = rf(join(ROOT, 'ui', 'narrator.js'));
   writeFileSync(join(dir, 'ui', 'narrator.js'), narrator);
   check(`fixture ${name} 必需narrator与真实源码SHA一致`, createHash('sha256').update(rf(join(dir, 'ui', 'narrator.js'))).digest('hex') === createHash('sha256').update(narrator).digest('hex'));
@@ -223,6 +224,8 @@ const sM16 = createConnection(PORT, '127.0.0.1');
 sM16.on('error', () => {});
 let m16Buf = '';
 await new Promise((res) => {
+  const timeout = setTimeout(() => { sM16.destroy(); res(); }, 5000);
+  sM16.on('error', () => { clearTimeout(timeout); res(); });
   sM16.on('connect', () => {
     sM16.write(Buffer.from('GET /health\n', 'utf8'));
   });
@@ -234,7 +237,8 @@ await new Promise((res) => {
     }
   });
 });
-const healthParsed = JSON.parse(m16Buf.trim());
+let healthParsed = null;
+try { healthParsed = JSON.parse(m16Buf.trim()); } catch { /* 可吞：空/坏响应按下方断言失败，不假绿也不挂死 */ }
 // 未修前的旧实现 healthParsed.pending_count 字段未定义，此处用以断言 M13/M15 状态暴露
 check('M13/M15: health 严格 LF 累积且包含规范 root、flow_home 与 pending_count 状态',
   healthParsed && healthParsed.status === 'ok' && healthParsed.root === rootA && healthParsed.flow_home === homeA && typeof healthParsed.pending_count === 'number');

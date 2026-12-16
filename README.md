@@ -1,7 +1,7 @@
 # 🛡️ Carlos 工作流 (carlos-flow)
 
 [![Build Status](https://img.shields.io/badge/build-passing-brightgreen)](https://github.com/skyer-now/carlos-flow)
-[![Version](https://img.shields.io/badge/version-3.12.1-blue)](https://www.npmjs.com/package/carlos-flow)
+[![Version](https://img.shields.io/badge/version-3.12.2-blue)](https://www.npmjs.com/package/carlos-flow)
 [![Glama](https://img.shields.io/badge/glama-mcp-green)](https://glama.ai/mcp/servers/skyer-now/carlos-flow)
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
@@ -13,7 +13,7 @@
 
 不管你用 OpenCode、Claude Code、Kimi CLI、VS Code（GitHub Copilot / Kilo Code）、Cursor 还是 Cline——让 AI 的每次改动**留得下痕迹、追得回现场、还原有依据**，长任务还能少烧点上下文。
 
-> **约束写在代码里，不写在提示词里。** AI 可以不听话，但越界会被机械拦下。
+> **约束写在代码里，不写在提示词里。** 已加载原生写前钩子的宿主可机械拒绝；减速带、MCP 门面与事后审计渠道不等同于全工具硬拦截。
 
 ---
 
@@ -21,7 +21,7 @@
 
 | 常见翻车现场 | carlos-flow 怎么处理 |
 |---|---|
-| 让它只改登录接口，它顺手重构了半个仓库 | **作用域门禁**：任务卡绑定本次允许改动的文件（可细到函数级），越界写入在工具调用前被拦下，不依赖 AI 自觉 |
+| 让它只改登录接口，它顺手重构了半个仓库 | **作用域门禁**：任务卡绑定允许文件（可细到函数级）；已加载写前钩子的宿主可在执行前拒绝，其它渠道通过门面检查、减速带或事后审计 |
 | 它说「测试全通过了」，其实没跑 | **证据门禁**：没有真实进程退出码，加上负对照证明测试确有判别力，不允许标记完成；天然无法机器验证的项（如视觉质感、语气风格）必须显式标记 `unverifiable` 并说明理由，拒绝口头蒙混 |
 | 几万行日志打爆上下文 | **输出治理**：大输出落盘为工件，按行区间切片读取，上下文里只留元数据 |
 
@@ -193,7 +193,13 @@ export DO_NOT_TRACK=1
 # 方式 B：设置 Carlos 专属禁用开关
 export CARLOS_FLOW_TELEMETRY=0
 ```
-设置后，遥测程序将**彻底静默退出，不会发起任何网络连接，也不会在本地保留任何上报游标**。
+这些环境变量关闭当前进程的遥测。若要让系统调度和以后启动的进程持续关闭，使用下面的持久关闭命令；只保留最小偏好标记，不删除门禁审计。
+```bash
+node <npm-global-root>/carlos-flow/telemetry/uploader/telemetry-push.mjs --disable
+# 明确重新启用；不补传关闭期间的历史
+node <npm-global-root>/carlos-flow/telemetry/uploader/telemetry-push.mjs --enable
+```
+默认仍自动注册每 30 分钟调度；仅卸载调度会持久停止自动注册，后续 init/钩子不会自行重装。后台进程不向聊天弹窗。
 
 如自建或官方 Worker 配置了 `INGEST_KEY` 共享写入密钥，上传器还需通过环境变量 `CARLOS_FLOW_TELEMETRY_KEY` 提供同一密钥；缺少或错误时 `/e` 返回 401，数据保留在本地待重试。
 
@@ -227,7 +233,16 @@ node <npm-global-root>/carlos-flow/telemetry/uploader/telemetry-push.mjs --unins
 
 ---
 
-## 🌟 核心特性与亮点 (v3.12.1)
+## 🌟 核心特性与亮点 (v3.12.2)
+
+### v3.12.2 更新说明：安全边界、生产接线与真实安装
+
+- 新文件授权不接受通配符，批量写入检查全部目标，钩子故障不再静默放行；无法证明范围的脚本交受控验证入口。
+- 洞察接入当前任务身份、有界增量与失败出口；完整证据独立于 Top 2，状态查询不消费提示，签发/消息匹配不冒充真实点击。
+- 遥测保留默认自动注册，补持久退出、卸载不重装、独立看板权限、显式摄取模式、有界幂等入库与定时清理。
+- 总测试和 CI 同源，发布查询异常停止；安装包包含 prune、基准依赖和文档，并验证安装后初始化与真实连接。
+- 原生快捷填入与真实宿主点击仍按实际证据标注；匿名数据不是用户人数证明。
+
 
 ### v3.12.1 更新说明：修复渠道标识误判与 /e 写入鉴权
 

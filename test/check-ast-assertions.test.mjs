@@ -8,6 +8,8 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { spawnSync } from 'node:child_process'
+import { reviewedMigration, matchesReviewedMigration } from '../scripts/check-ast-assertions.mjs'
+import { createHash } from 'node:crypto'
 
 const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), 'carlos-ast-gate-'))
 const repo = path.join(sandbox, 'repo')
@@ -45,6 +47,20 @@ after(() => {
 })
 
 describe('阶段三 · 断言敏感性门禁', () => {
+  it('复核迁移仅在双摘要、解析和无 skip 同时成立时允许', () => {
+    const before = 'assert.equal(oldValue, true)'
+    const after = 'assert.equal(clickVerified, false)'
+    const hash = (text) => createHash('sha256').update(text).digest('hex')
+    const rule = { before: hash(before), after: hash(after) }
+    const result = { ok: true, skips: [] }
+    assert.equal(matchesReviewedMigration(rule, before, after, result), true)
+    assert.equal(matchesReviewedMigration(rule, before + 'x', after, result), false)
+    assert.equal(matchesReviewedMigration(rule, before, after.replace('false', 'true'), result), false)
+    assert.equal(matchesReviewedMigration(rule, before, '', result), false)
+    assert.equal(matchesReviewedMigration(rule, before, after, { ok: false }), false)
+    assert.equal(matchesReviewedMigration(rule, before, after, { ok: true, skips: ['test.skip'] }), false)
+    assert.equal(reviewedMigration('test/other.mjs', before, after, result), false)
+  })
   it('没有改动时通过', () => {
     const r = run()
     assert.equal(r.code, 0, r.out + r.err)

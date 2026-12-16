@@ -6,10 +6,10 @@
 // 所以把它们变成会红的断言，而不是文档里的口头约定。
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { auditCoverage } from '../scripts/ci-coverage.mjs'
+import { auditCoverage, parseWorkflowRuns, expandCommands } from '../scripts/ci-coverage.mjs'
 import { auditAll } from '../scripts/audit-catch.mjs'
 
-test('test:all 里的每个套件都被 CI 或发布流水线执行', () => {
+test('总测试清单里的每个套件都被实际 PR CI 执行', () => {
   const r = auditCoverage()
   assert.ok(r.total > 0, '没读到 test:all 链条')
   assert.deepEqual(

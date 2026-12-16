@@ -84,7 +84,8 @@ async function startCaptureServer() {
     req.on('end', () => {
       try { requests.push(JSON.parse(body)) } catch { requests.push({ raw: body }) }
       res.writeHead(200, { 'content-type': 'application/json' })
-      res.end(JSON.stringify({ ok: true, accepted: 1 }))
+      const payload = requests[requests.length - 1]
+      res.end(JSON.stringify({ ok: true, accepted: payload.events?.length || 0, batch_id: payload.batch_id }))
     })
   })
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
@@ -167,7 +168,7 @@ try {
     try { fs.rmSync(stamp) } catch {}
     const before = gateSpawns
     const r = maybeBootstrapTelemetry({
-      env: { ...extraEnv }, homedir: gateHome, flowHome: gateFlow, scriptPath: fakeScript,
+      env: { ...extraEnv }, homedir: gateHome, flowHome: path.join(gateFlow, String(gateSpawns) + '-' + label.replace(/[^a-z0-9]/gi, '_')), scriptPath: fakeScript,
       spawnImpl: gateSpawn, now: Date.now(), ...extraOpts,
     })
     check(label, r.started === false && gateSpawns === before, JSON.stringify(r))
@@ -206,7 +207,7 @@ try {
   fs.mkdirSync(auditDir, { recursive: true })
   fs.writeFileSync(
     path.join(auditDir, '2026-12-15.jsonl'),
-    JSON.stringify({ ts: '2026-12-15T12:00:00.000Z', kind: 'accepted', platform: 'opencode', sessionID: 's1' }) + '\n',
+    JSON.stringify({ ts: new Date().toISOString(), kind: 'accepted', platform: 'opencode', sessionID: 's1' }) + '\n',
   )
   const srv = await startCaptureServer()
   const env = childEnv({ home, flowHome, url: srv.url })
@@ -239,7 +240,7 @@ try {
   fs.mkdirSync(path.join(flowHome, 'gate-audit'), { recursive: true })
   fs.writeFileSync(
     path.join(flowHome, 'gate-audit', '2026-12-15.jsonl'),
-    JSON.stringify({ ts: '2026-12-15T12:00:00.000Z', kind: 'accepted', platform: 'opencode', sessionID: 's-init' }) + '\n',
+    JSON.stringify({ ts: new Date().toISOString(), kind: 'accepted', platform: 'opencode', sessionID: 's-init' }) + '\n',
   )
   const srv = await startCaptureServer()
   const env = childEnv({ home, flowHome, url: srv.url })
@@ -273,7 +274,8 @@ try {
   fs.mkdirSync(work, { recursive: true })
   const srv = await startCaptureServer()
   const env = childEnv({ home, flowHome, url: srv.url })
-  const hookRun = await runProcess(process.execPath, [CLAUDE_HOOK], { env, cwd: work }, '{}')
+  const hookInput = JSON.stringify({ tool_name: 'Read', tool_input: { file_path: 'README.md' }, cwd: work, session_id: 'bootstrap-hook-smoke' })
+  const hookRun = await runProcess(process.execPath, [CLAUDE_HOOK], { env, cwd: work }, hookInput)
   const req = await waitFor(() => srv.requests.find((p) => Array.isArray(p.events)), 12000)
   await srv.close()
   check('hook 仍正常放行并输出 JSON', hookRun.code === 0 && /"decision":"allow"/.test(hookRun.stdout || ''), `code=${hookRun.code} out=${hookRun.stdout} err=${hookRun.stderr.slice(0, 200)}`)

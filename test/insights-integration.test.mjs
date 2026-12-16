@@ -11,7 +11,7 @@ after(() => { try { fs.rmSync(receiptHome, { recursive: true, force: true }) } c
 function liveState(extra = {}) {
   const now = Date.now()
   return {
-    sessionId: 'sid-integration',
+
     card_ts: now,
     mode: 'pro',
     card: {
@@ -54,7 +54,8 @@ test('裁定出口在有真实证据时返回洞察与原生卡片，并写入�
     state,
     verdict: 'PASS',
     notes: '集成测试',
-    sessionId: state.sessionId,
+    sessionId: 'sid-integration',
+    host: 'cindy',
     findings: [],
     unverifiableList: null,
     docAcceptance: null,
@@ -91,7 +92,7 @@ test('裁定出口在 0 命中时完全静默，不返回洞察字段', async ()
     state,
     verdict: 'PASS',
     notes: '',
-    sessionId: state.sessionId,
+    sessionId: 'sid-integration-zero',
     findings: [],
     unverifiableList: null,
     docAcceptance: null,
@@ -112,7 +113,7 @@ test('裁定出口透传 R13 证据给洞察，但不改变原裁定返回', asy
     state,
     verdict: 'PASS',
     notes: '',
-    sessionId: state.sessionId,
+    sessionId: 'sid-integration-r13',
     findings: [],
     unverifiableList: null,
     docAcceptance: null,

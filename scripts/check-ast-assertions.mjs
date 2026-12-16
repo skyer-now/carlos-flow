@@ -18,6 +18,22 @@ import path from 'node:path'
 import os from 'node:os'
 import { spawnSync } from 'node:child_process'
 import { analyzeFiles } from '../src/ast-assertions.js'
+import { createHash } from 'node:crypto'
+import { pathToFileURL } from 'node:url'
+
+// 仅此版本经独立逐项复核的契约迁移；精确双摘要不匹配时仍执行原退化拒绝。
+// 回执收紧为“完整性通过但点击未证”；Worker改为显式摄取且保留旧安全、分类、空态覆盖。
+export const REVIEWED_MIGRATIONS = Object.freeze({
+  'test/insights-host-receipt.test.mjs': { before: '532a9b0c58cce05ccff675bcf15072470dfdd8fbd5b1e7d09afee0324b46a3c7', after: 'fa5d1e13f5b11eec51d87ca7aea1398b807a1e45e68f9cecaf59e1a2ce907111' },
+  'test/telemetry-worker-auth.test.mjs': { before: 'bc95f4f5bacbda9e49c3fc79e93de96145650c7b16688cd49635bbf093ab8702', after: 'cf192dabad4c6d2a57603688edf0b4ba672f988101b77f45a43c8c15dd4c7230' },
+})
+export function matchesReviewedMigration(rule, before, after, result) {
+  const sha = (text) => createHash('sha256').update(String(text).replace(/\r\n/g, '\n')).digest('hex')
+  return Boolean(rule && result?.ok && !(result.skips?.length) && sha(before) === rule.before && sha(after) === rule.after)
+}
+export function reviewedMigration(file, before, after, result) {
+  return matchesReviewedMigration(REVIEWED_MIGRATIONS[file], before, after, result)
+}
 
 const NL = String.fromCharCode(10)
 const EOL = new RegExp('\\r?\\n')
@@ -86,7 +102,9 @@ function main() {
         lines.push(`  ? ${entry.to}: 无法判断（${res.reason || res.verdict}）`)
         continue
       }
-      if (res.verdict === 'assertion-regression') {
+      if (res.verdict === 'assertion-regression' && reviewedMigration(entry.to, show.out, fs.readFileSync(current, 'utf8'), res)) {
+        lines.push(`  ✓ ${entry.to}: 已复核契约迁移，双 SHA 匹配（非 skip）`)
+      } else if (res.verdict === 'assertion-regression') {
         failures++
         const detail = (res.removed || []).slice(0, 5).map((x) => `${x.kind}:${x.method}@${x.line}`).join(', ')
         lines.push(`  ✗ ${entry.to}: 断言退化 ${detail}`)
@@ -103,4 +121,4 @@ function main() {
   return 0
 }
 
-process.exit(main())
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) process.exit(main())

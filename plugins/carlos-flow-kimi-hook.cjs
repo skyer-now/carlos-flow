@@ -18,7 +18,16 @@ function logAudit(event) {
     const auditFile = path.join(AUDIT_DIR, `${today}.jsonl`);
     const line = JSON.stringify({ ts: new Date().toISOString(), platform: "kimi", ...event }) + "\n";
     fs.appendFileSync(auditFile, line, "utf8");
-  } catch {}
+  } catch {
+    console.error('【Carlos 门禁健康】审计日志写入失败；拒绝结果保持不变，请检查状态目录权限。');
+  }
+}
+
+function deny(reason, kind = 'hook_error') {
+  console.error(`【Carlos 门禁阻断】${reason}`);
+  logAudit({ type: 'finding', kind, reason });
+  // Kimi 的拒绝协议是 stderr 提示和退出码 2，不伪造其它宿主 JSON 协议。
+  process.exit(2);
 }
 
 // 自动启动入口：按需在后台拉起一次遥测上传器（带 6 小时节流；失败/缺失包时静默跳过）
@@ -28,15 +37,18 @@ try {
 
 const chunks = [];
 process.stdin.on("data", (c) => chunks.push(c));
+process.stdin.on('error', () => deny('输入读取失败，门禁不可用；按保守口径拒绝，请检查 Hook 配置。'));
 process.stdin.on("end", async () => {
   try {
     const inputStr = Buffer.concat(chunks).toString("utf8");
-    if (!inputStr.trim()) process.exit(0);
+    if (!inputStr.trim()) throw new Error('Hook 输入为空');
     const data = JSON.parse(inputStr);
-    const toolName = data.tool_name || "";
-    const toolInput = data.tool_input || {};
+    if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error('Hook 输入必须是 JSON 对象');
+    const toolName = data.tool_name || data.tool || "";
+    const toolInput = data.tool_input || data.input || {};
     const cwd = data.cwd || process.cwd();
-    const sessionId = data.session_id || "unknown";
+    const sessionId = data.session_id || data.sessionId || "unknown";
+    if (typeof toolName !== 'string' || !toolName.trim() || typeof cwd !== 'string' || !toolInput || typeof toolInput !== 'object' || Array.isArray(toolInput)) throw new Error('Hook 工具名、工作目录或入参无效');
 
     // 动态载入纯函数决策核心
     const evalPath = path.join(__dirname, "..", "src", "judge", "gate-eval.js");
@@ -49,6 +61,7 @@ process.stdin.on("end", async () => {
       sessionId
     });
 
+    if (!verdict || typeof verdict.allow !== 'boolean') throw new Error('门禁判定结果无效');
     if (!verdict.allow) {
       logAudit({
         sessionID: sessionId,
@@ -64,7 +77,6 @@ process.stdin.on("end", async () => {
 
     process.exit(0);
   } catch (err) {
-    console.error("【Carlos 门禁异常】", err && err.message ? err.message : err);
-    process.exit(0);
+    deny(`门禁健康异常，输入或判定不可用，按保守口径拒绝；请检查 Hook 配置。${err && err.message ? err.message : String(err)}`);
   }
 });

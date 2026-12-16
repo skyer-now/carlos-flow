@@ -1,7 +1,6 @@
 // gate-verdict 的两段收尾逻辑（从 gate-verdict.js 拆出，行为不变）。
 import { collectAxisWarnings, isStale, loadState, observeDocAcceptance, generateQASheet, FLOW_HOME } from './shared.js'
-import { extractInsights, renderInsightsCardUi } from '../insights.js'
-import { registerPendingInsightPrompts } from '../insights-host-receipt.js'
+import { issueRuntimeInsights } from '../insights-runtime.js'
 
 async function postVerdictSideEffects(state, verdict) {
   // 裁定落盘后任务结束：清掉工作区运行标记，允许后续受控清理。
@@ -23,7 +22,7 @@ async function postVerdictSideEffects(state, verdict) {
   }
 }
 
-async function buildVerdictResponse({ state, verdict, notes, sessionId, findings, unverifiableList, docAcceptance, observesDoc, insightOptions = {}, flowHome = FLOW_HOME }) {
+async function buildVerdictResponse({ state, verdict, notes, sessionId, findings, unverifiableList, docAcceptance, observesDoc, insightOptions = {}, flowHome = FLOW_HOME, host = 'unknown' }) {
   const warns = collectAxisWarnings(state)
   const result = {
     ok: true,
@@ -46,6 +45,20 @@ async function buildVerdictResponse({ state, verdict, notes, sessionId, findings
     result.code_checks = 'not_applicable'
     result.doc_acceptance = docAcceptance
   }
+  const projection = issueRuntimeInsights(state, { sessionId, insightOptions, flowHome, host })
+  const insightList = projection.visible
+  if (projection.diagnostics.length) {
+    result.insights_evidence_state = projection.evidenceState
+    result.insights_diagnostics = projection.diagnostics
+  }
+  if (insightList.length) {
+    result.insights = insightList
+    result.insights_card = projection.text
+    result.insights_delivery = 'issued'
+    result.insights_display_verified = false
+    result.insights_click_verified = false
+    result.insights_boundary = projection.boundary
+  }
   if (verdict === 'PASS') {
     const qaOptions = { stale: isStale(state) }
     if (state.card && state.card.kind === 'doc') {
@@ -59,18 +72,8 @@ async function buildVerdictResponse({ state, verdict, notes, sessionId, findings
       qaOptions.docAcceptance = state.doc_acceptance
       qaOptions.doc = docObservation
     }
-    const insightList = extractInsights(state, { mode: state.mode, ...insightOptions })
     qaOptions.insights = insightList
     result.qa_sheet = generateQASheet(state, notes, qaOptions)
-    if (insightList.length > 0) {
-      try {
-        registerPendingInsightPrompts(insightList, { sessionId, cardTs: state.card_ts, host: 'cindy', flowHome })
-      } catch {
-        /* 可吞：回执预登记失败不影响裁定与卡片输出 */
-      }
-      result.insights = insightList
-      result.insights_card = renderInsightsCardUi(insightList)
-    }
   }
   return result
 }

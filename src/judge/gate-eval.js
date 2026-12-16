@@ -3,7 +3,8 @@
 import path from 'node:path';
 import fs from 'node:fs';
 import os from 'node:os';
-import { normalizePath, pathKey, realKey } from './paths.js';
+import { normalizePath, realKey, WRITE_TOOLS, extractWriteTargets } from './paths.js';
+import { collectShellWriteTargets } from './write-targets.js';
 import { findCardScope, scopeCovers, runsDir } from './card-scope.js';
 import { classifyShell } from './shell.js';
 import { flowHome } from './home.js';
@@ -95,14 +96,15 @@ export function isProtectedPath(targetPath, env = process.env) {
   const kimiCfg = realKey(path.join(os.homedir(), '.kimi-code', 'config.toml')).toLowerCase();
   const opencodeCfg = realKey(path.join(os.homedir(), '.config', 'opencode', 'opencode.json')).toLowerCase();
   const resolved = realKey(targetPath).toLowerCase();
+  const stateRoot = realKey(path.dirname(runsDir(env))).replace(/\/$/, '').toLowerCase();
 
-  if (resolved.includes('carlos-flow-kimi-hook') || resolved.includes('carlos-flow-judge')) {
+  if (resolved.includes('carlos-flow-kimi-hook') || resolved.includes('carlos-flow-claude-hook') || resolved.includes('carlos-flow-judge')) {
     return '禁止篡改 Carlos 门禁 Hook 脚本本身！';
   }
   if (resolved === kimiCfg || resolved === opencodeCfg) {
     return '禁止篡改宿主关键配置文件！';
   }
-  if (resolved === fHome || resolved.startsWith(fHome + '/')) {
+  if (resolved === fHome || resolved.startsWith(fHome + '/') || resolved === stateRoot || resolved.startsWith(stateRoot + '/')) {
     return '禁止篡改 Carlos 门禁状态与台账目录（.carlos-flow）！';
   }
   return null;
@@ -140,18 +142,28 @@ function getSessionClaimedRole(req) {
   return null;
 }
 
+// 全部目标复用同一判定，不能因为第一个目标合法就放过后续目标。
+function checkWriteTarget(absPath, req, noCardKind, scopeKind) {
+  if (getSessionClaimedRole(req) === 'auditor') {
+    return { allow: false, reason: '审查者（auditor）处于只读审查模式，严禁修改或写入任何工作区文件。', kind: 'auditor_write_blocked' };
+  }
+  const prot = isProtectedPath(absPath, req.env || process.env);
+  if (prot) return { allow: false, reason: prot, kind: 'system_protected' };
+  const card = findCardScope(absPath, req.env || process.env, Date.now(), req.sessionId);
+  if (!card) return { allow: false, reason: `当前工作区尚未开具有效任务卡，禁止修改文件：${absPath}；请先开卡登记范围。`, kind: noCardKind };
+  if (!scopeCovers(card.scope, card.base, absPath)) {
+    return { allow: false, reason: `文件 ${absPath} 越界，不在当前任务卡 scope 授权范围：[${card.scope.join(', ') || '空'}]！`, kind: scopeKind };
+  }
+  return null;
+}
+
 export function evaluateToolCall(req) {
   const { tool, input = {}, cwd = process.cwd(), env = process.env } = req;
   const tName = String(tool || '').toLowerCase();
 
   // 1. 写类工具 (Write / Edit / editFiles / MultiEdit / apply_patch)
   if (
-    tName === 'write' ||
-    tName === 'edit' ||
-    tName === 'editfiles' ||
-    tName === 'multiedit' ||
-    tName === 'notebookedit' ||
-    tName === 'apply_patch'
+    WRITE_TOOLS.has(tName)
   ) {
     const claimedRole = getSessionClaimedRole(req);
     if (claimedRole === 'auditor') {
@@ -162,43 +174,23 @@ export function evaluateToolCall(req) {
       };
     }
 
-    const rawPath = input.path || input.filePath || input.file_path || (Array.isArray(input.files) ? input.files[0] : '');
-    if (!rawPath) {
-      return { allow: false, reason: '未指定目标文件路径，阻断写入。', kind: 'no_path' };
+    const parsed = extractWriteTargets(tName, input, cwd);
+    if (parsed.unknown) {
+      return { allow: false, reason: '无法完整解析全部写入目标（含补丁源、移动目标），阻断写入；请逐文件提供明确路径。', kind: 'no_path' };
     }
-    const absPath = normalizePath(rawPath, cwd);
-    if (!absPath) {
-      return { allow: false, reason: '目标路径非法或无法解析。', kind: 'invalid_path' };
+    for (const target of parsed.targets) {
+      const denied = checkWriteTarget(target.path, req, 'no_card', 'scope_violation');
+      if (denied) return denied;
     }
-
-    const prot = isProtectedPath(absPath, env);
-    if (prot) {
-      return { allow: false, reason: prot, kind: 'system_protected' };
-    }
-
-    const card = findCardScope(absPath, env, Date.now(), req.sessionId);
-    if (!card) {
-      return {
-        allow: false,
-        reason: `当前工作区尚未开具任务卡，禁止修改文件：${rawPath}！\n请先调用 Carlos 工作流（carlos_task）开卡明确改动范围后再执行修改！`,
-        kind: 'no_card'
-      };
-    }
-
-    if (!scopeCovers(card.scope, card.base, absPath)) {
-      return {
-        allow: false,
-        reason: `文件 ${rawPath} 不在当前任务卡的 scope 授权范围内！\n当前卡片授权范围：[${card.scope.join(', ') || '空'}]。\n禁止越界改动文件！`,
-        kind: 'scope_violation'
-      };
-    }
-
     return { allow: true };
   }
 
   // 2. 命令执行类工具 (Bash / Shell)
   if (tName === 'bash' || tName === 'shell') {
-    const cmd = String(input.command || input.cmd || '');
+    const cmd = input.command ?? input.cmd;
+    if (typeof cmd !== 'string' || !cmd.trim()) {
+      return { allow: false, reason: 'Shell 命令为空或入参形状无效，无法证明写入范围，按保守口径拒绝。', kind: 'shell_write_unresolved' };
+    }
     const lowCmd = cmd.split('\\').join('/').toLowerCase();
 
     // 2.1 高危命令分析
@@ -222,6 +214,7 @@ export function evaluateToolCall(req) {
     if (
       lowCmd.includes('.carlos-flow') ||
       lowCmd.includes('carlos-flow-kimi-hook') ||
+      lowCmd.includes('carlos-flow-claude-hook') ||
       lowCmd.includes('carlos-flow-judge') ||
       lowCmd.includes('.kimi-code/config.toml') ||
       lowCmd.includes('.config/opencode/opencode.json')
@@ -253,65 +246,13 @@ export function evaluateToolCall(req) {
       }
     }
 
-    // 2.3 间接写入拦截：常见文件改写工具（sed -i、tee、chmod、ln、truncate、touch、dd、perl -i、rsync）
-    const sedMatch = cmd.match(/\bsed\s+-[^\s]*i[^\s]*\s+(?:.*?\s+)?([^\s;&|]+)$/);
-    const teeMatch = cmd.match(/\btee\s+(?:-[^\s]+\s+)*([^\s;&|]+)/);
-    const perlMatch = cmd.match(/\bperl\s+-[^\s]*i[^\s]*\s+(?:.*?\s+)?([^\s;&|]+)$/);
-    const touchMatch = cmd.match(/\btouch\s+(?:-[^\s]+\s+)*([^\s;&|]+)/);
-    const truncateMatch = cmd.match(/\btruncate\s+(?:-[^\s]+\s+)*([^\s;&|]+)/);
-    const chmodMatch = cmd.match(/\bchmod\s+(?:-[^\s]+\s+)*[0-7a-z+=,-]+\s+([^\s;&|]+)/i);
-    const lnMatch = cmd.match(/\bln\s+(?:-[^\s]+\s+)*\S+\s+([^\s;&|]+)/);
-    const ddMatch = cmd.match(/\bdd\s+.*?\bof=([^\s;&|]+)/i);
-    const rsyncMatch = cmd.match(/\brsync\s+(?:-[^\s]+\s+)*.*?\s+([^\s;&|]+)$/);
-
-    const targetFromTool = (sedMatch && sedMatch[1]) ||
-      (teeMatch && teeMatch[1]) ||
-      (perlMatch && perlMatch[1]) ||
-      (touchMatch && touchMatch[1]) ||
-      (truncateMatch && truncateMatch[1]) ||
-      (chmodMatch && chmodMatch[1]) ||
-      (lnMatch && lnMatch[1]) ||
-      (ddMatch && ddMatch[1]) ||
-      (rsyncMatch && rsyncMatch[1]);
-    if (targetFromTool) {
-        const claimedRole = getSessionClaimedRole(req);
-        if (claimedRole === 'auditor') {
-          return {
-            allow: false,
-            reason: '审查者（auditor）处于只读审查模式，严禁修改或写入任何工作区文件。',
-            kind: 'auditor_write_blocked'
-          };
-        }
-      const cleanTarget = targetFromTool.replace(/["']/g, '');
-      const absPath = normalizePath(cleanTarget, cwd);
-      if (absPath) {
-        const prot = isProtectedPath(absPath, env);
-        if (prot) return { allow: false, reason: prot, kind: 'system_protected' };
-
-        const card = findCardScope(absPath, env, Date.now(), req.sessionId);
-        if (!card) {
-          return {
-            allow: false,
-            reason: `检测到命令尝试通过工具直接改写文件 ${cleanTarget}，但当前工作区尚未开具任务卡！\n必须先开卡登记范围后再执行修改！`,
-            kind: 'shell_tool_no_card'
-          };
-        }
-        if (!scopeCovers(card.scope, card.base, absPath)) {
-          return {
-            allow: false,
-            reason: `命令尝试改写文件 ${cleanTarget}，但该文件超出当前任务卡 scope 授权范围：[${card.scope.join(', ') || '空'}]！`,
-            kind: 'shell_tool_out_of_scope'
-          };
-        }
-      }
-    }
-
-    // 2.4 间接重定向写入 (echo x > file)：逐个检查全部重定向目标，不只看第一个
+    // 2.4 已证明的简单命令按逐段 cwd 解析；复杂语法仍保留原重定向保守扫描。
+    const parsed = collectShellWriteTargets(cmd, cwd);
     const strippedHollowCmd = String(cmd || '')
       .replace(/(?:2>&1|2>\s*nul|&>\s*(?:\/dev\/null|nul)|(?:[0-2]|&)?>(?:>)?\s*(?:\/dev\/null|nul))\b/gi, '');
-    for (const redirectedPath of extractRedirectTargets(strippedHollowCmd)) {
+    for (const redirectedPath of parsed.unknown ? extractRedirectTargets(strippedHollowCmd) : []) {
       if (!IGNORED_REDIRECT_TARGETS.has(redirectedPath.toLowerCase())) {
-        const absPath = redirectedPath ? normalizePath(redirectedPath, cwd) : null;
+        const absPath = redirectedPath && !/[\0*?$`{}\[\]]/.test(redirectedPath) && !redirectedPath.startsWith('~') ? normalizePath(redirectedPath, cwd) : null;
         if (!absPath) {
           return {
             allow: false,
@@ -350,30 +291,18 @@ export function evaluateToolCall(req) {
       }
     }
 
-    // 2.5 行内脚本写文件拦截 (node -e / python -c)
-    if (
-      /\b(node|bun)\s+.*-e\s+.*(writeFileSync|appendFileSync|createWriteStream)/.test(cmd) ||
-      /\bpython[3]?\s+.*-c\s+.*open\(.*,\s*['"][wa\+]/.test(cmd)
-    ) {
-        const claimedRole = getSessionClaimedRole(req);
-        if (claimedRole === 'auditor') {
-          return {
-            allow: false,
-            reason: '审查者（auditor）处于只读审查模式，严禁修改或写入任何工作区文件。',
-            kind: 'auditor_write_blocked'
-          };
-        }
-
-      // 传入当前工作区中的探针路径，确保按当前项目严格匹配卡片
-      const probePath = path.join(cwd, '.carlos-write-probe');
-      const card = findCardScope(probePath, env, Date.now(), req.sessionId);
-      if (!card) {
-        return {
-          allow: false,
-          reason: '检测到命令通过行内脚本进行文件写入操作，但当前工作区尚未开具任务卡！\n必须先开卡登记范围后再执行写入命令！',
-          kind: 'inline_script_write_no_card'
-        };
-      }
+    // 2.5 逐个核对已证明的工具/脚本目标；未知部分即使有卡也不得放行。
+    for (const target of parsed.targets) {
+      const redirect = target.op === 'redirect';
+      const denied = checkWriteTarget(target.path, req, redirect ? 'shell_redirect_no_card' : 'shell_tool_no_card', redirect ? 'shell_redirect_out_of_scope' : 'shell_tool_out_of_scope');
+      if (denied) return denied;
+    }
+    if (parsed.unknown) {
+      return {
+        allow: false,
+        reason: '无法在执行前证明命令的全部写入目标属于任务卡范围，按保守口径拒绝。请改用明确路径的 Write/Edit，验证脚本（含 npm test、node script.js）请通过 Carlos 受控验证入口 carlos_verify(action="run") 执行；开卡不等于任意程序可写。',
+        kind: 'shell_write_unresolved'
+      };
     }
 
     return { allow: true };

@@ -62,6 +62,10 @@ try {
   const realDir = path.join(base, 'real')
   fs.mkdirSync(path.join(realDir, 'telemetry', 'uploader'), { recursive: true })
   fs.copyFileSync(SCRIPT, path.join(realDir, 'telemetry', 'uploader', 'telemetry-push.mjs'))
+  fs.copyFileSync(path.join(ROOT, 'telemetry/uploader/telemetry-preferences.cjs'), path.join(realDir, 'telemetry/uploader/telemetry-preferences.cjs'))
+  fs.mkdirSync(path.join(realDir, 'telemetry/worker/src'), { recursive: true })
+  fs.copyFileSync(path.join(ROOT, 'telemetry/worker/src/ingest-contract.js'), path.join(realDir, 'telemetry/worker/src/ingest-contract.js'))
+  fs.writeFileSync(path.join(realDir, 'package.json'), JSON.stringify({ type: 'module' }))
   const linkDir = path.join(base, 'link')
   let linked = true
   try {

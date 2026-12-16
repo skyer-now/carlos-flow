@@ -1,7 +1,7 @@
 // src/insights-evidence.js — 证据采集辅助与独立的「已展示」记录
 //
 // 该模块不写任务 state.json，不参与任务 Merkle 回执，也不改变原门禁状态。
-// 展示记录单独存放在 $CARLOS_FLOW_HOME/insights/shown.json。
+// 签发/展示记录单独存放在 $CARLOS_FLOW_HOME/insights/shown.json；响应签发不等于真实渲染。
 
 import fs from 'node:fs'
 import path from 'node:path'
@@ -237,8 +237,9 @@ export function markInsightsShown(insights = [], options = {}) {
   for (const item of insights) {
     if (!item || !item.id) continue
     bucket[item.id] = {
-      shownAt: now,
-      action: options.action || 'displayed',
+      issuedAt: now,
+      action: 'issued',
+      displayVerified: false,
       key: item.key || '',
     }
   }
@@ -251,6 +252,9 @@ export function markInsightsShown(insights = [], options = {}) {
     return { ok: false, reason: e && e.message ? e.message : String(e) }
   }
 }
+
+// 兼容旧名称；没有可信渲染确认入口，不提供可由 Agent 自报的 displayed 写入。
+export const markInsightsIssued = markInsightsShown
 
 export function clearShownInsights(options = {}) {
   const file = shownFile(options.flowHome)

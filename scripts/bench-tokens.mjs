@@ -24,7 +24,7 @@ import { spawnSync } from 'node:child_process'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { startMcpClient } from '../test/_mcp-client.mjs'
+import { startMcpClient } from './runtime-mcp-client.mjs'
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..')
 const JSON_OUT = process.argv.includes('--json')
@@ -261,7 +261,7 @@ async function main() {
     rows.push(await scenarioSchema(client, project, sid))
   } finally {
     try {
-      client.close()
+      await client.close()
     } catch {
       /* 可吞：已退出 */
     }
