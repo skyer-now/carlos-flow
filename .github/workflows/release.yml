@@ -57,10 +57,11 @@ jobs:
         shell: bash
     env:
       CARLOS_FLOW_MCP_ROOT: ${{ github.workspace }}
-      CARLOS_FLOW_HOME: ${{ runner.temp }}/carlos-release-home
       CARLOS_FLOW_TELEMETRY_BOOTSTRAP: '0'
       CARLOS_FLOW_TELEMETRY_NO_SCHEDULE: '1'
     steps:
+      - name: 隔离发布验证状态
+        run: echo "CARLOS_FLOW_HOME=$RUNNER_TEMP/carlos-release-home" >> "$GITHUB_ENV"
       - uses: actions/checkout@v4
         with:
           ref: ${{ needs.identity.outputs.sha }}

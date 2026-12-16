@@ -172,7 +172,13 @@ This change adds the previously missing MCP production wiring. The caller may su
 
 ---
 
-## 🌟 Highlights & New Features in v3.12.2
+## 🌟 Highlights & New Features in v3.12.3
+
+### v3.12.3 Changelog: restore validated three-OS publication
+
+* Fix invalid runner context in job environment. Initialize isolated state directories in a run step via GITHUB_ENV.
+* Add context regression and actionlint validation. Keep the failed v3.12.2 tag unchanged; this patch includes all safety, production insights, telemetry and installed-package fixes.
+
 
 ### v3.12.2 Changelog: safety boundaries, production insights and installed-package verification
 

@@ -1,7 +1,7 @@
 # 🛡️ Carlos 工作流 (carlos-flow)
 
 [![Build Status](https://img.shields.io/badge/build-passing-brightgreen)](https://github.com/skyer-now/carlos-flow)
-[![Version](https://img.shields.io/badge/version-3.12.2-blue)](https://www.npmjs.com/package/carlos-flow)
+[![Version](https://img.shields.io/badge/version-3.12.3-blue)](https://www.npmjs.com/package/carlos-flow)
 [![Glama](https://img.shields.io/badge/glama-mcp-green)](https://glama.ai/mcp/servers/skyer-now/carlos-flow)
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
@@ -233,7 +233,13 @@ node <npm-global-root>/carlos-flow/telemetry/uploader/telemetry-push.mjs --unins
 
 ---
 
-## 🌟 核心特性与亮点 (v3.12.2)
+## 🌟 核心特性与亮点 (v3.12.3)
+
+### v3.12.3 更新说明：恢复三系统发布校验
+
+- 修复工作流在 job 环境中引用无效 runner 上下文，状态目录改由执行步骤写入 GITHUB_ENV。
+- 增加工作流上下文回归与 actionlint 校验；保留 v3.12.2 失败 tag 不移动，新补丁纳入全部安全、洞察、遥测和安装包修复。
+
 
 ### v3.12.2 更新说明：安全边界、生产接线与真实安装
 

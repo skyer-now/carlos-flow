@@ -3,7 +3,15 @@ import assert from 'node:assert/strict'
 import { decidePublish, queryRegistry, semverCompare } from '../scripts/publish-gate.mjs'
 import { validateReleaseIdentity } from '../scripts/release.mjs'
 import { parseWorkflowRuns, expandCommands } from '../scripts/ci-coverage.mjs'
+import fs from 'node:fs'
 const a = 'a'.repeat(40), b = 'b'.repeat(40)
+test('工作流 job 环境不借用 runner 上下文，运行时通过 GITHUB_ENV 隔离', () => {
+  for (const file of ['ci.yml', 'release.yml']) {
+    const text = fs.readFileSync(new URL('../.github/workflows/' + file, import.meta.url), 'utf8')
+    assert.doesNotMatch(text, /^ {6}CARLOS_FLOW_HOME:\s*\$\{\{\s*runner\./m)
+    assert.match(text, /CARLOS_FLOW_HOME=\$RUNNER_TEMP\/[^\n]+GITHUB_ENV/)
+  }
+})
 
 test('查询错误、空版本与计数异常都不能放行发布', async () => {
   for (const args of [{}, { latest: '', count: 0 }, { latest: '3.12.1', count: 0 }, { latest: '3.12.1', count: NaN }]) {
