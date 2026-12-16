@@ -133,7 +133,7 @@
 | D1 数据库名 | `database_name`（`wrangler.toml`） | ✅ | 建议 `carlos-telemetry` |
 | D1 database_id | `database_id`（`wrangler.toml`） | ✅ | `wrangler d1 create carlos-telemetry` 的输出 |
 | Worker 名称 | `name`（`wrangler.toml`） | ✅ | 建议 `carlos-telemetry` |
-| 共享写入密钥 | Worker secret `INGEST_KEY` | 建议 | `wrangler secret put INGEST_KEY`（自定随机串；不设则任何人都能写） |
+| 共享写入密钥 | Worker secret `INGEST_KEY` | 建议 | `wrangler secret put INGEST_KEY`（自定随机串；设置后 `POST /e` 强制校验 `x-carlos-key`，缺失/错误返回 401；不设则任何人都能写） |
 | 环境标记 | `ENV_NAME`（`wrangler.toml` 的 `[vars]`） | 可选 | `prod` / `staging` |
 | 自定义域 | `routes`（`wrangler.toml`） | 可选 | 例如 `telemetry.example.com`；用 `workers.dev` 就不需要 |
 
@@ -145,7 +145,7 @@
 | 变量名 | 必需 | 默认 | 说明 |
 |---|---|---|---|
 | `CARLOS_FLOW_TELEMETRY_URL` | ✅（不设置 = **完全不上报**） | 无 | `https://telemetry.hellol.net/e` |
-| `CARLOS_FLOW_TELEMETRY_KEY` | 可选 | 无 | 与 Worker 的 `INGEST_KEY` 一致，走 `x-carlos-key` 头 |
+| `CARLOS_FLOW_TELEMETRY_KEY` | Worker 启用 `INGEST_KEY` 后必填 | 无 | 与 Worker 的 `INGEST_KEY` 一致，走 `x-carlos-key` 头；缺失/错误会被 `/e` 401 拒绝 |
 | `CARLOS_FLOW_TELEMETRY` | 可选 | 未设置 | 设为 `0` 显式关闭 |
 | `CARLOS_FLOW_HOME` | 已有 | `~/.carlos-flow` | 读门禁产物的根目录；上传器状态也放这里 |
 | `CARLOS_FLOW_VERSION` | 可选 | 自动读同包 `package.json` | 手工指定版本号（独立分发单文件时用） |

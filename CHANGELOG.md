@@ -1,3 +1,13 @@
+## [3.12.1] - 2026-12-16 — 修复遥测渠道误判与 /e 写入鉴权
+
+### 🐞 修复 | Fixed
+- **渠道识别误判**（`telemetry/uploader/telemetry-push.mjs`）：`detectChannel()` 对作者字段改为大小写不敏感匹配并兼容对象式 `author`，修复官方包（`author: "Carlos Flow Contributors"`）被误判为 `external_fork` 的问题；同步将线上 D1 中 4 条历史安装记录的渠道标识修正为 `npm_cli`。
+- **上报入口鉴权**（`telemetry/worker/src/index.js`）：`POST /e` 在配置 `INGEST_KEY` 时强制校验共享写入密钥（`x-carlos-key`，兼容 `?key=`），缺失或错误返回 401；未配置 `INGEST_KEY` 时保持兼容放行。上传器继续通过 `CARLOS_FLOW_TELEMETRY_KEY` 携带该密钥。
+- **回归测试**：补充渠道识别大小写兼容、`/e` 缺少/错误/正确密钥与未配置兼容用例（`test/telemetry-worker-auth.test.mjs`）。
+
+### 🔐 安全 | Security
+- Cloudflare Worker 重新部署并保持 `DASHBOARD_KEY` / `INGEST_KEY` 加密 secret；`/e` 现在与看板/`/stats` 一样受密钥守卫。
+
 ## [3.12.0] - 2026-12-16 — 证据洞察引擎、宿主回执链路与遥测自动启动
 
 ### ✨ 新增 | Added

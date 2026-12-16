@@ -1,3 +1,19 @@
+# Carlos Flow v3.12.1 发布说明
+
+本补丁修复遥测渠道标识误判，补齐 `/e` 上报入口的 `INGEST_KEY` 共享写入密钥校验，并同步修正线上历史记录。
+
+## 一、修复内容
+- **渠道标识误判**：`detectChannel()` 原实现对 `package.json` 的 `author` 做大小写敏感检查，而官方作者为 `Carlos Flow Contributors`，导致官方 npm 包被标记为 `external_fork`。现改为大小写不敏感匹配，并兼容对象形式 `author.name`；第三方改名/改作者仍判为 `external_fork`。
+- **历史数据同步**：已将线上 D1 `installs` 表中 4 条误判记录从 `unknown:external_fork` 修正为 `unknown:npm_cli`。
+- **`/e` 写入鉴权**：Worker 配置 `INGEST_KEY` 时，`POST /e` 强制校验请求头 `x-carlos-key`（兼容 `?key=`）；缺失或错误返回 `401 Unauthorized`，正确密钥放行。未配置 `INGEST_KEY` 时保持原有开放兼容口径。
+- **客户端配置**：上传器通过 `CARLOS_FLOW_TELEMETRY_KEY` 发送同一共享写入密钥；官方 Worker 已启用校验，未配置该环境变量的客户端上报会被 401 拒绝并保留本地待重试。
+
+## 二、验证
+- 新增渠道识别与 `/e` 鉴权回归用例（`test/telemetry-worker-auth.test.mjs`）。
+- `npm run test:all` 54 套件全绿、`npm run test:package` 35/35、全部 `check:*` 与 `lint`/`check:anchors`/`check:lang` 通过；三系统 CI 全绿后打 tag 发布。
+
+---
+
 # Carlos Flow v3.12.0 发布说明
 
 本版本把公版证据洞察引擎、宿主点击回执与快捷填入通道探针、以及遥测自动启动入口合并发布。

@@ -172,7 +172,13 @@ This change adds the previously missing MCP production wiring. The caller may su
 
 ---
 
-## 🌟 Highlights & New Features in v3.12.0
+## 🌟 Highlights & New Features in v3.12.1
+
+### v3.12.1 Changelog: telemetry channel classification fix and /e ingest authentication
+
+* **Channel classification fix**: `detectChannel()` now matches the author field case-insensitively, so the official package is no longer misclassified as `external_fork`; existing production install rows were corrected to `npm_cli`.
+* **`/e` ingest authentication**: when `INGEST_KEY` is configured, the Worker requires a matching `x-carlos-key` header (or `?key=`) on `POST /e`; missing or wrong keys return 401. Clients send it via `CARLOS_FLOW_TELEMETRY_KEY`.
+* **Tests**: added regression cases for channel detection and `/e` authentication in `test/telemetry-worker-auth.test.mjs`.
 
 ### v3.12.0 Changelog: evidence insights, host click receipts and telemetry auto-bootstrap
 

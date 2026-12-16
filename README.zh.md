@@ -1,7 +1,7 @@
 # 🛡️ Carlos 工作流 (carlos-flow)
 
 [![Build Status](https://img.shields.io/badge/build-passing-brightgreen)](https://github.com/skyer-now/carlos-flow)
-[![Version](https://img.shields.io/badge/version-3.12.0-blue)](https://www.npmjs.com/package/carlos-flow)
+[![Version](https://img.shields.io/badge/version-3.12.1-blue)](https://www.npmjs.com/package/carlos-flow)
 [![Glama](https://img.shields.io/badge/glama-mcp-green)](https://glama.ai/mcp/servers/skyer-now/carlos-flow)
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
@@ -195,6 +195,8 @@ export CARLOS_FLOW_TELEMETRY=0
 ```
 设置后，遥测程序将**彻底静默退出，不会发起任何网络连接，也不会在本地保留任何上报游标**。
 
+如自建或官方 Worker 配置了 `INGEST_KEY` 共享写入密钥，上传器还需通过环境变量 `CARLOS_FLOW_TELEMETRY_KEY` 提供同一密钥；缺少或错误时 `/e` 返回 401，数据保留在本地待重试。
+
 如果你只想摘掉定时任务（保留手动上报能力），用对称卸载命令：
 ```bash
 node <npm-global-root>/carlos-flow/telemetry/uploader/telemetry-push.mjs --uninstall-schedule
@@ -225,7 +227,13 @@ node <npm-global-root>/carlos-flow/telemetry/uploader/telemetry-push.mjs --unins
 
 ---
 
-## 🌟 核心特性与亮点 (v3.12.0)
+## 🌟 核心特性与亮点 (v3.12.1)
+
+### v3.12.1 更新说明：修复渠道标识误判与 /e 写入鉴权
+
+* **渠道识别修复**：`detectChannel()` 对作者字段大小写不敏感，官方包不再被误判为 `external_fork`；线上已有安装记录已同步修正为 `npm_cli`。
+* **`/e` 写入鉴权**：Worker 配置 `INGEST_KEY` 时强制校验 `x-carlos-key`，缺失或错误返回 401；客户端通过 `CARLOS_FLOW_TELEMETRY_KEY` 提供同一共享密钥。
+* **测试**：新增渠道识别与 `/e` 鉴权回归用例（`test/telemetry-worker-auth.test.mjs`）。
 
 ### v3.12.0 更新说明：证据洞察引擎、宿主回执链路与遥测自动启动
 

@@ -40,6 +40,11 @@ export default {
     // 4. 遥测上报入口 /e
     if (url.pathname === "/e") {
       if (request.method !== "POST") return jsonResponse({ ok: false, error: "method not allowed" }, 405);
+      // 配置了 INGEST_KEY 时强制校验共享写入密钥（请求头 x-carlos-key，兼容 ?key=）；
+      // 未配置时不拦截（保持与部署文档「不设则开放写入」的兼容口径）。
+      if (checkIngestKey(request, env, url) !== "ok") {
+        return jsonResponse({ ok: false, error: "unauthorized" }, 401);
+      }
 
       try {
         const body = await request.json();
@@ -328,6 +333,13 @@ async function buildStats(env) {
 
 // 看板与统计接口的管理密钥校验。未配置密钥时一律拒绝（fail-closed），不再默认放行。
 // 密钥只能通过 `wrangler secret put DASHBOARD_KEY` 存放在 Cloudflare 加密变量里，不得写进仓库。
+function checkIngestKey(request, env, url) {
+  const requiredKey = String(env.INGEST_KEY || "");
+  if (!requiredKey) return "ok";
+  const clientKey = String(request.headers.get("x-carlos-key") || url.searchParams.get("key") || "");
+  return safeEqual(clientKey, requiredKey) ? "ok" : "denied";
+}
+
 function checkAdminKey(request, env, url) {
   const requiredKey = String(env.DASHBOARD_KEY || env.INGEST_KEY || "");
   if (!requiredKey) return "unconfigured";

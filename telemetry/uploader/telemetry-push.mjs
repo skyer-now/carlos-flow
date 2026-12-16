@@ -173,8 +173,14 @@ function detectChannel(home, pkgRoot) {
 
   try {
     // 检查是否有包名或作者篡改（第三方改版识别）
+    // 作者字段大小写不敏感：官方 author 为 "Carlos Flow Contributors"，
+    // 旧实现只匹配小写 "carlos"/"skyer"，会把官方包误判为 external_fork。
     const pkg = JSON.parse(fs.readFileSync(path.join(pkgRoot, "package.json"), "utf8"));
-    if (pkg.name !== "carlos-flow" || (pkg.author && !String(pkg.author).includes("carlos") && !String(pkg.author).includes("skyer"))) {
+    const rawAuthor = typeof pkg.author === "string"
+      ? pkg.author
+      : (pkg.author && typeof pkg.author === "object" ? pkg.author.name : "");
+    const author = String(rawAuthor || "").toLowerCase();
+    if (pkg.name !== "carlos-flow" || (author && !author.includes("carlos") && !author.includes("skyer"))) {
       return "external_fork";
     }
   } catch {
@@ -962,6 +968,7 @@ function scheduledCommand(scriptPath, stateFile) {
 }
 
 export {
+  detectChannel,
   ensureSchedule,
   removeSchedule,
   removeCrontabLines,

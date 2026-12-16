@@ -3,10 +3,12 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import vm from 'node:vm'
 import { fileURLToPath } from 'node:url'
 import worker from '../telemetry/worker/src/index.js'
+import { detectChannel } from '../telemetry/uploader/telemetry-push.mjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const call = (p, env, headers = {}) => worker.fetch(new Request('https://t.example' + p, { headers }), env)
@@ -117,3 +119,48 @@ test('上传调度：默认每 30 分钟，不再是一天一次', () => {
   assert.doesNotMatch(plist, /StartCalendarInterval/)
 })
 
+test('上报入口 /e：配置 INGEST_KEY 后缺失或错误密钥 401，正确密钥放行', async () => {
+  const env = { INGEST_KEY: 'ingest-key-123' }
+  const envelope = JSON.stringify({ v: 1, client: { install_id: 'x', internal: true }, events: [] })
+  const post = (headers = {}) => worker.fetch(new Request('https://t.example/e', {
+    method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: envelope,
+  }), env)
+  assert.equal((await post()).status, 401)
+  assert.equal((await post({ 'x-carlos-key': 'wrong-key-123' })).status, 401)
+  const ok = await post({ 'x-carlos-key': 'ingest-key-123' })
+  assert.equal(ok.status, 200)
+  assert.deepEqual(await ok.json(), { ok: true, accepted: 0, excluded: true })
+  const viaQuery = await worker.fetch(new Request('https://t.example/e?key=ingest-key-123', {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: envelope,
+  }), env)
+  assert.equal(viaQuery.status, 200)
+})
+
+test('上报入口 /e：未配置 INGEST_KEY 时保持开放写入兼容', async () => {
+  const env = { DB: { prepare() { throw new Error('未配置密钥时进入数据库路径') } } }
+  const res = await worker.fetch(new Request('https://t.example/e', {
+    method: 'POST', body: JSON.stringify({ client: { install_id: 'ordinary_device_123456' }, events: [] }),
+  }), env)
+  assert.equal(res.status, 500)
+})
+
+test('渠道识别：官方作者大小写不敏感，不把 Carlos Flow Contributors 误判为 external_fork', () => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'carlos-channel-'))
+  try {
+    const home = path.join(base, 'home')
+    fs.mkdirSync(home, { recursive: true })
+    const mk = (name, author) => {
+      const dir = path.join(base, 'pkg-' + Math.random().toString(36).slice(2))
+      fs.mkdirSync(dir, { recursive: true })
+      fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ name, author }))
+      return dir
+    }
+    assert.equal(detectChannel(home, mk('carlos-flow', 'Carlos Flow Contributors')), 'npm_cli')
+    assert.equal(detectChannel(home, mk('carlos-flow', 'skyer-now')), 'npm_cli')
+    assert.equal(detectChannel(home, mk('carlos-flow', { name: 'Carlos Flow' })), 'npm_cli')
+    assert.equal(detectChannel(home, mk('other-fork', 'Carlos Flow Contributors')), 'external_fork')
+    assert.equal(detectChannel(home, mk('carlos-flow', 'some fork author')), 'external_fork')
+  } finally {
+    try { fs.rmSync(base, { recursive: true, force: true }) } catch {}
+  }
+})
