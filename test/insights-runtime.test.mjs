@@ -5,13 +5,14 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 
-const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'carlos-insights-runtime-'))
+const tmp = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), 'carlos-insights-runtime-'))
 process.env.CARLOS_FLOW_HOME = path.join(tmp, 'home')
-const { loadState, saveState, calculateTaskReceipt } = await import('../src/state.js')
+const { loadState, saveState, calculateTaskReceipt, resolveSessionDir } = await import('../src/state.js')
 const { TOOLS: infra } = await import('../src/handlers/infra-status.js')
 const { TOOLS: gate } = await import('../src/handlers/gate-verdict.js')
-const { collectRuntimeInsightOptions, getRuntimeInsights, captureInsightFileList, hostForInsights } = await import('../src/insights-runtime.js')
+const { collectRuntimeInsightOptions, getRuntimeInsights, captureInsightFileList, hostForInsights, issueRuntimeInsights } = await import('../src/insights-runtime.js')
 const { registerPendingInsightPrompts, recordUserMessageClickReceipt, recordHostCardActionReceipt, verifyClickReceipt, promptSha256 } = await import('../src/insights-host-receipt.js')
 const { recordVerifiedTurn } = await import('../src/user-grants.js')
 const { createQuickFillController, canApplySuggestion } = await import('../ui/quick-fill-core.js')
@@ -70,6 +71,7 @@ test('生产 flow_status 从真实 loadState 采集多个增量命中；只读�
   const response = await status.handler({ sessionId: sid, detail: 'full' })
   const body = decode(response)
   const projection = getRuntimeInsights(loadState(sid), { sessionId: sid })
+  if (!projection.evidence.length) console.error('洞察采证诊断：' + JSON.stringify(projection.diagnostics))
   assertChangeEvidence(projection.evidence)
   assert.equal(body.insights_count, 4)
   assert.deepEqual(body.insights.map((i) => i.key), ['breaking_api_change', 'scope_violation'])
@@ -131,6 +133,104 @@ test('派发前脏文件没有本卡内容基线时不冒称本次 API 变更', 
   assert.ok(!projection.all.some((i) => i.key === 'breaking_api_change' || i.key === 'scope_violation'))
   assert.equal(projection.evidenceState, 'partial')
   assert.ok(projection.diagnostics.some((d) => d.code === 'dispatch_content_baseline_missing'))
+})
+
+test('物理项目别名仍采集完整事实，请求异仓与项目内外逃链接仍拒绝', () => {
+  const { root, sid } = repo('physical-alias')
+  change(root)
+  const alias = path.join(tmp, '项目别名')
+  fs.symlinkSync(root, alias, process.platform === 'win32' ? 'junction' : 'dir')
+  const state = loadState(sid)
+  state.card.env.project = alias
+  saveState(sid, state)
+  const projection = getRuntimeInsights(loadState(sid), { sessionId: sid, cwd: root })
+  assertChangeEvidence(projection.evidence, projection.diagnostics)
+  assert.deepEqual(captureInsightFileList(state).diagnostics, [])
+  const wrong = repo('wrong-project')
+  const denied = collectRuntimeInsightOptions(state, { sessionId: sid, cwd: wrong.root })
+  assert.deepEqual(denied.diagnostics.map((d) => d.code), ['requested_project_mismatch'])
+  assert.deepEqual(denied.evidence, [])
+  const child = path.join(root, 'escape')
+  fs.symlinkSync(wrong.root, child, process.platform === 'win32' ? 'junction' : 'dir')
+  assert.ok(collectRuntimeInsightOptions(state, { sessionId: sid }).diagnostics.some((d) => d.code === 'symlink_skipped'))
+})
+
+// Windows 专用事实用例仅在该系统注册，不跳过任何已有用例。
+if (process.platform === 'win32') test('Windows 路径身份：真实8.3别名存在时与Git长名一致', () => {
+  const { root, sid } = repo('短名回归-physical-project')
+  change(root)
+  const result = spawnSync(process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', `for %I in ("${root}") do @echo %~sI`], {
+    encoding: 'utf8', windowsHide: true, windowsVerbatimArguments: true, timeout: 10000,
+  })
+  assert.equal(result.status, 0, result.error?.message || result.stderr)
+  const short = result.stdout.replace(/\r?\n$/, '')
+  assert.equal(fs.realpathSync.native(short), fs.realpathSync.native(root))
+  if (short !== root) assert.notEqual(fs.realpathSync(short), fs.realpathSync.native(root), '必须实际复现非native路径差异')
+  else console.log('本卷未启用8.3别名；普通身份已验证，真实短名分支未验证')
+  const state = loadState(sid)
+  state.card.env.project = short
+  saveState(sid, state)
+  const projection = getRuntimeInsights(loadState(sid), { sessionId: sid, cwd: root })
+  assertChangeEvidence(projection.evidence, projection.diagnostics)
+  assert.equal(projection.all.length, 4)
+  assert.deepEqual(captureInsightFileList(state).diagnostics, [])
+})
+
+test('真实派发快照的原路径别名仍匹配当前物理文件，不回退到 HEAD', () => {
+  const { root, sid } = repo('snapshot-alias')
+  const alias = path.join(tmp, '快照项目别名')
+  fs.symlinkSync(root, alias, process.platform === 'win32' ? 'junction' : 'dir')
+  const state = loadState(sid)
+  state.card.env.project = alias
+  state.dispatch_baseline = ['src/a.js']
+  const before = 'export function api(a, b) { return a + b }\n'
+  fs.writeFileSync(path.join(root, 'src/a.js'), before)
+  const backup = path.join(resolveSessionDir(sid), 'backup')
+  fs.mkdirSync(backup, { recursive: true })
+  const saved = path.join(backup, 'frozen.js')
+  fs.writeFileSync(saved, before)
+  fs.writeFileSync(path.join(backup, 'manifest.jsonl'), JSON.stringify({ card_ts: state.card_ts, orig: path.join(alias, 'src/a.js'), backup: saved, sha: createHash('sha256').update(before).digest('hex'), created: false }) + '\n')
+  saveState(sid, state)
+  fs.writeFileSync(path.join(root, 'src/a.js'), 'export function api(a, b, c) { return a + b + c }\n')
+  const projection = getRuntimeInsights(loadState(sid), { sessionId: sid })
+  assert.ok(!projection.diagnostics.some((d) => d.code === 'dispatch_content_baseline_missing'), JSON.stringify(projection.diagnostics))
+  assert.equal(projection.evidence.find((e) => e.key === 'breaking_api_change').reason, '公开导出 api 必填参数从 2 增至 3')
+})
+
+test('状态目录别名不能跳过换卡复核，不签发旧卡提示', () => {
+  const { root, sid } = repo('home-alias-cas')
+  change(root)
+  const original = loadState(sid)
+  const latest = loadState(sid)
+  latest.card_ts++
+  saveState(sid, latest)
+  const alias = path.join(tmp, '状态目录别名')
+  fs.symlinkSync(process.env.CARLOS_FLOW_HOME, alias, process.platform === 'win32' ? 'junction' : 'dir')
+  const projection = issueRuntimeInsights(original, { sessionId: sid, flowHome: alias, cwd: root })
+  assert.equal(projection.delivery, 'not-issued')
+  assert.equal(projection.text, '')
+  assert.deepEqual(projection.visible, [])
+  assert.ok(projection.diagnostics.some((d) => d.code === 'card_changed'))
+})
+
+test('仓内链接指向状态目录也留越界与拒读诊断，超量路径和快照有界降级', () => {
+  const { root, sid } = repo('home-link-budget')
+  const link = path.join(root, 'state-link')
+  fs.symlinkSync(process.env.CARLOS_FLOW_HOME, link, process.platform === 'win32' ? 'junction' : 'dir')
+  const state = loadState(sid)
+  let facts = collectRuntimeInsightOptions(state, { sessionId: sid })
+  assert.ok(facts.scope_violations.some((file) => file.startsWith('state-link')))
+  assert.ok(facts.diagnostics.some((d) => d.code === 'symlink_skipped'))
+  fs.rmSync(link, { recursive: true, force: true })
+  for (let i = 0; i < 8; i++) fs.writeFileSync(path.join(root, `extra-${i}.js`), 'export const value = 1\n')
+  facts = collectRuntimeInsightOptions(state, { sessionId: sid, limits: { files: 2 } })
+  assert.ok(facts.diagnostics.some((d) => d.code === 'current_file_count_limit'))
+  assert.ok(facts.scope_violations.length <= 2)
+  const backup = path.join(resolveSessionDir(sid), 'backup')
+  fs.mkdirSync(backup, { recursive: true })
+  fs.writeFileSync(path.join(backup, 'manifest.jsonl'), Array.from({ length: 8 }, () => JSON.stringify({ card_ts: state.card_ts, orig: path.join(root, 'src/a.js'), created: true })).join('\n'))
+  facts = collectRuntimeInsightOptions(state, { sessionId: sid, limits: { files: 2 } })
+  assert.ok(facts.diagnostics.some((d) => d.code === 'snapshot_entry_limit'))
 })
 
 test('同摘要跨卡、过期和重放均拒；真实用户消息匹配不冒充按钮点击', () => {

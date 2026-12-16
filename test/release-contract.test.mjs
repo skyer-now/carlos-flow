@@ -4,6 +4,9 @@ import { decidePublish, queryRegistry, semverCompare } from '../scripts/publish-
 import { validateReleaseIdentity } from '../scripts/release.mjs'
 import { parseWorkflowRuns, expandCommands } from '../scripts/ci-coverage.mjs'
 import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { installedPackageEnv, smokeInstalledPackage } from '../scripts/verify-release-install.mjs'
 const a = 'a'.repeat(40), b = 'b'.repeat(40)
 test('工作流 job 环境不借用 runner 上下文，运行时通过 GITHUB_ENV 隔离', () => {
   for (const file of ['ci.yml', 'release.yml']) {
@@ -11,6 +14,30 @@ test('工作流 job 环境不借用 runner 上下文，运行时通过 GITHUB_EN
     assert.doesNotMatch(text, /^ {6}CARLOS_FLOW_HOME:\s*\$\{\{\s*runner\./m)
     assert.match(text, /CARLOS_FLOW_HOME=\$RUNNER_TEMP\/[^\n]+GITHUB_ENV/)
   }
+})
+
+test('安装验收移除源码根覆盖且不改调用方环境，同版本错误入口仍拒绝', async (t) => {
+  const env = { ...process.env, CARLOS_FLOW_MCP_ROOT: '旧源码根', CARLOS_FLOW_TELEMETRY_BOOTSTRAP: '1' }
+  const isolated = installedPackageEnv(env)
+  assert.equal(Object.hasOwn(isolated, 'CARLOS_FLOW_MCP_ROOT'), false)
+  assert.equal(isolated.CARLOS_FLOW_TELEMETRY_BOOTSTRAP, '0')
+  assert.equal(env.CARLOS_FLOW_MCP_ROOT, '旧源码根')
+  const mixed = installedPackageEnv({ carlos_flow_mcp_root: '小写旧根', carlos_flow_telemetry_bootstrap: '1' })
+  assert.equal(Object.hasOwn(mixed, 'carlos_flow_mcp_root'), process.platform !== 'win32')
+  assert.equal(Object.hasOwn(mixed, 'carlos_flow_telemetry_bootstrap'), process.platform !== 'win32')
+  const root = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), 'carlos-install-negative-'))
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+  const source = path.resolve('src/index.js')
+  const project = path.join(root, 'project')
+  fs.mkdirSync(project)
+  fs.writeFileSync(path.join(project, 'carlos-mcp.json'), JSON.stringify({ mcpServers: { 'carlos-flow': { command: process.execPath, args: [source] } } }))
+  const pkgDir = path.join(root, 'wrong-package')
+  for (const dir of ['client', 'src']) fs.mkdirSync(path.join(pkgDir, dir), { recursive: true })
+  fs.writeFileSync(path.join(pkgDir, 'client/carlos.js'), 'process.exit(0)')
+  fs.writeFileSync(path.join(pkgDir, 'src/index.js'), fs.readFileSync(source))
+  const version = JSON.parse(fs.readFileSync('package.json')).version
+  fs.writeFileSync(path.join(pkgDir, 'package.json'), JSON.stringify({ name: 'carlos-flow', version }))
+  await assert.rejects(smokeInstalledPackage(pkgDir, project, env, version), /未指向当前安装包/)
 })
 
 test('查询错误、空版本与计数异常都不能放行发布', async () => {

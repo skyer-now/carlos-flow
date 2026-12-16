@@ -1,8 +1,8 @@
 // 随包独立的 MCP stdio 客户端，用于基准与安装冒烟；不依赖测试目录、不建立用户授权。
 import { spawn } from 'node:child_process'
-export function startMcpClient({ entry, cwd, env = {}, surface = 'legacy', nodeArgs = [], serverArgs = [] }) {
-  const child = spawn(process.execPath, [...nodeArgs, entry, ...serverArgs], {
-    cwd, env: { ...process.env, CARLOS_FLOW_TELEMETRY_BOOTSTRAP: '0', ...(surface === 'legacy' ? { CARLOS_FLOW_TOOL_SURFACE: 'legacy' } : { CARLOS_FLOW_TOOL_SURFACE: 'default' }), ...env },
+export function startMcpClient({ entry, cwd, env = {}, surface = 'legacy', nodeArgs = [], serverArgs = [], command = process.execPath, inheritEnv = true }) {
+  const child = spawn(command, [...nodeArgs, entry, ...serverArgs], {
+    cwd, env: { ...(inheritEnv ? process.env : {}), CARLOS_FLOW_TELEMETRY_BOOTSTRAP: '0', ...(surface === 'legacy' ? { CARLOS_FLOW_TOOL_SURFACE: 'legacy' } : { CARLOS_FLOW_TOOL_SURFACE: 'default' }), ...env },
     windowsHide: true, detached: process.platform !== 'win32', stdio: ['pipe', 'pipe', 'pipe'],
   })
   const waiting = new Map(), stderr = [], noise = []

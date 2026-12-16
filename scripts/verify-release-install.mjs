@@ -7,7 +7,19 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { startMcpClient } from './runtime-mcp-client.mjs'
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 
+// 安装验收不能继承工作流的源码根覆盖；产品的显式覆盖语义仍由 CLI 保留。
+export function installedPackageEnv(env) {
+  const isolated = { ...env }
+  for (const key of Object.keys(isolated)) {
+    const name = process.platform === 'win32' ? key.toUpperCase() : key
+    if (name === 'CARLOS_FLOW_MCP_ROOT' || name === 'CARLOS_FLOW_TELEMETRY_BOOTSTRAP') delete isolated[key]
+  }
+  isolated.CARLOS_FLOW_TELEMETRY_BOOTSTRAP = '0'
+  return isolated
+}
+
 export async function smokeInstalledPackage(pkgDir, project, env, expectedVersion) {
+  env = installedPackageEnv(env)
   fs.mkdirSync(project, { recursive: true })
   const init = spawnSync(process.execPath, [path.join(pkgDir, 'client/carlos.js'), 'init', '--target', 'generic'], {
     cwd: project, env, encoding: 'utf8', windowsHide: true, timeout: 30000,
@@ -17,9 +29,10 @@ export async function smokeInstalledPackage(pkgDir, project, env, expectedVersio
   const config = JSON.parse(fs.readFileSync(configFile, 'utf8'))
   const server = config.mcpServers?.['carlos-flow'] || config.servers?.['carlos-flow']
   if (!server || !Array.isArray(server.args) || !server.args.length) throw new Error('生成配置缺少 carlos-flow stdio 入口')
-  const actualEntry = path.resolve(server.args[0])
-  if (actualEntry !== path.resolve(pkgDir, 'src/index.js') || server.command !== process.execPath) throw new Error('init 未指向当前安装包与运行时')
-  const client = startMcpClient({ entry: actualEntry, serverArgs: server.args.slice(1), cwd: project, env: { ...env, CARLOS_FLOW_TOOL_SURFACE: 'default' }, surface: 'default' })
+  const physical = (file) => fs.realpathSync.native(path.resolve(project, file))
+  const actualEntry = physical(server.args[0])
+  if (actualEntry !== fs.realpathSync.native(path.join(pkgDir, 'src/index.js')) || physical(server.command) !== fs.realpathSync.native(process.execPath)) throw new Error('init 未指向当前安装包与运行时')
+  const client = startMcpClient({ command: server.command, entry: server.args[0], serverArgs: server.args.slice(1), cwd: project, env: { ...env, ...server.env, CARLOS_FLOW_TOOL_SURFACE: 'default' }, inheritEnv: false, surface: 'default' })
   try {
     const hs = await client.initialize()
     if (hs.result?.serverInfo?.version !== expectedVersion) throw new Error('MCP 版本与安装包不一致')
@@ -36,8 +49,8 @@ export async function smokeInstalledPackage(pkgDir, project, env, expectedVersio
 }
 async function main() {
   const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'))
-  const prefix = fs.mkdtempSync(path.join(os.tmpdir(), 'carlos-release-install-'))
-  const env = { ...process.env, CARLOS_FLOW_TELEMETRY_BOOTSTRAP: '0', CARLOS_FLOW_TELEMETRY: '0', CI: '1', HOME: path.join(prefix, 'home'), USERPROFILE: path.join(prefix, 'home'), CARLOS_FLOW_HOME: path.join(prefix, 'state'), npm_config_cache: path.join(prefix, 'cache') }
+  const prefix = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), 'carlos-release-install-'))
+  const env = installedPackageEnv({ ...process.env, CARLOS_FLOW_TELEMETRY: '0', CI: '1', HOME: path.join(prefix, 'home'), USERPROFILE: path.join(prefix, 'home'), CARLOS_FLOW_HOME: path.join(prefix, 'state'), npm_config_cache: path.join(prefix, 'cache') })
   for (const dir of [env.HOME, env.CARLOS_FLOW_HOME, env.npm_config_cache]) fs.mkdirSync(dir, { recursive: true })
   const installed = spawnSync('npm', ['install', '-g', `${pkg.name}@${pkg.version}`, '--prefix', prefix, '--no-audit', '--no-fund', '--prefer-online'], {
     encoding: 'utf8', windowsHide: true, shell: process.platform === 'win32', timeout: 180000, env,

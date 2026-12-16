@@ -7,6 +7,7 @@ import { FLOW_HOME, loadState, resolveSessionDir } from './state.js'
 import { isHostManagedWorker } from './host-context.js'
 import { pathKey } from './card.js'
 import { scopeCovers } from './judge/card-scope.js'
+import { realKey } from './judge/paths.js'
 import { isSecretForWrite } from './secret-write.js'
 import { hasSecretContent } from './secret-paths.js'
 import { redact } from './redact.js'
@@ -55,6 +56,7 @@ export function collectRuntimeInsightOptions(state, options = {}) {
     // 基目录的祖先也要检查，避免 backup/ 或项目中间目录被替换为链接。
     const fullParts = path.relative(current, target).split(path.sep)
     for (const part of fullParts) {
+      if (Date.now() - startedAt >= limits.elapsedMs) { note('elapsed_read_limit', name); return null }
       current = path.join(current, part)
       try { if (fs.lstatSync(current).isSymbolicLink()) { note('symlink_skipped', name); return null } }
       catch (e) { if (e.code !== 'ENOENT') { note('path_unavailable', name); return null } }
@@ -84,18 +86,25 @@ export function collectRuntimeInsightOptions(state, options = {}) {
   try {
     const project = state.card.env?.project || state.last_verify?.cwd || options.cwd
     if (!project) { note('project_missing'); return result }
-    root = fs.realpathSync(project)
+    // Windows 8.3 短名与长名、macOS 临时目录别名必须先折到同一物理根；仍严格拒绝异仓。
+    root = fs.realpathSync.native(project)
     const top = git(['rev-parse', '--show-toplevel'])
-    if (top === null || pathKey(top.trim()) !== pathKey(root)) { note('project_root_mismatch'); return result }
-    if (options.cwd && pathKey(fs.realpathSync(options.cwd)) !== pathKey(root)) { note('requested_project_mismatch'); return result }
+    if (top === null || pathKey(fs.realpathSync.native(top.replace(/\r?\n$/, ''))) !== pathKey(root)) { note('project_root_mismatch'); return result }
+    if (options.cwd && pathKey(fs.realpathSync.native(options.cwd)) !== pathKey(root)) { note('requested_project_mismatch'); return result }
     const tracked = git(['diff', '--name-only', '-z', 'HEAD', '--'])
     const untracked = git(['ls-files', '--others', '--exclude-standard', '-z'])
     if (tracked === null || untracked === null) return result
-    const home = path.resolve(options.flowHome || FLOW_HOME)
-    const current = [...new Set([...tracked.split('\0'), ...untracked.split('\0')].filter(Boolean))].filter((f) => {
-      const rel = path.relative(home, path.resolve(root, f))
-      return rel === '..' || rel.startsWith('..' + path.sep) || path.isAbsolute(rel)
-    })
+    const home = realKey(path.resolve(options.flowHome || FLOW_HOME))
+    const paths = [...new Set([...tracked.split('\0'), ...untracked.split('\0')].filter(Boolean))]
+    if (paths.length > limits.files) note('current_file_count_limit')
+    const current = []
+    for (const file of paths.slice(0, limits.files)) {
+      if (Date.now() - startedAt >= limits.elapsedMs) { note('elapsed_read_limit'); break }
+      // 链接与凭据路径必须先留诊断和范围命中，不能因其真实目标是状态目录而消失。
+      const target = safe(root, file)
+      const key = target ? realKey(target) : ''
+      if (!home || !key || (key !== home && !key.startsWith(home.endsWith('/') ? home : home + '/'))) current.push(file)
+    }
     const baseline = new Set((state.dispatch_baseline || []).map(pathKey))
     const allowed = [...(state.card.scope || []), ...(state.card.new_files || [])].filter((f) => typeof f === 'string')
     result.scope_violations = current.filter((f) => !baseline.has(pathKey(f)) && !scopeCovers(allowed, root, path.resolve(root, f)))
@@ -116,10 +125,17 @@ export function collectRuntimeInsightOptions(state, options = {}) {
     const snapshots = new Map()
     if (Number(state.dispatch_count) > 0 || current.some((f) => baseline.has(pathKey(f)))) {
       const manifest = read(backupDir, 'manifest.jsonl')
-      if (manifest !== null) for (const line of manifest.split('\n').filter(Boolean)) {
+      const lines = manifest?.split('\n').filter(Boolean) || []
+      if (lines.length > limits.files) note('snapshot_entry_limit')
+      for (const line of lines.slice(-limits.files)) {
+        if (Date.now() - startedAt >= limits.elapsedMs) { note('elapsed_read_limit'); break }
         try {
           const entry = JSON.parse(line)
-          if (entry.card_ts === state.card_ts && typeof entry.orig === 'string') snapshots.set(pathKey(entry.orig), entry)
+          if (entry.card_ts === state.card_ts && typeof entry.orig === 'string') {
+            const key = realKey(entry.orig)
+            if (key) snapshots.set(key, entry)
+            else note('snapshot_path_invalid')
+          }
         } catch { note('snapshot_manifest_invalid') }
       }
     }
@@ -134,12 +150,12 @@ export function collectRuntimeInsightOptions(state, options = {}) {
       const now = read(root, file, '')
       if (now === null) continue
       let was = ''
-      const snapshot = snapshots.get(pathKey(target))
+      const snapshot = snapshots.get(realKey(target))
       if (snapshot || baseline.has(pathKey(file))) {
         const entry = snapshot
         if (!entry || entry.excluded || entry.error) { note('dispatch_content_baseline_missing', file); continue }
         if (!entry.created) {
-          if (typeof entry.backup !== 'string' || path.dirname(path.resolve(entry.backup)) !== path.resolve(backupDir)) { note('snapshot_path_invalid', file); continue }
+          if (typeof entry.backup !== 'string' || !realKey(backupDir) || realKey(path.dirname(path.resolve(entry.backup))) !== realKey(backupDir)) { note('snapshot_path_invalid', file); continue }
           was = read(backupDir, path.basename(entry.backup))
           if (was === null || hash(was) !== entry.sha) { note('snapshot_digest_unavailable', file); continue }
         }
@@ -205,8 +221,10 @@ export function collectRuntimeInsightOptions(state, options = {}) {
 
 export function captureInsightFileList(state, options = {}) {
   // 产物列表包括被忽略的输出，但不递归读取内容；Git 输出也受预算约束。
-  const root = state?.card?.env?.project || options.cwd
-  if (!root) return { files: [], diagnostics: [{ code: 'artifact_project_missing' }] }
+  const project = state?.card?.env?.project || options.cwd
+  if (!project) return { files: [], diagnostics: [{ code: 'artifact_project_missing' }] }
+  let root
+  try { root = fs.realpathSync.native(project) } catch { return { files: [], diagnostics: [{ code: 'artifact_project_unavailable' }] } }
   const p = spawnSync('git', ['ls-files', '--cached', '--others', '-z'], { cwd: root, encoding: 'utf8', timeout: INSIGHTS_READ_LIMITS.timeoutMs, maxBuffer: INSIGHTS_READ_LIMITS.gitBytes, windowsHide: true, env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' } })
   if (p.error || p.status !== 0) return { files: [], diagnostics: [{ code: 'artifact_list_unavailable' }] }
   const files = [...new Set(p.stdout.split('\0').filter((f) => f && !f.split('/').some((d) => ['.git', 'node_modules'].includes(d))))]
@@ -250,7 +268,9 @@ export function issueRuntimeInsights(state, options = {}) {
   if (!options.sessionId || options.sessionId === 'unknown' || !state?.card || !Number.isFinite(state.card_ts)) return { ...projection, text: '', delivery: 'not-issued', displayVerified: false, clickVerified: false }
   const home = options.flowHome || FLOW_HOME
   const host = options.host || 'unknown'
-  if (path.resolve(home) === path.resolve(FLOW_HOME)) {
+  const homeKey = realKey(home), defaultHomeKey = realKey(FLOW_HOME)
+  if (!homeKey || !defaultHomeKey) return { ...projection, visible: [], text: '', delivery: 'not-issued', displayVerified: false, clickVerified: false, evidenceState: 'unavailable', diagnostics: [...projection.diagnostics, { code: 'home_identity_unavailable' }] }
+  if (homeKey === defaultHomeKey) {
     const latest = loadState(options.sessionId)
     if (!latest.card || latest.card_ts !== state.card_ts || JSON.stringify(latest.card) !== JSON.stringify(state.card)) return { ...projection, visible: [], text: '', delivery: 'not-issued', displayVerified: false, clickVerified: false, evidenceState: 'unavailable', diagnostics: [...projection.diagnostics, { code: 'card_changed' }] }
   }

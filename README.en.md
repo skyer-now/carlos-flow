@@ -34,7 +34,7 @@ Whether you use OpenCode, Claude Code, Kimi CLI, VS Code (GitHub Copilot / Kilo 
 - **⏪ Plan-based restore (never automatic)**: authorized files are snapshotted at dispatch time; `flow_revert_plan` produces a human-readable restore plan and re-checks file digests. **The plan does not execute itself** — a human confirms first. No silent rollbacks.
 - **📝 Honest accounting for unverified items (unverifiable)**: for acceptance items that cannot be proven by automated commands, reviewers must declare them item by item on PASS (`unverifiable: [{ item, reason }]`). Items must strictly match card acceptance text and must have been explicitly marked at card creation via `unverifiableAcceptance`; no gate is relaxed, and reasons are projected onto Section 4b of the delivery QA sheet to eliminate "looks good to me" hand-waving.
 - **🧭 Quality & architecture insights (public)**: evidence-backed suggestions for 10 scenarios (weak tests, repeated failures, out-of-scope writes, R13 format pollution, undeclared dependencies, hardcoded secrets, empty catch, plus second-version duplicate implementations, breaking API changes and build artifact residue). Zero hits stay silent; at most Top 2 are shown. Pro/guide modes and a full fix prompt are included. Insights are for user decision only; AI must not execute them, and verdicts/receipts do not change. **Insight output is Chinese-only.** Host boundaries are in [`docs/INSIGHTS_PRODUCT_PLAN.md`](./docs/INSIGHTS_PRODUCT_PLAN.md); acceptance evidence is in [`docs/INSIGHTS_EVIDENCE.md`](./docs/INSIGHTS_EVIDENCE.md).
-- **💰 Context savings**: artifact handles, line-range slicing, field projection and progressive schemas. Re-run it yourself with `npm run bench:tokens` — measured here (single scenarios): a 5000-line log (~274KB) folds to **−98.0%**; reading 50 lines back from an artifact **−61.3%**; status field projection **−93.1%**; single-action schema **−95.0%**. A 500-line log only saves about 79%: **the gain grows with output size, it is not a blanket promise**.
+- **💰 Context savings**: artifact handles, line-range slicing, field projection and progressive schemas. Re-run `npm run bench:tokens`. This run on Windows / Node 22.23.4 measured UTF-8 response bytes: a 5000-line log 273890→5796 B (**−97.9%**), artifact slicing 8248→3188 B (**−61.3%**), status projection 2009→124 B (**−93.8%**), and single-action schema 5972→4518 B (**−24.3%**). These are byte reductions, not verified model-token or billing savings; historical figures do not describe the current implementation.
 
 ---
 
@@ -152,7 +152,7 @@ This change adds the previously missing MCP production wiring. The caller may su
 
 ## 💻 Platform support
 
-**Windows verified via long-running local use, macOS verified across both architectures on physical hardware (Apple Silicon M-series & Intel i7 tested), Linux verified via automated full-green CI matrix**: `test`, `identity`, `bridge` and `package` pass continuously across `windows-latest`, `ubuntu-latest`, and `macos-latest` without `continue-on-error`. Physical tests on macOS cover Shebang LF, 2/0/2 mechanical gates, full-cycle discriminating negative controls, and launchd symmetrical registration/uninstallation. One-command setup is ready for CLI hosts (Claude Code, Kimi CLI, OpenCode); GitHub Copilot / Kilo Code inside VS Code are validated via real-usage feedback (v3.11.0 fixes; MCP facade tool calls); Cursor / Cline and GUI desktop hosts remain pending physical acceptance. See [platform support notes](docs/PORTABILITY.md).
+CI and publication run the same full test plan, checks, real package installation and bridge verification on `windows-latest`, `ubuntu-latest`, and `macos-latest`, without `continue-on-error`. **Use the Actions receipts for the target commit: historical success is not continuous current success or physical validation of both macOS architectures.** Local Windows checks, historical CLI/VS Code feedback and the host matrix are recorded separately. Cursor / Cline, desktop GUI, native buttons and shortcut channels still require real host evidence. See [platform support notes](docs/PORTABILITY.md) and the [host matrix](docs/HOST_SUPPORT_MATRIX.md).
 
 ---
 
@@ -172,7 +172,14 @@ This change adds the previously missing MCP production wiring. The caller may su
 
 ---
 
-## 🌟 Highlights & New Features in v3.12.3
+## 🌟 Highlights & New Features in v3.12.4
+
+### v3.12.4 Changelog: installed-package checks and Windows path identity
+
+* Installed-package verification removes the source-root override and connects using the generated command and complete arguments. A wrong copy is rejected even when its version matches.
+* Insights compare canonical physical paths on Windows, preventing 8.3 aliases from producing empty evidence. Real aliases, a different repository and wrong configuration have regression coverage; full three-OS verification remains required.
+* Previous tags and failure records stay unchanged; this patch includes all earlier safety, insights and telemetry fixes.
+
 
 ### v3.12.3 Changelog: restore validated three-OS publication
 

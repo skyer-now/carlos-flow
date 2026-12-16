@@ -17,9 +17,9 @@
 // 依赖：网络（从 registry 装依赖）。离线环境可用 --local 跳过安装步骤。
 import { createHash } from 'node:crypto'
 import { parseTools } from '../scripts/check-no-dead-handler.mjs'
-import { smokeInstalledPackage } from '../scripts/verify-release-install.mjs'
+import { installedPackageEnv, smokeInstalledPackage } from '../scripts/verify-release-install.mjs'
 import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync, readdirSync, statSync, mkdirSync, copyFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync, readdirSync, statSync, mkdirSync, copyFileSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -38,7 +38,7 @@ const run = (cmd, args, opts = {}) => {
   const isWin = process.platform === "win32";
   return execFileSync(cmd, args, {
     cwd: opts.cwd || ROOT,
-    env: { ...process.env, ...isolatedEnv },
+    env: isolatedEnv,
     encoding: "utf8",
     stdio: ["ignore", "pipe", "pipe"],
     shell: isWin && /^(npm|npx|node|git)$/i.test(cmd),
@@ -47,11 +47,11 @@ const run = (cmd, args, opts = {}) => {
 
 console.log("\n════ 包级端到端实测 ════\n");
 
-const tmp = mkdtempSync(join(tmpdir(), "carlos-pkg-e2e-"));
+const tmp = mkdtempSync(join(realpathSync.native(tmpdir()), "carlos-pkg-e2e-"));
 let pkgRoot
 let server
 // 包级契约测试覆盖 26 个底层操作；v3 对外默认面由 facade-surface 用例覆盖。
-const isolatedEnv = { GIT_OPTIONAL_LOCKS: '0', GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: join(tmp, 'gitconfig'), CARLOS_FLOW_TOOL_SURFACE: 'legacy' }
+const isolatedEnv = { ...installedPackageEnv(process.env), GIT_OPTIONAL_LOCKS: '0', GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: join(tmp, 'gitconfig'), CARLOS_FLOW_TOOL_SURFACE: 'legacy' }
 for (const [key, sub] of Object.entries({ HOME: 'home', USERPROFILE: 'profile', CARLOS_FLOW_HOME: 'flow', npm_config_cache: 'npm-cache' })) {
   isolatedEnv[key] = join(tmp, sub)
   mkdirSync(isolatedEnv[key], { recursive: true })
@@ -105,9 +105,19 @@ try {
     pkgRoot = join(unpacked, 'package')
   }
 
-  const installReceipt = await smokeInstalledPackage(pkgRoot, join(tmp, 'init-project'), { ...process.env, ...isolatedEnv, CARLOS_FLOW_TELEMETRY_BOOTSTRAP: '0' }, JSON.parse(readFileSync(join(pkgRoot, 'package.json'), 'utf8')).version);
+  const initProject = join(tmp, 'init-project')
+  const version = JSON.parse(readFileSync(join(pkgRoot, 'package.json'), 'utf8')).version
+  const installReceipt = await smokeInstalledPackage(pkgRoot, initProject, isolatedEnv, version);
   check('安装包 init → 生成配置 → 握手 → 四门面与拒绝链路', installReceipt.init && installReceipt.negative);
   if (evidence) writeFileSync(join(evidence, 'install-receipt.json'), JSON.stringify(installReceipt, null, 2));
+  // 实际安装包与产品 init 负例：同版本源码入口不能冒充安装副本，旧配置仍由产品保留。
+  const configFile = join(initProject, 'carlos-mcp.json'), correctConfig = readFileSync(configFile)
+  writeFileSync(configFile, JSON.stringify({ mcpServers: { 'carlos-flow': { command: process.execPath, args: [join(ROOT, 'src/index.js')] } } }))
+  let wrongCopyDenied = false
+  try { await smokeInstalledPackage(pkgRoot, initProject, isolatedEnv, version) }
+  catch (error) { if (!/未指向当前安装包/.test(error.message)) throw error; wrongCopyDenied = true }
+  finally { writeFileSync(configFile, correctConfig) }
+  check('安装包真实 init 拒绝同版本源码误指，不能拿错副本通过验收', wrongCopyDenied);
 
   // 负对照必须从干净基线开始；发现旧标记立即失败，不能悄悄沿用污染数据。
   if (readFileSync(join(pkgRoot, 'README.md'), 'utf8').includes('PKG-E2E-CHANGED')) {
@@ -139,7 +149,7 @@ try {
   const packagedGhost = JSON.parse(readFileSync(join(pkgRoot, 'ghost.json'), 'utf8'));
   check('运行包明确声明固定哈希子入口权限', packagedGhost.node?.childSpawn === true && JSON.stringify(packagedGhost.node.entries) === JSON.stringify(['src/state.js']))
   const hashOutput = execFileSync(process.execPath, [join(pkgRoot, 'src/state.js'), '--hash-child'], {
-    env: { ...process.env, ...isolatedEnv }, cwd: pkgRoot, windowsHide: true, timeout: 10000, maxBuffer: 65536,
+    env: isolatedEnv, cwd: pkgRoot, windowsHide: true, timeout: 10000, maxBuffer: 65536,
     input: JSON.stringify({ diff: '包内固定入口', files: [], gitRoot: pkgRoot, flowHomeAbs: isolatedEnv.CARLOS_FLOW_HOME }), encoding: 'utf8',
   })
   check('真实包内固定入口正常退出且复用内容算法', JSON.parse(hashOutput).diff_sha256 === createHash('sha256').update('包内固定入口').digest('hex'))
@@ -184,7 +194,7 @@ try {
   }
 
   for (const [name, args] of [['prune', [join(pkgRoot, 'client/carlos.js'), 'prune']], ['bench', [join(pkgRoot, 'scripts/bench-tokens.mjs'), '--json']]]) {
-    const result = spawnSync(process.execPath, args, { cwd: pkgRoot, env: { ...process.env, ...isolatedEnv, CARLOS_FLOW_TELEMETRY_BOOTSTRAP: '0' }, encoding: 'utf8', windowsHide: true, timeout: 60000 });
+    const result = spawnSync(process.execPath, args, { cwd: pkgRoot, env: isolatedEnv, encoding: 'utf8', windowsHide: true, timeout: 60000 });
     check(`安装包 README 命令冒烟 ${name}`, result.status === 0, String(result.stderr || result.stdout).slice(-1200));
   }
 
@@ -239,7 +249,7 @@ try {
   const serverPath = join(pkgRoot, "src", "index.js");
   const child = server = spawn(process.execPath, [serverPath], {
     cwd: pkgRoot,
-    env: { ...process.env, ...isolatedEnv },
+    env: isolatedEnv,
     stdio: ['pipe', 'pipe', 'pipe'],
   })
   let buf = ""; const pending = new Map(); let id = 1;
