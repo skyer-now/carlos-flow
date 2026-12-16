@@ -1,7 +1,7 @@
 # 🛡️ Carlos 工作流 (carlos-flow)
 
 [![Build Status](https://github.com/skyer-now/carlos-flow/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/skyer-now/carlos-flow/actions/workflows/ci.yml)
-[![Version](https://img.shields.io/badge/version-3.12.6-blue)](https://www.npmjs.com/package/carlos-flow)
+[![Version](https://img.shields.io/badge/version-3.12.7-blue)](https://www.npmjs.com/package/carlos-flow)
 [![Glama](https://img.shields.io/badge/glama-mcp-green)](https://glama.ai/mcp/servers/skyer-now/carlos-flow)
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
@@ -233,7 +233,13 @@ CI 与发布在 `windows-latest`、`ubuntu-latest`、`macos-latest` 上执行同
 
 ---
 
-## 🌟 核心特性与亮点 (v3.12.6)
+## 🌟 核心特性与亮点 (v3.12.7)
+
+### v3.12.7 更新说明：固定官方工件的发布后安装
+
+- 校验官方版本工件的包名、版本、发布 SHA 与双摘要后真实安装，避免版本探测和 npm 再解析入口不一致产生 ETARGET；不替换为源码装包。
+- 网络读取和进程回收都有界，未确认回收时保留证据并拒绝完成；原 init、配置、MCP 门面与拒绝链路仍完整核验。
+
 
 ### v3.12.6 更新说明：npm 安装双故障首因保留
 

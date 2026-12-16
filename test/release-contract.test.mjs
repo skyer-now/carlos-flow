@@ -7,7 +7,11 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { spawnSync } from 'node:child_process'
-import { installedPackageEnv, smokeInstalledPackage, publicRegistryInstallEnv, installProcessReceipt, recordNpmInstallResult } from '../scripts/verify-release-install.mjs'
+import { createHash } from 'node:crypto'
+import { EventEmitter } from 'node:events'
+import { PassThrough } from 'node:stream'
+import { createServer } from 'node:net'
+import { installedPackageEnv, smokeInstalledPackage, publicRegistryInstallEnv, installProcessReceipt, recordNpmInstallResult, downloadRegistryPackage, runNpmInstallProcess } from '../scripts/verify-release-install.mjs'
 const a = 'a'.repeat(40), b = 'b'.repeat(40)
 test('工作流 job 环境不借用 runner 上下文，运行时通过 GITHUB_ENV 隔离', () => {
   for (const file of ['ci.yml', 'release.yml']) {
@@ -169,6 +173,149 @@ test('真实 npm 安装失败与存证磁盘故障同时发生时保留两个原
     if (previous === undefined) delete process.env.CARLOS_RELEASE_EVIDENCE_DIR
     else process.env.CARLOS_RELEASE_EVIDENCE_DIR = previous
   }
+})
+
+test('官方版本工件绑定 SHA 和双摘要，ETARGET 元数据解析不再发生第二次', async (t) => {
+  const dir = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), 'carlos-registry-artifact-'))
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
+  const name = 'carlos-flow', version = '3.12.6', releaseSha = 'a'.repeat(40)
+  const bytes = Buffer.from('合成工件仅用于完整性单测，不冒充真实安装包')
+  const tarball = `https://registry.npmjs.org/${name}/-/${name}-${version}.tgz`
+  const meta = { name, version, gitHead: releaseSha, dist: { tarball, integrity: 'sha512-' + createHash('sha512').update(bytes).digest('base64'), shasum: createHash('sha1').update(bytes).digest('hex') } }
+  const calls = []
+  const fetchImpl = async (url, options) => {
+    calls.push(url)
+    assert.equal(options.redirect, 'error')
+    assert.ok(options.signal instanceof AbortSignal)
+    return new Response(url === tarball ? bytes : JSON.stringify(meta))
+  }
+  const out = await downloadRegistryPackage({ name, version, releaseSha, dir, fetchImpl })
+  assert.deepEqual(calls, [`https://registry.npmjs.org/${name}/${version}`, tarball])
+  assert.deepEqual(fs.readFileSync(out.file), bytes)
+  assert.equal(out.receipt.releaseSha, releaseSha)
+  assert.equal(out.receipt.integrity, meta.dist.integrity)
+  assert.equal(out.receipt.sha1, meta.dist.shasum)
+  await assert.rejects(downloadRegistryPackage({ name, version, releaseSha, dir, fetchImpl }), /EEXIST/)
+})
+
+test('错包、错版本、错 SHA、外部地址与改坏双摘要都拒绝，不留下未验工件', async (t) => {
+  const root = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), 'carlos-registry-reject-'))
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+  const name = 'carlos-flow', version = '3.12.6', releaseSha = 'a'.repeat(40), bytes = Buffer.from('合成摘要')
+  const tarball = `https://registry.npmjs.org/${name}/-/${name}-${version}.tgz`
+  const valid = { name, version, gitHead: releaseSha, dist: { tarball, integrity: 'sha512-' + createHash('sha512').update(bytes).digest('base64'), shasum: createHash('sha1').update(bytes).digest('hex') } }
+  let index = 0
+  for (const change of [{ name: 'other' }, { version: '0.0.0' }, { gitHead: 'b'.repeat(40) }, { dist: { ...valid.dist, tarball: 'https://example.invalid/pkg.tgz' } }, { dist: { ...valid.dist, integrity: 'sha512-' + Buffer.alloc(64).toString('base64') } }, { dist: { ...valid.dist, shasum: '0'.repeat(40) } }]) {
+    const dir = path.join(root, String(++index)); fs.mkdirSync(dir)
+    const fetchImpl = async (url) => new Response(url === tarball ? bytes : JSON.stringify({ ...valid, ...change }))
+    await assert.rejects(downloadRegistryPackage({ name, version, releaseSha, dir, fetchImpl }), /不一致|无效/)
+    assert.equal(fs.existsSync(path.join(dir, 'registry-package.tgz')), false)
+  }
+})
+
+test('registry 重定向、正文超量与真实超时均有界拒绝，不写工件', async (t) => {
+  const dir = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), 'carlos-registry-budget-'))
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
+  const args = { name: 'carlos-flow', version: '3.12.6', releaseSha: 'a'.repeat(40), dir }
+  await assert.rejects(downloadRegistryPackage({ ...args, fetchImpl: async () => new Response('', { status: 302 }) }), /地址变化/)
+  await assert.rejects(downloadRegistryPackage({ ...args, limits: { metadataBytes: 8 }, fetchImpl: async () => new Response('x'.repeat(9)) }), /读取限额/)
+  const keepAlive = setTimeout(() => {}, 1000)
+  try {
+    await assert.rejects(downloadRegistryPackage({ ...args, limits: { metadataTimeoutMs: 10 }, fetchImpl: async (url, { signal }) => new Response(new ReadableStream({ start(controller) { signal.addEventListener('abort', () => controller.error(signal.reason), { once: true }) } })) }), /timeout|timed out/i)
+  } finally { clearTimeout(keepAlive) }
+  assert.equal(fs.existsSync(path.join(dir, 'registry-package.tgz')), false)
+})
+
+test('npm 超时回收失败或无 close 事件仍有界返回，原安装首因不能被覆盖', async () => {
+  for (const mode of ['reject', 'never-settle']) {
+    const child = new EventEmitter()
+    child.pid = 12345
+    child.stdout = new PassThrough(); child.stderr = new PassThrough()
+    let unref = false
+    child.unref = () => { unref = true }
+    const started = Date.now()
+    const result = await runNpmInstallProcess('合成测试命令', [], {
+      cwd: process.cwd(), env: {}, timeoutMs: 10, cleanupMs: 20,
+      spawnImpl: () => child,
+      killTreeImpl: mode === 'reject' ? async () => { throw new Error('注入回收权限失败') } : () => new Promise(() => {}),
+    })
+    assert.ok(Date.now() - started < 2000, '不能无限等待close事件')
+    assert.equal(result.status, 1)
+    assert.equal(result.actualExitCode, null)
+    assert.equal(installProcessReceipt('registry-install', result).actualExitCode, null)
+    assert.equal(result.cleanupConfirmed, false)
+    assert.ok(result.error instanceof AggregateError)
+    assert.match(result.error.errors[0].message, /npm 安装超时/)
+    assert.match(result.error.message, /回收未确认/)
+    assert.equal(unref, true)
+    assert.equal(child.stdout.destroyed, true)
+    assert.equal(child.stderr.destroyed, true)
+  }
+})
+
+test('npm 安装超时真实结束本测试创建的进程树，确认后才能清理', async () => {
+  const result = await runNpmInstallProcess(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], {
+    cwd: process.cwd(), env: { ...process.env }, timeoutMs: 100, cleanupMs: 5000,
+  })
+  assert.equal(result.status, 1)
+  assert.equal(result.cleanupConfirmed, true, result.error?.message)
+  assert.match(result.error.message, /npm 安装超时/)
+})
+
+test('npm 报告正常完成后也回收仍存活的脱管后代，不把父 close 当整树成功', async () => {
+  const worker = `const net=require('node:net');const server=net.createServer();server.listen(0,'127.0.0.1',()=>process.send({port:server.address().port}));`
+  const program = `const {spawn}=require('node:child_process');const child=spawn(process.execPath,['-e',${JSON.stringify(worker)}],{stdio:['ignore','ignore','ignore','ipc'],windowsHide:true});child.on('message',m=>{console.log('CHILD_PORT='+m.port);process.exit(0)});`
+  const result = await runNpmInstallProcess(process.execPath, ['-e', program], { cwd: process.cwd(), env: { ...process.env }, timeoutMs: 10000, cleanupMs: 5000 })
+  assert.equal(result.status, 0, result.error?.message)
+  assert.equal(result.completionReported, true)
+  assert.equal(result.cleanupConfirmed, true)
+  const port = Number(/CHILD_PORT=(\d+)/.exec(result.stdout)?.[1])
+  assert.ok(port > 0, '真实后代监听端口回执不能缺失')
+  const server = createServer()
+  await new Promise((resolve, reject) => { server.once('error', reject); server.listen(port, '127.0.0.1', resolve) })
+  await new Promise((resolve) => server.close(resolve))
+})
+
+test('npm 完成消息先到而缓冲输出随后超限，仍拒绝并只回收一次', async () => {
+  const child = new EventEmitter()
+  child.pid = 12345; child.unref = () => {}
+  child.stdout = new PassThrough(); child.stderr = new PassThrough()
+  let cleanup, calls = 0
+  const pending = runNpmInstallProcess('合成测试命令', [], {
+    cwd: process.cwd(), env: {}, outputBytes: 4, timeoutMs: 1000, cleanupMs: 100,
+    spawnImpl: () => child,
+    killTreeImpl: () => { calls++; return new Promise((resolve) => { cleanup = resolve }) },
+  })
+  child.emit('message', { type: 'carlos-npm-complete', code: 0 })
+  await Promise.resolve()
+  child.stdout.write('超过预算的缓冲输出')
+  cleanup()
+  child.emit('close', null, 'SIGKILL')
+  const result = await pending
+  assert.equal(result.status, 1)
+  assert.equal(result.completionReported, true)
+  assert.match(result.error.message, /npm 安装输出超限/)
+  assert.equal(calls, 1)
+})
+
+test('npm 报告失败码后回收失败，报告码与 OS 退出事实都保留', async () => {
+  const child = new EventEmitter()
+  child.pid = 12345; child.unref = () => {}
+  child.stdout = new PassThrough(); child.stderr = new PassThrough()
+  const pending = runNpmInstallProcess('合成测试命令', [], {
+    cwd: process.cwd(), env: {}, timeoutMs: 1000, cleanupMs: 20,
+    spawnImpl: () => child,
+    killTreeImpl: async () => { throw new Error('注入回收权限失败') },
+  })
+  child.emit('message', { type: 'carlos-npm-complete', code: 23 })
+  const result = await pending
+  assert.equal(result.status, 1)
+  assert.equal(result.reportedExitCode, 23)
+  assert.equal(result.actualExitCode, null)
+  assert.equal(result.cleanupConfirmed, false)
+  assert.equal(installProcessReceipt('registry-install', result).reportedExitCode, 23)
+  assert.equal(installProcessReceipt('registry-install', result).actualExitCode, null)
+  assert.match(result.error.message, /回收权限失败/)
 })
 
 test('查询错误、空版本与计数异常都不能放行发布', async () => {

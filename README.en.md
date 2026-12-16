@@ -172,7 +172,13 @@ CI and publication run the same full test plan, checks, real package installatio
 
 ---
 
-## 🌟 Highlights & New Features in v3.12.6
+## 🌟 Highlights & New Features in v3.12.7
+
+### v3.12.7 Changelog: verified official artifacts for post-publish installation
+
+* Install the artifact from the official version endpoint after checking package name, version, release SHA and both digests. This avoids a second name-based metadata resolution returning ETARGET; it is not a source-package substitute.
+* Network reads and process cleanup are bounded. Unconfirmed cleanup preserves evidence and blocks completion; product init, generated configuration, MCP facade and rejection checks remain required.
+
 
 ### v3.12.6 Changelog: preserve the primary npm installation failure
 
