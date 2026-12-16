@@ -45,6 +45,16 @@ function preserveFailureEvidence(file, value, primary) {
   catch (error) { return new AggregateError([primary, error], primary.message + '；失败证据落盘失败：' + redact(error.message), { cause: primary }) }
 }
 
+export function recordNpmInstallResult(result) {
+  const receipt = installProcessReceipt('registry-install', result)
+  if (result.status !== 0) {
+    const primary = new Error('registry 安装失败：' + JSON.stringify(receipt))
+    throw preserveFailureEvidence('npm-process.json', receipt, primary)
+  }
+  // 安装成功但证据未保存也必须报错；不能丢失存证后继续创建正式 Release。
+  saveReleaseEvidence('npm-process.json', receipt)
+}
+
 export async function smokeInstalledPackage(pkgDir, project, env, expectedVersion) {
   env = installedPackageEnv(env)
   fs.mkdirSync(project, { recursive: true })
@@ -99,9 +109,7 @@ async function main() {
     const installed = spawnSync('npm', ['install', '-g', `${pkg.name}@${pkg.version}`, '--prefix', prefix, '--registry', 'https://registry.npmjs.org', '--no-audit', '--no-fund', '--prefer-online'], {
       cwd: prefix, encoding: 'utf8', windowsHide: true, shell: process.platform === 'win32', timeout: 180000, env,
     })
-    const install = installProcessReceipt(stage, installed)
-    saveReleaseEvidence('npm-process.json', install)
-    if (installed.status !== 0) throw new Error('registry 安装失败：' + JSON.stringify(install))
+    recordNpmInstallResult(installed)
     mark('locate-installed-package')
     const dir = [path.join(prefix, 'node_modules', pkg.name), path.join(prefix, 'lib/node_modules', pkg.name)].find((value) => fs.existsSync(path.join(value, 'package.json')))
     if (!dir) throw new Error('安装后找不到包')

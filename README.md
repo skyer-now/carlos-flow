@@ -1,7 +1,7 @@
 # 🛡️ Carlos 工作流 (carlos-flow)
 
 [![Build Status](https://github.com/skyer-now/carlos-flow/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/skyer-now/carlos-flow/actions/workflows/ci.yml)
-[![Version](https://img.shields.io/badge/version-3.12.5-blue)](https://www.npmjs.com/package/carlos-flow)
+[![Version](https://img.shields.io/badge/version-3.12.6-blue)](https://www.npmjs.com/package/carlos-flow)
 [![Glama](https://img.shields.io/badge/glama-mcp-green)](https://glama.ai/mcp/servers/skyer-now/carlos-flow)
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
@@ -233,7 +233,13 @@ CI 与发布在 `windows-latest`、`ubuntu-latest`、`macos-latest` 上执行同
 
 ---
 
-## 🌟 核心特性与亮点 (v3.12.5)
+## 🌟 核心特性与亮点 (v3.12.6)
+
+### v3.12.6 更新说明：npm 安装双故障首因保留
+
+- npm 安装失败与证据落盘失败同时发生时，保留原始退出码和错误输出，并附加磁盘故障；不再用 ENOSPC/EACCES 覆盖安装首因。
+- 真实 npm 离线缺包回归验证双故障，安装成功但存证失败仍阻止完成；其它生产门禁与历史 tag 保持。
+
 
 ### v3.12.5 更新说明：并行测试与发布安装取证
 

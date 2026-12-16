@@ -172,7 +172,13 @@ CI and publication run the same full test plan, checks, real package installatio
 
 ---
 
-## 🌟 Highlights & New Features in v3.12.5
+## 🌟 Highlights & New Features in v3.12.6
+
+### v3.12.6 Changelog: preserve the primary npm installation failure
+
+* Preserve the original npm exit code and output before aggregating an evidence-write failure. ENOSPC/EACCES no longer replace the installation error.
+* A real offline missing-package test verifies both failures. Successful installation with failed evidence storage still blocks completion; production gates and historical tags are unchanged.
+
 
 ### v3.12.5 Changelog: parallel test cleanup and publication evidence
 

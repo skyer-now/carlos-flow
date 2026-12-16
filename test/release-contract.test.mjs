@@ -6,7 +6,8 @@ import { parseWorkflowRuns, expandCommands } from '../scripts/ci-coverage.mjs'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { installedPackageEnv, smokeInstalledPackage, publicRegistryInstallEnv, installProcessReceipt } from '../scripts/verify-release-install.mjs'
+import { spawnSync } from 'node:child_process'
+import { installedPackageEnv, smokeInstalledPackage, publicRegistryInstallEnv, installProcessReceipt, recordNpmInstallResult } from '../scripts/verify-release-install.mjs'
 const a = 'a'.repeat(40), b = 'b'.repeat(40)
 test('工作流 job 环境不借用 runner 上下文，运行时通过 GITHUB_ENV 隔离', () => {
   for (const file of ['ci.yml', 'release.yml']) {
@@ -120,6 +121,50 @@ test('MCP 首因与存证磁盘错误同时出现时，两者都保留并拒绝�
       assert.match(error.message, /落盘失败/)
       return true
     })
+  } finally {
+    if (previous === undefined) delete process.env.CARLOS_RELEASE_EVIDENCE_DIR
+    else process.env.CARLOS_RELEASE_EVIDENCE_DIR = previous
+  }
+})
+
+test('真实 npm 安装失败与存证磁盘故障同时发生时保留两个原因，成功安装存证失败也拒绝', (t) => {
+  const prefix = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), 'carlos-npm-dual-fault-'))
+  t.after(() => fs.rmSync(prefix, { recursive: true, force: true }))
+  const env = publicRegistryInstallEnv({ ...process.env, CI: '1', HOME: path.join(prefix, 'home'), USERPROFILE: path.join(prefix, 'home') }, prefix)
+  fs.mkdirSync(env.HOME)
+  // 离线安装不存在的本地包，真实 npm 确定返回 ENOENT，不依赖网络或伪造退出码。
+  const failed = spawnSync('npm', ['install', './missing-package', '--offline', '--no-audit', '--no-fund'], {
+    cwd: prefix, env, encoding: 'utf8', windowsHide: true, shell: process.platform === 'win32', timeout: 30000,
+  })
+  assert.equal(typeof failed.status, 'number', failed.error?.message || failed.stderr)
+  assert.notEqual(failed.status, 0, '真实 npm 缺包安装必须失败')
+  assert.match(failed.stderr, /ENOENT/)
+  const previous = process.env.CARLOS_RELEASE_EVIDENCE_DIR, write = fs.writeFileSync
+  const evidence = path.join(prefix, 'evidence')
+  const file = path.join(evidence, 'npm-process.json')
+  process.env.CARLOS_RELEASE_EVIDENCE_DIR = evidence
+  let diskCode
+  t.mock.method(fs, 'writeFileSync', function (target, ...args) {
+    if (path.resolve(String(target)) === file && diskCode) throw Object.assign(new Error('注入npm存证磁盘故障'), { code: diskCode })
+    return write.call(this, target, ...args)
+  })
+  try {
+    assert.throws(() => recordNpmInstallResult(failed), /registry 安装失败/)
+    const saved = JSON.parse(fs.readFileSync(file, 'utf8'))
+    assert.equal(saved.exitCode, failed.status)
+    assert.match(saved.stderr, /ENOENT/)
+    for (diskCode of ['ENOSPC', 'EACCES']) {
+      assert.throws(() => recordNpmInstallResult(failed), (error) => {
+        assert.ok(error instanceof AggregateError)
+        assert.match(error.errors[0].message, /registry 安装失败/)
+        assert.ok(error.errors[0].message.includes('"exitCode":' + failed.status))
+        assert.match(error.errors[0].message, /ENOENT/)
+        assert.equal(error.errors[1].code, diskCode)
+        assert.match(error.message, /失败证据落盘失败/)
+        return true
+      })
+      assert.throws(() => recordNpmInstallResult({ status: 0, stdout: '安装成功', stderr: '' }), (error) => error.code === diskCode)
+    }
   } finally {
     if (previous === undefined) delete process.env.CARLOS_RELEASE_EVIDENCE_DIR
     else process.env.CARLOS_RELEASE_EVIDENCE_DIR = previous
