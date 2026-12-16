@@ -1,6 +1,6 @@
 {
   "name": "carlos-flow",
-  "version": "3.12.4",
+  "version": "3.12.5",
   "description": "Carlos 工作流 — 给 AI 编程 Agent 加一层「可追溯、可核对还原」的中立护栏；约束写在代码里，不写在提示词里。留痕/派发/验证/裁定/审计/还原，标准 stdio 配置导出，宿主原生适配以实测为准。",
   "type": "module",
   "main": "src/index.js",
@@ -97,7 +97,7 @@
     "test:ast": "node test/ast-negative-control.test.mjs && node test/check-ast-assertions.test.mjs",
     "test:facade": "node test/facade-surface.test.mjs",
     "build:plugin": "node scripts/build-plugin.mjs",
-    "test:judge": "node --test test/judge-core.test.mjs test/judge-handler.test.mjs test/gate-eval.test.mjs",
+    "test:judge": "node --test test/judge-core.test.mjs test/judge-handler.test.mjs test/gate-eval.test.mjs test/judge-workspace.test.mjs",
     "test:judge-live": "node --test test/judge-opencode-live.test.mjs",
     "test:cindy-judge": "node test/cindy-activation-resume.mjs && node test/cindy-judge-hooks.mjs",
     "check:ast": "node scripts/check-ast-assertions.mjs",

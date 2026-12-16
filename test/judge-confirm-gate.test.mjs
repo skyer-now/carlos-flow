@@ -14,6 +14,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { JUDGE_WORKSPACE } from './_judge-workspace.mjs'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const J = (name) => pathToFileURL(path.join(ROOT, 'src', 'judge', name)).href
@@ -22,8 +23,7 @@ const S = await import(J('session-state.js'))
 const judgeHandler = (await import(pathToFileURL(path.join(ROOT, 'src', 'handlers', 'judge.js')).href)).TOOLS
   .find((t) => t.name === 'flow_judge')
 
-const SCRATCH_ROOT = path.join(ROOT, '.judge-test')
-fs.mkdirSync(SCRATCH_ROOT, { recursive: true })
+const SCRATCH_ROOT = JUDGE_WORKSPACE
 let counter = 0
 function mkProject() {
   const dir = path.join(SCRATCH_ROOT, `gate${process.pid}-${++counter}`)
@@ -34,10 +34,6 @@ function mkEnv() {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'carlos-confirm-home-'))
   return { env: { ...process.env, CARLOS_FLOW_HOME: home, CARLOS_JUDGE: '', CARLOS_FLOW_STATE_DIR: '' }, home }
 }
-process.on('exit', () => {
-  try { fs.rmSync(SCRATCH_ROOT, { recursive: true, force: true }) } catch { /* 忽略 */ }
-})
-
 const before = (env, proj, sid, over = {}) =>
   core.onToolBefore({ env, sid, platform: 'test', agent: 'build', cwd: proj, ...over })
 const userSays = (env, sid, text) =>

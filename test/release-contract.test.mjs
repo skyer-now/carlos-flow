@@ -6,7 +6,7 @@ import { parseWorkflowRuns, expandCommands } from '../scripts/ci-coverage.mjs'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { installedPackageEnv, smokeInstalledPackage } from '../scripts/verify-release-install.mjs'
+import { installedPackageEnv, smokeInstalledPackage, publicRegistryInstallEnv, installProcessReceipt } from '../scripts/verify-release-install.mjs'
 const a = 'a'.repeat(40), b = 'b'.repeat(40)
 test('工作流 job 环境不借用 runner 上下文，运行时通过 GITHUB_ENV 隔离', () => {
   for (const file of ['ci.yml', 'release.yml']) {
@@ -38,6 +38,92 @@ test('安装验收移除源码根覆盖且不改调用方环境，同版本错�
   const version = JSON.parse(fs.readFileSync('package.json')).version
   fs.writeFileSync(path.join(pkgDir, 'package.json'), JSON.stringify({ name: 'carlos-flow', version }))
   await assert.rejects(smokeInstalledPackage(pkgDir, project, env, version), /未指向当前安装包/)
+})
+
+test('公共安装只使用自己创建的空配置，不读取认证文件或保留秘密环境', (t) => {
+  const prefix = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), 'carlos-public-install-env-'))
+  t.after(() => fs.rmSync(prefix, { recursive: true, force: true }))
+  const forbidden = path.join(prefix, '未创建的凭据配置')
+  const original = { ...process.env, NPM_CONFIG_USERCONFIG: forbidden, npm_config_globalconfig: forbidden, npm_config_registry: 'https://example.invalid', NODE_AUTH_TOKEN: '仅合成测试', carlos_flow_telemetry_key: '合成键' }
+  const env = publicRegistryInstallEnv(original, prefix)
+  assert.equal(Object.hasOwn(env, 'NPM_CONFIG_USERCONFIG'), false)
+  assert.equal(Object.hasOwn(env, 'NODE_AUTH_TOKEN'), false)
+  assert.equal(Object.hasOwn(env, 'carlos_flow_telemetry_key'), false)
+  assert.equal(env.npm_config_registry, 'https://registry.npmjs.org/')
+  assert.equal(fs.readFileSync(env.npm_config_userconfig, 'utf8'), 'registry=https://registry.npmjs.org/\n')
+  assert.equal(fs.readFileSync(env.npm_config_globalconfig, 'utf8'), '')
+  assert.equal(fs.existsSync(forbidden), false)
+  assert.equal(original.NPM_CONFIG_USERCONFIG, forbidden)
+})
+
+test('安装启动错误和空双流仍保留退出码信号；秘密先脱敏再截断', () => {
+  const receipt = installProcessReceipt('registry-install', { status: null, signal: 'SIGTERM', error: Object.assign(new Error('启动失败'), { code: 'ENOENT' }), stdout: 'token=测试密钥', stderr: '' })
+  assert.equal(receipt.exitCode, null)
+  assert.equal(receipt.signal, 'SIGTERM')
+  assert.equal(receipt.error.code, 'ENOENT')
+  assert.ok(!receipt.stdout.includes('测试密钥'))
+  assert.equal(receipt.stderr, '')
+  const failed = installProcessReceipt('registry-install', { status: 1, stdout: '', stderr: 'npm error code E404\n' })
+  assert.equal(failed.exitCode, 1)
+  assert.match(failed.stderr, /E404/)
+  const workflow = fs.readFileSync(new URL('../.github/workflows/release.yml', import.meta.url), 'utf8')
+  assert.match(workflow, /verify-release-install\.mjs 2>&1 \| tee/)
+  assert.match(workflow, /保存发布收尾证据[\s\S]*if: always\(\)/)
+})
+
+test('真实 MCP 进程启动失败保留脱敏 stderr，不被清理错误覆盖', async (t) => {
+  const prefix = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), 'carlos-install-mcp-fault-'))
+  t.after(() => fs.rmSync(prefix, { recursive: true, force: true }))
+  const project = path.join(prefix, 'project'), pkgDir = path.join(prefix, 'package')
+  fs.mkdirSync(project)
+  for (const sub of ['client', 'src']) fs.mkdirSync(path.join(pkgDir, sub), { recursive: true })
+  fs.writeFileSync(path.join(pkgDir, 'client/carlos.js'), 'process.exit(0)')
+  const entry = path.join(pkgDir, 'src/index.js')
+  fs.writeFileSync(entry, 'console.error("定位错误 token=合成密钥"); process.exit(23)')
+  fs.writeFileSync(path.join(project, 'carlos-mcp.json'), JSON.stringify({ mcpServers: { 'carlos-flow': { command: process.execPath, args: [entry] } } }))
+  const previous = process.env.CARLOS_RELEASE_EVIDENCE_DIR
+  process.env.CARLOS_RELEASE_EVIDENCE_DIR = path.join(prefix, 'evidence')
+  try {
+    await assert.rejects(smokeInstalledPackage(pkgDir, project, { ...process.env, CARLOS_FLOW_HOME: path.join(prefix, 'state') }, '0.0.0'), /MCP安装核验失败/)
+    const diagnostics = JSON.parse(fs.readFileSync(path.join(prefix, 'evidence/mcp-failure.json'), 'utf8'))
+    assert.equal(diagnostics.exitCode, 23)
+    assert.match(diagnostics.stderr, /定位错误/)
+    assert.ok(!diagnostics.stderr.includes('合成密钥'))
+  } finally {
+    if (previous === undefined) delete process.env.CARLOS_RELEASE_EVIDENCE_DIR
+    else process.env.CARLOS_RELEASE_EVIDENCE_DIR = previous
+  }
+})
+
+test('MCP 首因与存证磁盘错误同时出现时，两者都保留并拒绝通过', async (t) => {
+  const prefix = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), 'carlos-install-dual-fault-'))
+  t.after(() => fs.rmSync(prefix, { recursive: true, force: true }))
+  const pkgDir = path.join(prefix, 'package'), project = path.join(prefix, 'project')
+  for (const sub of ['client', 'src']) fs.mkdirSync(path.join(pkgDir, sub), { recursive: true })
+  fs.mkdirSync(project)
+  fs.writeFileSync(path.join(pkgDir, 'client/carlos.js'), 'process.exit(0)')
+  const entry = path.join(pkgDir, 'src/index.js')
+  fs.writeFileSync(entry, 'console.error("保留MCP首因"); process.exit(23)')
+  fs.writeFileSync(path.join(project, 'carlos-mcp.json'), JSON.stringify({ mcpServers: { 'carlos-flow': { command: process.execPath, args: [entry] } } }))
+  const previous = process.env.CARLOS_RELEASE_EVIDENCE_DIR, write = fs.writeFileSync
+  const evidence = path.join(prefix, 'evidence')
+  process.env.CARLOS_RELEASE_EVIDENCE_DIR = evidence
+  t.mock.method(fs, 'writeFileSync', function (file, ...args) {
+    if (path.resolve(String(file)).startsWith(evidence + path.sep)) throw Object.assign(new Error('注入存证磁盘故障'), { code: 'ENOSPC' })
+    return write.call(this, file, ...args)
+  })
+  try {
+    await assert.rejects(smokeInstalledPackage(pkgDir, project, { ...process.env }, '0.0.0'), (error) => {
+      assert.ok(error instanceof AggregateError)
+      assert.match(error.message, /保留MCP首因/)
+      assert.match(error.message, /存证磁盘故障/)
+      assert.match(error.message, /落盘失败/)
+      return true
+    })
+  } finally {
+    if (previous === undefined) delete process.env.CARLOS_RELEASE_EVIDENCE_DIR
+    else process.env.CARLOS_RELEASE_EVIDENCE_DIR = previous
+  }
 })
 
 test('查询错误、空版本与计数异常都不能放行发布', async () => {

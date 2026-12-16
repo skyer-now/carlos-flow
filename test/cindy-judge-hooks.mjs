@@ -11,11 +11,11 @@ import path from 'node:path'
 import vm from 'node:vm'
 import { fileURLToPath } from 'node:url'
 import { startMcpClient, HOST_MANAGED_NODE_ARGS } from './_mcp-client.mjs'
+import { JUDGE_WORKSPACE, cleanupJudgeWorkspace } from './_judge-workspace.mjs'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'carlos-cindy-judge-'))
-const work = path.join(root, '.judge-test', 'cindy-' + process.pid)
-fs.mkdirSync(work, { recursive: true })
+const work = JUDGE_WORKSPACE
 process.env.CARLOS_FLOW_HOME = home
 delete process.env.CARLOS_JUDGE
 const source = fs.readFileSync(path.join(root, 'main.js'), 'utf8')
@@ -124,5 +124,5 @@ try {
 } finally {
   await server.close()
   fs.rmSync(home, { recursive: true, force: true })
-  fs.rmSync(path.join(root, '.judge-test'), { recursive: true, force: true })
+  cleanupJudgeWorkspace(work)
 }

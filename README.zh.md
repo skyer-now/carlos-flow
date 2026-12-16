@@ -1,7 +1,7 @@
 # 🛡️ Carlos 工作流 (carlos-flow)
 
 [![Build Status](https://github.com/skyer-now/carlos-flow/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/skyer-now/carlos-flow/actions/workflows/ci.yml)
-[![Version](https://img.shields.io/badge/version-3.12.4-blue)](https://www.npmjs.com/package/carlos-flow)
+[![Version](https://img.shields.io/badge/version-3.12.5-blue)](https://www.npmjs.com/package/carlos-flow)
 [![Glama](https://img.shields.io/badge/glama-mcp-green)](https://glama.ai/mcp/servers/skyer-now/carlos-flow)
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
@@ -233,7 +233,13 @@ CI 与发布在 `windows-latest`、`ubuntu-latest`、`macos-latest` 上执行同
 
 ---
 
-## 🌟 核心特性与亮点 (v3.12.4)
+## 🌟 核心特性与亮点 (v3.12.5)
+
+### v3.12.5 更新说明：并行测试与发布安装取证
+
+- 修复并行测试提前退出互删工作目录，测试各自独占、只清自己；真实子进程退出后 55 文件项目仍在，原断言和文件上限不变。
+- 发布后公共安装与发布认证隔离，持续保存阶段、退出码、信号和脱敏日志；收尾失败仍阻止正式 Release，成功与失败都有工件可查。
+
 
 ### v3.12.4 更新说明：真实安装与 Windows 路径身份
 

@@ -172,7 +172,13 @@ CI and publication run the same full test plan, checks, real package installatio
 
 ---
 
-## 🌟 Highlights & New Features in v3.12.4
+## 🌟 Highlights & New Features in v3.12.5
+
+### v3.12.5 Changelog: parallel test cleanup and publication evidence
+
+* Judge tests own separate work directories and remove only their own files. A real child-process exit regression preserves the other test’s 55-file project without serializing tests or weakening the file limit.
+* Public installed-package verification is separated from publication credentials. Stages, exit codes, signals and redacted output are retained on success and failure; a failed installation still blocks the formal Release.
+
 
 ### v3.12.4 Changelog: installed-package checks and Windows path identity
 

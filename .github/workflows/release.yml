@@ -132,9 +132,14 @@ jobs:
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
       - name: registry 必须确认本轮版本
-        run: node scripts/verify-npm-publish.mjs
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/release-evidence"
+          node scripts/verify-npm-publish.mjs 2>&1 | tee "$RUNNER_TEMP/release-evidence/registry.log"
       - name: 从 registry 真实安装并验证配置链路
-        run: node scripts/verify-release-install.mjs
+        run: node scripts/verify-release-install.mjs 2>&1 | tee "$RUNNER_TEMP/release-evidence/install.log"
+        env:
+          CARLOS_RELEASE_EVIDENCE_DIR: ${{ runner.temp }}/release-evidence
       - name: 创建已验证的 GitHub Release
         uses: softprops/action-gh-release@v2
         with:
@@ -146,3 +151,10 @@ jobs:
           prerelease: false
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: 保存发布收尾证据（成功与失败）
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: publication-evidence-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/release-evidence/
+          if-no-files-found: warn

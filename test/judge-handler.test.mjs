@@ -5,6 +5,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { JUDGE_WORKSPACE } from './_judge-workspace.mjs'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'carlos-judge-h-'))
@@ -14,9 +15,7 @@ const { TOOLS } = await import(pathToFileURL(path.join(ROOT, 'src', 'handlers', 
 const { extractCindyToolUse, canonicalToolName } = await import(pathToFileURL(path.join(ROOT, 'src', 'judge', 'adapters.js')).href)
 const tool = TOOLS[0]
 const call = async (args) => JSON.parse((await tool.handler(args)).content[0].text)
-const SCRATCH = path.join(ROOT, '.judge-test')
-fs.mkdirSync(SCRATCH, { recursive: true })
-process.on('exit', () => { try { fs.rmSync(SCRATCH, { recursive: true, force: true }) } catch { /* 忽略 */ } })
+const SCRATCH = JUDGE_WORKSPACE
 
 test('适配器：只认 tool_use；容忍多种载荷形状；解析不到返回 null', () => {
   assert.equal(extractCindyToolUse({ eventType: 'tool_result', payload: { name: 'write' } }), null)

@@ -12,6 +12,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { JUDGE_WORKSPACE } from './_judge-workspace.mjs'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const J = (name) => pathToFileURL(path.join(ROOT, 'src', 'judge', name)).href
@@ -27,8 +28,7 @@ const core = await import(J('core.js'))
 const failsafe = await import(J('failsafe.js'))
 const homeMod = await import(J('home.js'))
 
-const SCRATCH_ROOT = path.join(ROOT, '.judge-test')
-fs.mkdirSync(SCRATCH_ROOT, { recursive: true })
+const SCRATCH_ROOT = JUDGE_WORKSPACE
 let counter = 0
 function mkProject() {
   const dir = path.join(SCRATCH_ROOT, `p${process.pid}-${++counter}`)
@@ -40,9 +40,6 @@ function mkEnv() {
   return { env: { ...process.env, CARLOS_FLOW_HOME: home, CARLOS_JUDGE: '', CARLOS_FLOW_STATE_DIR: '' }, home }
 }
 const fwd = (p) => p.replace(/\\/g, '/')
-process.on('exit', () => {
-  try { fs.rmSync(SCRATCH_ROOT, { recursive: true, force: true }) } catch { /* 忽略 */ }
-})
 
 // ---- 路径与工具 ---------------------------------------------------------------
 
