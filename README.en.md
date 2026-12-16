@@ -152,7 +152,7 @@ This change adds the previously missing MCP production wiring. The caller may su
 
 ## 💻 Platform support
 
-CI and publication run the same full test plan, checks, real package installation and bridge verification on `windows-latest`, `ubuntu-latest`, and `macos-latest`, without `continue-on-error`. **Use the Actions receipts for the target commit: historical success is not continuous current success or physical validation of both macOS architectures.** Local Windows checks, historical CLI/VS Code feedback and the host matrix are recorded separately. Cursor / Cline, desktop GUI, native buttons and shortcut channels still require real host evidence. See [platform support notes](docs/PORTABILITY.md) and the [host matrix](docs/HOST_SUPPORT_MATRIX.md).
+CI and publication run the same full test plan, checks, real package installation and bridge verification on `windows-latest`, `ubuntu-latest`, and `macos-15-intel`, without `continue-on-error`. macOS uses the standard Intel x64 runner, not a paid larger runner; Intel results do not establish arm64 validation for this release. **Use the Actions receipts for the target commit: historical success is not continuous current success or physical validation of both macOS architectures.** Local Windows checks, historical CLI/VS Code feedback and the host matrix are recorded separately. Cursor / Cline, desktop GUI, native buttons and shortcut channels still require real host evidence. See [platform support notes](docs/PORTABILITY.md) and the [host matrix](docs/HOST_SUPPORT_MATRIX.md).
 
 ---
 
@@ -172,7 +172,13 @@ CI and publication run the same full test plan, checks, real package installatio
 
 ---
 
-## 🌟 Highlights & New Features in v3.12.7
+## 🌟 Highlights & New Features in v3.12.8
+
+### v3.12.8 Changelog: pin the standard macOS verification runner
+
+* Pin blocking macOS verification to the standard Intel x64 runner instead of the floating arm64 queue that repeatedly failed to acquire a runner. Keep all three operating systems, full tests, checks, package installation and release gates.
+* Do not introduce paid larger runners or claim Intel CI validates arm64 or desktop applications. Production code and official-artifact checks are unchanged; historical tags and failure evidence stay intact.
+
 
 ### v3.12.7 Changelog: verified official artifacts for post-publish installation
 

@@ -1,7 +1,7 @@
 # 🛡️ Carlos 工作流 (carlos-flow)
 
 [![Build Status](https://github.com/skyer-now/carlos-flow/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/skyer-now/carlos-flow/actions/workflows/ci.yml)
-[![Version](https://img.shields.io/badge/version-3.12.7-blue)](https://www.npmjs.com/package/carlos-flow)
+[![Version](https://img.shields.io/badge/version-3.12.8-blue)](https://www.npmjs.com/package/carlos-flow)
 [![Glama](https://img.shields.io/badge/glama-mcp-green)](https://glama.ai/mcp/servers/skyer-now/carlos-flow)
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
@@ -213,7 +213,7 @@ node <npm-global-root>/carlos-flow/telemetry/uploader/telemetry-push.mjs --unins
 
 ## 💻 系统支持
 
-CI 与发布在 `windows-latest`、`ubuntu-latest`、`macos-latest` 上执行同源全量测试、检查、真实装包与桥接验证，不用 `continue-on-error` 放行。**本轮结果以目标提交的 Actions 回执为准，历史通过不等于当前持续全绿，也不替代两种 macOS 架构的真机验收。** Windows 本地验证、历史 CLI/VS Code 使用反馈与公开宿主矩阵分开记录；Cursor / Cline、桌面 GUI、原生按钮和快捷通道仍需真实宿主证据。详见 [平台支持说明](docs/PORTABILITY.md) 和 [宿主支持矩阵](docs/HOST_SUPPORT_MATRIX.md)。
+CI 与发布在 `windows-latest`、`ubuntu-latest`、`macos-15-intel` 上执行同源全量测试、检查、真实装包与桥接验证，不用 `continue-on-error` 放行。macOS 固定官方标准 Intel x64 runner，不引入付费大规格，也不把 Intel 验证当作本轮 arm64 验收。**本轮结果以目标提交的 Actions 回执为准，历史通过不等于当前持续全绿，也不替代两种 macOS 架构的真机验收。** Windows 本地验证、历史 CLI/VS Code 使用反馈与公开宿主矩阵分开记录；Cursor / Cline、桌面 GUI、原生按钮和快捷通道仍需真实宿主证据。详见 [平台支持说明](docs/PORTABILITY.md) 和 [宿主支持矩阵](docs/HOST_SUPPORT_MATRIX.md)。
 
 ---
 
@@ -233,7 +233,13 @@ CI 与发布在 `windows-latest`、`ubuntu-latest`、`macos-latest` 上执行同
 
 ---
 
-## 🌟 核心特性与亮点 (v3.12.7)
+## 🌟 核心特性与亮点 (v3.12.8)
+
+### v3.12.8 更新说明：固定标准 macOS 三系统验证
+
+- macOS 阻断验证固定标准 Intel x64 runner，处理浮动 arm64 队列反复未领取导致的取消；完整三系统测试、检查、装包和发布门禁保留。
+- 不引入付费大规格，不把 Intel CI 冒充本轮 arm64 或桌面真机验收；生产代码与官方工件安装校验不变，旧 tag 和失败记录保留。
+
 
 ### v3.12.7 更新说明：固定官方工件的发布后安装
 

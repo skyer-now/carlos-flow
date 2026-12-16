@@ -85,7 +85,7 @@
      所以协议层是自研的 `src/mcp-stdio.mjs`，不是 SDK。
 
 6.2 **三系统 CI 自动化覆盖与实机验收边界（v3.9.2 起全面接通）**
-   - CI 核心任务（test / bridge / identity / package）全面接入 `windows-latest`、`ubuntu-latest`、`macos-latest` 三系统矩阵，不得用 `continue-on-error` 掩盖失败。
+   - CI 核心任务（test / bridge / identity / package）全面接入 `windows-latest`、`ubuntu-latest`、`macos-15-intel` 三系统矩阵，不得用 `continue-on-error` 掩盖失败。macOS 阻断验证固定标准 Intel x64 runner，避免浮动 arm64 队列反复未领取；不得把 Intel CI 通过当作本轮 arm64 或真实宿主验收。
    - 核心 CLI（Claude Code / OpenCode / Kimi CLI）声明具备三系统 CI 自动化验证；桌面端 GUI 软件在真机实测前一律标“待实测”。
    - 取模块所在目录必须 `fileURLToPath(import.meta.url)`，**禁止** `URL.pathname`
      （POSIX 上会变成相对路径，spawn 成功却永远连不上）。

@@ -1,3 +1,13 @@
+# Carlos Flow v3.12.8 发布说明
+
+- CI 与发布的 macOS 阻断验证固定为官方标准 `macos-15-intel`，处理浮动 arm64 队列反复未领取后取消的发布阻塞。
+- Windows、Linux、macOS 三系统继续执行完整测试、检查、真实装包与桥接验证，不使用 `continue-on-error`，不引入付费 `-large` / `-xlarge` runner；正式发布仍经过 registry 确认和真实安装。
+- 生产代码、上传器与官方工件包身份、发布 SHA、双摘要校验保持；本补丁包含下方此前全部修复，旧 tag 和取消记录不移动或覆盖。
+
+当前阻断 macOS CI 验证的是 Intel x64，不代表本轮 arm64 或桌面真机验收，也不保证队列容量。完成状态以本轮目标提交的三系统、npm 版本/latest、官方工件完整性、真实安装及 GitHub Release 正文回执为准。原 Carlos LOCAL、UI 点击、原生双击 Ctrl 和线上 cron 未验证边界保持。
+
+---
+
 # Carlos Flow v3.12.7 发布说明
 
 - 发布后安装固定官方版本接口的工件，校验包名、版本、发布 SHA、sha512 与 sha1，再执行真实 npm 安装；修复版本已可查但再次按名称解析报 ETARGET 的链路。

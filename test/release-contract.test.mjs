@@ -21,6 +21,27 @@ test('工作流 job 环境不借用 runner 上下文，运行时通过 GITHUB_EN
   }
 })
 
+test('固定标准 Intel macOS runner 仍保留完整三系统阻断验证和发布依赖', () => {
+  const expected = ['windows-latest', 'ubuntu-latest', 'macos-15-intel']
+  for (const file of ['ci.yml', 'release.yml']) {
+    const workflow = fs.readFileSync(new URL('../.github/workflows/' + file, import.meta.url), 'utf8')
+    const match = /matrix:\s*\n\s*os:\s*\[([^\]]+)\]/.exec(workflow)
+    assert.ok(match, file + '必须有明确三系统矩阵')
+    assert.deepEqual(match[1].split(',').map((value) => value.trim()), expected)
+    assert.doesNotMatch(workflow, /continue-on-error|macos-(?:latest|\d+)-(?:large|xlarge)/)
+    assert.match(workflow, /fail-fast: false/)
+    assert.match(workflow, /node scripts\/test-plan\.mjs 2>&1 \| tee/)
+    assert.match(workflow, /node scripts\/test-plan\.mjs --checks/)
+    assert.match(workflow, /node scripts\/test-plan\.mjs --package/)
+    assert.match(workflow, /bash \.\/check-all\.sh/)
+  }
+  const release = fs.readFileSync(new URL('../.github/workflows/release.yml', import.meta.url), 'utf8')
+  assert.match(release, /publish:\s*\n\s*needs: \[identity, verify\]/)
+  assert.match(release, /registry 必须确认本轮版本/)
+  assert.match(release, /从 registry 真实安装并验证配置链路/)
+  assert.match(release, /创建已验证的 GitHub Release/)
+})
+
 test('安装验收移除源码根覆盖且不改调用方环境，同版本错误入口仍拒绝', async (t) => {
   const env = { ...process.env, CARLOS_FLOW_MCP_ROOT: '旧源码根', CARLOS_FLOW_TELEMETRY_BOOTSTRAP: '1' }
   const isolated = installedPackageEnv(env)

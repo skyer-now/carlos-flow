@@ -1,5 +1,11 @@
 # 平台支持与通用安全说明
 
+## 3.12.8 当前阻断验证
+
+- CI 与发布保留 Windows、Linux、macOS 三系统完整测试、检查、真实装包与桥接验证；macOS 固定官方标准 `macos-15-intel`（Intel x64），不使用付费大规格，不用 `continue-on-error` 放行。
+- 该调整针对已取得注解的浮动 arm64 队列未领取 runner 反复取消，不是源码测试失败的豁免，也不保证容量。结果以本轮提交真实回执为准。
+- Intel x64 CI 不能替代本轮 arm64 或真实宿主/桌面验收。以下各版本的真机记录与历史计划保留，不自动迁移为本轮已验收。
+
 ## 结论
 
 当前 CI 核心流水线（test、identity、bridge、package）**已实现 Windows、Linux (Ubuntu) 与 macOS 三系统全矩阵自动化覆盖**，矩阵不使用 `continue-on-error` 掩盖失败。核心命令行宿主（Claude Code、OpenCode、Kimi CLI）具备一键接入与 CI 自动化保护；桌面 GUI 宿主待真机充分验收。
