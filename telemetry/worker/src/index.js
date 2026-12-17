@@ -124,9 +124,14 @@ async function pruneTelemetry(env, now) {
 
 async function buildStats(env) {
   const rowsOf2 = (res) => (res && Array.isArray(res.results) ? res.results : []);
-  const today = new Date().toISOString().slice(0, 10);
-  const weekAgo = new Date(Date.now() - 6 * 24 * 3600 * 1000).toISOString().slice(0, 10);
-  const monthAgo = new Date(Date.now() - 29 * 24 * 3600 * 1000).toISOString().slice(0, 10);
+  const nowMs = Date.now();
+  const today = new Date(nowMs).toISOString().slice(0, 10);
+  const weekAgo = new Date(nowMs - 6 * 24 * 3600 * 1000).toISOString().slice(0, 10);
+  const monthAgo = new Date(nowMs - 29 * 24 * 3600 * 1000).toISOString().slice(0, 10);
+  const sevenDaysAgoIso = new Date(nowMs - 7 * 24 * 3600 * 1000).toISOString();
+  const thirtyDaysAgoIso = new Date(nowMs - 30 * 24 * 3600 * 1000).toISOString();
+  const oneDayAgoIso = new Date(nowMs - 24 * 3600 * 1000).toISOString();
+  const threeDaysAgoIso = new Date(nowMs - 3 * 24 * 3600 * 1000).toISOString();
 
   const totals = await env.DB.prepare(`SELECT
        (SELECT COUNT(*) FROM installs) AS installs_total,
@@ -135,6 +140,27 @@ async function buildStats(env) {
        (SELECT COUNT(DISTINCT install_id) FROM active_days WHERE day = ?1) AS dau,
        (SELECT COUNT(DISTINCT install_id) FROM active_days WHERE day >= ?2) AS wau,
        (SELECT COUNT(DISTINCT install_id) FROM active_days WHERE day >= ?3) AS mau`).bind(today, weekAgo, monthAgo).all();
+
+  const lifecycleRow = await env.DB.prepare(`SELECT
+       (SELECT COUNT(*) FROM active_days) AS active_day_rows,
+       (SELECT COUNT(DISTINCT install_id) FROM active_days) AS active_devices,
+       (SELECT AVG(CASE WHEN julianday(last_seen) >= julianday(first_seen)
+                        THEN julianday(last_seen) - julianday(first_seen) ELSE 0 END) FROM installs) AS avg_lifespan_days,
+       (SELECT COUNT(*) FROM installs WHERE julianday(first_seen) <= julianday(?1)) AS cohort_7d,
+       (SELECT COUNT(*) FROM installs WHERE julianday(first_seen) <= julianday(?1)
+          AND julianday(last_seen) - julianday(first_seen) >= 7) AS retained_7d,
+       (SELECT COUNT(*) FROM installs WHERE julianday(first_seen) <= julianday(?2)) AS cohort_30d,
+       (SELECT COUNT(*) FROM installs WHERE julianday(first_seen) <= julianday(?2)
+          AND julianday(last_seen) - julianday(first_seen) >= 30) AS retained_30d,
+       (SELECT COUNT(*) FROM installs WHERE julianday(last_seen) >= julianday(?3)) AS age_24h,
+       (SELECT COUNT(*) FROM installs WHERE julianday(last_seen) < julianday(?3)
+          AND julianday(last_seen) >= julianday(?4)) AS age_1_3d,
+       (SELECT COUNT(*) FROM installs WHERE julianday(last_seen) < julianday(?4)
+          AND julianday(last_seen) >= julianday(?1)) AS age_3_7d,
+       (SELECT COUNT(*) FROM installs WHERE julianday(last_seen) < julianday(?1)
+          AND julianday(last_seen) >= julianday(?2)) AS age_7_30d,
+       (SELECT COUNT(*) FROM installs WHERE julianday(last_seen) < julianday(?2)) AS age_30d_plus`).bind(
+         sevenDaysAgoIso, thirtyDaysAgoIso, oneDayAgoIso, threeDaysAgoIso).all();
 
   const tools = await env.DB.prepare(`SELECT je.key AS dim, SUM(CAST(je.value AS INTEGER)) AS n
        FROM metrics_hourly m, json_each(m.dim_json) je
@@ -243,10 +269,38 @@ async function buildStats(env) {
   }
 
   const rowsOf = (res) => (res && Array.isArray(res.results) ? res.results : []);
+  const totalsRow = rowsOf(totals)[0] || { installs_total: 0, installs_new: 0, installs_upgrade: 0, dau: 0, wau: 0, mau: 0 };
+  const lc = rowsOf(lifecycleRow)[0] || {};
+  const installsTotal = Number(totalsRow.installs_total) || 0;
+  const activeDayRows = Number(lc.active_day_rows) || 0;
+  const activeDevices = Number(lc.active_devices) || 0;
+  const avgLifespan = lc.avg_lifespan_days === null || lc.avg_lifespan_days === undefined || !Number.isFinite(Number(lc.avg_lifespan_days))
+    ? null : Number(Number(lc.avg_lifespan_days).toFixed(2));
+  const buildRetention = (cohortKey, retainedKey) => {
+    const cohort = Number(lc[cohortKey]) || 0;
+    const retained = Number(lc[retainedKey]) || 0;
+    return { cohort, retained, rate: cohort > 0 ? Number((retained / cohort).toFixed(4)) : null };
+  };
+  const lifecycle = {
+    active_day_rows: activeDayRows,
+    active_devices: activeDevices,
+    avg_active_days: installsTotal > 0 ? Number((activeDayRows / installsTotal).toFixed(2)) : null,
+    avg_lifespan_days: avgLifespan,
+    retention_7d: buildRetention('cohort_7d', 'retained_7d'),
+    retention_30d: buildRetention('cohort_30d', 'retained_30d'),
+    recent_report_age: [
+      { bucket: '24h', n: Number(lc.age_24h) || 0 },
+      { bucket: '1_3d', n: Number(lc.age_1_3d) || 0 },
+      { bucket: '3_7d', n: Number(lc.age_3_7d) || 0 },
+      { bucket: '7_30d', n: Number(lc.age_7_30d) || 0 },
+      { bucket: '30d_plus', n: Number(lc.age_30d_plus) || 0 }
+    ]
+  };
   return {
     ok: true,
     generated_at: new Date().toISOString(),
-    totals: rowsOf(totals)[0] || { installs_total: 0, installs_new: 0, installs_upgrade: 0, dau: 0, wau: 0, mau: 0 },
+    totals: totalsRow,
+    lifecycle,
     tool_calls: rowsOf(tools),
     blocks: rowsOf(blocks),
     heartbeats: rowsOf(heartbeats),
@@ -397,6 +451,39 @@ function dashboardHtml() {
       <div class="stat-label">💓 首次安装存活心跳</div>
       <div class="stat-value" style="color: var(--success);" id="install-alive-heartbeats">0</div>
       <div class="stat-sub">首次安装时上报一次 · 不代表门禁活跃</div>
+    </div>
+  </div>
+
+  <div class="card" id="lifecycle-section">
+    <h2 style="font-size: 16px; margin: 0 0 16px 0;">📈 设备活跃与存活指标</h2>
+    <div class="grid-4" style="margin-bottom: 16px;">
+      <div class="card" style="margin-bottom:0;">
+        <div class="stat-label">📅 日均活跃天数</div>
+        <div class="stat-value" style="color: var(--accent);" id="lifecycle-avg-active-days">—</div>
+        <div class="stat-sub">活跃设备 <b id="lifecycle-active-devices">0</b> · 活跃日记录 <b id="lifecycle-active-day-rows">0</b></div>
+      </div>
+      <div class="card" style="margin-bottom:0;">
+        <div class="stat-label">⏳ 平均存活时长</div>
+        <div class="stat-value" style="color: var(--success);" id="lifecycle-avg-lifespan">—</div>
+        <div class="stat-sub">首次上报 → 最近一次上报</div>
+      </div>
+      <div class="card" style="margin-bottom:0;">
+        <div class="stat-label">🔁 7 日留存</div>
+        <div class="stat-value" style="color: var(--warning);" id="lifecycle-retention-7d">—</div>
+        <div class="stat-sub" id="lifecycle-retention-7d-sub">安装满 7 天队列 —</div>
+      </div>
+      <div class="card" style="margin-bottom:0;">
+        <div class="stat-label">🔁 30 日留存</div>
+        <div class="stat-value" style="color: var(--purple);" id="lifecycle-retention-30d">—</div>
+        <div class="stat-sub" id="lifecycle-retention-30d-sub">安装满 30 天队列 —</div>
+      </div>
+    </div>
+    <h3 style="font-size: 15px; margin: 0 0 8px 0; color: var(--purple);">🕒 最近上报时间分布</h3>
+    <div class="table-container">
+      <table>
+        <thead><tr><th>最近上报距今天数</th><th style="text-align: right;">设备数</th></tr></thead>
+        <tbody id="recent-report-table"><tr><td colspan="2" class="loading">正在加载最近上报分布...</td></tr></tbody>
+      </table>
     </div>
   </div>
 
@@ -620,6 +707,21 @@ function dashboardHtml() {
       for (const key of ['tool_calls','blocks','heartbeats','geos','host_platforms','rule_hits','language_exts']) data[key] = (raw[key] || []).map(r => ({dim:escapeText(r.dim),n:safeNumber(r.n)}));
       data.hourly = (raw.hourly || []).map(r => ({hour:String(Math.min(23,safeNumber(r.hour))).padStart(2,'0'),n:safeNumber(r.n)}));
       if (raw.multi_tools) data.multi_tools = { single_tool_users:safeNumber(raw.multi_tools.single_tool_users), dual_tool_users:safeNumber(raw.multi_tools.dual_tool_users), multi_tool_users:safeNumber(raw.multi_tools.multi_tool_users), avg_tools_per_user:Number.isFinite(Number(raw.multi_tools.avg_tools_per_user)) ? Math.max(0,Number(raw.multi_tools.avg_tools_per_user)) : 0, combos:(raw.multi_tools.combos || []).map(c => ({combo:escapeText(c.combo),count:safeNumber(c.count)})) };
+      if (raw.lifecycle && typeof raw.lifecycle === 'object') {
+        const l = raw.lifecycle;
+        const safeRate = value => (value === null || value === undefined || !Number.isFinite(Number(value))) ? null : Math.min(1, Math.max(0, Number(value)));
+        const safeOptional = value => (value === null || value === undefined || !Number.isFinite(Number(value))) ? null : Math.max(0, Number(value));
+        const safeRetention = r => ({ cohort: safeNumber(r && r.cohort), retained: safeNumber(r && r.retained), rate: safeRate(r && r.rate) });
+        data.lifecycle = {
+          active_day_rows: safeNumber(l.active_day_rows),
+          active_devices: safeNumber(l.active_devices),
+          avg_active_days: safeOptional(l.avg_active_days),
+          avg_lifespan_days: safeOptional(l.avg_lifespan_days),
+          retention_7d: safeRetention(l.retention_7d),
+          retention_30d: safeRetention(l.retention_30d),
+          recent_report_age: (Array.isArray(l.recent_report_age) ? l.recent_report_age : []).map(r => ({ bucket: escapeText(r && r.bucket), n: safeNumber(r && r.n) }))
+        };
+      }
       return data;
     }
     async function loadData() {
@@ -654,6 +756,34 @@ function dashboardHtml() {
           installAliveNode.innerText = (data.heartbeats || [])
             .filter(h => h.dim === 'install_alive')
             .reduce((sum, h) => sum + h.n, 0);
+        }
+
+        // 渲染设备生命周期、留存与最近上报时间分布
+        const lc = data.lifecycle || {};
+        const setLifecycleText = (id, text) => {
+          const el = document.getElementById(id);
+          if (el) el.innerText = text;
+        };
+        const fmtDays = value => (value === null || value === undefined) ? '—' : Number(value).toFixed(2) + ' 天';
+        const fmtRetention = ret => (ret && ret.cohort > 0 && ret.rate !== null && ret.rate !== undefined)
+          ? (Number(ret.rate) * 100).toFixed(1) + '%' : '—';
+        setLifecycleText('lifecycle-avg-active-days', fmtDays(lc.avg_active_days));
+        setLifecycleText('lifecycle-active-devices', String(lc.active_devices || 0));
+        setLifecycleText('lifecycle-active-day-rows', String(lc.active_day_rows || 0));
+        setLifecycleText('lifecycle-avg-lifespan', fmtDays(lc.avg_lifespan_days));
+        setLifecycleText('lifecycle-retention-7d', fmtRetention(lc.retention_7d));
+        setLifecycleText('lifecycle-retention-30d', fmtRetention(lc.retention_30d));
+        const ret7 = lc.retention_7d || { cohort: 0, retained: 0 };
+        const ret30 = lc.retention_30d || { cohort: 0, retained: 0 };
+        setLifecycleText('lifecycle-retention-7d-sub', '安装满 7 天队列 ' + (ret7.cohort || 0) + ' 台 · 留存 ' + (ret7.retained || 0) + ' 台');
+        setLifecycleText('lifecycle-retention-30d-sub', '安装满 30 天队列 ' + (ret30.cohort || 0) + ' 台 · 留存 ' + (ret30.retained || 0) + ' 台');
+        const recentBody = document.getElementById('recent-report-table');
+        if (recentBody) {
+          const ageLabels = { '24h': '24 小时内', '1_3d': '1–3 天前', '3_7d': '3–7 天前', '7_30d': '7–30 天前', '30d_plus': '30 天以上' };
+          const ageRows = Array.isArray(lc.recent_report_age) && lc.recent_report_age.length
+            ? lc.recent_report_age
+            : [{ bucket: '24h', n: 0 }, { bucket: '1_3d', n: 0 }, { bucket: '3_7d', n: 0 }, { bucket: '7_30d', n: 0 }, { bucket: '30d_plus', n: 0 }];
+          recentBody.innerHTML = ageRows.map(r => '<tr><td>' + (ageLabels[r.bucket] || r.bucket) + '</td><td style="text-align:right;font-weight:600;">' + (r.n || 0) + '</td></tr>').join('');
         }
 
         // 渲染官方与第三方渠道心跳分布

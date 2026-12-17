@@ -429,3 +429,64 @@ test('首次安装额外上报独立存活心跳，后续运行不重复', async
     assert.match(html, /install-alive-heartbeats/)
   } finally { process.exitCode = exitCode; db.close(); fs.rmSync(home, { recursive: true, force: true }) }
 })
+
+test('生命周期聚合：平均活跃天数、7/30 日留存、平均存活时长与最近上报分布', async () => {
+  const db = sqliteD1()
+  try {
+    const now = Date.now()
+    const isoDaysAgo = days => new Date(now - days * 86400000).toISOString()
+    const day = days => isoDaysAgo(days).slice(0, 10)
+    const ins = db.sqlite.prepare('INSERT INTO installs (install_id, first_seen, last_seen, version, platform, os, install_type, seen_count) VALUES (?,?,?,?,?,?,?,?)')
+    ins.run('i_new', isoDaysAgo(0.5), isoDaysAgo(0.2), '3.12.8', 'unknown:npm_cli', 'linux', 'new', 2)
+    ins.run('i_ret7', isoDaysAgo(10), isoDaysAgo(2), '3.12.8', 'unknown:npm_cli', 'linux', 'new', 2)
+    ins.run('i_churn7', isoDaysAgo(10), isoDaysAgo(9), '3.12.8', 'unknown:npm_cli', 'linux', 'new', 2)
+    ins.run('i_ret30', isoDaysAgo(35), isoDaysAgo(2), '3.12.8', 'unknown:npm_cli', 'linux', 'new', 2)
+    ins.run('i_churn30', isoDaysAgo(35), isoDaysAgo(34), '3.12.8', 'unknown:npm_cli', 'linux', 'new', 2)
+    const ad = db.sqlite.prepare('INSERT INTO active_days (day, install_id) VALUES (?,?)')
+    ad.run(day(0), 'i_new')
+    ad.run(day(2), 'i_ret7')
+    ad.run(day(8), 'i_ret7')
+    const stats = await (await call('/stats', { DB: db.DB, DASHBOARD_KEY: 'stats' }, { 'x-carlos-key': 'stats' })).json()
+    assert.equal(stats.lifecycle.active_day_rows, 3)
+    assert.equal(stats.lifecycle.active_devices, 2)
+    assert.equal(stats.lifecycle.avg_active_days, 0.6)
+    assert.ok(Math.abs(stats.lifecycle.avg_lifespan_days - 8.66) < 0.05, String(stats.lifecycle.avg_lifespan_days))
+    assert.deepEqual(stats.lifecycle.retention_7d, { cohort: 4, retained: 2, rate: 0.5 })
+    assert.deepEqual(stats.lifecycle.retention_30d, { cohort: 2, retained: 1, rate: 0.5 })
+    const age = Object.fromEntries(stats.lifecycle.recent_report_age.map(r => [r.bucket, r.n]))
+    assert.deepEqual(age, { '24h': 1, '1_3d': 2, '3_7d': 0, '7_30d': 1, '30d_plus': 1 })
+    const html = await (await call('/', {})).text()
+    assert.match(html, /lifecycle-avg-active-days/)
+    assert.match(html, /lifecycle-retention-30d/)
+    assert.match(html, /recent-report-table/)
+  } finally { db.close() }
+})
+
+test('看板渲染生命周期指标与最近上报分布，空队列显示占位而非误报', async () => {
+  const html = await (await call('/', {})).text()
+  const script = html.match(/<script[^>]*>([\s\S]*?)<\/script>/)[1]
+  const ids = ['dashboard-key', 'dashboard-load', 'update-time', 'total-installs', 'new-installs', 'upgrade-installs', 'dau', 'wau', 'total-calls', 'total-blocks', 'channels-table', 'hosts-table', 'rules-table', 'langs-table', 'hours-table', 'geos-table', 'blocks-table', 'tools-table', 'install-alive-heartbeats', 'lifecycle-avg-active-days', 'lifecycle-active-devices', 'lifecycle-active-day-rows', 'lifecycle-avg-lifespan', 'lifecycle-retention-7d', 'lifecycle-retention-7d-sub', 'lifecycle-retention-30d', 'lifecycle-retention-30d-sub', 'recent-report-table']
+  const nodes = Object.fromEntries(ids.map(id => [id, { value: 'fixture', innerText: '', innerHTML: '', addEventListener() {} }]))
+  const data = {
+    ok: true, generated_at: new Date().toISOString(), totals: {}, tool_calls: [], blocks: [], heartbeats: [{dim:'install_alive', n:3}],
+    host_platforms: [], rule_hits: [], language_exts: [], geos: [], hourly: [], multi_tools: { combos: [] },
+    lifecycle: {
+      active_day_rows: 3, active_devices: 2, avg_active_days: 0.6, avg_lifespan_days: 8.66,
+      retention_7d: { cohort: 4, retained: 2, rate: 0.5 },
+      retention_30d: { cohort: 0, retained: 0, rate: null },
+      recent_report_age: [{ bucket: '24h', n: 1 }, { bucket: '1_3d', n: 2 }, { bucket: '3_7d', n: 0 }, { bucket: '7_30d', n: 1 }, { bucket: '30d_plus', n: 25 }]
+    }
+  }
+  const context = vm.createContext({ document: { getElementById: id => nodes[id] || null, querySelectorAll: () => [] }, fetch: async () => ({ json: async () => data }), setInterval() {} })
+  vm.runInContext(script, context)
+  await vm.runInContext('loadData()', context)
+  assert.equal(nodes['lifecycle-avg-active-days'].innerText, '0.60 天')
+  assert.equal(nodes['lifecycle-active-devices'].innerText, '2')
+  assert.equal(nodes['lifecycle-active-day-rows'].innerText, '3')
+  assert.equal(nodes['lifecycle-avg-lifespan'].innerText, '8.66 天')
+  assert.equal(nodes['lifecycle-retention-7d'].innerText, '50.0%')
+  assert.equal(nodes['lifecycle-retention-30d'].innerText, '—')
+  assert.match(nodes['recent-report-table'].innerHTML, /24 小时内/)
+  assert.match(nodes['recent-report-table'].innerHTML, /25/)
+  assert.equal(nodes['install-alive-heartbeats'].innerText, 3)
+})
