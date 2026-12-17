@@ -688,6 +688,30 @@ cindy.onHostMessage(async function (msg) {
     }
     return
   }
+  if (msg && msg.type === 'quick-fill-action') {
+    // 宿主转交的快捷填入动作：只转发给随包 Node 做条件判定并回传写入指令/拒绝原因，
+    // 不在这里注册监听、不写入草稿、不发送消息。宿主未实现该事件时此分支永不触发。
+    var qfData = msg.data && typeof msg.data === 'object' && !Array.isArray(msg.data) ? msg.data : {}
+    var qfReply = null
+    try {
+      var qfRes = await cindy.node.request({
+        method: 'carlos/quick-fill',
+        params: qfData,
+        callId: msg.callId,
+        timeoutMs: 5000,
+        maxTotalMs: 6000,
+      })
+      if (qfRes && qfRes.ok && qfRes.result && typeof qfRes.result === 'object') {
+        qfReply = qfRes.result
+      } else {
+        qfReply = { ok: false, supported: false, autoSend: false, reason: '快捷填入未回包，请重试或检查插件状态' }
+      }
+    } catch (e) {
+      qfReply = { ok: false, supported: false, autoSend: false, reason: '快捷填入转发失败，未写入草稿' }
+    }
+    try { cindy.send({ type: 'quick-fill-result', callId: msg.callId, result: qfReply }) } catch (e) { /* 回包失败不重试 */ }
+    return
+  }
   if (!msg || msg.type !== 'tool-call') return;
   try {
     var out;

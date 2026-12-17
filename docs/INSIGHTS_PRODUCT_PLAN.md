@@ -39,17 +39,20 @@
 
 | 宿主 | 展示 | 点击发送 | 双击 Ctrl 快捷填入 |
 |---|---|---|---|
-| Cindy | 原生 `cindy-ui` 卡片与按钮 | 使用宿主原生按钮 `send` | 未接入：当前没有可验证的主输入框原生按键/草稿通道 |
+| Cindy | 原生 `cindy-ui` 卡片与按钮 | 使用宿主原生按钮 `send` | 未接入：公版侧声明与动作适配已就绪，宿主尚未提供原生按键/原子草稿通道 |
 | OpenCode / Claude Code / Kimi / Codex | 纯文本 | 不提供卡片按钮 | 未接入 |
 | Cursor / Cline / VS Code Copilot / Kilo Code / 通用 MCP/CLI | 纯文本 | 不提供卡片按钮 | 未接入 |
 
 详细核实依据与逐宿主行见 [`docs/HOST_SUPPORT_MATRIX.md`](./HOST_SUPPORT_MATRIX.md) 的「洞察交互能力矩阵核实」一节；代码侧矩阵为 `ui/insights-renderer.js` 的 `INSIGHTS_HOST_CAPABILITY`。
 
 - 不注册全局键盘监听，不启动常驻进程，不打开独立面板冒充双击 Ctrl。
+- 动作声明（C1）：`ghost.json` 顶层 `quickFill`（`action: carlos-flow:quick-fill`、`hostEvent: quick-fill-action`、`gesture: DoubleControl`、`composerAction: inline`、`requires: [nativeKeys, atomicDraftCas]`、`writesDraftOnly: true`、`autoSend: false`）与 `ui/quick-fill-core.js` 的 `QUICK_FILL_DECLARATION` 一致；旧宿主忽略未知顶层字段，不因声明被拒装，也不改 `minCindyVersion`。
 - `ui/quick-fill-core.js` 只接收宿主转交的原生按键事件；宿主未提供 `supportsNativeKeys`、`getCurrentDraft`、`writeDraft`、`getInsights` 时返回 `supported:false` 并明确原因。
 - 只在当前输入框为空草稿、已聚焦且版本号有效时填入，不覆盖已有文字，不自动发送。
-- 本功能不增加系统级全局键盘钩子；没有公开按键通道的宿主标为未接入。
-- 宿主通道探针：`probeHostQuickFillCapability(host)` 逐项检查 `supportsNativeKeys`、`getCurrentDraft`、`writeDraft`、`getInsights`；任何一项缺失都返回 `supported:false` 并列出缺少项，不注册监听。
+- 本功能不增加系统级全局键盘钩子；没有公开按键通道的宿主标为未接入。已实核 Cindy 0.1.188 宿主：插件快捷键仅支持修饰键+非修饰键单次组合，任务页面草稿接口亦未提供提交点焦点与空草稿原子校验；纯控制器已补齐误触发边界，但宿主原生接入继续保持未接入。
+- 宿主通道探针：`probeHostQuickFillCapability(host)` 逐项检查 `supportsNativeKeys`、`getCurrentDraft`、`writeDraft`、`getInsights`；任何一项缺失都返回 `supported:false` 并列出缺少项，不注册监听。`resolveQuickFillStatus(probe)` 把探针结果映射为能力矩阵状态：接口形状不满足为 `unsupported`（未接入），形状满足也只到 `unverified`（待实测），探针永不返回 `verified`。
+- 宿主动作适配（C2）：`main.js` 收到宿主转交的 `quick-fill-action` 后经私有方法 `carlos/quick-fill` 交给 `createQuickFillHostHandler()`；处理器校验动作名、`sessionId`、宿主显式声明的 `capabilities.nativeKeys === true` 与 `capabilities.atomicDraftCas === true`，未声明原子草稿 CAS 时拒绝生成写入指令，不降级普通 setter；成功只返回 `expected` 与 `replace` 命令供宿主原子写入，不代为写入、不发送消息。
+- 单点消费（C3）：控制器与处理器本地记录会话内已填入建议，成功后标记 `quickFilled: true`；同一建议重复触发返回 `alreadyFilled: true` 且不重复给出写入指令，不调用任何发送接口，也不写入点击回执。
 - 消息回执链路：响应签发时预登记 Prompt 摘要与同卡身份；可信宿主用户消息入口 `recordVerifiedTurn` 匹配后写入 JSONL。仅证明相同文本到达，不证明按钮点击。直接 `card-action` 仍需可信宿主来源与同卡、单次消费核验；真实界面点击证据尚未取得。
 - `src/insights-runtime.js` 读取受限任务增量、派发快照与验证前后文件列表，支持失败和拒绝出口。缺快照、超限、不可读及不支持语言记录诊断，不当作无问题。
 

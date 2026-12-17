@@ -94,7 +94,7 @@ CI 与发布仍对 Windows、Linux、macOS 执行同一完整验证，macOS 固�
 
 | 宿主 | 展示 | 点击发送 | 双击 Ctrl 快捷填入 | 核实结论 |
 |---|---|---|---|---|
-| **Cindy** | `cindy-ui` 交互卡片 | 宿主原生按钮 `send` | 待实测且当前未接入 | `card:true`、`clickSend:true`；点击回执捕获链路已接入（预登记 + `carlos/user-turn` 匹配 + JSONL 核验），真实界面点击回执未取得 |
+| **Cindy** | `cindy-ui` 交互卡片 | 宿主原生按钮 `send` | 未接入（公版侧声明与适配已就绪，待宿主接口） | `card:true`、`clickSend:true`；点击回执捕获链路已接入（预登记 + `carlos/user-turn` 匹配 + JSONL 核验），真实界面点击回执未取得。原生快捷填入当前未接入：已核对当前 Cindy 0.1.188 源码与 ASAR 构建，宿主未向插件转交原生裸 Ctrl 双击事件，现有草稿写入接口 `cindy.ui.draft` 亦未提供提交时刻的焦点、严格空草稿与取消信号原子校验。公版侧已补齐 `ghost.json.quickFill` 声明、`main.js` → `carlos/quick-fill` 动作处理器（校验 `sessionId`、能力声明与 `expected` 原子条件）及单点 `quick_filled` 本地标记与探针状态映射；这些只证明公版侧准备就绪，不改变宿主未接入结论 |
 | **OpenCode** | 纯文本 | 不提供 | 未接入 | 无此洞察卡片/原生草稿通道声明 |
 | **Claude Code** | 纯文本 | 不提供 | 未接入 | 公版钩子只做门禁，不提供洞察卡片/草稿通道 |
 | **Kimi CLI / Kimi Code** | 纯文本 | 不提供 | 未接入 | 公版钩子只做门禁，不提供洞察卡片/草稿通道 |
@@ -106,7 +106,8 @@ CI 与发布仍对 Windows、Linux、macOS 执行同一完整验证，macOS 固�
 核实限制：
 
 - 点击回执捕获/核验与 `probeHostQuickFillCapability` 通道探针已具备；真实界面点击回执仍未取得，不宣称真实宿主点击已验收。
-- 所有宿主的原生双击 Ctrl 快捷填入均为“未接入/待实测”；没有宿主公开通道时不注册全局键盘监听、不伪造独立面板。
+- 公版侧 C1～C4 已落地并有本地测试：`ghost.json.quickFill` 声明（不声明 `mcpApps`、不改 `minCindyVersion`）、`createQuickFillHostHandler` 校验 `capabilities` 与 `expected` 并拒绝未声明原子草稿 CAS 的宿主、会话绑定与重复触发 `alreadyFilled` 拒绝、`resolveQuickFillStatus` 只映射为 `unsupported`（未接入）或 `unverified`（待实测）而永不因探针返回 `verified`。模拟适配测试通过不代表真实宿主通道已通。
+- 所有宿主的原生双击 Ctrl 快捷填入均为“未接入/待实测”；没有宿主公开通道时不注册全局键盘监听、不伪造独立面板。当前已针对性核查 Cindy 0.1.188：插件快捷键仅支持「修饰键+普通键」且不包含裸修饰键连击，宿主亦未向插件暴露实时主输入框焦点与原子草稿 CAS 接口；公版控制器已加固组合输入、自动重复、其它修饰键、左右键交叠与时钟回退等纯算法边界，但宿主原生接入仍保持未接入。
 - 未知宿主一律降级为纯文本；相关行为由 `test/insights-host-matrix.test.mjs` 验证。
 
 ---

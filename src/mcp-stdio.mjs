@@ -11,11 +11,15 @@
 // 传输形态：逐行 JSON-RPC 2.0（MCP stdio 规范），stdout 只写协议消息，日志走 stderr。
 import { trustedHostContext, isHostManagedWorker } from './host-context.js'
 import { recordVerifiedTurn, recordGrant } from './user-grants.js'
+import { createQuickFillHostHandler } from '../ui/quick-fill-core.js'
 import { onVerifiedUserMessage } from './judge/core.js'
 import { hostAssistantTurn, hostToolEvent } from './judge/host-entry.js'
 import readline from "node:readline";
 import { captureHashContext } from './state.js'
 import { setPlatform } from './platform.js'
+
+// 宿主动作处理器按进程留存已填入建议集合；不访问文件/网络，不发送消息。
+const handleQuickFillHostAction = createQuickFillHostHandler()
 
 // 声明的协议版本：客户端请求里的版本若在支持列表内就回声，否则回最新的。
 const SUPPORTED_PROTOCOLS = ["2025-06-18", "2025-03-26", "2024-11-05"];
@@ -253,6 +257,7 @@ export class StdioServer {
       case "carlos/user-turn":
       case "carlos/assistant-turn":
       case "carlos/tool-event":
+      case "carlos/quick-fill":
       case "carlos/user-grant": {
         // 宿主私有方法：只在由 Cindy 宿主托管启动的进程里存在。此时 stdin 只有宿主在写，
         // 而宿主只会把 main.js 的请求送进来；Agent 的工具调用只会以 tools/call 形式到达，
@@ -276,6 +281,16 @@ export class StdioServer {
           } else if (method === "carlos/tool-event") {
             // Cindy did-tool-execution 旁听：只记账。
             this.reply(id, hostToolEvent({ sid, platform: 'cindy', event: p.event && typeof p.event === 'object' ? p.event : null }));
+          } else if (method === "carlos/quick-fill") {
+            // 宿主转交的快捷填入动作：只返回写入指令/拒绝原因，不代替宿主写入或发送。
+            this.reply(id, await handleQuickFillHostAction({
+              action: p.action,
+              sessionId: sid,
+              draft: p.draft,
+              insights: p.insights,
+              capabilities: p.capabilities,
+              ...(Number.isFinite(p.cardTs) ? { cardTs: p.cardTs } : {}),
+            }));
           } else {
             this.reply(id, recordGrant(sid, p.requestId));
           }

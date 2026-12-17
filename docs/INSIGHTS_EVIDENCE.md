@@ -131,5 +131,5 @@
 尚未取得：
 
 - 真实宿主界面点击一次产生的真实回执：捕获链路与测试已就位，但本轮没有用户在真实界面点击，暂无真实点击回执文件。
-- 真实宿主双击 Ctrl 原生通道：探针已实现，当前公版宿主未提供完整接口，保持未接入。
+- 原生双击 Ctrl 快捷填入：公版纯控制器已实现检测器、草稿条件检查与提交流程，并加固了组合输入、自动重复、其它修饰键、左右键交叠与时钟回退等边界；公版侧已完成 C1～C4：`ghost.json.quickFill` 动作声明、`main.js` 接收 `quick-fill-action` 并经 `carlos/quick-fill` 私有方法转交 `createQuickFillHostHandler`（校验 `sessionId`、`capabilities`、`expected`，宿主未声明原子草稿 CAS 即拒绝）、本地 `quickFilled` 单点消费与 `resolveQuickFillStatus` 状态映射（探针只到 `unverified` 待实测，不返回 `verified`）。但当前 Cindy 0.1.188 宿主未提供原生裸 Ctrl 连击转交，其任务页面草稿接口亦未提供提交点原子焦点与空草稿校验，因此真实宿主接入保持“未接入/待实测”；本地模拟适配测试不替代真实宿主回执，不注册全局键盘监听、不伪造独立面板。
 - 外部盲验正常样本统计（当前只有本轮独立正常样本集）。

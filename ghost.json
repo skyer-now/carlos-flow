@@ -47,6 +47,20 @@
     ]
   },
   "launch": "resident",
+  "quickFill": {
+    "schemaVersion": 1,
+    "action": "carlos-flow:quick-fill",
+    "hostEvent": "quick-fill-action",
+    "gesture": "DoubleControl",
+    "placement": "composer.input",
+    "composerAction": "inline",
+    "requires": [
+      "nativeKeys",
+      "atomicDraftCas"
+    ],
+    "writesDraftOnly": true,
+    "autoSend": false
+  },
   "settingsHtml": "settings.html",
   "tools": [
     {
