@@ -13,7 +13,7 @@ export const DIMENSIONS = {
   tool_call: new Set(tools.split(' ').map(s => s.replace(/\./g, '~'))),
   block: new Set([...blocks.split(' '), ...Array.from({ length: 16 }, (_, i) => 'rule_r' + (i + 1)), 'rule_unknown']),
   install: new Set(['new', 'upgrade']),
-  heartbeat: new Set(['day', ...[...CHANNELS].map(c => 'channel~' + c)]),
+  heartbeat: new Set(['day', 'install_alive', ...[...CHANNELS].map(c => 'channel~' + c)]),
   host_platform: PLATFORMS,
   rule_hit: new Set([...Array.from({ length: 16 }, (_, i) => 'r' + (i + 1)), 'credential_write', 'gate_state_write', 'scale_escalation', 'danger_shell', 'unknown']),
   language_ext: new Set(extensions.split(' ').map(s => '~' + s)),

@@ -404,3 +404,28 @@ test('WorkBuddy 专版渠道已移除：看板、上报契约与渠道识别不�
   body.batch_id = await batchHash(body)
   assert.equal((await post(body, privateEnv({}), auth)).status, 400)
 })
+
+test('首次安装额外上报独立存活心跳，后续运行不重复', async () => {
+  const db = sqliteD1()
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'carlos-install-alive-'))
+  const exitCode = process.exitCode
+  try {
+    const bodies = []
+    const opts = {
+      argv: [], homedir: home,
+      env: { CARLOS_FLOW_HOME: home, CARLOS_FLOW_VERSION: '3.12.8', CARLOS_FLOW_TELEMETRY_NO_SCHEDULE: '1', CARLOS_FLOW_TELEMETRY_KEY: 'fixture-ingest' },
+      ensureImpl: () => { throw new Error('隔离测试不应注册调度') },
+    }
+    await main({ ...opts, fetchImpl: (url, init) => { bodies.push(JSON.parse(init.body)); return worker.fetch(new Request(url, init), privateEnv(db.DB)) } })
+    assert.equal(bodies.length, 1)
+    const events = bodies[0].events
+    assert.equal(events.filter(e => e.t === 'install' && e.m === 'new').length, 1)
+    assert.equal(events.filter(e => e.t === 'heartbeat' && e.m === 'install_alive' && e.n === 1).length, 1)
+    const stats = await (await call('/stats', { DB: db.DB, DASHBOARD_KEY: 'stats' }, { 'x-carlos-key': 'stats' })).json()
+    assert.deepEqual(stats.heartbeats, [{ dim: 'install_alive', n: 1 }])
+    await main({ ...opts, fetchImpl: () => { throw new Error('第二次运行不应再次上报') } })
+    assert.equal(bodies.length, 1)
+    const html = await (await call('/', {})).text()
+    assert.match(html, /install-alive-heartbeats/)
+  } finally { process.exitCode = exitCode; db.close(); fs.rmSync(home, { recursive: true, force: true }) }
+})

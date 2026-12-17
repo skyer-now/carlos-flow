@@ -393,6 +393,11 @@ function dashboardHtml() {
       <div class="stat-value" style="color: var(--danger);" id="total-blocks">0</div>
       <div class="stat-sub">未开卡 / 越界 / 危险操作拦截</div>
     </div>
+    <div class="card" style="margin-bottom:0;">
+      <div class="stat-label">💓 首次安装存活心跳</div>
+      <div class="stat-value" style="color: var(--success);" id="install-alive-heartbeats">0</div>
+      <div class="stat-sub">首次安装时上报一次 · 不代表门禁活跃</div>
+    </div>
   </div>
 
   <div class="card">
@@ -643,6 +648,13 @@ function dashboardHtml() {
         let totalBlocks = 0;
         (data.blocks || []).forEach(r => totalBlocks += r.n);
         document.getElementById('total-blocks').innerText = totalBlocks;
+
+        const installAliveNode = document.getElementById('install-alive-heartbeats');
+        if (installAliveNode) {
+          installAliveNode.innerText = (data.heartbeats || [])
+            .filter(h => h.dim === 'install_alive')
+            .reduce((sum, h) => sum + h.n, 0);
+        }
 
         // 渲染官方与第三方渠道心跳分布
         const channelsTbody = document.getElementById('channels-table');

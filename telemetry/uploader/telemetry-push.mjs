@@ -584,7 +584,11 @@ async function main(options = {}) {
     }
   }
 
-  if (installType && !state.pending_payload) bump(counters, 'install', installType, 1)
+  if (installType && !state.pending_payload) {
+    bump(counters, 'install', installType, 1)
+    // 首次安装额外记一条独立存活心跳；与门禁活跃心跳（day/channel）分开统计，不代表真实使用。
+    if (installType === 'new') bump(counters, 'heartbeat', 'install_alive', 1)
+  }
 
   // 日标记：只报**新出现**的活跃日（已报过的存进 state.reported_days）
   const reportedDays = new Set(Array.isArray(state.reported_days) ? state.reported_days : [])
