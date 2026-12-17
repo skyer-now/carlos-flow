@@ -15,7 +15,11 @@ import { toolClass, extractWriteTargets, classifyPath, countsTowardScale, pathKe
 import { classifyShell } from './shell.js'
 import { classifyEmotion } from './emotion.js'
 import { loadConfig, projectSettings } from './config.js'
-import { findCardScope, scopeCovers } from './card-scope.js'
+import { findCardScope, scopeCovers, runsDir, CARD_TTL_MS } from './card-scope.js'
+import { flowHome } from './home.js'
+import { writeJsonAtomic } from '../fs-atomic.js'
+import fs from 'node:fs'
+import path from 'node:path'
 import { friendlyGuidance } from '../friendly-guidance.js'
 import { preImage } from './snapshot.js'
 import { runL1, fileItemIdentity } from './audit-l1.js'
@@ -24,6 +28,143 @@ import * as S from './session-state.js'
 import { createHash } from 'node:crypto'
 
 const STALE_TURN_MS = 30 * 60 * 1000
+
+// ---- OpenCode 会话 ↔ 任务卡绑定（只影响 scope 判定） ------------------------------
+//
+// 快捷选择把任务卡 sessionId 交给模型后，MCP 侧工具会落在选中的卡上；但 OpenCode 的
+// 写前拦截原先只认 OpenCode 会话自己的 state 文件，查不到卡就不做 scope 越界判定。
+// 这里维护一份独立的绑定表（<FLOW_HOME>/judge/opencode-bindings.json）：
+//   · 只由 OpenCode 插件在用户本人经验证回复 1/2 后写入，模型或自动化声称选卡不算；
+//   · 当前会话自己已有任务卡时优先用自己的卡，绑定不覆盖（新开卡也不会被旧绑定影响）；
+//   · 绑定的卡过期（stale / 已完成 / PASS / 待补占位 / 无可写范围 / 超过 4 小时）不生效；
+//   · 绑定只用来查允许写入范围，不携带 bypass、免检等会话状态；
+//   · 文件缺失或损坏按“无绑定”处理，只回到当前会话自己的卡，不会放宽门禁。
+const OPENCODE_BINDING_TTL_MS = CARD_TTL_MS
+const OPENCODE_BINDING_MAX = 200
+const BINDING_SAFE_SID = /^[A-Za-z0-9._-]{1,96}$/
+
+/** 绑定表文件：<FLOW_HOME>/judge/opencode-bindings.json。 */
+export function opencodeBindingFile(env = process.env) {
+  return path.join(flowHome(env), 'judge', 'opencode-bindings.json')
+}
+
+function readBindingStore(env) {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(opencodeBindingFile(env), 'utf8'))
+    const map = parsed && typeof parsed === 'object' && parsed.bindings && typeof parsed.bindings === 'object' && !Array.isArray(parsed.bindings)
+      ? parsed.bindings
+      : {}
+    return { v: 1, bindings: map }
+  } catch {
+    return { v: 1, bindings: {} }
+  }
+}
+
+function pruneBindingStore(store, now) {
+  const entries = Object.entries(store.bindings)
+    .filter(([sid, b]) =>
+      typeof sid === 'string' && BINDING_SAFE_SID.test(sid) &&
+      b && typeof b === 'object' &&
+      typeof b.cardSid === 'string' && BINDING_SAFE_SID.test(b.cardSid) &&
+      Number.isFinite(b.ts) && now - b.ts <= OPENCODE_BINDING_TTL_MS)
+    .sort((a, b) => b[1].ts - a[1].ts)
+    .slice(0, OPENCODE_BINDING_MAX)
+  store.bindings = Object.fromEntries(entries)
+  return store
+}
+
+/** 读取某个 OpenCode 会话当前有效的绑定；没有或已过期返回 null。 */
+export function getOpenCodeBinding(opencodeSid, env = process.env, now = Date.now()) {
+  if (typeof opencodeSid !== 'string' || !BINDING_SAFE_SID.test(opencodeSid)) return null
+  const store = readBindingStore(env)
+  const b = store.bindings[opencodeSid]
+  if (!b || typeof b !== 'object' || typeof b.cardSid !== 'string' || !BINDING_SAFE_SID.test(b.cardSid)) return null
+  if (!Number.isFinite(b.ts) || now - b.ts > OPENCODE_BINDING_TTL_MS) return null
+  return { cardSid: b.cardSid, ts: b.ts }
+}
+
+/** 写入绑定；调用方必须已确认是用户本人选择。返回是否落盘成功。 */
+export function setOpenCodeBinding(opencodeSid, cardSid, env = process.env, now = Date.now()) {
+  if (typeof opencodeSid !== 'string' || !BINDING_SAFE_SID.test(opencodeSid)) return false
+  if (typeof cardSid !== 'string' || !BINDING_SAFE_SID.test(cardSid)) return false
+  try {
+    const store = pruneBindingStore(readBindingStore(env), now)
+    store.bindings[opencodeSid] = { cardSid, ts: now }
+    pruneBindingStore(store, now)
+    writeJsonAtomic(opencodeBindingFile(env), store)
+    return true
+  } catch {
+    return false
+  }
+}
+
+/** 解除绑定（用户重新选择或放弃选择时调用）。 */
+export function clearOpenCodeBinding(opencodeSid, env = process.env, now = Date.now()) {
+  if (typeof opencodeSid !== 'string' || !BINDING_SAFE_SID.test(opencodeSid)) return false
+  try {
+    const store = readBindingStore(env)
+    if (!Object.prototype.hasOwnProperty.call(store.bindings, opencodeSid)) return true
+    delete store.bindings[opencodeSid]
+    pruneBindingStore(store, now)
+    writeJsonAtomic(opencodeBindingFile(env), store)
+    return true
+  } catch {
+    return false
+  }
+}
+
+function readBindingCardState(cardSid, env) {
+  if (typeof cardSid !== 'string' || !BINDING_SAFE_SID.test(cardSid)) return null
+  try {
+    const st = JSON.parse(fs.readFileSync(path.join(runsDir(env), cardSid, 'state.json'), 'utf8'))
+    return st && typeof st === 'object' && !Array.isArray(st) ? st : null
+  } catch {
+    return null
+  }
+}
+
+/** 绑定卡是否仍然有效：与快捷选择候选过滤同一口径，再加上可写范围非空。 */
+export function isValidBoundCard(st, now = Date.now()) {
+  if (!st || typeof st !== 'object') return false
+  const card = st.card
+  if (!card || typeof card !== 'object' || typeof card.goal !== 'string' || !card.goal.trim()) return false
+  if (st.stale === true || st.completed_ok === true || st.verdict === 'PASS') return false
+  if (Array.isArray(st.activation_pending) && st.activation_pending.length > 0) return false
+  const scopeList = Array.isArray(card.scope) ? card.scope.filter((x) => typeof x === 'string' && x.trim()) : []
+  const newFiles = Array.isArray(card.new_files) ? card.new_files.filter((x) => typeof x === 'string' && x.trim()) : []
+  if (scopeList.length + newFiles.length === 0) return false
+  const lastTs = Math.max(Number(st.last_user_ts) || 0, Number(st.card_ts) || 0)
+  if (!lastTs || now - lastTs > CARD_TTL_MS) return false
+  return true
+}
+
+/**
+ * 本次写前判定应使用哪张卡：
+ *   · 当前会话自己已有任务卡（哪怕已过期）→ 用自己的卡，绑定不覆盖；
+ *   · 否则读取绑定，校验通过才用绑定卡；
+ *   · 都没有 → 返回 null（调用方按无卡处理）。
+ */
+export function boundCardSessionFor(sid, env = process.env, now = Date.now()) {
+  if (typeof sid !== 'string' || !sid) return null
+  const own = readBindingCardState(sid, env)
+  if (own && own.card && typeof own.card === 'object') return null
+  const b = getOpenCodeBinding(sid, env, now)
+  if (!b) return null
+  const st = readBindingCardState(b.cardSid, env)
+  if (!isValidBoundCard(st, now)) return null
+  return b.cardSid
+}
+
+/** 供判定核心使用：有有效绑定时返回绑定卡 sessionId，否则回退到当前会话自己的 sessionId。 */
+export function scopeCardSession(sid, env = process.env, now = Date.now()) {
+  return boundCardSessionFor(sid, env, now) || sid
+}
+
+/** 从 OpenCode 快捷选择改写后的消息里取出目标卡 sessionId；不是改写消息返回 null。 */
+export function parseQuickChoiceTarget(text) {
+  const m = /【Carlos 快捷选择】已把本次请求指向任务卡\s+([A-Za-z0-9._-]{1,96})/.exec(String(text || ''))
+  return m ? m[1] : null
+}
 
 function short(file, cwd) {
   const f = String(file || '').replace(/\\/g, '/')
@@ -105,6 +246,16 @@ function processUserMessage(ctx, verified) {
 
     if (st.turn.active && now - st.turn.startedAt > STALE_TURN_MS) S.endTurn(st)
     S.beginTurn(st, now)
+
+    // OpenCode 快捷选择：插件把用户回复的 1/2 改写为带「【Carlos 快捷选择】」前缀的完整指令，
+    // 只有经本人验证的消息才会走到这里，此时记下绑定供写前拦截按选中的任务卡查 scope。
+    if (verified && ctx.platform === 'opencode') {
+      const picked = parseQuickChoiceTarget(text)
+      if (picked) {
+        const saved = setOpenCodeBinding(ctx.sid, picked, env, now)
+        emitEvent('opencode_bind', { sid: ctx.sid, platform: 'opencode', card: picked, saved }, env)
+      }
+    }
 
     // 确认码兑换：只在可验证的真实用户消息入口生效。
     if (verified) {
@@ -227,8 +378,11 @@ export function onToolBefore(ctx) {
           nag = { code: 'gate_state_write', hard: true, mode: cfg.features.preWrite, detail: short(gate.path, ctx.cwd), key: 'gate|' + pathKey(gate.path) }
         }
         if (!nag && cfg.features.preWrite !== 'off') {
+          // OpenCode：用户经快捷选择绑定任务卡后，写前拦截按绑定卡查 scope；
+          // 其它宿主不读绑定，仍只认自己的会话卡（绑定只影响 scope 判定，不涉及 bypass）。
+          const cardSid = ctx.platform === 'opencode' ? scopeCardSession(ctx.sid, env, now) : ctx.sid
           for (const t of targets) {
-            const card = findCardScope(t.path, env, now, ctx.sid)
+            const card = findCardScope(t.path, env, now, cardSid)
             if (card && !scopeCovers(card.scope, card.base, t.path)) {
               nag = { code: 'scope_violation', hard: true, mode: cfg.features.preWrite, detail: short(t.path, ctx.cwd), key: 'scope|' + pathKey(t.path) }
               break
