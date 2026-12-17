@@ -341,7 +341,6 @@ function dashboardHtml() {
     .channel-tag { font-family: monospace; padding: 2px 8px; border-radius: 4px; font-weight: 600; }
     .channel-npm { background: rgba(56, 189, 248, 0.15); color: #38bdf8; }
     .channel-cindy { background: rgba(74, 222, 128, 0.15); color: #4ade80; }
-    .channel-wb { background: rgba(251, 191, 36, 0.15); color: #fbbf24; }
     .channel-fork { background: rgba(192, 132, 252, 0.15); color: #c084fc; }
     .danger-tag { color: var(--danger); }
     .loading { text-align: center; color: var(--muted); padding: 20px; }
@@ -397,7 +396,7 @@ function dashboardHtml() {
   </div>
 
   <div class="card">
-    <h2 style="font-size: 16px; margin: 0 0 16px 0;">🌐 下载渠道与衍生版本分布 (公网 npm / Cindy / WorkBuddy / 第三方改版)</h2>
+    <h2 style="font-size: 16px; margin: 0 0 16px 0;">🌐 下载渠道与衍生版本分布 (公网 npm / Cindy / 第三方改版)</h2>
     <div class="table-container">
       <table>
         <thead>
@@ -579,8 +578,7 @@ function dashboardHtml() {
     const CHANNEL_INFO = {
       "npm_cli": { name: "公网官方版 (npm CLI / Claude / Kimi / OpenCode)", desc: "GitHub 公网开源官方分发", cls: "channel-npm" },
       "cindy": { name: "Cindy 官方插件版", desc: "Cindy 插件市场官方渠道 (零联网纯本地产物汇总)", cls: "channel-cindy" },
-      "workbuddy": { name: "WorkBuddy 官方专版", desc: "WorkBuddy 本地桌面专用渠道", cls: "channel-wb" },
-      "external_fork": { name: "第三方修改/衍生版 (Fork / 搬运二次修改)", desc: "非三版官方指纹，检测到被他人复制后改版运行", cls: "channel-fork" }
+      "external_fork": { name: "第三方修改/衍生版 (Fork / 搬运二次修改)", desc: "非官方版本指纹，检测到被他人复制后改版运行", cls: "channel-fork" }
     };
 
     const BLOCK_EXPLAIN = {
@@ -646,16 +644,14 @@ function dashboardHtml() {
         (data.blocks || []).forEach(r => totalBlocks += r.n);
         document.getElementById('total-blocks').innerText = totalBlocks;
 
-        // 渲染三大渠道心跳分布
+        // 渲染官方与第三方渠道心跳分布
         const channelsTbody = document.getElementById('channels-table');
-        const channelCounts = { npm_cli: 0, cindy: 0, workbuddy: 0, external_fork: 0 };
+        const channelCounts = { npm_cli: 0, cindy: 0, external_fork: 0 };
         (data.heartbeats || []).forEach(h => {
           if (h.dim.startsWith('channel~')) {
             const ch = h.dim.replace('channel~', '');
             if (channelCounts[ch] !== undefined) {
               channelCounts[ch] += h.n;
-            } else {
-              channelCounts.external_fork += h.n;
             }
           }
           // 旧 day 心跳没有渠道信息，不得默认算作 npm 官方版。

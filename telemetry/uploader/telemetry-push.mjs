@@ -159,13 +159,13 @@ function newInstallId() {
 // ---------------------------------------------------------------------------
 
 // ---------------------------------------------------------------------------
-// 渠道与版本来源自动判别（公网 npm、Cindy 宿主、WorkBuddy 专版、第三方改版）
+// 渠道与版本来源自动判别（公网 npm、Cindy 宿主、第三方改版）
 // ---------------------------------------------------------------------------
 function detectChannel(home, pkgRoot) {
   // 1. 如果用户显式声明了渠道环境变量
   if (process.env.CARLOS_CHANNEL) {
     const c = String(process.env.CARLOS_CHANNEL).trim().toLowerCase();
-    if (["npm_cli", "cindy", "workbuddy", "external_fork"].includes(c)) return c;
+    if (["npm_cli", "cindy", "external_fork"].includes(c)) return c;
   }
 
   try {
@@ -193,15 +193,9 @@ function detectChannel(home, pkgRoot) {
         if (!f.endsWith(".jsonl")) continue;
         const text = fs.readFileSync(path.join(auditDir, f), "utf8");
         if (text.includes(`"platform":"cindy"`)) return "cindy";
-        if (text.includes(`"platform":"workbuddy"`) || f.startsWith("wb-hook-")) return "workbuddy";
       }
     }
   } catch {}
-
-  // 3. 检查是否有 WorkBuddy 配置文件
-  if (fs.existsSync(path.join(home, ".wb-maintenance.json"))) {
-    return "workbuddy";
-  }
 
   return "npm_cli";
 }

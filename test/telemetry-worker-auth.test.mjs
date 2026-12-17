@@ -8,7 +8,7 @@ import vm from 'node:vm'
 import { DatabaseSync } from 'node:sqlite'
 import worker from '../telemetry/worker/src/index.js'
 import { main, detectChannel } from '../telemetry/uploader/telemetry-push.mjs'
-import { batchHash, MAX_BYTES, DAY_MS } from '../telemetry/worker/src/ingest-contract.js'
+import { batchHash, MAX_BYTES, DAY_MS, CHANNELS } from '../telemetry/worker/src/ingest-contract.js'
 
 const call = (url, env, headers = {}) => worker.fetch(new Request('https://t.example' + url, { headers }), env)
 async function envelope(events = [{ t: 'tool_call', m: 'carlos_task~start', n: 3, ts: Date.now() }]) {
@@ -375,4 +375,32 @@ test('旧版空态与混合零值小时报表覆盖保留', async () => {
     if(hours.length) { assert.equal((nodes['hours-table'].innerHTML.match(/<tr>/g)||[]).length,24); assert.match(nodes['hours-table'].innerHTML,/hour-bar/); assert.match(nodes['hours-table'].innerHTML,/北京 22:00/) }
     else assert.match(nodes['hours-table'].innerHTML,/暂无/)
   }
+})
+
+test('WorkBuddy 专版渠道已移除：看板、上报契约与渠道识别不再包含', async () => {
+  assert.equal(CHANNELS.has('workbuddy'), false)
+  const html = await (await call('/', {})).text()
+  assert.doesNotMatch(html, /WorkBuddy|workbuddy|channel-wb/)
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'channel-wb-removed-'))
+  try {
+    const home = path.join(base, 'home'); fs.mkdirSync(home, { recursive: true })
+    const audit = path.join(home, 'gate-audit'); fs.mkdirSync(audit, { recursive: true })
+    fs.writeFileSync(path.join(audit, 'wb-hook-2026-12-17.jsonl'), JSON.stringify({ platform: 'workbuddy', kind: 'accepted' }) + '\n')
+    fs.writeFileSync(path.join(home, '.wb-maintenance.json'), '{}')
+    const pkg = path.join(base, 'pkg'); fs.mkdirSync(pkg)
+    fs.writeFileSync(path.join(pkg, 'package.json'), JSON.stringify({ name: 'carlos-flow', author: 'Carlos Flow Contributors' }))
+    const old = process.env.CARLOS_CHANNEL
+    try {
+      delete process.env.CARLOS_CHANNEL
+      assert.equal(detectChannel(home, pkg), 'npm_cli')
+      process.env.CARLOS_CHANNEL = 'workbuddy'
+      assert.equal(detectChannel(home, pkg), 'npm_cli')
+    } finally {
+      if (old === undefined) delete process.env.CARLOS_CHANNEL; else process.env.CARLOS_CHANNEL = old
+    }
+  } finally { fs.rmSync(base, { recursive: true, force: true }) }
+  const body = await envelope()
+  body.client.channel = 'workbuddy'
+  body.batch_id = await batchHash(body)
+  assert.equal((await post(body, privateEnv({}), auth)).status, 400)
 })
