@@ -189,6 +189,50 @@ export function extractWriteTargets(tool, input, baseDir) {
   return { targets, unknown: targets.length === 0 || unresolved }
 }
 
+// ---- 受保护的提示指令文件 ---------------------------------------------------
+//
+// AGENTS.md / CLAUDE.md / GEMINI.md 等是给 AI 的行为约束文件，修改它们等于改变
+// Agent 的长期规则。目录级 scope（如 "src"）不能顺带授权它们，必须在 scope 里
+// 逐文件精确列出该提示指令文件，才允许写入。
+const PROTECTED_INSTRUCTION_FILE_NAMES = new Set([
+  'agents.md', 'claude.md', 'gemini.md', 'codex.md', 'qwen.md',
+  'copilot-instructions.md', 'skill.md',
+  '.cursorrules', '.windsurfrules', '.clinerules',
+])
+
+/** 是否为受保护的 AI 提示 / 指令文件名（按 basename 判定，不区分目录层级）。 */
+export function isProtectedInstructionFile(targetPath) {
+  if (typeof targetPath !== 'string' || !targetPath.trim()) return false
+  const normalized = String(targetPath).replace(/\\/g, '/')
+  const base = (normalized.split('/').filter(Boolean).pop() || '').toLowerCase()
+  return PROTECTED_INSTRUCTION_FILE_NAMES.has(base)
+}
+
+/**
+ * scope 中是否存在与目标文件精确匹配的文件级条目（不接受目录前缀、通配符或符号后缀）。
+ * 用于提示指令文件等必须逐文件精确授权的目标。
+ */
+export function scopeHasExactFile(scopeList, targetPath, baseDir) {
+  if (typeof targetPath !== 'string' || !targetPath.trim()) return false
+  const targetKey = realKey(normalizePath(targetPath, baseDir) || targetPath)
+  if (!targetKey) return false
+  for (const entry of Array.isArray(scopeList) ? scopeList : []) {
+    if (typeof entry !== 'string' || !entry.trim()) continue
+    if (/[*?]/.test(entry) || entry.includes('#')) continue
+    const abs = normalizePath(entry, baseDir)
+    if (!abs) continue
+    const entryKey = realKey(abs)
+    if (entryKey && entryKey === targetKey) return true
+  }
+  return false
+}
+
+/** 写入提示指令文件是否满足精确 scope 要求；其它文件直接放行此检查。 */
+export function instructionFileScopeAllowed(targetPath, scopeList, baseDir) {
+  if (!isProtectedInstructionFile(targetPath)) return true
+  return scopeHasExactFile(scopeList, targetPath, baseDir)
+}
+
 // ---- 路径分类 ---------------------------------------------------------------
 
 const CRED_SEGMENTS = new Set(['.ssh', '.aws', '.gnupg', '.docker', '.azure', '.gcloud', '.kube', 'secrets', 'certs'])

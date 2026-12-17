@@ -48,11 +48,11 @@ const DESKTOP_METADATA = (text) => ({
   model: { providerID: 'mock', modelID: 'm1' },
 })
 
-function makeContext(sessions = {}) {
+function makeContext(sessions = {}, directory = PROJ) {
   const hooks = {}
   const synthetic = []
   const context = {
-    location: { directory: PROJ },
+    location: { directory },
     tool: { hook: (name, fn) => { hooks['tool.' + name] = fn } },
     session: {
       hook: (name, fn) => { hooks['session.' + name] = fn },
@@ -209,4 +209,102 @@ test('四类故障统一三段提示：OpenCode 越界/敏感文件拦截与小�
   const actPro = guideError({ mode: 'pro', card, activation_pending: ['acceptance', 'verify.cmd'] }, '激活占位卡尚未补齐（待补：acceptance、verify.cmd）')
   assert.match(actPro, /【发生了什么】/)
   assert.match(actPro, /激活占位卡尚未补齐/)
+})
+
+
+test('一键数字选择：检测到多张活跃任务卡后，把用户发的 1 自动改写为对应卡片的完整指令', async () => {
+  const quickProj = path.join(TMP, 'quick-proj')
+  fs.mkdirSync(quickProj, { recursive: true })
+  const now = Date.now()
+  const mkState = (sid, goal, scope, ts) => {
+    const st = {
+      ...defaultState(),
+      mode: 'pro',
+      card: {
+        goal, quote: '测试', scope, acceptance: ['通过'],
+        verify: { cmd: 'node -e "process.exit(0)"' },
+        env: { project: quickProj },
+      },
+      card_ts: ts, last_user_ts: ts, claimed: true,
+    }
+    saveState(sid, st)
+  }
+  mkState('quick-card-a', '修复认证超时', ['auth.js'], now - 60_000)
+  mkState('quick-card-b', '新增报表导出', ['export.js'], now - 30_000)
+  saveState('quick-placeholder-empty', {
+    ...defaultState(), mode: 'pro',
+    card: { goal: '占位卡：自动触发', quote: '测试', scope: [], acceptance: [], verify: {}, env: { project: quickProj } },
+    activation_pending: ['scope', 'acceptance', 'verify.cmd'],
+    card_ts: now - 10_000, last_user_ts: now - 10_000, claimed: true,
+  })
+  saveState('quick-placeholder-pending', {
+    ...defaultState(), mode: 'pro',
+    card: { goal: '占位卡：有待补项', quote: '测试', scope: ['placeholder.js'], acceptance: [], verify: {}, env: { project: quickProj } },
+    activation_pending: ['acceptance'],
+    card_ts: now - 5_000, last_user_ts: now - 5_000, claimed: true,
+  })
+
+  const { context, hooks } = makeContext({}, quickProj)
+  await judgePlugin.setup(context)
+  const prompt = hooks['session.prompt']
+
+  const first = { sessionID: 'quick-session', metadata: DESKTOP_METADATA('帮我跑一下验证'), prompt: { text: '帮我跑一下验证' } }
+  await prompt(first)
+  assert.equal(first.prompt.text, '帮我跑一下验证', '不得改写用户原始请求，选择提示通过系统上下文给模型')
+  const systemNotice = nextSystem(hooks, 'quick-session').map((p) => p.text).join('\n')
+  assert.match(systemNotice, /多个活跃任务卡/, '应通过系统上下文展示选择提示，避免直接随意选卡执行')
+  assert.match(systemNotice, /也可以不选，继续使用当前会话/, '普通请求可继续当前会话，不再强制阻断')
+  assert.doesNotMatch(systemNotice, /不要调用任何工具/, '不再要求模型禁止调用工具')
+  assert.match(systemNotice, /1\. 新增报表导出（quick-card-b/)
+  assert.match(systemNotice, /2\. 修复认证超时（quick-card-a/)
+  assert.match(systemNotice, /回复数字/)
+  assert.doesNotMatch(systemNotice, /占位卡/, '占位卡（空 scope 或待补项）不得进入候选')
+
+  const choose = { sessionID: 'quick-session', metadata: DESKTOP_METADATA('1'), prompt: { text: '1' } }
+  await prompt(choose)
+  assert.match(choose.prompt.text, /【Carlos 快捷选择】/, '数字 1 自动变成完整指令')
+  assert.match(choose.prompt.text, /已把本次请求指向任务卡 quick-card-b/)
+  assert.match(choose.prompt.text, /仅关联本次请求，不替代门禁绑定/)
+  assert.doesNotMatch(choose.prompt.text, /已生效/, '不得暗示快捷选择会约束写入拦截')
+  assert.match(choose.prompt.text, /sessionId="quick-card-b"/)
+  assert.match(choose.prompt.text, /原始请求：帮我跑一下验证/, '保留原始请求并自动带出')
+})
+
+test('快捷选择：普通闲聊不触发；目标文案清洗换行并限长', async () => {
+  const quickProj2 = path.join(TMP, 'quick-proj-2')
+  fs.mkdirSync(quickProj2, { recursive: true })
+  const now = Date.now()
+  const longGoal = 'A'.repeat(75) + '\nSECRETTAILMARKER' + 'Z'.repeat(40)
+  const mk = (sid, goal, scope, ts) => {
+    saveState(sid, {
+      ...defaultState(), mode: 'pro',
+      card: { goal, quote: '测试', scope, acceptance: ['通过'], verify: { cmd: 'node -e "process.exit(0)"' }, env: { project: quickProj2 } },
+      card_ts: ts, last_user_ts: ts, claimed: true,
+    })
+  }
+  mk('quick-sanitize-a', longGoal, ['late.js'], now - 1000)
+  mk('quick-sanitize-b', '正常任务：修复界面', ['ui\n.js'], now - 2000)
+
+  const { context, hooks } = makeContext({}, quickProj2)
+  await judgePlugin.setup(context)
+  const prompt = hooks['session.prompt']
+
+  const casual = { sessionID: 'quick-casual', metadata: DESKTOP_METADATA('你好'), prompt: { text: '你好' } }
+  await prompt(casual)
+  assert.equal(casual.prompt.text, '你好')
+  assert.equal(nextSystem(hooks, 'quick-casual').length, 0, '普通闲聊不得触发任务选择提示')
+
+  const loneDigit = { sessionID: 'quick-casual', metadata: DESKTOP_METADATA('1'), prompt: { text: '1' } }
+  await prompt(loneDigit)
+  assert.equal(loneDigit.prompt.text, '1', '没有待选提示时数字 1 不改写')
+
+  const task = { sessionID: 'quick-casual', metadata: DESKTOP_METADATA('请继续修复任务'), prompt: { text: '请继续修复任务' } }
+  await prompt(task)
+  assert.equal(task.prompt.text, '请继续修复任务')
+  const sys = nextSystem(hooks, 'quick-casual').map((p) => p.text).join('\n')
+  assert.match(sys, /多个活跃任务卡/)
+  assert.ok(sys.includes('A'.repeat(75) + ' '), '目标文案换行应替换为空格')
+  assert.ok(!sys.includes('A'.repeat(75) + '\n'), '目标文案不得保留换行')
+  assert.ok(!sys.includes('SECRETTAILMARKER'), '目标文案应限制长度，尾部内容不得进入提示')
+  assert.ok(!sys.includes('ui\n.js'), '范围字段不得保留换行')
 })

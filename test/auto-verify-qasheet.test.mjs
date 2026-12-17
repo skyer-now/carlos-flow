@@ -1,11 +1,13 @@
 import './_isolate-home.mjs' // 必须是第一个 import：测试永不写真实 ~/.carlos-flow
-import { describe, it } from 'node:test';
+import { describe, it, test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { detectProjectTestCommand } from '../src/card.js';
-import { generateQASheet } from '../ui/narrator.js';
+import { generateQASheet, translateGateError } from '../ui/narrator.js';
+import { friendlyGuidance } from '../src/friendly-guidance.js';
+import { guideError } from '../src/handlers/shared.js';
 
 describe('TASK-101 到 TASK-104 自动验证推断与质检单生成器实测', () => {
   describe('TASK-101: 工程技术栈自探测 (detectProjectTestCommand)', () => {
@@ -253,4 +255,55 @@ describe('TASK-103b 文档卡质检单：代码检查不适用 ≠ 内容验收�
     assert.ok(!sheet.includes('文档内容验收'));
     assert.ok(!sheet.includes('不适用'));
   });
+});
+
+
+test('4c 人工点验清单：追加在质检单中，明确不影响 PASS 且不进入未验证项', () => {
+  const hash = 'a'.repeat(64);
+  const state = {
+    card: { goal: '人工点验测试目标', quote: '测试', scope: ['src/a.js'], acceptance: ['手动确认界面'], verify: { cmd: 'npm test' } },
+    card_ts: 1000,
+    completed_ok: true,
+    verdict: 'PASS',
+    verdict_role: 'auditor',
+    stale: false,
+    last_verify: { cmd: 'npm test', exitCode: 0, ok: true, card_ts: 1000, ts: '2026-11-22T10:00:00.000Z', output_hash: hash },
+    last_falsify: {
+      cmd: 'npm test', verdict: 'meaningful', ts: '2026-11-22T10:05:00.000Z',
+      before: { ok: false, exitCode: 1 }, after: { ok: true, exitCode: 0, hash },
+      restore: { ok: true, checked: 1, mismatched: [] },
+    },
+    audit_axes: {
+      standards: { verdict: 'PASS', evidence: '规范核对完成', card_ts: 1000 },
+      spec: { verdict: 'PASS', evidence: '验收逐条核对完成', card_ts: 1000 },
+    },
+  };
+  const sheet = generateQASheet(state, '');
+  assert.ok(sheet.includes('### 7. 人工点验清单'));
+  assert.ok(sheet.includes('不影响 PASS'));
+  assert.ok(sheet.includes('不计入未验证项'));
+  assert.ok(sheet.includes('人工点验测试目标'));
+  const unverifiedBlock = sheet.split('### 5. 未验证项')[1].split('### 6.')[0];
+  assert.ok(!unverifiedBlock.includes('人工点验清单'));
+  assert.ok(sheet.includes('✅ PASS'));
+});
+
+test('4d friendlyGuidance 新增高频场景与 guide 可复制修复指令；translateGateError 新场景转调', () => {
+  const scenes = ['no_card', 'auditor_readonly', 'cross_review_pending', 'verify_stale'];
+  for (const scene of scenes) {
+    const guide = friendlyGuidance(scene, { mode: 'guide' });
+    assert.match(guide, /【发生了什么】/, scene);
+    assert.match(guide, /【为什么】/, scene);
+    assert.match(guide, /【你现在该怎么做】/, scene);
+    assert.match(guide, /【可直接复制给 AI】/, scene);
+    const pro = friendlyGuidance(scene, { mode: 'pro', technicalMessage: 'raw tech' });
+    assert.match(pro, /【发生了什么】/, scene + '/pro');
+    assert.ok(pro.includes('技术信息：raw tech'), scene + '/pro');
+  }
+  assert.match(friendlyGuidance('no_card', { mode: 'guide' }), /还没有提交任务卡哦/);
+  assert.ok(!friendlyGuidance('no_card', { mode: 'pro' }).includes('还没有提交任务卡哦'));
+  assert.match(translateGateError('审查者（auditor）处于只读审查模式，严禁修改文件'), /【发生了什么】/);
+  assert.match(translateGateError('验证结果已过期（STALE）：验证通过后代码又有改动'), /【为什么】/);
+  assert.match(guideError({ mode: 'guide', card: {}, activation_pending: [] }, '没有留痕，不能领取'), /还没有提交任务卡哦/);
+  assert.match(guideError({ mode: 'guide', card: {}, activation_pending: [] }, '审查者（auditor）处于只读审查模式'), /【可直接复制给 AI】/);
 });

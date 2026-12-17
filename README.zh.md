@@ -1,7 +1,7 @@
 # 🛡️ Carlos 工作流 (carlos-flow)
 
 [![Build Status](https://github.com/skyer-now/carlos-flow/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/skyer-now/carlos-flow/actions/workflows/ci.yml)
-[![Version](https://img.shields.io/badge/version-3.12.9-blue)](https://www.npmjs.com/package/carlos-flow)
+[![Version](https://img.shields.io/badge/version-3.13.0-blue)](https://www.npmjs.com/package/carlos-flow)
 [![npm downloads](https://img.shields.io/npm/dm/carlos-flow.svg)](https://www.npmjs.com/package/carlos-flow)
 [![Node.js](https://img.shields.io/badge/node-%3E%3D22.12.0-brightgreen.svg)](https://nodejs.org)
 [![MCP](https://img.shields.io/badge/MCP-1.29%2B-blue.svg)](https://modelcontextprotocol.io)
@@ -236,7 +236,13 @@ CI 与发布在 `windows-latest`、`ubuntu-latest`、`macos-15-intel` 上执行�
 
 ---
 
-## 🌟 核心特性与亮点 (v3.12.9)
+## 🌟 核心特性与亮点 (v3.13.0)
+
+### v3.13.0 更新说明：提示指令文件精确授权、人工点验清单与统一故障提示
+
+- 受保护提示指令文件（AGENTS.md / CLAUDE.md / GEMINI.md 等）必须精确列入任务卡 scope，目录前缀不再顺带授权；Hook 与事后越界共用同一判定。
+- 质检交付单追加人工点验清单（不影响 PASS，也不计入未验证项）；统一故障提示补齐无卡、auditor 只读、交叉复核未齐、验证过期，小白模式附可复制 AI 修复指令。
+- 泛词验收只提醒（WARN）不阻断；OpenCode 快捷选择收口触发条件、候选过滤、文案和测试。
 
 ### v3.12.9 更新说明：OpenCode 桌面端真实适配与四类故障三段友好提示
 

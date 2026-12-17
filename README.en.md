@@ -172,7 +172,13 @@ CI and publication run the same full test plan, checks, real package installatio
 
 ---
 
-## 🌟 Highlights & New Features in v3.12.9
+## 🌟 Highlights & New Features in v3.13.0
+
+### v3.13.0 Changelog: exact scope for protected instruction files, manual QA checklist and consolidated guidance
+
+- Protected instruction files (AGENTS.md / CLAUDE.md / GEMINI.md, etc.) must be listed exactly in the task card scope; directory prefixes no longer authorize them, with one shared check used by the Hook and post-change scope enforcement.
+- QA delivery sheets now include a manual verification checklist (does not affect PASS or the unverified list); unified failure guidance adds no-card, auditor read-only, incomplete cross-review and stale verification scenes with a copyable AI fix prompt in guide mode.
+- Generic acceptance words emit a WARN only (not blocking); OpenCode quick-choice trigger filtering, wording and tests are tightened.
 
 ### v3.12.9 Changelog: OpenCode desktop adaptation & friendly guidance
 

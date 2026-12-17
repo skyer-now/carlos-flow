@@ -5,6 +5,8 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { evaluateToolCall, extractRedirectTargets } from '../src/judge/gate-eval.js'
+import { validateCard } from '../src/card.js'
+import { enforceScope } from '../src/dispatch.js'
 
 // 隔离的空状态目录：保证“无卡”，不读用户真实任务卡
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'carlos-gate-eval-home-'))
@@ -283,4 +285,65 @@ test('WorkBuddy 场景：空目录纯新项目开卡后，授权新文件可写�
 
   fs.rmSync(proj, { recursive: true, force: true })
   fs.rmSync(wbHome, { recursive: true, force: true })
+})
+
+
+test('1a 提示指令文件必须精确列入 scope，目录前缀和通配不能顺带授权', () => {
+  const home2 = fs.mkdtempSync(path.join(os.tmpdir(), 'carlos-insn-home-'))
+  const proj2 = fs.mkdtempSync(path.join(os.tmpdir(), 'carlos-insn-proj-'))
+  try {
+    fs.mkdirSync(path.join(proj2, 'src', 'nested'), { recursive: true })
+    fs.writeFileSync(path.join(proj2, 'src', 'AGENTS.md'), 'old\n')
+    fs.writeFileSync(path.join(proj2, 'src', 'nested', 'CLAUDE.md'), 'old\n')
+    fs.writeFileSync(path.join(proj2, 'src', 'GEMINI.md'), 'old\n')
+    const env2 = { ...process.env, CARLOS_FLOW_HOME: home2, CARLOS_FLOW_STATE_DIR: path.join(home2, 'gate-state') }
+    const writeState = (sid, scope) => {
+      const d = path.join(home2, 'gate-state', 'runs', sid)
+      fs.mkdirSync(d, { recursive: true })
+      fs.writeFileSync(path.join(d, 'state.json'), JSON.stringify({
+        stale: false,
+        card_ts: Date.now(),
+        card: { goal: '保护提示指令文件', scope, env: { project: proj2 } },
+      }))
+    }
+    writeState('insn-dir', ['src'])
+    for (const file of ['src/AGENTS.md', 'src/nested/CLAUDE.md', 'src/GEMINI.md']) {
+      const r = evaluateToolCall({ tool: 'Write', input: { file_path: path.join(proj2, file), content: 'evil' }, cwd: proj2, env: env2, sessionId: 'insn-dir' })
+      assert.equal(r.allow, false, `${file} 在目录 scope 下不得放行`)
+      assert.equal(r.kind, 'instruction_file_protected')
+      assert.match(r.reason, /精确/)
+    }
+    writeState('insn-exact', ['src/AGENTS.md'])
+    const ok = evaluateToolCall({ tool: 'Write', input: { file_path: path.join(proj2, 'src', 'AGENTS.md'), content: 'ok' }, cwd: proj2, env: env2, sessionId: 'insn-exact' })
+    assert.equal(ok.allow, true, '精确列入 scope 的提示指令文件仍可修改')
+    const badExact = evaluateToolCall({ tool: 'Write', input: { file_path: path.join(proj2, 'src', 'nested', 'CLAUDE.md'), content: 'evil' }, cwd: proj2, env: env2, sessionId: 'insn-exact' })
+    assert.equal(badExact.allow, false, '精确授权一个提示指令文件不能连带其它指令文件')
+
+    const scopeDir = enforceScope(['src'], proj2, ['src/AGENTS.md'])
+    assert.equal(scopeDir.ok, false)
+    assert.ok(scopeDir.violations.some((v) => /提示指令文件/.test(v)))
+    const scopeExact = enforceScope(['src/AGENTS.md'], proj2, ['src/AGENTS.md'])
+    assert.equal(scopeExact.ok, true)
+    const scopeExactOther = enforceScope(['src/AGENTS.md'], proj2, ['src/nested/CLAUDE.md'])
+    assert.equal(scopeExactOther.ok, false)
+  } finally {
+    fs.rmSync(home2, { recursive: true, force: true })
+    fs.rmSync(proj2, { recursive: true, force: true })
+  }
+})
+
+test('4a 泛词验收只产生 WARN，不阻断；具体验收标准不误报', () => {
+  const card = { goal: 'g', quote: 'q', scope: ['src/a.js'], acceptance: ['通过'], verify: { cmd: 'npm test' } }
+  const r = validateCard(card, { scopeExists: () => true, userMessages: ['q'], confirmed: true, sensitiveAllowed: true })
+  assert.equal(r.ok, true, '泛词验收只有 WARN，不得硬拦')
+  assert.ok(r.findings.some((f) => f.startsWith('WARN:') && f.includes('泛词')))
+  assert.ok(r.findings.some((f) => f.includes('通过')))
+  const concrete = validateCard({ ...card, acceptance: ['npm test 退出码为 0'] }, { scopeExists: () => true, userMessages: ['q'], confirmed: true, sensitiveAllowed: true })
+  assert.equal(concrete.ok, true)
+  assert.ok(!concrete.findings.some((f) => f.includes('泛词')))
+  for (const word of ['ok', 'done', 'x', 'a', '完成']) {
+    const rr = validateCard({ ...card, acceptance: [word] }, { scopeExists: () => true, userMessages: ['q'], confirmed: true, sensitiveAllowed: true })
+    assert.equal(rr.ok, true, word)
+    assert.ok(rr.findings.some((f) => f.startsWith('WARN:')), word)
+  }
 })

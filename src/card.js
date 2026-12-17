@@ -49,6 +49,19 @@ const SENSITIVE_EXTENSIONS = new Set([
   '.kdbx', '.kdb', '.gpg', '.asc', '.crt', '.cer', '.der',
 ]);
 
+// 验收标准泛词（只产生 WARN，不直接阻断，避免破坏已有大量合法夹具）。
+const GENERIC_ACCEPTANCE_WORDS = new Set([
+  '通过', '已通过', '测试通过', '验证通过', '完成', '已完成',
+  'done', 'ok', 'okay', 'pass', 'passed', 'success', 'yes',
+  'x', 'a', 'y', '是', '好', '好的', '可以', '正常', '无异常', '没问题',
+]);
+
+function isGenericAcceptanceItem(raw) {
+  const s = String(raw == null ? '' : raw).trim().toLowerCase().replace(/[\s。.!！?？]+$/g, '');
+  if (!s) return false;
+  return GENERIC_ACCEPTANCE_WORDS.has(s) || s.length <= 2;
+}
+
 /** 元数据级路径：依赖清单 / 容器与构建定义（需用户确认，可放行）。 */
 export function isMetadata(rel) {
   if (typeof rel !== 'string' || rel.length === 0) return false;
@@ -1239,6 +1252,16 @@ export function validateCard(card, options) {
           cross_module: ['goal', 'quote', 'scope', 'acceptance', 'files'],
           sensitive: ['goal', 'quote', 'scope', 'acceptance'],
         }[tier] || ['goal', 'quote'];
+  if (card && Array.isArray(card.acceptance)) {
+    const generic = card.acceptance.filter(isGenericAcceptanceItem);
+    if (generic.length > 0) {
+      findings.push(
+        'WARN: 验收标准包含泛词（' + generic.slice(0, 5).map((x) => '「' + String(x).slice(0, 30) + '」').join('、') +
+          (generic.length > 5 ? ' 等' : '') +
+          '），较难判定是否完成；建议改成可检查的具体结果（仅提醒，不阻断）',
+      );
+    }
+  }
   for (const f of required) {
     const v = card ? card[f] : undefined;
     let missing;

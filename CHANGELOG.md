@@ -1,3 +1,11 @@
+## [3.13.0] - 2026-12-18 — 提示指令文件精确授权、人工点验清单、统一故障提示与 OpenCode 快捷选择收口
+
+- **受保护提示指令文件（1a）**：AGENTS.md、CLAUDE.md、GEMINI.md、CODEX.md、QWEN.md、copilot-instructions.md、SKILL.md 等提示指令文件必须在任务卡 scope 中精确列出该文件才允许修改，目录前缀或通配不再顺带授权；共用判定函数放在 src/judge/paths.js，统一接入 gate-eval Hook、enforceScope 事后越界与 OpenCode 权限钩子。此项收紧现有目录 scope 行为，按小版本号发布。
+- **质检交付单人工点验（4c）**：generateQASheet 追加「人工点验清单」小节，明确需人工确认、不影响 PASS 判定、不计入未验证项。
+- **统一故障提示收敛（4d）**：friendlyGuidance 补齐无卡、auditor 只读、交叉复核未齐、验证已过期四类高频场景；guide 模式附一行可直接复制给 AI 的修复指令；guideError 与旧翻译层的新场景转调同一出口，既有原始技术信息保留。
+- **泛词验收仅提醒（4a）**：validateCard 对「通过 / ok / done / 完成 / x / a」等泛词验收生成 WARN，不阻断开卡，不改变现有合法夹具。
+- **OpenCode 快捷选择修复**：仅任务操作意图消息触发歧义选择；过滤占位卡、过期卡与无授权范围卡；提示与展开文案如实说明仅关联本次请求，并清洗换行、限制长度；补充回归测试并清理实测遗留会话。
+
 ## [3.12.9] - 2026-12-17 — OpenCode 桌面端真实适配与四类故障三段友好提示
 
 - **OpenCode 桌面端真实交互深度适配**：

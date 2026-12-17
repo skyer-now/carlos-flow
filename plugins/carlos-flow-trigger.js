@@ -347,6 +347,9 @@ export default {
           if (!ENABLED || !serverPath) return;
           const message = ev && ev.prompt && typeof ev.prompt.text === "string" ? ev.prompt.text.trim() : "";
           if (!message) return;
+          // 快捷选择提示/展开后的指令由 carlos-flow-judge 接管，不能再被自动触发开卡污染任务列表。
+          if (message.startsWith("【Carlos 工作流】当前项目检测到多个活跃任务卡") ||
+              message.startsWith("【Carlos 快捷选择】")) return;
           const args = {
             sessionId: ev.sessionID || "default",
             message,

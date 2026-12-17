@@ -7,7 +7,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { flowHome } from './home.js'
-import { normalizePath, pathKey, realKey } from './paths.js'
+import { normalizePath, pathKey, realKey, isProtectedInstructionFile, scopeHasExactFile } from './paths.js'
 
 const SCAN_LIMIT = 8
 export const CARD_TTL_MS = 4 * 60 * 60 * 1000
@@ -29,6 +29,7 @@ function within(file, dir) {
 export function scopeCovers(scopeList, base, filePath) {
   const file = realKey(filePath)
   if (!file) return false
+  if (isProtectedInstructionFile(filePath) && !scopeHasExactFile(scopeList, filePath, base)) return false
   for (const entry of Array.isArray(scopeList) ? scopeList : []) {
     if (typeof entry !== 'string' || !entry.trim() || /[*?]/.test(entry)) continue
     const abs = normalizePath(entry.replace(/#.*$/, ''), base)

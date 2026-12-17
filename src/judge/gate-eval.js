@@ -3,7 +3,7 @@
 import path from 'node:path';
 import fs from 'node:fs';
 import os from 'node:os';
-import { normalizePath, realKey, WRITE_TOOLS, extractWriteTargets } from './paths.js';
+import { normalizePath, realKey, WRITE_TOOLS, extractWriteTargets, isProtectedInstructionFile, scopeHasExactFile } from './paths.js';
 import { collectShellWriteTargets } from './write-targets.js';
 import { findCardScope, scopeCovers, runsDir } from './card-scope.js';
 import { classifyShell } from './shell.js';
@@ -151,6 +151,9 @@ function checkWriteTarget(absPath, req, noCardKind, scopeKind) {
   if (prot) return { allow: false, reason: prot, kind: 'system_protected' };
   const card = findCardScope(absPath, req.env || process.env, Date.now(), req.sessionId);
   if (!card) return { allow: false, reason: `当前工作区尚未开具有效任务卡，禁止修改文件：${absPath}；请先开卡登记范围。`, kind: noCardKind };
+  if (isProtectedInstructionFile(absPath) && !scopeHasExactFile(card.scope, absPath, card.base)) {
+    return { allow: false, reason: `提示指令文件 ${absPath} 必须在任务卡 scope 中精确列出该文件才可修改（目录前缀或通配不能授权提示指令文件）。`, kind: 'instruction_file_protected' };
+  }
   if (!scopeCovers(card.scope, card.base, absPath)) {
     return { allow: false, reason: `文件 ${absPath} 越界，不在当前任务卡 scope 授权范围：[${card.scope.join(', ') || '空'}]！`, kind: scopeKind };
   }

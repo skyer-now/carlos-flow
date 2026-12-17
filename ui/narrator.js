@@ -2,6 +2,7 @@ import { redact } from '../src/redact.js'
 import { writeFileAtomic } from '../src/fs-atomic.js'
 import { readUnverifiable } from '../src/unverifiable.js'
 import { formatInsightsText } from '../src/insights.js'
+import { friendlyGuidance } from '../src/friendly-guidance.js'
 
 /**
  * 完工电子质检交付单生成器 (QA Sheet Generator)
@@ -216,6 +217,13 @@ export function generateQASheet(state = {}, notes = '', options = {}) {
     `- 🛡️ 改动前快照由派发记录生成；还原入口：\`flow_revert_plan({ sessionId: "${clipText(options.sessionId || state.sessionId || '<填入会话ID>', 80)}" })\``,
     '- 💡 还原计划**不会自动执行**，需人工确认后按计划操作；',
     '- ℹ️ 本交付单只投影导出时的真实证据，不补造 PASS，也不自动重跑命令。',
+    '',
+    '### 7. 人工点验清单（需人工确认，不影响 PASS，也不计入未验证项）',
+    '> 以下为人工复核提示，不参与自动验证判定，不替代上面的真实验证证据。',
+    `- [ ] 对照任务目标确认实际效果符合预期：${clipText(goal, 160)}`,
+    '- [ ] 对照授权范围与 new_files 清单确认无遗漏授权文件，也无意外越界改动',
+    '- [ ] 若涉及界面、外部服务或人工体验，请在真实环境手动点验（自动验证命令无法覆盖）',
+    '- [ ] 如需还原，先检查 flow_revert_plan 的输出并人工确认后再执行；还原不会自动执行',
     ...(Array.isArray(options.insights) && options.insights.length
       ? ['', formatInsightsText(options.insights)]
       : []),
@@ -262,7 +270,16 @@ export function narrate(event = {}) {
  */
 export function translateGateError(technicalMsg, state = {}) {
   const msg = String(technicalMsg || '');
-  
+  const mode = state && state.mode === 'guide' ? 'guide' : 'pro';
+  if (/审查者（auditor）处于只读审查模式|auditor.*只读/i.test(msg)) {
+    return friendlyGuidance('auditor_readonly', { mode });
+  }
+  if (/两轴审查未齐|双轴|交叉复核未齐|审查轴未齐|两轴审计未齐|两轴.*未齐/.test(msg)) {
+    return friendlyGuidance('cross_review_pending', { mode });
+  }
+  if (/验证结果已过期|验证.*?(?:过期|STALE)|STALE.*验证|验证通过后代码又有改动/i.test(msg)) {
+    return friendlyGuidance('verify_stale', { mode });
+  }
   if (/没有留痕|record/i.test(msg)) {
     return '🛑 为了防止代码改乱，我先帮您踩了刹车。\n💡 为什么停下：还没记录这次要修改的具体目标。\n👉 怎么办：请先告诉我这次修改的目标是什么。';
   }

@@ -5,7 +5,11 @@ import { friendlyGuidance } from '../friendly-guidance.js'
 
 function guidanceSceneFor(msg) {
   const s = String(msg || '')
+  if (/验证结果已过期|验证.*?(?:过期|STALE)|STALE.*验证|验证通过后代码又有改动/i.test(s)) return 'verify_stale'
   if (/占位卡尚未补齐|激活占位卡/.test(s)) return 'activation_pending'
+  if (/审查者（auditor）处于只读审查模式|auditor.*只读/i.test(s)) return 'auditor_readonly'
+  if (/两轴审查未齐|双轴|交叉复核未齐|审查轴未齐|两轴审计未齐|两轴.*未齐/.test(s)) return 'cross_review_pending'
+  if (/没有留痕|record/i.test(s)) return 'no_card'
   if (/越界改动|超出.*scope|scope 授权范围|越界写入/.test(s)) return 'scope_violation'
   if (/敏感密钥凭据|受保护的宿主配置|项目自声明敏感名单|凭据类文件|敏感文件|密钥文件/.test(s)) return 'sensitive_file'
   if (/验证未通过|验证.*失败|验证.*不能记录\s*PASS/.test(s)) return 'verify_failed'
@@ -72,9 +76,10 @@ function guideError(state, technicalMsg) {
   const msg = String(technicalMsg)
   const scene = guidanceSceneFor(msg)
   if (!state || state.mode !== 'guide') {
-    // 专业模式也给出四类故障的统一三段提示，同时保留原始技术信息。
+    // 专业模式也给出统一三段提示，同时保留原始技术信息。
     if (scene) {
-      if (auditRequests.getStore()) auditRequests.getStore().guideTranslated = true
+      // no_card 仍保留 fail() 的机制说明（已有回归依赖），其余场景由这里统一完成提示。
+      if (scene !== 'no_card' && auditRequests.getStore()) auditRequests.getStore().guideTranslated = true
       return friendlyGuidance(scene, {
         mode: 'pro',
         technicalMessage: msg,

@@ -1,8 +1,8 @@
-// 面向用户的四类故障提示：发生了什么 / 为什么 / 你现在该怎么做。
+// 面向用户的统一故障提示：发生了什么 / 为什么 / 你现在该怎么做。
 //
-// 小白模式（state.mode === 'guide'）使用通俗说法，专业模式使用规范术语。
-// 提示放在拦截返回或工具结果本身里，保证模型读到的就是可以转述给用户的话。
-// 默认按专业模式输出，避免未读取到模式时丢失技术细节。
+// 小白模式（state.mode === 'guide'）使用通俗说法并附可直接复制给 AI 的修复指令；
+// 专业模式使用规范术语。提示放在拦截返回或工具结果本身里，保证模型读到的就是
+// 可以转述给用户的话；默认按专业模式输出，避免未读取到模式时丢失技术细节。
 
 export function guidanceMode(mode) {
   return mode === 'guide' ? 'guide' : 'pro'
@@ -27,13 +27,66 @@ function section(what, why, how) {
   return `【发生了什么】${what}\n【为什么】${why}\n【你现在该怎么做】${how}`
 }
 
+const SCENE_ALIASES = Object.freeze({
+  no_record: 'no_card',
+  missing_card: 'no_card',
+  no_card: 'no_card',
+  auditor_read_only: 'auditor_readonly',
+  auditor_readonly: 'auditor_readonly',
+  auditor_write_blocked: 'auditor_readonly',
+  cross_review: 'cross_review_pending',
+  cross_review_incomplete: 'cross_review_pending',
+  cross_review_pending: 'cross_review_pending',
+  stale_verify: 'verify_stale',
+  verify_expired: 'verify_stale',
+  verify_stale: 'verify_stale',
+  verify_failed: 'verify_failed',
+  scope_violation: 'scope_violation',
+  sensitive_file: 'sensitive_file',
+  activation_pending: 'activation_pending',
+})
+
+function normalizeScene(scene) {
+  return SCENE_ALIASES[String(scene || '').trim()] || String(scene || '').trim()
+}
+
+function aiFixPrompt(scene, options = {}) {
+  const missing = shortList(options.missing)
+  if (scene === 'verify_failed') {
+    return '请按失败信息修复代码，然后重新调用 flow_run_verify 验证；不要修改测试或伪造通过结果。'
+  }
+  if (scene === 'scope_violation') {
+    return '请先说明为什么需要修改这些范围外的文件；等我明确同意把文件加入任务卡 scope/new_files 后再修改，否则先撤销越界改动。'
+  }
+  if (scene === 'sensitive_file') {
+    return '请停止直接修改敏感文件，改由用户在本机手动编辑；如果你认为确实需要改，请先征求用户明确确认。'
+  }
+  if (scene === 'activation_pending') {
+    return `请先补齐任务卡缺失字段${missing ? `（${missing}）` : ''}，重新调用 flow_submit_requirement 提交后继续；不要先改代码。`
+  }
+  if (scene === 'no_card') {
+    return '请先调用 flow_submit_requirement 提交任务卡，写清目标、授权范围、验收标准与 verify.cmd；开卡前不要修改代码。'
+  }
+  if (scene === 'auditor_readonly') {
+    return '当前是 auditor 只读审查角色：请只做只读审查并提交审查结论；如需修改代码，请切换/重新领取 executor 角色后再改。'
+  }
+  if (scene === 'cross_review_pending') {
+    return '请先完成 Standards 与 Spec 两项独立交叉复核并提交当前任务卡的审查结论，补齐后再记录 PASS。'
+  }
+  if (scene === 'verify_stale') {
+    return '请重新调用 flow_run_verify(force:true) 取得当前代码的新验证证据，再记录裁定。'
+  }
+  return '请按上面的说明处理后再继续。'
+}
+
 /**
- * 生成四类故障的统一提示。
- * @param {'verify_failed'|'scope_violation'|'sensitive_file'|'activation_pending'} scene
+ * 生成统一三段式故障提示。
+ * @param {'verify_failed'|'scope_violation'|'sensitive_file'|'activation_pending'|'no_card'|'auditor_readonly'|'cross_review_pending'|'verify_stale'} scene
  * @param {object} [options]
  * @returns {string}
  */
-export function friendlyGuidance(scene, options = {}) {
+export function friendlyGuidance(sceneInput, options = {}) {
+  const scene = normalizeScene(sceneInput)
   const mode = guidanceMode(options.mode)
   const guide = mode === 'guide'
   const file = String(options.file || '').trim()
@@ -52,8 +105,7 @@ export function friendlyGuidance(scene, options = {}) {
       text = section(
         '这次验证没有通过，Carlos 暂时不能把任务算作完成。',
         `${cmdPart} 返回了失败${codePart}，说明当前改动还有错误，或者没有达到任务卡上写的要求。`,
-        '把失败输出里的第一条错误发给我，或直接说“按失败信息修一下”；修好后重新运行验证，通过后再记录完成。不要通过修改测试或伪造结果来绕过验证。' +
-          (technical ? '' : ''),
+        '把失败输出里的第一条错误发给我，或直接说“按失败信息修一下”；修好后重新运行验证，通过后再记录完成。不要通过修改测试或伪造结果来绕过验证。',
       )
     } else {
       text = section(
@@ -113,11 +165,71 @@ export function friendlyGuidance(scene, options = {}) {
         '调用 flow_submit_requirement 补齐缺失字段并重新提交任务卡，然后重新执行 flow_claim / flow_dispatch。',
       )
     }
+  } else if (scene === 'no_card') {
+    if (guide) {
+      text = section(
+        '还没有提交任务卡哦。当前会话没有可用于这次操作的任务卡。',
+        '没有任务卡就不知道要改哪些文件、怎么算做完、用什么命令验证，后面的改动也无法核对。',
+        '先调用 flow_submit_requirement 提交任务卡，写清目标、授权范围和验收标准；提交后再领取或派发。',
+      )
+    } else {
+      text = section(
+        '当前会话没有有效任务卡（没有留痕），操作已被门禁拒绝。',
+        '缺少任务卡会导致目标、scope、验收标准与验证证据无绑定，不能继续执行受门禁保护的操作。',
+        '先调用 flow_submit_requirement 提交任务卡（含 goal、quote、scope、acceptance、verify.cmd），再重新执行当前操作。',
+      )
+    }
+  } else if (scene === 'auditor_readonly') {
+    if (guide) {
+      text = section(
+        '审查者（auditor）当前是只读角色，Carlos 拦住了这次修改操作。',
+        '交叉复核必须由独立审查角色完成，审查角色不能一边写代码一边给自己的改动做验收。',
+        '如果只是审查，请保持只读并提交审查结论；如果需要修改代码，请切换或重新领取 executor（执行者）角色后再操作。' +
+          (confirm ? `\n${confirm}` : ''),
+      )
+    } else {
+      text = section(
+        '审查者（auditor）处于只读审查模式，严禁写入或修改工作区文件。',
+        'auditor 角色只允许读取与提交审查结论，防止执行者自批自验。',
+        '只读审查并提交审查结论；如需修改文件，切换到 executor 角色或重新领取执行角色后再写入。' +
+          (confirm ? `\n${confirm}` : ''),
+      )
+    }
+  } else if (scene === 'cross_review_pending') {
+    if (guide) {
+      text = section(
+        '交叉复核还没有完成，Carlos 不能记录 PASS 裁定。',
+        'PASS 前需要 Standards（规范）与 Spec（验收）两项独立审查都提交当前任务卡的结论，并且不能有 FAIL。',
+        '先调用 flow_audit_axes 派发交叉复核，再让审查员提交 flow_audit_submit；补齐后再重新调用 flow_verdict 记录 PASS。',
+      )
+    } else {
+      text = section(
+        '交叉复核审查结论未齐或证据失效，PASS 裁定被阻断。',
+        'PASS 要求当前任务卡的两轴（Standards / Spec）均有绑定 card_ts 的通过结论且无 FAIL。',
+        '先调用 flow_audit_axes 派发审查，再由审查员逐轴提交 flow_audit_submit；证据齐全后重新 flow_verdict。',
+      )
+    }
+  } else if (scene === 'verify_stale') {
+    if (guide) {
+      text = section(
+        '这次验证结果已经过期，Carlos 不能拿旧验证记录来记 PASS。',
+        '验证通过后代码或仓库状态又发生了变化，旧验证证据不再代表当前改动。',
+        '重新运行 flow_run_verify(force:true) 验证当前代码，取得新证据后再记录裁定。',
+      )
+    } else {
+      text = section(
+        '验证证据已过期（STALE），不能记录 PASS 裁定。',
+        '验证通过后的代码或仓库指纹发生变化，旧验证 evidence 与当前状态不再绑定。',
+        '重新调用 flow_run_verify(force:true) 取得当前代码的验证证据后再 flow_verdict。',
+      )
+    }
   } else {
     text = technical || '遇到一个问题，请先查看原始提示并确认下一步。'
   }
 
-  if (!guide && technical && !text.includes(technical)) {
+  if (guide) {
+    text += `\n【可直接复制给 AI】${aiFixPrompt(scene, options)}`
+  } else if (technical && !text.includes(technical)) {
     text += `\n技术信息：${technical}`
   }
   return text

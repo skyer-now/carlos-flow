@@ -16,6 +16,7 @@ import {
 //   · pathKey —— win32 折叠大小写、其它平台敏感，授权写法与落盘写法必须同口径；
 //   · realTargetPath —— 唯一一份「这条路径真实落在哪里」的解析。
 import { pathKey, realTargetPath, isSecretBearingPath } from './card.js'
+import { isProtectedInstructionFile, scopeHasExactFile } from './judge/paths.js'
 export { isSecretBearingPath }
 import { hasSecretContent } from './secret-paths.js'
 // 子 Agent 结果落盘前必须脱敏。此前只调用、没有导入，导致 saveAgentResult
@@ -3317,6 +3318,11 @@ export function enforceScope(scope, cwd, diffFiles) {
 
   for (const file of diffFiles) {
     const fileKey = pathKey(file)
+    // 提示指令文件必须被精确文件条目授权，目录级 scope 前缀不算。
+    if (isProtectedInstructionFile(file) && !scopeHasExactFile(scope, file, targetCwd)) {
+      violations.push(`${file}（提示指令文件必须精确列入 scope，目录前缀无效）`)
+      continue
+    }
     // 1. 检查是否在普通文件级/目录级 scope 内
     let allowed = false
     for (const scopePath of scopeSet) {
