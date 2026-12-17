@@ -63,14 +63,14 @@
 
 ---
 
-### Cindy 自动激活接续提示（本地修补）
+### Cindy 自动激活与已有卡静默处理（本地修补）
 
-`flow_trigger_check` 在本轮达到原有触发条件、但因已有卡而拒绝重新开卡时，额外返回 `resume_required: true`。包括锁内发现卡片已出现的竞争路径；不改变卡片、验证、领取或裁定状态。`main.js` 仅在 `will-user-message` 返回 `should_trigger: true` 且该标志为真时追加一次简短提示：先查询当前状态，区分续接与新需求，不凭提示覆盖旧卡、不自动重验。不改变只读保护、限流、占位卡清退规则、工具参数及请求预算；没有该标志的旧后端继续原样放行。
+`flow_trigger_check` 在本轮达到原有触发条件、但因已有卡而拒绝重新开卡时，额外返回 `resume_required: true`。包括锁内发现卡片已出现的竞争路径；不改变卡片、验证、领取或裁定状态。`main.js` 在 `will-user-message` 收到 `should_trigger: true` 且 `resume_required` 为真时，只完成后台状态核验并原样放行（`allow`），不在用户可见正文追加任何接续提示；不凭状态覆盖旧卡、不自动重验。首次自动开卡仍按原规则追加激活提示。不改变只读保护、限流、占位卡清退规则、工具参数及请求预算；没有该标志的旧后端继续原样放行。
 
 #### 生效范围（宿主能力边界，2026-12-01 实测确认）
 
 1. **Orca 会话不会被询问。** 宿主 `subscriptionGateway.ts` 的 `screenUserMessage` 在进入钩子循环前先做会话资格判定：`isGhostEligibleSessionRow` 要求 `source ∈ {desktop, shared, plugin}` **且 `orcaRole == null`**；不合格会话直接 `return { action: 'allow' }`，钩子根本不会下发。
-   实测：当前验收会话 `sessions` 行为 `source=desktop, orca_role=lead`，因此收不到接续提示属于**宿主设计下的预期行为**，不是插件故障，也不能靠改插件绕过。
+   实测：当前验收会话 `sessions` 行为 `source=desktop, orca_role=lead`，因此收不到自动激活提示属于**宿主设计下的预期行为**，不是插件故障，也不能靠改插件绕过。
    推论（未验证）：Orca Lead / Worker 会话下的自动激活在本架构下无法通过 `will-user-message` 生效；能否等价接入需宿主侧诊断，不在本仓库修补范围。
 2. **`will-start-turn` 不是消息钩子。** 它是宿主控制节点（`runtime.ts` 的 `screenGhostControlPoint`），只有用户在任务「前置检查」里显式选定本插件时才被询问；普通用户消息永远不会走该分支。它不能替代 `will-user-message`。
 3. **VM 模拟不等于桌面验收。** 下述测试只证明「钩子被调用时能产出正确裁决」，不证明已安装插件已加载修补、真实冷启动落在预算内、宿主确实下发了事件，也不证明 AI 已遵循提示。
@@ -88,7 +88,7 @@
 | `last.node_ok` / `last.node_is_error` | node 请求是否成功、MCP 结果是否 `isError` |
 | `last.parse_ok` | 结果 JSON 是否解析成功（未拿到响应时为 `null`，不冒充成功） |
 | `last.should_trigger` / `activated` / `resume_required` | 后端判定 |
-| `last.decision` | `rewrite_activation` / `rewrite_resume` / `allow_no_trigger` / `allow_node_error` / `allow_no_result` / `allow_verdict_error` |
+| `last.decision` | `rewrite_activation` / `allow_resume_silent` / `rewrite_judge_reminder` / `allow_no_trigger` / `allow_node_error` / `allow_no_result` / `allow_verdict_error` |
 | `last.error_class` | 仅白名单：`timeout` / `aborted` / `node_unavailable` / `internal`（不存原始错误文本） |
 | `last.verdict_sent` | 是否已发出裁决 |
 | `last.duration_ms` | 从收到事件到裁决结束的耗时 |
@@ -101,11 +101,21 @@
 
 #### 测试契约
 
-`node test/cindy-activation-resume.mjs` 使用隔离状态目录、真实 MCP 后端与 VM 中的真实 `main.js`；覆盖五类旧卡提示及状态逐字节不变、首次开卡、只读放行、一次请求和原预算，并验证诊断与裁决一致、`node` 失败与「后端未触发」可区分、诊断不存正文/路径/原始错误。它**不覆盖**会话资格判定、钩子投递、cold start 时延与真实桌面送达 —— 这几项只能在普通（非 Orca）桌面会话里按上文三条判据验收。
+`node test/cindy-activation-resume.mjs` 使用隔离状态目录、真实 MCP 后端与 VM 中的真实 `main.js`；覆盖五类已有卡静默放行及状态逐字节不变、首次开卡、只读放行、一次请求和原预算，并验证诊断与裁决一致、`node` 失败与「后端未触发」可区分、诊断不存正文/路径/原始错误。它**不覆盖**会话资格判定、钩子投递、cold start 时延与真实桌面送达 —— 这几项只能在普通（非 Orca）桌面会话里按上文三条判据验收。
 
 Cindy 0.1.150 对应官方 tag 提交 `49da5e4cefdedc7b486e1371c8e8bc5e5dcf2815`：`subscriptionGateway.ts` 的 `screenUserMessage/askOne` 仅向消息钩子发送 sessionId、text 及可选 model；`will-start-turn` 契约同样没有项目目录及近期消息。`session_context` 是工具调用注入，不是消息事件字段。本轮不增加历史读取权限、不猜 cwd、不从活动窗口或其他会话拼接历史，项目绑定缺口保留待后续宿主能力核实。不能将工具调用的上下文能力冒称为消息钩子的现成字段。
 
 测试范围与局限见上文「测试契约」一节；源码修补不等于安装或发布。
+
+### 主流程结构化卡片与模式口令（公版）
+
+- **模式口令生效**：`applyVerifiedModeSwitch(sid, text)` 在 Cindy 私有方法 `carlos/user-turn` 与 OpenCode prompt 钩子的已核实用户消息入口运行，复用 `detectModeSwitchCommand`；命中时在短锁内更新 `state.mode` / `mode_ts` 并记 `mode_on` 审计，响应返回 `mode` / `mode_switched`。只接受完整肯定短口令；引用、否定、疑问、代码块、方案讨论不切换，也不改卡片、证据或验证状态。
+- **OpenCode 回执与不改写原话**：OpenCode 2.4.2 V2 插件上下文无 toast / synthetic 对外提示通道；模式切换、自动激活与检查点提醒改为在下一次 `session.hook("context")` 作为系统信息文本（`system` 条目）交给模型，只在一轮消费一次，不拼进用户原话或 `prompt.text`，也不以用户身份插入 synthetic 消息。OpenCode 桌面端用户本人判定：顶层会话且 metadata 为空或只含 `agent/attachments/comments/displayText/model`；出现其它键（如 `source`）或子会话一律拒绝。真机显示与模型回复仍待验收，不把写入系统上下文当作用户已看到。
+- **模式切换回执**：`flow_mode` / `carlos_manage(action:"mode")` 幂等返回 `mode`、`mode_label`、`mode_switched`，并附 `cindy_ui_card`、`cindy_ui_structured`、`card_hint`。`flow_status` 返回 `mode` / `mode_label` / `mode_ts`。
+- **主流程卡片回执（零新增权限）**：`src/flow-cards.js` 生成 `cindy_ui_card`（`cindy-ui` 代码块）、`cindy_ui_structured`（同一组 JSON 操作）与 `card_hint` 展示要求。开卡/补齐回执带任务卡卡片（目标、范围、验收、待补项与风险档位，按钮含补齐任务卡、查看状态与切换对立模式）；`flow_trigger_check` 激活成功回执带「Carlos 已自动激活」卡片；`flow_mode` 带模式卡。按钮只含原生 `send` 文本指令，不代点、不自动发送。
+- **洞察/验证/裁定卡片**：`insights_card` 保留兼容，同时返回同一协议的 `cindy_ui_card` / `cindy_ui_structured` / `card_hint`；小白的按钮文案为「🌱 一键发给 AI 修复」，专业模式为「🚀 一键发送修复指令」；0 命中仍完全静默。
+- **宿主边界**：主流程卡片字段只在宿主判定为 Cindy（`hostForInsights(context, sessionId) === 'cindy'`）时返回；OpenCode、Claude Code、Codex、通用 MCP/CLI 及直连 stdio 不返回 `cindy_ui_card` / `cindy_ui_structured` / `card_hint`（只保留 `mode`、`card` 等纯数据字段），避免要求模型输出宿主无法渲染的 `cindy-ui` 代码块。
+- **展示边界**：卡片走工具回执，不依赖会被 Orca 会话跳过的 `will-*` 消息钩子，普通任务与团队任务均可拿到；但响应签发不等于界面已展示或按钮已点击，真实显示仍取决于模型按 `card_hint` 原样输出 `cindy-ui` 代码块；`insights_display_verified` / 真实点击回执仍未取得，不伪造为已验证。
 
 ### 调研/方案互审
 

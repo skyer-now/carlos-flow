@@ -1,0 +1,212 @@
+// OpenCode 插件回归：按 OpenCode 2.4.2 真实插件上下文形状（无 toast、无 synthetic 对外提示）
+// 验证：桌面端 metadata 的用户本人判定、模式口令切换、系统上下文回执，不改写用户原话。
+import test, { after } from 'node:test'
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+import { JUDGE_WORKSPACE, cleanupJudgeWorkspace } from './_judge-workspace.mjs'
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
+const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'carlos-opencode-notice-'))
+const FLOW_HOME = path.join(TMP, 'flow')
+const CONFIG_ROOT = path.join(TMP, 'config')
+const OPENCODE_DIR = path.join(CONFIG_ROOT, 'opencode')
+const PROJ = path.join(TMP, 'proj')
+fs.mkdirSync(OPENCODE_DIR, { recursive: true })
+fs.mkdirSync(PROJ, { recursive: true })
+fs.writeFileSync(path.join(PROJ, 'app.js'), 'export const ok = 1\n')
+fs.writeFileSync(path.join(OPENCODE_DIR, 'opencode.json'), JSON.stringify({
+  mcp: { 'carlos-flow': { type: 'local', command: [process.execPath, path.join(ROOT, 'src', 'index.js')] } },
+}))
+
+process.env.CARLOS_FLOW_HOME = FLOW_HOME
+process.env.CARLOS_JUDGE = ''
+process.env.XDG_CONFIG_HOME = CONFIG_ROOT
+delete process.env.CARLOS_FLOW_ROOT
+
+const judgePlugin = (await import(pathToFileURL(path.join(ROOT, 'plugins', 'carlos-flow-judge.js')).href)).default
+const triggerPlugin = (await import(pathToFileURL(path.join(ROOT, 'plugins', 'carlos-flow-trigger.js')).href)).default
+const { loadState, saveState, defaultState } = await import('../src/state.js')
+const S = await import('../src/judge/session-state.js')
+const core = await import('../src/judge/core.js')
+const { autoRuleDecision } = await import('../src/judge/rule-verdict.js')
+const { guideError } = await import('../src/handlers/shared.js')
+const { friendlyGuidance } = await import('../src/friendly-guidance.js')
+
+after(() => {
+  try { fs.rmSync(TMP, { recursive: true, force: true }) } catch { /* 忽略清理失败 */ }
+  cleanupJudgeWorkspace(JUDGE_WORKSPACE)
+})
+
+const DESKTOP_METADATA = (text) => ({
+  agent: 'build',
+  attachments: [],
+  comments: [],
+  displayText: text,
+  model: { providerID: 'mock', modelID: 'm1' },
+})
+
+function makeContext(sessions = {}) {
+  const hooks = {}
+  const synthetic = []
+  const context = {
+    location: { directory: PROJ },
+    tool: { hook: (name, fn) => { hooks['tool.' + name] = fn } },
+    session: {
+      hook: (name, fn) => { hooks['session.' + name] = fn },
+      get: async ({ sessionID }) => sessions[sessionID] ?? { id: sessionID },
+      synthetic: async (payload) => { synthetic.push(payload) },
+    },
+  }
+  return { context, hooks, synthetic }
+}
+
+function nextSystem(hooks, sid) {
+  const ev = { sessionID: sid, system: [], messages: [] }
+  const hook = hooks['session.context']
+  assert.equal(typeof hook, 'function', '必须注册 context 系统上下文钩子')
+  const out = hook(ev)
+  if (out && typeof out.then === 'function') throw new Error('context 钩子应同步修改 system')
+  return ev.system
+}
+
+test('桌面端真实 metadata 被认定为用户本人；模式口令切换并只在系统上下文回执，不改原话', async () => {
+  const { context, hooks, synthetic } = makeContext()
+  await judgePlugin.setup(context)
+  const prompt = hooks['session.prompt']
+  assert.equal(typeof prompt, 'function')
+
+  const ev = { sessionID: 'oc-mode-toast', metadata: DESKTOP_METADATA('开启小白模式'), prompt: { text: '开启小白模式' } }
+  await prompt(ev)
+  assert.equal(ev.prompt.text, '开启小白模式', '不得改写用户原话')
+  assert.equal(loadState('oc-mode-toast').mode, 'guide', '桌面端真实 metadata 必须能切换模式')
+  assert.equal(synthetic.length, 0, '不得以用户身份插入 synthetic 消息')
+
+  const firstSystem = nextSystem(hooks, 'oc-mode-toast')
+  assert.equal(firstSystem.length, 1)
+  assert.match(firstSystem[0].text, /已切换到小白模式/)
+  assert.equal(firstSystem[0].type, 'text')
+
+  const laterSystem = nextSystem(hooks, 'oc-mode-toast')
+  assert.equal(laterSystem.length, 1)
+  assert.match(laterSystem[0].text, /当前模式：小白模式/)
+
+  const secondEv = { sessionID: 'oc-mode-toast', metadata: DESKTOP_METADATA('开启小白模式'), prompt: { text: '开启小白模式' } }
+  await prompt(secondEv)
+  assert.match(nextSystem(hooks, 'oc-mode-toast')[0].text, /当前已是小白模式/)
+
+  const negative = { sessionID: 'oc-mode-toast', metadata: DESKTOP_METADATA('不要把模式切回专业模式'), prompt: { text: '不要把模式切回专业模式' } }
+  await prompt(negative)
+  assert.equal(loadState('oc-mode-toast').mode, 'guide')
+  assert.equal(nextSystem(hooks, 'oc-mode-toast').some((p) => /已切回专业模式|已切换到小白模式/.test(p.text)), false)
+
+  const back = { sessionID: 'oc-mode-toast', metadata: DESKTOP_METADATA('切回专业模式'), prompt: { text: '切回专业模式' } }
+  await prompt(back)
+  assert.equal(loadState('oc-mode-toast').mode, 'pro')
+  assert.match(nextSystem(hooks, 'oc-mode-toast')[0].text, /已切回专业模式/)
+})
+
+test('非桌面用户 metadata（插件来源标记/子会话）仍拒绝；检查点提醒只进系统上下文，不改原话', async () => {
+  const { context, hooks, synthetic } = makeContext({
+    'oc-child': { id: 'oc-child', parentID: 'parent-1' },
+  })
+  await judgePlugin.setup(context)
+  const prompt = hooks['session.prompt']
+
+  const automated = { sessionID: 'oc-automation', metadata: { source: 'automation' }, prompt: { text: '开启小白模式' } }
+  await prompt(automated)
+  assert.equal(loadState('oc-automation').mode, 'pro', '带插件来源标记不得认作用户本人')
+  assert.equal(nextSystem(hooks, 'oc-automation').length, 0)
+
+  const child = { sessionID: 'oc-child', metadata: { displayText: '开启小白模式' }, prompt: { text: '开启小白模式' } }
+  await prompt(child)
+  assert.equal(loadState('oc-child').mode, 'pro', '子会话不得认作用户本人')
+  assert.equal(nextSystem(hooks, 'oc-child').length, 0)
+
+  const st = S.loadSession('oc-reminder', process.env)
+  st.session.unresolved = true
+  assert.equal(S.saveSession(st, process.env), true)
+  const remindEv = { sessionID: 'oc-reminder', metadata: DESKTOP_METADATA('继续处理'), prompt: { text: '继续处理' } }
+  await prompt(remindEv)
+  assert.equal(remindEv.prompt.text, '继续处理', '提醒不得拼进用户原话')
+  const sys = nextSystem(hooks, 'oc-reminder')
+  assert.equal(sys.length, 1)
+  assert.match(sys[0].text, /上一轮检查点发现的问题尚未处理/)
+  assert.equal(synthetic.length, 0)
+})
+
+test('自动激活成功后通过系统上下文提示 Carlos 已启用，不改写原话、不插入 synthetic 消息', async () => {
+  const { context, hooks, synthetic } = makeContext()
+  await triggerPlugin.setup(context)
+  const prompt = hooks['session.prompt']
+  assert.equal(typeof prompt, 'function')
+  const text = '实现工作流门禁功能，修改代码并运行测试验证，修复bug和重构模块'
+  const ev = { sessionID: 'oc-trigger-toast', metadata: DESKTOP_METADATA(text), prompt: { text } }
+  await prompt(ev)
+  assert.equal(ev.prompt.text, text)
+  assert.equal(loadState('oc-trigger-toast').has_card || !!loadState('oc-trigger-toast').card, true)
+  assert.equal(synthetic.length, 0, '不得以用户身份插入 synthetic 消息')
+
+  const sys = nextSystem(hooks, 'oc-trigger-toast')
+  assert.equal(sys.length, 1)
+  assert.equal(sys[0].type, 'text')
+  assert.match(sys[0].text, /Carlos 已启用/)
+  assert.match(sys[0].text, /carlos_manage\(action:"status"\)/)
+
+  const again = nextSystem(hooks, 'oc-trigger-toast')
+  assert.equal(again.length, 0, '激活提示只交一次，不重复刷')
+})
+
+
+test('四类故障统一三段提示：OpenCode 越界/敏感文件拦截与小白、专业两种说法', () => {
+  fs.writeFileSync(path.join(PROJ, '.env'), 'SECRET=test\n')
+  const card = { goal: '测试提示', quote: '用户原话', scope: ['app.js'], acceptance: ['通过'], verify: { cmd: 'node -e 0' }, env: { project: PROJ } }
+  const st = { ...defaultState(), mode: 'guide', card, card_ts: Date.now(), last_user_ts: Date.now(), claimed: true }
+  saveState('oc-guidance', st)
+
+  for (const scene of ['verify_failed', 'scope_violation', 'sensitive_file', 'activation_pending']) {
+    for (const mode of ['guide', 'pro']) {
+      const text = friendlyGuidance(scene, { mode, file: '.env', files: ['.env'], missing: ['scope'] })
+      assert.match(text, /【发生了什么】/, scene + '/' + mode)
+      assert.match(text, /【为什么】/, scene + '/' + mode)
+      assert.match(text, /【你现在该怎么做】/, scene + '/' + mode)
+    }
+  }
+
+  const cred = core.onPermissionEvaluate({
+    env: process.env, sid: 'oc-guidance', platform: 'test', agent: 'build', cwd: PROJ, mode: 'guide',
+    action: 'edit', resources: ['.env'],
+  })
+  assert.equal(cred.action, 'nag')
+  assert.equal(cred.code, 'credential_write')
+  assert.match(cred.message, /【发生了什么】/, '小白模式也必须有三段提示')
+  assert.ok(cred.message.includes('确认 ' + cred.confirmation.code), '确认方式仍必须交给用户')
+
+  const scope = core.onPermissionEvaluate({
+    env: process.env, sid: 'oc-guidance', platform: 'test', agent: 'build', cwd: PROJ, mode: 'guide',
+    action: 'edit', resources: ['other.js'],
+  })
+  assert.equal(scope.action, 'nag')
+  assert.equal(scope.code, 'scope_violation')
+  assert.match(scope.message, /【你现在该怎么做】/)
+
+  const allowed = core.onPermissionEvaluate({
+    env: process.env, sid: 'oc-guidance', platform: 'test', agent: 'build', cwd: PROJ, mode: 'guide',
+    action: 'edit', resources: ['app.js'],
+  })
+  assert.equal(allowed.action, 'allow', '授权范围内的文件仍正常放行')
+
+  const auto = autoRuleDecision({ paths: ['.env'], root: PROJ, mode: 'guide' })
+  assert.equal(auto.ok, false)
+  assert.match(auto.reason, /【发生了什么】/)
+  assert.match(auto.reason, /【你现在该怎么做】/)
+
+  const actGuide = guideError({ mode: 'guide', card, activation_pending: ['acceptance', 'verify.cmd'] }, '激活占位卡尚未补齐（待补：acceptance、verify.cmd）')
+  assert.match(actGuide.message, /【发生了什么】/)
+  assert.match(actGuide.message, /【为什么】/)
+  const actPro = guideError({ mode: 'pro', card, activation_pending: ['acceptance', 'verify.cmd'] }, '激活占位卡尚未补齐（待补：acceptance、verify.cmd）')
+  assert.match(actPro, /【发生了什么】/)
+  assert.match(actPro, /激活占位卡尚未补齐/)
+})

@@ -1,7 +1,8 @@
 // infra 领域：真实工具实现与原始契约。
 import { requestDigest, userAuthorized } from '../user-grants.js'
 import { getRuntimeInsights, hostForInsights } from '../insights-runtime.js'
-import { renderInsightsForHost } from '../../ui/insights-renderer.js'
+import { renderInsightsForHost, renderInsightsCardOps } from '../../ui/insights-renderer.js'
+import { FLOW_CARD_HINT, MODE_LABELS, attachFlowCard, buildModeCard, normalizeMode } from '../flow-cards.js'
 import { realTargetPath, pathKey } from '../card.js'
 import {
   audit,
@@ -73,18 +74,24 @@ const TOOLS = [
       },
       required: ['mode'],
     },
-    handler: async (args) => {
+    handler: async (args, context) => {
       const { sessionId, mode, reason } = args
       const sid = sessionId || 'unknown'
       let nextMode = mode
+      let previousMode = null
       await commitState(sid, (latest) => {
         bindAuditVersion(sid, latest)
+        previousMode = normalizeMode(latest.mode)
         latest.mode = mode
         latest.mode_ts = Date.now()
         nextMode = latest.mode
       })
       audit('decision', sid, { kind: 'mode_on', mode: mode, reason: reason })
-      return ok({ mode: nextMode })
+      return ok(attachFlowCard({
+        mode: nextMode,
+        mode_label: MODE_LABELS[normalizeMode(nextMode)],
+        mode_switched: previousMode !== normalizeMode(nextMode),
+      }, hostForInsights(context, sid) === 'cindy' ? buildModeCard(nextMode, { from: previousMode }) : null))
     },
   },
 {
@@ -212,6 +219,9 @@ const TOOLS = [
           sessionId,
           has_card: !!state.card,
           tier: state.tier,
+          mode: normalizeMode(state.mode),
+          mode_label: MODE_LABELS[normalizeMode(state.mode)],
+          mode_ts: state.mode_ts || 0,
           dispatch_count: state.dispatch_count,
           max_dispatch: MAX_DISPATCH,
           verdict: state.verdict,
@@ -287,6 +297,11 @@ const TOOLS = [
         if (a.detail === 'full') {
           result.insights = projection.visible
           result.insights_text = renderInsightsForHost(projection.visible, { host: hostForInsights(context, sessionId) })
+          if (result.insights_text && result.insights_text.includes('```cindy-ui')) {
+            result.cindy_ui_card = result.insights_text
+            result.cindy_ui_structured = renderInsightsCardOps(projection.visible)
+            result.card_hint = FLOW_CARD_HINT
+          }
         }
         if (projection.diagnostics.length) {
           result.insights_evidence_state = projection.evidenceState

@@ -28,6 +28,7 @@ import { TOOLS as READ_ARTIFACT_TOOLS } from './read-artifact.js'
 import { collectVerifyFailure } from '../failure-memory.js'
 import { resolveTaskWorkdir, markTaskRunning, clearTaskRunning } from '../worktree.js'
 import { attachInsightFailure, captureInsightFileList, collectRuntimeInsightOptions, issueRuntimeInsights, hostForInsights } from '../insights-runtime.js'
+import { friendlyGuidance } from '../friendly-guidance.js'
 
 /**
  * 从测试失败日志中提取结构化 findings: [{ file, line, message }]
@@ -428,9 +429,11 @@ const TOOLS = [
         runtimeOptions.diagnostics.push(...beforeArtifacts.diagnostics, ...afterArtifacts.diagnostics)
         if (beforeArtifacts.diagnostics.length || afterArtifacts.diagnostics.length) runtimeOptions.build_artifact_residue = []
         const projection = issueRuntimeInsights(readAuditState(sessionId), { sessionId, runtimeOptions, host: hostForInsights(context, sessionId) })
+        const friendlyMessage = !result.ok ? friendlyGuidance('verify_failed', { mode: state.mode, command: verifiedCmd, exitCode: result.exitCode }) : null
         return ok({
           ...presented,
           findings,
+          ...(friendlyMessage ? { friendly_message: friendlyMessage, guidance_scene: 'verify_failed' } : {}),
           cwd: workdir || process.cwd(),
           ...(projection.visible.length ? { insights: projection.visible, insights_text: projection.text, insights_delivery: 'issued', insights_display_verified: false, insights_click_verified: false, insights_boundary: projection.boundary } : {}),
           ...(projection.diagnostics.length ? { insights_evidence_state: projection.evidenceState, insights_diagnostics: projection.diagnostics } : {}),

@@ -39,16 +39,7 @@ function findRoot() {
   const here = dirname(fileURLToPath(import.meta.url));
   const candidates = [];
   if (process.env.CARLOS_FLOW_ROOT) candidates.push(resolve(process.env.CARLOS_FLOW_ROOT));
-  candidates.push(resolve(here, ".."));
-  for (const name of PKG_NAMES) {
-    candidates.push(
-      join(here, "..", "..", "node_modules", name),
-      join(here, "..", "..", "..", "node_modules", name),
-      join(homedir(), ".config", "opencode", "node_modules", name),
-      join(homedir(), "AppData", "Roaming", "opencode", "node_modules", name),
-    );
-  }
-  // 兜底：opencode.json 里 carlos-flow MCP 的启动参数通常指向 <root>/src/index.js
+  // 宿主配置优先于本地副本：MCP 的启动参数通常指向 OpenCode 实际使用的内核根目录。
   for (const cfg of [
     join(process.env.XDG_CONFIG_HOME || join(homedir(), ".config"), "opencode", "opencode.json"),
     join(homedir(), ".config", "opencode", "opencode.json"),
@@ -60,6 +51,15 @@ function findRoot() {
       const entry = Array.isArray(cmd) ? cmd.find((x) => typeof x === "string" && /index\.js$/.test(x)) : null;
       if (entry) candidates.push(resolve(dirname(entry), ".."));
     } catch { /* 没有该配置：忽略 */ }
+  }
+  candidates.push(resolve(here, ".."));
+  for (const name of PKG_NAMES) {
+    candidates.push(
+      join(here, "..", "..", "node_modules", name),
+      join(here, "..", "..", "..", "node_modules", name),
+      join(homedir(), ".config", "opencode", "node_modules", name),
+      join(homedir(), "AppData", "Roaming", "opencode", "node_modules", name),
+    );
   }
   for (const c of candidates) {
     try { if (existsSync(join(c, "src", "judge", "core.js"))) return c; } catch { /* 忽略 */ }
@@ -109,6 +109,45 @@ function loadGrants() {
   return grantsPromise;
 }
 
+let modeCommandPromise = null;
+function loadModeCommand() {
+  if (!modeCommandPromise) {
+    modeCommandPromise = (async () => {
+      const root = findRoot();
+      if (!root) return null;
+      try { return await import(pathToFileURL(join(root, "src", "mode-command.js")).href); } catch { return null; }
+    })();
+  }
+  return modeCommandPromise;
+}
+
+let flowStateModule = null;
+let flowStatePromise = null;
+function loadFlowState() {
+  if (!flowStatePromise) {
+    flowStatePromise = (async () => {
+      const root = findRoot();
+      if (!root) return null;
+      try {
+        flowStateModule = await import(pathToFileURL(join(root, "src", "state.js")).href);
+        return flowStateModule;
+      } catch { return null; }
+    })();
+  }
+  return flowStatePromise;
+}
+
+async function currentFlowMode(sid) {
+  try {
+    await loadFlowState();
+    if (flowStateModule && typeof flowStateModule.loadState === "function") {
+      const st = flowStateModule.loadState(sid);
+      return st && st.mode === "guide" ? "guide" : "pro";
+    }
+  } catch { /* 读不到模式按专业模式，保留技术细节 */ }
+  return "pro";
+}
+
 let corePromise = null;
 function loadCore() {
   if (!corePromise) {
@@ -130,6 +169,47 @@ function loadCore() {
   }
   return corePromise;
 }
+
+// 系统上下文回执：OpenCode 2.4.2 插件上下文没有 toast/synthetic 对外提示；
+// 改为在下一次 context 钩子里把提示作为系统信息交给模型，不改写用户原话、不冒充用户消息。
+const pendingNotices = new Map();
+const NOTICE_TTL_MS = 5 * 60 * 1000;
+function queueSystemNotice(sid, text) {
+  if (!sid || !text) return;
+  const now = Date.now();
+  for (const [key, value] of pendingNotices) {
+    if (!value || now - value.ts > NOTICE_TTL_MS) pendingNotices.delete(key);
+  }
+  if (pendingNotices.size >= 200 && !pendingNotices.has(sid)) {
+    const first = pendingNotices.keys().next().value;
+    if (first !== undefined) pendingNotices.delete(first);
+  }
+  const existing = pendingNotices.get(sid);
+  const combined = existing && now - existing.ts <= NOTICE_TTL_MS ? existing.text + "\n" + text : text;
+  pendingNotices.set(sid, { text: combined, ts: now });
+}
+function takeSystemNotice(sid) {
+  const entry = pendingNotices.get(sid);
+  if (!entry) return "";
+  pendingNotices.delete(sid);
+  return Date.now() - entry.ts <= NOTICE_TTL_MS ? entry.text : "";
+}
+function systemTextPart(text, source) {
+  return { type: "text", text, metadata: { source: source || "carlos-flow" } };
+}
+function modeNoticeText(modeSwitch) {
+  const guide = modeSwitch.mode === "guide";
+  const switched = modeSwitch.switched === true;
+  if (guide) {
+    return switched
+      ? "[Carlos 工作流] 用户刚通过模式口令切换到小白模式，请在回复中简短确认“已切换到小白模式”，不要提及本系统说明。"
+      : "[Carlos 工作流] 用户发送了模式口令，当前已是小白模式，请简短确认“当前已是小白模式”，不要提及本系统说明。";
+  }
+  return switched
+    ? "[Carlos 工作流] 用户刚通过模式口令切回专业模式，请在回复中简短确认“已切回专业模式”，不要提及本系统说明。"
+    : "[Carlos 工作流] 用户发送了模式口令，当前已是专业模式，请简短确认“当前已是专业模式”，不要提及本系统说明。";
+}
+const GUIDE_SYSTEM_TEXT = "[Carlos 工作流] 当前模式：小白模式（guide）。回复使用通俗中文、少讲术语、先给结论。";
 
 function withTimeout(promise, ms) {
   let timer;
@@ -153,34 +233,63 @@ function remember(sid, agent) {
 // prompt 钩子对所有会话都会触发：子 Agent 会话（主 Agent 用 task 工具派活时，提示词以用户消息身份
 // 进入子会话）、自动化与其它插件程序化发出的消息也走这里。这些文本不是用户本人输入，
 // 若当成可信输入，Agent 就能在子会话里写「免检」或替用户兑换确认码。
-// 因此只有「顶层会话（没有父会话）且不带程序化来源标记」的消息才算用户本人输入；
-// 查不到会话信息时按不可信处理（放宽类操作宁可不认，也不误认）。
-async function isUserAuthored(sid, metadata, getSession) {
-  if (metadata && typeof metadata === "object" && Object.keys(metadata).length) return false;
-  if (typeof getSession !== "function") return false;
+// OpenCode 桌面端真实用户消息会携带固定 5 项展示 metadata（agent/attachments/comments/displayText/model）；
+// 只允许这些键或空 metadata，并仍要求顶层会话（无 parentID）。出现其它键（如插件 source）、
+// 非对象 metadata、子会话、会话查不到时一律按不可信处理（fail-closed）。
+const DESKTOP_USER_METADATA_KEYS = new Set(["agent", "attachments", "comments", "displayText", "model"]);
+function metadataAuthDecision(metadata) {
+  if (metadata === undefined || metadata === null) return { ok: true, reason: "no_metadata" };
+  if (typeof metadata !== "object" || Array.isArray(metadata)) return { ok: false, reason: "metadata_invalid" };
+  const keys = Object.keys(metadata);
+  if (keys.length === 0) return { ok: true, reason: "empty_metadata" };
+  const unknown = keys.filter((key) => !DESKTOP_USER_METADATA_KEYS.has(key));
+  if (unknown.length) return { ok: false, reason: "metadata_unknown:" + unknown.slice(0, 3).join(",") };
+  return { ok: true, reason: "desktop_metadata" };
+}
+async function classifyUserAuthored(sid, metadata, getSession) {
+  const meta = metadataAuthDecision(metadata);
+  if (!meta.ok) return meta;
+  if (!sid || typeof getSession !== "function") return { ok: false, reason: "session_lookup_unavailable" };
   try {
-    const s = await getSession(sid);
-    return !!s && typeof s === "object" && !s.parentID;
+    const raw = await getSession(sid);
+    const session = raw && typeof raw === "object" && raw.data && typeof raw.data === "object" && raw.id === undefined ? raw.data : raw;
+    if (!session || typeof session !== "object") return { ok: false, reason: "session_not_found" };
+    if (session.parentID) return { ok: false, reason: "child_session" };
+    return { ok: true, reason: meta.reason + "+top_session" };
   } catch {
-    return false;
+    return { ok: false, reason: "session_get_failed" };
   }
 }
+async function isUserAuthored(sid, metadata, getSession) {
+  return (await classifyUserAuthored(sid, metadata, getSession)).ok;
+}
 
-async function handlePrompt(sid, text, cwd, append, verified) {
+async function handlePrompt(sid, text, cwd, verified, hostContext) {
   const core = await loadCore();
   if (!core || !sid) return;
   // 只有确认是用户本人输入时才走可验证入口（可兑换确认码、可开启绕过）；否则只收紧。
   const entry = verified === true ? core.onVerifiedUserMessage : core.onUserMessage;
   const r = entry({ sid, platform: PLATFORM, agent: lastAgent.get(sid), cwd, text });
+  let modeSwitch = null;
   // 同步登记到门禁的可验证用户消息台账（供免检等放宽类操作核验）——同样只登记用户本人输入。
   if (verified === true) {
     try {
       const grants = await loadGrants();
       if (grants) grants.recordVerifiedTurn(sid, text);
     } catch (e) { log("记录用户消息失败", e && e.message); }
+    try {
+      const modeCommand = await loadModeCommand();
+      if (modeCommand) modeSwitch = await modeCommand.applyVerifiedModeSwitch(sid, text);
+    } catch (e) { log("应用模式口令失败", e && e.message); }
   }
   log("prompt", sid, "verified=" + (verified === true), r.kind, "strict=" + r.strict);
-  if (r.reminder && typeof append === "function") append("\n\n" + r.reminder);
+  if (modeSwitch && modeSwitch.matched && modeSwitch.mode) {
+    queueSystemNotice(sid, modeNoticeText(modeSwitch));
+  }
+  if (r.reminder) {
+    // 不再把提醒拼到用户原话；通过系统上下文一次性交给模型，避免冒充用户消息。
+    queueSystemNotice(sid, "[Carlos 工作流] 上一轮检查点发现的问题尚未处理，请先确认并处理后再继续新的改动。");
+  }
 }
 
 async function handleToolBefore(payload, cwd) {
@@ -189,8 +298,9 @@ async function handleToolBefore(payload, cwd) {
   const sid = payload && payload.sessionID;
   const agent = payload && payload.agent;
   remember(sid, agent);
+  const mode = await currentFlowMode(sid);
   const r = core.onToolBefore({
-    sid, platform: PLATFORM, agent, cwd,
+    sid, platform: PLATFORM, agent, cwd, mode,
     tool: payload && payload.tool, input: (payload && payload.input) || {},
   });
   log("tool.before", payload && payload.tool, r.action, r.code || "");
@@ -268,7 +378,7 @@ export const CarlosFlowJudgePlugin = async ({ client, worktree, directory }) => 
       const text = parts.filter((p) => p && p.type === "text").map((p) => p.text).join("\n");
       const sid = input && input.sessionID;
       const verified = await isUserAuthored(sid, null, getSession);
-      await handlePrompt(sid, text, cwd, (extra) => { if (first) first.text += extra; }, verified);
+      await handlePrompt(sid, text, cwd, verified, { client });
     }),
     "tool.execute.before": async (input, output) => {
       // V1 入参不一定带 agent：看不出是不是受管 / 跳过的 agent 时宁可不处理，也不误拦。
@@ -303,8 +413,9 @@ export default {
           remember(sid, ev.agent);
           const core = await loadCore();
           if (!core) return;
+          const mode = await currentFlowMode(sid);
           const r = core.onPermissionEvaluate({
-            sid, platform: PLATFORM, agent: ev.agent, cwd: cwdOf(),
+            sid, platform: PLATFORM, agent: ev.agent, cwd: cwdOf(), mode,
             action: ev.action, resources: ev.resources,
           });
           if (r.action === "nag" && r.mode === "enforce") {
@@ -332,14 +443,31 @@ export default {
         if (evaluateActive) return;
         await guardedToolBefore(cwdOf)(payload);
       });
+      try { await loadFlowState(); } catch { /* 缺少状态模块：context 只不追加模式行 */ }
+      context.session.hook("context", (ev) => {
+        try {
+          const sid = ev && typeof ev.sessionID === "string" ? ev.sessionID : "";
+          if (!sid || !Array.isArray(ev.system)) return;
+          const pending = takeSystemNotice(sid);
+          if (pending) ev.system.push(systemTextPart(pending, "carlos-flow-judge"));
+          if (!pending && flowStateModule && typeof flowStateModule.loadState === "function") {
+            let mode = "pro";
+            try { const st = flowStateModule.loadState(sid); mode = st && st.mode === "guide" ? "guide" : "pro"; } catch { /* 读不到按专业模式 */ }
+            if (mode === "guide") ev.system.push(systemTextPart(GUIDE_SYSTEM_TEXT, "carlos-flow-judge"));
+          }
+        } catch { /* 系统上下文失败不影响请求 */ }
+      });
       context.session.hook("prompt", safe(async (ev) => {
         const prompt = ev && ev.prompt;
         if (!prompt || typeof prompt.text !== "string") return;
         const getSession = context.session && typeof context.session.get === "function"
           ? (id) => context.session.get({ sessionID: id })
           : null;
-        const verified = await isUserAuthored(ev.sessionID, ev.metadata, getSession);
-        await handlePrompt(ev.sessionID, prompt.text, cwdOf(), (extra) => { prompt.text += extra; }, verified);
+        const auth = await classifyUserAuthored(ev.sessionID, ev.metadata, getSession);
+        if (!auth.ok && /模式/.test(prompt.text)) {
+          console.error("[carlos-flow-judge] 模式口令未执行：消息未通过用户本人判定（" + auth.reason + "），sid=" + ev.sessionID);
+        }
+        await handlePrompt(ev.sessionID, prompt.text, cwdOf(), auth.ok, context);
       }));
       context.session.hook("experimental.idle", safe((ev) => handleIdle(context, ev, cwdOf())));
       log("v2 钩子已注册", "cwd=" + cwdOf(), "evaluate=" + evaluateActive, "keys=" + Object.keys(context || {}).join(","), "loc=" + JSON.stringify(context && context.location));

@@ -1,6 +1,7 @@
 // gate-verdict 的两段收尾逻辑（从 gate-verdict.js 拆出，行为不变）。
 import { collectAxisWarnings, isStale, loadState, observeDocAcceptance, generateQASheet, FLOW_HOME } from './shared.js'
 import { issueRuntimeInsights } from '../insights-runtime.js'
+import { FLOW_CARD_HINT } from '../flow-cards.js'
 
 async function postVerdictSideEffects(state, verdict) {
   // 裁定落盘后任务结束：清掉工作区运行标记，允许后续受控清理。
@@ -58,6 +59,11 @@ async function buildVerdictResponse({ state, verdict, notes, sessionId, findings
     result.insights_display_verified = false
     result.insights_click_verified = false
     result.insights_boundary = projection.boundary
+    if (projection.structured && projection.structured.length) {
+      result.cindy_ui_card = projection.text
+      result.cindy_ui_structured = projection.structured
+      result.card_hint = FLOW_CARD_HINT
+    }
   }
   if (verdict === 'PASS') {
     const qaOptions = { stale: isStale(state) }

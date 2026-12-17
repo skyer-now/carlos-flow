@@ -31,6 +31,7 @@ var CATEGORIES = [
       'PASS 只能由已领取 auditor 角色的会话落下（executor 自批会被拒）。',
       'scope 为空的卡按 fail-closed 处理：任何文件改动都算越界。',
       '激活占位卡（activation_pending 非空）必须先补齐 scope / acceptance / verify.cmd，否则 claim / dispatch / verdict 全被拒。',
+      '主流程工具回执含 cindy_ui_card 时，必须在回复中原样展示该 cindy-ui 代码块（保留按钮与 send 指令），不得改写成纯文字或省略；这是跨普通任务与 Orca 团队任务的统一出卡路径。',
     ],
     members: ['flow_submit_requirement', 'flow_claim', 'flow_dispatch', 'flow_verdict', 'carlos_task'],
   },
@@ -71,6 +72,7 @@ var CATEGORIES = [
       'flow_bypass 只能在用户明确说「直接干 / 免检 / 别管流程」时开启，且每次开关都进审计流水。',
       'flow_revert_plan 只出还原计划，绝不自动执行；真正回滚要人工确认。',
       'flow_check_scope 不传 paths 时会自己跑 git diff 取当前改动，用来在裁定前自查越界。',
+      '用户明确说“开启小白模式 / 切回专业模式”等短口令时，真实用户消息入口会在后台切换 state.mode；调用 flow_mode 可幂等取回模式卡，回执含 cindy_ui_card 时须原样展示。',
     ],
     members: [
       'flow_status', 'flow_stats', 'flow_protocol', 'flow_mode', 'flow_bypass', 'flow_cancel', 'flow_add_user_msg',
@@ -85,6 +87,7 @@ var CATEGORIES = [
       '由宿主在收到用户消息时调用；达标时会实际激活（写用户原话 + 开占位卡），而不只是打分。',
       '未达阈值只如实返回评分与决策，不做任何写入 —— 不要把它当「无条件开卡」用。',
       'flow_judge 是判定核心的入口（用户消息登记、旁听记账、回合末检查），通常由宿主钩子自动调用，不需要手动触发。',
+      '触发检查自动激活成功后回执带 cindy_ui_card 激活卡；需引导用户补齐任务卡时原样展示，不把卡片改写为长段提示词。',
     ],
     members: ['flow_trigger_check', 'flow_judge'],
   },
@@ -652,23 +655,20 @@ cindy.onHostMessage(async function (msg) {
         cindy.send({ type: 'event-verdict', hookId: msg.hookId, action: 'rewrite', text: msg.data.text + hint + judgeReminder });
         diag.decision = 'rewrite_activation';
         diag.verdict_sent = true;
-      } else if (promptInfo && promptInfo.should_trigger === true && promptInfo.resume_required === true) {
-        // 只提示重新读取状态，不把已有卡认作本轮授权，也不重复开卡或验证。
-        var resumeHint = '\n\n[Carlos 门禁提示：会话已有任务卡，本次未新开卡。请先调用 carlos_manage(action:"status") 核对当前任务和证据，再判断本轮是续接还是新需求；不得仅凭本提示覆盖旧卡，不要自动重验或重复执行已完成步骤。]';
-        cindy.send({ type: 'event-verdict', hookId: msg.hookId, action: 'rewrite', text: msg.data.text + resumeHint + (judgeInfo && typeof judgeInfo.reminder === 'string' && judgeInfo.reminder ? '\n\n' + judgeInfo.reminder : '') });
-        diag.decision = 'rewrite_resume';
-        diag.verdict_sent = true;
       } else if (judgeInfo && typeof judgeInfo.reminder === 'string' && judgeInfo.reminder) {
         // 没有触发开卡，但上一轮检查点有遗留问题：只提醒一次。
         cindy.send({ type: 'event-verdict', hookId: msg.hookId, action: 'rewrite', text: msg.data.text + '\n\n' + judgeInfo.reminder });
         diag.decision = 'rewrite_judge_reminder';
         diag.verdict_sent = true;
       } else {
-        // 分清两类 allow：node 失败/未解析 vs 后端正常但未触发。
+        // 已有任务卡时不向用户可见正文追加接续指令：后台已完成状态核验，原卡与证据保持不变，
+        // 不重复开卡、不自动重验。分清两类 allow：node 失败/未解析 vs 后端正常但未触发或已有卡静默放行。
         cindy.send({ type: 'event-verdict', hookId: msg.hookId, action: 'allow' });
         diag.verdict_sent = true;
         diag.decision = promptInfo
-          ? 'allow_no_trigger'
+          ? (promptInfo.should_trigger === true && promptInfo.resume_required === true
+              ? 'allow_resume_silent'
+              : 'allow_no_trigger')
           : (diag.error_class ? 'allow_node_error' : 'allow_no_result');
       }
     } catch (e) {

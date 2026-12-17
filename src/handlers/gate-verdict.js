@@ -483,7 +483,8 @@ const TOOLS = [
             })
             insightOptions.scope_violations = scopeCheck.violations || []
             return fail(
-              formatError(
+              guideError(
+                state,
                 '检测到越界改动，不能记录 PASS 裁定：' +
                   (scopeCheck.violations || []).join(', ') +
                   '。这些文件不在卡片 scope 白名单内。' +

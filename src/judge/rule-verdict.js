@@ -9,6 +9,7 @@
 
 import os from 'node:os'
 import path from 'node:path'
+import { friendlyGuidance } from '../friendly-guidance.js'
 import { isSecretForWrite } from '../secret-write.js'
 import { gateStateRoots, isUnderGateState, normalizePath, pathKey } from './paths.js'
 import { resolveRepoRoot } from './repo-root.js'
@@ -71,10 +72,15 @@ export function hostConfigPath(p, { repoRoot, home } = {}) {
  * 任务卡、追加范围与新文件路径自动规则判定：
  * @returns {{ ok: boolean, reason?: string, confirmed_via?: string }}
  */
-export function autoRuleDecision({ paths = [], newFiles = [], root, projectSensitive = [] } = {}) {
+export function autoRuleDecision({ paths = [], newFiles = [], root, projectSensitive = [], mode } = {}) {
   const rRoot = resolveRepoRoot(root || process.cwd())
   const normRepo = normalizePath(rRoot)
   const allPaths = [...(paths || []), ...(newFiles || [])].filter(Boolean)
+  const blocked = (technical, scene, file) => ({
+    ok: false,
+    guidance_scene: scene,
+    reason: friendlyGuidance(scene, { mode, file, technicalMessage: technical }),
+  })
 
   for (const p of allPaths) {
     const abs = path.isAbsolute(p) ? p : path.resolve(rRoot, p)
@@ -82,12 +88,12 @@ export function autoRuleDecision({ paths = [], newFiles = [], root, projectSensi
 
     // 1. 凭据文件写拦截
     if (isSecretForWrite(norm)) {
-      return { ok: false, reason: `目标路径包含敏感密钥凭据（${p}），门禁已自动阻断。这是密钥文件，请您自己修改。` }
+      return blocked(`目标路径包含敏感密钥凭据（${p}），门禁已自动阻断。这是密钥文件，请您自己修改。`, 'sensitive_file', p)
     }
 
     // 2. 宿主工具链与 Git 高敏配置
     if (hostConfigPath(norm, { repoRoot: rRoot })) {
-      return { ok: false, reason: `目标路径属于受保护的宿主配置或 Git 核心目录（${p}），门禁已自动阻断修改。` }
+      return blocked(`目标路径属于受保护的宿主配置或 Git 核心目录（${p}），门禁已自动阻断修改。`, 'sensitive_file', p)
     }
 
     // 3. 门禁状态目录（只有明确落在 .carlos-flow/ 内部或 gateStateRoots 内部时才拦截）
@@ -96,7 +102,7 @@ export function autoRuleDecision({ paths = [], newFiles = [], root, projectSensi
       r && (pathKey(normRepo) === r || pathKey(normRepo).startsWith(r + '/')))
     const isState = !repoInsideStateRoot && isUnderGateState(norm)
     if (isState) {
-      return { ok: false, reason: `目标路径属于门禁状态目录（${p}），禁止通过任务卡直接修改。` }
+      return blocked(`目标路径属于门禁状态目录（${p}），禁止通过任务卡直接修改。`, 'sensitive_file', p)
     }
 
     // 4. 项目级声明敏感路径
@@ -104,7 +110,7 @@ export function autoRuleDecision({ paths = [], newFiles = [], root, projectSensi
       const rel = path.relative(rRoot, abs).replace(/\\/g, '/')
       for (const pattern of projectSensitive) {
         if (rel === pattern || rel.startsWith(pattern + '/')) {
-          return { ok: false, reason: `目标路径命中项目自声明敏感名单（${pattern}），门禁已自动阻断。` }
+          return blocked(`目标路径命中项目自声明敏感名单（${pattern}），门禁已自动阻断。`, 'sensitive_file', p)
         }
       }
     }
@@ -114,7 +120,7 @@ export function autoRuleDecision({ paths = [], newFiles = [], root, projectSensi
   if (newFiles && newFiles.length > 0) {
     const boundaryCheck = checkNewFilesBoundary(rRoot, newFiles)
     if (!boundaryCheck.ok) {
-      return { ok: false, reason: boundaryCheck.reason }
+      return blocked(boundaryCheck.reason, 'scope_violation', newFiles[0])
     }
   }
 
@@ -179,8 +185,13 @@ export function scanArgPaths(input, baseDir) {
  * @returns {{ allow: boolean, reason?: string, auditKind?: string }}
  */
 export function ruleVerdict(event = {}) {
-  const { type, tool, input = {}, command = '', targets = [], cwd = process.cwd(), repoRoot } = event
+  const { type, tool, input = {}, command = '', targets = [], cwd = process.cwd(), repoRoot, mode } = event
   const rRoot = resolveRepoRoot(repoRoot || cwd)
+  const blocked = (technical, scene, file) => ({
+    allow: false,
+    guidance_scene: scene,
+    reason: friendlyGuidance(scene, { mode, file, technicalMessage: technical }),
+  })
 
   // 1. 写类工具与写目标判定
   if (type === 'write' || /write|edit|patch/i.test(tool)) {
@@ -192,14 +203,14 @@ export function ruleVerdict(event = {}) {
     for (const p of tList) {
       const norm = normalizePath(p, cwd)
       if (isSecretForWrite(norm)) {
-        return { allow: false, reason: `目标路径属于凭据文件（${p}），门禁已自动阻断写入。这是密钥文件，请您自己修改。` }
+        return blocked(`目标路径属于凭据文件（${p}），门禁已自动阻断写入。这是密钥文件，请您自己修改。`, 'sensitive_file', p)
       }
       if (hostConfigPath(norm, { repoRoot: rRoot })) {
-        return { allow: false, reason: `目标路径属于受保护的宿主配置或 Git 目录（${p}），门禁已自动阻断写入。` }
+        return blocked(`目标路径属于受保护的宿主配置或 Git 目录（${p}），门禁已自动阻断写入。`, 'sensitive_file', p)
       }
       const low = (norm || '').toLowerCase()
       if (isUnderGateState(norm)) {
-        return { allow: false, reason: `目标路径属于门禁状态目录（${p}），禁止直接写入。` }
+        return blocked(`目标路径属于门禁状态目录（${p}），禁止直接写入。`, 'sensitive_file', p)
       }
     }
     return { allow: true, auditKind: 'auto_rule_write' }

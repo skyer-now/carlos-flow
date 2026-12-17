@@ -1,6 +1,16 @@
 // 引导模式（mode==='guide'）的人话报错翻译与占位卡补齐指引（从 shared.js 拆出，行为不变）。
 import { auditRequests } from './shared-context.js'
 import { asStringArray, fail } from './shared-projection.js'
+import { friendlyGuidance } from '../friendly-guidance.js'
+
+function guidanceSceneFor(msg) {
+  const s = String(msg || '')
+  if (/占位卡尚未补齐|激活占位卡/.test(s)) return 'activation_pending'
+  if (/越界改动|超出.*scope|scope 授权范围|越界写入/.test(s)) return 'scope_violation'
+  if (/敏感密钥凭据|受保护的宿主配置|项目自声明敏感名单|凭据类文件|敏感文件|密钥文件/.test(s)) return 'sensitive_file'
+  if (/验证未通过|验证.*失败|验证.*不能记录\s*PASS/.test(s)) return 'verify_failed'
+  return null
+}
 
 // ---- 向导模式（mode==='guide'）报错人话翻译 --------------------------------
 //
@@ -59,10 +69,44 @@ function activationCardGuide(state) {
 
 // 接入原则：最小侵入——只在**典型门禁拦截点**调用，不做大规模重构。
 function guideError(state, technicalMsg) {
-  if (!state || state.mode !== 'guide') return technicalMsg
+  const msg = String(technicalMsg)
+  const scene = guidanceSceneFor(msg)
+  if (!state || state.mode !== 'guide') {
+    // 专业模式也给出四类故障的统一三段提示，同时保留原始技术信息。
+    if (scene) {
+      if (auditRequests.getStore()) auditRequests.getStore().guideTranslated = true
+      return friendlyGuidance(scene, {
+        mode: 'pro',
+        technicalMessage: msg,
+        missing: asStringArray(state && state.activation_pending),
+      })
+    }
+    return technicalMsg
+  }
   // 打了这个标记，fail() 就知道「已经是人话」，不再叠机制说明。
   if (auditRequests.getStore()) auditRequests.getStore().guideTranslated = true
-  const msg = String(technicalMsg)
+  if (scene === 'activation_pending' && Array.isArray(state.activation_pending) && state.activation_pending.length > 0) {
+    return {
+      message:
+        friendlyGuidance(scene, { mode: 'guide', missing: state.activation_pending }) +
+        '\n\n' +
+        activationCardGuide(state) +
+        '\n（原始提示：' + msg + '）',
+      recovery: {
+        tool: 'flow_submit_requirement',
+        missing: [...state.activation_pending],
+        preservedCard: structuredClone(state.card || {}),
+        requiresUserFacts: true,
+        instructions: '保留已填字段；向用户澄清缺项，不生成授权、范围或验收事实；不得自动确认。',
+      },
+    }
+  }
+  if (scene) {
+    return friendlyGuidance(scene, {
+      mode: 'guide',
+      missing: asStringArray(state.activation_pending),
+    }) + '\n（原始提示：' + msg + '）'
+  }
   // 按关键词映射到通俗解释 + 操作指引
   const translations = [
     {

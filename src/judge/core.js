@@ -15,7 +15,8 @@ import { toolClass, extractWriteTargets, classifyPath, countsTowardScale, pathKe
 import { classifyShell } from './shell.js'
 import { classifyEmotion } from './emotion.js'
 import { loadConfig, projectSettings } from './config.js'
-import { findCardScope } from './card-scope.js'
+import { findCardScope, scopeCovers } from './card-scope.js'
+import { friendlyGuidance } from '../friendly-guidance.js'
 import { preImage } from './snapshot.js'
 import { runL1, fileItemIdentity } from './audit-l1.js'
 import { appendLedger, emitEvent, pruneOld } from './ledger.js'
@@ -146,12 +147,29 @@ function processUserMessage(ctx, verified) {
 
 // ---- 写前 -------------------------------------------------------------------
 
-function nagMessage(code, detail, confirmCode, ttlMs) {
+function nagMessage(code, detail, confirmCode, ttlMs, mode) {
   const how = confirmCode
     ? `需要用户本人在对话里回复「确认 ${confirmCode}」（${Math.round((ttlMs || 600000) / 60000)} 分钟内有效，仅放行原操作一次）；收到确认后再原样重试。Agent 无法代替用户确认，未确认前直接重试仍会被拦截。`
     : ''
   if (code === 'credential_write') {
-    return `[Carlos 减速带] 即将写入凭证类文件：${detail}。请先向用户说明这次写入的目的，${how}`
+    const legacy = `[Carlos 减速带] 即将写入凭证类文件：${detail}。请先向用户说明这次写入的目的，${how}`
+    return friendlyGuidance('sensitive_file', {
+      mode,
+      file: detail,
+      confirmCode,
+      ttlMs,
+      technicalMessage: legacy,
+    })
+  }
+  if (code === 'scope_violation') {
+    const legacy = `[Carlos 减速带] 即将修改任务卡 scope 范围外的文件（越界写入）：${detail}。请先向用户说明原因，${how}`
+    return friendlyGuidance('scope_violation', {
+      mode,
+      files: detail ? [detail] : [],
+      confirmCode,
+      ttlMs,
+      technicalMessage: legacy,
+    })
   }
   if (code === 'gate_state_write') {
     return `[Carlos 减速带] 即将改写 Carlos 门禁状态文件：${detail}（授权台账、确认码与判定配置都在这里，改动会影响门禁判断）。请先向用户说明原因，${how}`
@@ -208,6 +226,15 @@ export function onToolBefore(ctx) {
         } else if (gate && cfg.features.preWrite !== 'off') {
           nag = { code: 'gate_state_write', hard: true, mode: cfg.features.preWrite, detail: short(gate.path, ctx.cwd), key: 'gate|' + pathKey(gate.path) }
         }
+        if (!nag && cfg.features.preWrite !== 'off') {
+          for (const t of targets) {
+            const card = findCardScope(t.path, env, now, ctx.sid)
+            if (card && !scopeCovers(card.scope, card.base, t.path)) {
+              nag = { code: 'scope_violation', hard: true, mode: cfg.features.preWrite, detail: short(t.path, ctx.cwd), key: 'scope|' + pathKey(t.path) }
+              break
+            }
+          }
+        }
         if (!nag && cfg.features.scale !== 'off') {
           const known = new Set(st.session.distinct.map(pathKey))
           const adds = targets.filter((t) => countsTowardScale(t.cls) && !known.has(pathKey(t.path)))
@@ -261,7 +288,7 @@ export function onToolBefore(ctx) {
                 action: 'nag',
                 mode: 'enforce',
                 code: nag.code,
-                message: nagMessage(nag.code, nag.detail + '（确认消费状态持久化失败，请重试）', issued.code, cfg.nagTtlMs),
+                message: nagMessage(nag.code, nag.detail + '（确认消费状态持久化失败，请重试）', issued.code, cfg.nagTtlMs, ctx.mode),
                 confirmation: {
                   code: issued.code,
                   expires_at: new Date(issued.expiresAt).toISOString(),
@@ -281,7 +308,7 @@ export function onToolBefore(ctx) {
               action: 'nag',
               mode: 'enforce',
               code: nag.code,
-              message: nagMessage(nag.code, nag.detail, issued.code, cfg.nagTtlMs),
+              message: nagMessage(nag.code, nag.detail, issued.code, cfg.nagTtlMs, ctx.mode),
               confirmation: {
                 code: issued.code,
                 expires_at: new Date(issued.expiresAt).toISOString(),
@@ -300,7 +327,7 @@ export function onToolBefore(ctx) {
         emitEvent(already ? 'nag_passed' : 'nag', { sid: st.sid, platform: identityOf(ctx).platform, agent, code: nag.code, mode: nag.mode, tool: ctx.tool }, env)
         if (!already && nag.mode === 'shadow') result.mode = 'shadow'
         if (!already && nag.mode === 'enforce') {
-          Object.assign(result, { action: 'nag', mode: 'enforce', code: nag.code, message: nagMessage(nag.code, nag.detail), advisory: true })
+          Object.assign(result, { action: 'nag', mode: 'enforce', code: nag.code, message: nagMessage(nag.code, nag.detail, null, null, ctx.mode), advisory: true })
           S.saveSession(st, env)
           return result
         }

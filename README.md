@@ -1,7 +1,7 @@
 # 🛡️ Carlos 工作流 (carlos-flow)
 
 [![Build Status](https://github.com/skyer-now/carlos-flow/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/skyer-now/carlos-flow/actions/workflows/ci.yml)
-[![Version](https://img.shields.io/badge/version-3.12.8-blue)](https://www.npmjs.com/package/carlos-flow)
+[![Version](https://img.shields.io/badge/version-3.12.9-blue)](https://www.npmjs.com/package/carlos-flow)
 [![npm downloads](https://img.shields.io/npm/dm/carlos-flow.svg)](https://www.npmjs.com/package/carlos-flow)
 [![Node.js](https://img.shields.io/badge/node-%3E%3D22.12.0-brightgreen.svg)](https://nodejs.org)
 [![MCP](https://img.shields.io/badge/MCP-1.29%2B-blue.svg)](https://modelcontextprotocol.io)
@@ -236,7 +236,12 @@ CI 与发布在 `windows-latest`、`ubuntu-latest`、`macos-15-intel` 上执行�
 
 ---
 
-## 🌟 核心特性与亮点 (v3.12.8)
+## 🌟 核心特性与亮点 (v3.12.9)
+
+### v3.12.9 更新说明：OpenCode 桌面端真实适配与四类故障三段友好提示
+
+- OpenCode 桌面端交互完整适配：支持桌面端特定 5 项 metadata 认定用户本人，模式切换由系统上下文下发，保留用户原话不改写。
+- 落地四类高频故障场景的三段式友好提示（发生了什么 / 为什么 / 你现在该怎么做）：包含验证失败、越界修改、凭据与宿主配置保护、任务卡激活占位补齐；小白与专业双模式用语自适应。
 
 ### v3.12.8 更新说明：固定标准 macOS 三系统验证
 
@@ -481,7 +486,7 @@ CI 与发布在 `windows-latest`、`ubuntu-latest`、`macos-15-intel` 上执行�
 * **工具面**：新增 `flow_judge`（经 `carlos_verify` 的 `judge` 动作到达，通常由宿主钩子自动调用），底层操作 27 个。
 
 ### v3.4.10 修复与生效边界澄清
-* **已有卡时的接续提示**：`flow_trigger_check` 在本轮达标但会话已有任务卡、不再重新开卡时，额外返回 `resume_required`；插件仅在 `should_trigger` 为真时追加**一次**简短接续提示，引导先查状态、区分续接与新需求。不清卡、不覆盖旧卡、不自动重验。
+* **已有卡时后台静默处理**：`flow_trigger_check` 在本轮达标但会话已有任务卡、不再重新开卡时，额外返回 `resume_required`；插件只做后台状态核验并原样放行用户消息，不在用户可见正文里追加接续提示。不清卡、不覆盖旧卡、不自动重验。
 * **生效范围（未宣称已在普通会话生效）**：Cindy 0.1.150 的 `will-user-message` 只询问 `source ∈ {desktop,shared,plugin}` 且 `orcaRole` 为空的会话，因此 **Orca Lead / Worker 会话确定不会被询问**。普通非 Orca 会话是否真正送达**尚未验收通过**（专用验收会话的一次普通发送未收到提示，原因待查）；本版不把普通会话写成已生效，也不声称 Orca 会话下可用。`will-start-turn` 是控制节点，仅任务「前置检查」显式选定本插件时才触发。
 * **预算不变**：插件侧 800ms 预算保持不变（fail-open）；本版**不提供**冷启动耗时或成功率承诺。
 

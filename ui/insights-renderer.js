@@ -88,8 +88,8 @@ export function getHostInsightCapability(host) {
   return { ...BASE_PLAIN, label: key || 'unknown', basis: '未知宿主：保守降级为纯文本' }
 }
 
-export function renderInsightsCardUi(insights = []) {
-  if (!Array.isArray(insights) || insights.length === 0) return ''
+export function renderInsightsCardOps(insights = []) {
+  if (!Array.isArray(insights) || insights.length === 0) return []
   const mode = insights[0]?.mode === 'guide' ? 'guide' : 'pro'
   const ops = [
     { version: 1, seq: 1, op: 'create', id: 'carlos_insights_root', kind: 'stack', props: { style: { gap: 12 } } },
@@ -130,9 +130,15 @@ export function renderInsightsCardUi(insights = []) {
       id: `ci_btn_${n}`,
       kind: 'button',
       parent: `ci_box_${n}`,
-      props: { label: mode === 'guide' ? '一键发送修复指令' : '一键发送修复指令', send: item.prompt },
+      props: { label: mode === 'guide' ? '🌱 一键发给 AI 修复' : '🚀 一键发送修复指令', send: item.prompt },
     })
   })
+  return ops
+}
+
+export function renderInsightsCardUi(insights = []) {
+  const ops = renderInsightsCardOps(insights)
+  if (ops.length === 0) return ''
   // JSON 仍是 JSON，绝不对协议整体作 Markdown 转义；仅外层栅栏按内容选长度。
   return fenced(ops.map((o) => JSON.stringify(o)).join('\n'), 'cindy-ui')
 }

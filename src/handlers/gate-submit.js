@@ -54,6 +54,8 @@ import {
   docContentTokens,
 } from '../card.js'
 import { staleCardMessage } from './gate-helpers.js'
+import { attachFlowCard, buildTaskCard } from '../flow-cards.js'
+import { hostForInsights } from '../insights-runtime.js'
 
 const TOOLS = [
 {
@@ -169,7 +171,7 @@ const TOOLS = [
             },
           },
         },
-    handler: async (args) => {
+    handler: async (args, context) => {
       try {
         const a = args || {}
         // 业务拒绝也必须带 isError：否则宿主看到的是「调用成功」，用户以为卡片已建立，
@@ -212,6 +214,7 @@ const TOOLS = [
             paths: a.appendScope,
             newFiles: Array.isArray(a.newFiles) ? a.newFiles : [],
             root: scopeRoot,
+            mode: loadState(sessionId).mode,
           })
           if (!autoAppendCheck.ok) {
             return fail(autoAppendCheck.reason)
@@ -607,6 +610,7 @@ const TOOLS = [
           paths: asRawArray(card.scope),
           newFiles: Array.isArray(newFilesInput) ? newFilesInput : [],
           root: scopeRoot,
+          mode: loadState(sessionId).mode,
         })
         if (!autoSubmitCheck.ok) {
           const reason = autoSubmitCheck.reason
@@ -938,7 +942,7 @@ const TOOLS = [
             '这张卡没有 verify.cmd：后续 carlos_verify(action:"run") 会直接拒绝，PASS 也无法成立；' +
               '请重新提交任务卡并带上 verify: { cmd: "<可执行的验证命令>" }（例如 npm test / node test.js）。',
           )
-        return ok({
+        return ok(attachFlowCard({
           ok: true,
           tier,
           findings,
@@ -953,7 +957,12 @@ const TOOLS = [
                 next_step: advisories.join(' '),
               }
             : {}),
-        })
+        }, hostForInsights(context, sessionId) === 'cindy' ? buildTaskCard(card, {
+          mode: state.mode,
+          pendingFields: activationPending,
+          tier,
+          nextStep: advisories.join(' '),
+        }) : null))
       } catch (e) {
         return fail(e && e.message ? e.message : String(e))
       }

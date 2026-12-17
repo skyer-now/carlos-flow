@@ -109,6 +109,8 @@ CI 与发布仍对 Windows、Linux、macOS 执行同一完整验证，macOS 固�
 - 公版侧 C1～C4 已落地并有本地测试：`ghost.json.quickFill` 声明（不声明 `mcpApps`、不改 `minCindyVersion`）、`createQuickFillHostHandler` 校验 `capabilities` 与 `expected` 并拒绝未声明原子草稿 CAS 的宿主、会话绑定与重复触发 `alreadyFilled` 拒绝、`resolveQuickFillStatus` 只映射为 `unsupported`（未接入）或 `unverified`（待实测）而永不因探针返回 `verified`。模拟适配测试通过不代表真实宿主通道已通。
 - 所有宿主的原生双击 Ctrl 快捷填入均为“未接入/待实测”；没有宿主公开通道时不注册全局键盘监听、不伪造独立面板。当前已针对性核查 Cindy 0.1.188：插件快捷键仅支持「修饰键+普通键」且不包含裸修饰键连击，宿主亦未向插件暴露实时主输入框焦点与原子草稿 CAS 接口；公版控制器已加固组合输入、自动重复、其它修饰键、左右键交叠与时钟回退等纯算法边界，但宿主原生接入仍保持未接入。
 - 未知宿主一律降级为纯文本；相关行为由 `test/insights-host-matrix.test.mjs` 验证。
+- 主流程结构化卡片与模式口令（2026-12-17）：开卡/补齐、自动激活、模式切换与洞察/裁定回执只在 Cindy 宿主返回 `cindy_ui_card` + `cindy_ui_structured` + `card_hint`（OpenCode 等纯文本宿主与直连不返回，避免输出不可渲染的 `cindy-ui` 块），不依赖被 Orca 会话跳过的 `will-*` 钩子，零新增权限；真实用户消息口令会在 Cindy `carlos/user-turn` / OpenCode prompt 钩子后台切换 `state.mode`。卡片仍须模型按 `card_hint` 原样展示；真实 Cindy 界面是否渲染、按钮是否可点为未验证，不把回执签发当作已展示或已点击。
+- OpenCode 2.4.2 状态提示（2026-12-17）：已核实 V2 插件上下文没有 toast / synthetic 对外提示通道；模式切换与自动激活改为在下一次 `session.hook("context")` 把提示作为系统信息（`system` 文本部分）交给模型，不改写用户原话，也不以用户身份插入 synthetic 消息。OpenCode 桌面端真实用户消息的 metadata 固定为 `agent/attachments/comments/displayText/model` 五项；用户本人判定只允许顶层会话（无 parentID）且 metadata 为空或仅含这五项，出现 `source` 等其它键仍按不可信拒绝。真机显示与模型是否按提示回复待本次验收，不改写门禁判定逻辑。
 
 ---
 

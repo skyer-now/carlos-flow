@@ -1,4 +1,4 @@
-// 仅验证自动激活的提示接续；真实后端，Host 事件与裁决消费由 VM 模拟。
+// 验证自动激活提示与已有卡静默放行；真实后端，Host 事件与裁决消费由 VM 模拟。
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
@@ -57,15 +57,19 @@ try {
     const stateFile = path.join(resolveSessionDir(sid), 'state.json')
     const before = fs.readFileSync(stateFile, 'utf8')
     const verdict = await event(sid, message)
-    assert.equal(verdict.action, 'rewrite', label + '卡必须给 AI 接续提示')
-    assert.ok(verdict.text.startsWith(message), '用户原文不得改变')
-    assert.match(verdict.text, /已有任务卡/)
-    assert.match(verdict.text, /carlos_manage/)
-    assert.match(verdict.text, /不.*自动.*重验/)
-    assert.doesNotMatch(verdict.text, /已登记占位卡/, '不能冒称重新开卡')
+    assert.equal(verdict.action, 'allow', label + '卡必须后台静默放行，不向可见正文追加接续提示')
+    assert.equal(verdict.text, undefined, label + '卡不得改写或追加用户消息')
+    assert.doesNotMatch(JSON.stringify(verdict), /已有任务卡|本次未新开卡|carlos_manage/, '裁决不得携带内部接续指令')
     assert.equal(fs.readFileSync(stateFile, 'utf8'), before, label + '卡及证据不得被改写')
-    console.log('通过：' + label + '卡收到接续提示，原状态逐字节未变')
+    console.log('通过：' + label + '卡后台静默放行，原状态逐字节未变')
   }
+  sent.length = 0
+  await handler({ type: 'tool-call', tool: 'list_tools', args: {}, callId: 'diag-existing' })
+  const existingDiag = sent[0].result.diagnostics.will_user_message
+  assert.equal(existingDiag.last.decision, 'allow_resume_silent', '已有卡必须记为后台静默放行')
+  assert.equal(existingDiag.last.resume_required, true, '确实命中了已有卡分支')
+  assert.equal(existingDiag.last.verdict_sent, true, '静默放行也必须回一份裁决')
+  console.log('通过：已有卡后台静默放行诊断一致')
   const first = await event('new-task', message)
   assert.equal(first.action, 'rewrite')
   assert.match(first.text, /已登记占位卡/, '首次激活行为保留')
@@ -77,12 +81,15 @@ try {
   assert.equal(readonly.action, 'allow', '只读请求不能因旧卡而被追加开发提示')
   console.log('通过：只读请求不追加接续提示')
   for (const req of calls) {
+    if (req.method === 'tools/list') continue
     assert.equal(req.timeoutMs, 1500, '符合宿主 1000–120000ms 约束')
     assert.equal(req.maxTotalMs, 1600)
   }
   const toolCalls = calls.filter((r) => r.method === 'tools/call')
   const userTurns = calls.filter((r) => r.method === 'carlos/user-turn')
-  assert.equal(toolCalls.length + userTurns.length, calls.length, '只允许工具调用与宿主私有方法两类请求')
+  const toolListCalls = calls.filter((r) => r.method === 'tools/list')
+  assert.equal(toolListCalls.length, 1, '只读取一次工具目录')
+  assert.equal(toolCalls.length + userTurns.length + toolListCalls.length, calls.length, '只允许工具调用、工具目录与宿主私有方法三类请求')
   for (const req of toolCalls) {
     assert.equal(req.params.arguments.cwd, undefined, '事件没有可信目录，不得猜测')
     assert.equal(req.params.arguments.recentMessages, undefined, '事件没有历史，不得补造')

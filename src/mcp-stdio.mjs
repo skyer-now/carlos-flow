@@ -13,6 +13,7 @@ import { trustedHostContext, isHostManagedWorker } from './host-context.js'
 import { recordVerifiedTurn, recordGrant } from './user-grants.js'
 import { createQuickFillHostHandler } from '../ui/quick-fill-core.js'
 import { onVerifiedUserMessage } from './judge/core.js'
+import { applyVerifiedModeSwitch } from './mode-command.js'
 import { hostAssistantTurn, hostToolEvent } from './judge/host-entry.js'
 import readline from "node:readline";
 import { captureHashContext } from './state.js'
@@ -274,7 +275,12 @@ export class StdioServer {
             const text = typeof p.text === 'string' ? p.text : '';
             recordVerifiedTurn(sid, text);
             const judge = onVerifiedUserMessage({ sid, platform: 'cindy', text });
-            this.reply(id, { ok: true, reminder: judge && judge.reminder ? judge.reminder : null });
+            const modeSwitch = await applyVerifiedModeSwitch(sid, text);
+            this.reply(id, {
+              ok: true,
+              reminder: judge && judge.reminder ? judge.reminder : null,
+              ...(modeSwitch.matched ? { mode: modeSwitch.mode, mode_switched: modeSwitch.switched === true } : {}),
+            });
           } else if (method === "carlos/assistant-turn") {
             // Cindy 出口钩子：回合末检查（较弱模式 + 当场收尾只在这条宿主私有通道生效）。
             this.reply(id, await hostAssistantTurn({ sid, platform: 'cindy', text: typeof p.text === 'string' ? p.text : '' }));

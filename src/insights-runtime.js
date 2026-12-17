@@ -15,7 +15,8 @@ import { writeFileAtomic } from './fs-atomic.js'
 import { checkGitDiffRules } from './rules.js'
 import { collectEvidence, extractInsights } from './insights.js'
 import { scanSourceFacts, classifyBuildArtifactResidue, filterUnshownInsights, markInsightsShown } from './insights-evidence.js'
-import { renderInsightsForHost } from '../ui/insights-renderer.js'
+import { renderInsightsForHost, renderInsightsCardOps, getHostInsightCapability } from '../ui/insights-renderer.js'
+import { FLOW_CARD_HINT } from './flow-cards.js'
 import { registerPendingInsightPrompts } from './insights-host-receipt.js'
 
 export const INSIGHTS_READ_LIMITS = Object.freeze({ fileBytes: 256 * 1024, totalBytes: 1024 * 1024, files: 128, gitBytes: 256 * 1024, timeoutMs: 3000, elapsedMs: 10000 })
@@ -249,7 +250,12 @@ export function attachInsightFailure(response, state, options = {}) {
     if (!current.card || current.card_ts !== state.card_ts) return { ...response, structuredContent: { ...response.structuredContent, insights_evidence_state: 'unavailable', insights_diagnostics: [{ code: 'card_changed' }] } }
     const projection = issueRuntimeInsights(state, options)
     const extra = { insights_count: projection.all.length, insights_evidence_state: projection.evidenceState, insights_diagnostics: projection.diagnostics }
-    if (projection.visible.length) Object.assign(extra, { insights: projection.visible, insights_text: projection.text, insights_delivery: projection.delivery, insights_display_verified: false, insights_click_verified: false, insights_boundary: projection.boundary })
+    if (projection.visible.length) Object.assign(extra, {
+      insights: projection.visible, insights_text: projection.text, insights_delivery: projection.delivery,
+      insights_display_verified: false, insights_click_verified: false, insights_boundary: projection.boundary,
+      ...(projection.structured && projection.structured.length
+        ? { cindy_ui_card: projection.text, cindy_ui_structured: projection.structured, card_hint: FLOW_CARD_HINT } : {}),
+    })
     return { ...response, structuredContent: { ...response.structuredContent, ...extra }, content: [...(response.content || []), ...(projection.text ? [{ type: 'text', text: projection.text }] : []), ...(projection.diagnostics.length ? [{ type: 'text', text: '洞察证据采集不完整（有跳过或预算超限），不得视为无问题。' }] : [])] }
   } catch { return { ...response, structuredContent: { ...response.structuredContent, insights_evidence_state: 'unavailable' } } }
 }
@@ -265,14 +271,14 @@ export function hostForInsights(context, sessionId) {
 
 export function issueRuntimeInsights(state, options = {}) {
   const projection = getRuntimeInsights(state, options)
-  if (!options.sessionId || options.sessionId === 'unknown' || !state?.card || !Number.isFinite(state.card_ts)) return { ...projection, text: '', delivery: 'not-issued', displayVerified: false, clickVerified: false }
+  if (!options.sessionId || options.sessionId === 'unknown' || !state?.card || !Number.isFinite(state.card_ts)) return { ...projection, text: '', structured: [], delivery: 'not-issued', displayVerified: false, clickVerified: false }
   const home = options.flowHome || FLOW_HOME
   const host = options.host || 'unknown'
   const homeKey = realKey(home), defaultHomeKey = realKey(FLOW_HOME)
-  if (!homeKey || !defaultHomeKey) return { ...projection, visible: [], text: '', delivery: 'not-issued', displayVerified: false, clickVerified: false, evidenceState: 'unavailable', diagnostics: [...projection.diagnostics, { code: 'home_identity_unavailable' }] }
+  if (!homeKey || !defaultHomeKey) return { ...projection, visible: [], text: '', structured: [], delivery: 'not-issued', displayVerified: false, clickVerified: false, evidenceState: 'unavailable', diagnostics: [...projection.diagnostics, { code: 'home_identity_unavailable' }] }
   if (homeKey === defaultHomeKey) {
     const latest = loadState(options.sessionId)
-    if (!latest.card || latest.card_ts !== state.card_ts || JSON.stringify(latest.card) !== JSON.stringify(state.card)) return { ...projection, visible: [], text: '', delivery: 'not-issued', displayVerified: false, clickVerified: false, evidenceState: 'unavailable', diagnostics: [...projection.diagnostics, { code: 'card_changed' }] }
+    if (!latest.card || latest.card_ts !== state.card_ts || JSON.stringify(latest.card) !== JSON.stringify(state.card)) return { ...projection, visible: [], text: '', structured: [], delivery: 'not-issued', displayVerified: false, clickVerified: false, evidenceState: 'unavailable', diagnostics: [...projection.diagnostics, { code: 'card_changed' }] }
   }
   // 完整证据与 Top2 独立保存；不保存源码或原始 Prompt。
   try {
@@ -285,5 +291,9 @@ export function issueRuntimeInsights(state, options = {}) {
     const issued = markInsightsShown(projection.visible, { sessionId: options.sessionId, cardTs: state.card_ts, flowHome: home, action: 'issued' })
     if (!pending.ok || !issued.ok) { projection.diagnostics.push({ code: 'issue_record_unavailable' }); projection.evidenceState = 'partial' }
   }
-  return { ...projection, text: renderInsightsForHost(projection.visible, { host }), delivery: 'issued', displayVerified: false, clickVerified: false, boundary: '仅确认响应已签发；缺少可信实际渲染与按钮点击确认，SHA 匹配用户消息不证明点击。' }
+  const cap = getHostInsightCapability(host)
+  const text = renderInsightsForHost(projection.visible, { host })
+  const structured = cap.card === true && cap.display === 'cindy-ui' && projection.visible.length
+    ? renderInsightsCardOps(projection.visible) : []
+  return { ...projection, text, structured, delivery: 'issued', displayVerified: false, clickVerified: false, boundary: '仅确认响应已签发；缺少可信实际渲染与按钮点击确认，SHA 匹配用户消息不证明点击。' }
 }

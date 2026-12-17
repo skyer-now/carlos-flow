@@ -23,7 +23,9 @@ import { pathToFileURL } from 'node:url'
 
 // 仅此版本经独立逐项复核的契约迁移；精确双摘要不匹配时仍执行原退化拒绝。
 // 回执收紧为“完整性通过但点击未证”；Worker改为显式摄取且保留旧安全、分类、空态覆盖。
+// 已有卡接续提示改为后台静默放行：断言由“已有卡必定追加提示”迁移为“必须 allow 且不携带提示文本，原状态不变”，首次激活仍须 rewrite。
 export const REVIEWED_MIGRATIONS = Object.freeze({
+  'test/cindy-activation-resume.mjs': { before: 'c6645cd28d108324261f660af3a5a1b83eabad39a750fc03fa32fec7538bff52', after: 'd674534df82ccc3707ac16de313ad78f8d953a2b9349f45e1ebb4490c1f9c27a' },
   'test/insights-host-receipt.test.mjs': { before: '532a9b0c58cce05ccff675bcf15072470dfdd8fbd5b1e7d09afee0324b46a3c7', after: 'fa5d1e13f5b11eec51d87ca7aea1398b807a1e45e68f9cecaf59e1a2ce907111' },
   'test/telemetry-worker-auth.test.mjs': { before: 'bc95f4f5bacbda9e49c3fc79e93de96145650c7b16688cd49635bbf093ab8702', after: 'cf192dabad4c6d2a57603688edf0b4ba672f988101b77f45a43c8c15dd4c7230' },
 })

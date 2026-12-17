@@ -34,6 +34,7 @@
 - 小白模式：通俗说明与专属修复指令，证据与验证要求不缩水。
 - Prompt 由固定模板与已核实字段（文件、行号、起止行、两个文件位置、接口符号、命令、真实失败次数）生成，不拼接审查员自由文本，不包含凭据值。
 - 模式复用 `state.mode`。`detectModeSwitchCommand` 只接受完整、肯定的短指令；引用、否定、疑问、代码块和方案讨论不切换。
+- 口令已在真实用户消息入口生效：Cindy `carlos/user-turn` 与 OpenCode prompt 钩子会调用 `applyVerifiedModeSwitch` 后台切换 `state.mode` 并记 `mode_on` 审计；OpenCode 2.4.2 通过下一次 `context` 钩子的系统信息提示回执（无 toast / synthetic 对外通道），不改写用户原话，真实界面显示待真机确认；`carlos_manage(action:"mode")` 幂等返回模式卡，`flow_status` 暴露 `mode` / `mode_label`。
 
 ## 4. 宿主边界
 
@@ -55,6 +56,7 @@
 - 单点消费（C3）：控制器与处理器本地记录会话内已填入建议，成功后标记 `quickFilled: true`；同一建议重复触发返回 `alreadyFilled: true` 且不重复给出写入指令，不调用任何发送接口，也不写入点击回执。
 - 消息回执链路：响应签发时预登记 Prompt 摘要与同卡身份；可信宿主用户消息入口 `recordVerifiedTurn` 匹配后写入 JSONL。仅证明相同文本到达，不证明按钮点击。直接 `card-action` 仍需可信宿主来源与同卡、单次消费核验；真实界面点击证据尚未取得。
 - `src/insights-runtime.js` 读取受限任务增量、派发快照与验证前后文件列表，支持失败和拒绝出口。缺快照、超限、不可读及不支持语言记录诊断，不当作无问题。
+- 主流程结构化卡片（零新增权限）：`src/flow-cards.js` 为开卡/补齐、自动激活与模式切换生成 `cindy_ui_card`（可原样放进回复的 `cindy-ui` 代码块）、`cindy_ui_structured` 与 `card_hint`；按钮承载补齐任务卡、查看状态与切换小白/专业模式的 `send` 口令。`flow_submit_requirement`、`flow_trigger_check` 激活回执、`flow_mode` 与洞察裁定/验证回执返回同一协议；仅在对 Cindy 宿主（`hostForInsights`）返回 `cindy_ui_card` / `cindy_ui_structured` / `card_hint`，OpenCode 等纯文本宿主和直连 stdio 不返回这些字段，只保留纯数据；跨普通任务与 Orca 团队任务都走工具回执，不依赖会被 Orca 跳过的 `will-*` 钩子。卡片仍须模型按 `card_hint` 原样展示，真实宿主界面展示与点击回执未取得。
 
 ## 5. 兼容与安全约束
 
@@ -68,7 +70,8 @@
 ## 6. 验证与存证
 
 - `npm run test:insights`：单元测试（含第二版三类场景）、生产出口集成测试与安全/回执回归。
-- `npm run test:quick-fill`：快捷填入、宿主通道探针与模式切换边界测试。
+- `npm run test:quick-fill`：快捷填入与宿主通道探针测试。
+- `npm run test:flow-cards`：主流程任务/激活/模式卡片协议与真实用户口令自动切换回归。
 - `test/insights-host-receipt.test.mjs`：预登记、真实用户消息匹配、跨会话/过期拒绝、回执核验与通道探针。
 - `npm run test:insights-acceptance`：通过生产模块入口执行冻结样例并生成证据包。
 - `node test/insights-blind-eval.mjs`：在第三方真实源码语料上运行外部盲验统计；可传 `--corpus <目录> --out <stats.json>`。

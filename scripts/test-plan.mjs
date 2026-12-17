@@ -17,7 +17,7 @@ export const TEST_SUITES = Object.freeze([
   'check:test-isolation', 'test:path-alias', 'test:ux-fixes', 'test:unverifiable',
   'test:unverifiable-bypass', 'test:telemetry-cli', 'test:telemetry-worker',
   'test:telemetry-schedule', 'test:telemetry-preferences', 'test:repair',
-  'test:release-contract', 'test:insights-runtime', 'test:meta', 'check:ci-coverage',
+  'test:release-contract', 'test:insights-runtime', 'test:meta', 'test:flow-cards', 'test:opencode-notice', 'check:ci-coverage',
 ])
 export const CHECK_SUITES = Object.freeze([
   'lint', 'check:anchors', 'check:readme', 'check:version', 'check:full',

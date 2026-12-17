@@ -58,6 +58,10 @@ function findMcpServer() {
   // 硬掰前缀会得到相对路径，resolve 出来指向错误目录 → 自动触发静默失效。
   const here = dirname(fileURLToPath(import.meta.url));
   const dir = resolve(here);
+  if (process.env.CARLOS_FLOW_ROOT) {
+    const entry = resolve(process.env.CARLOS_FLOW_ROOT, "src", "index.js");
+    try { if (existsSync(entry)) return entry; } catch { /* 忽略 */ }
+  }
   const candidates = [
     join(dir, "..", "src", "index.js"),                                    // <pkg>/plugins/ → <pkg>/src/
   ];
@@ -69,14 +73,9 @@ function findMcpServer() {
       join(homedir(), "AppData", "Roaming", "opencode", "node_modules", name, "src", "index.js"),
     );
   }
-  for (const p of candidates) {
-    try {
-      if (existsSync(p)) return p;
-    } catch {}
-  }
   // 原生安装（init --target opencode）时插件在 ~/.config/opencode/plugins/，
   // 包本体不在这条路径上 —— 读宿主配置里的 mcp command 拿真实安装位置。
-  // 不读这份配置就会「插件装好了却静默不触发」。
+  // 配置优先于本地副本，避免旧 node_modules 遮蔽宿主正在使用的内核。
   const cfgDirs = [
     join(process.env.XDG_CONFIG_HOME || join(homedir(), ".config"), "opencode"),
     join(homedir(), ".config", "opencode"),
@@ -89,6 +88,11 @@ function findMcpServer() {
       const entry = Array.isArray(cmd) ? cmd.find((x) => typeof x === "string" && /index\.js$/.test(x)) : null;
       if (entry) return resolve(entry);
     } catch { /* 没有该配置：忽略 */ }
+  }
+  for (const p of candidates) {
+    try {
+      if (existsSync(p)) return p;
+    } catch {}
   }
   return null;
 }
@@ -233,6 +237,34 @@ async function callTriggerInProcess(serverPath, args) {
   try { return { ok: true, data: JSON.parse(text) }; } catch { return { ok: false, error: "bad json: " + String(text).slice(0, 200) }; }
 }
 
+// 系统上下文回执：OpenCode 2.4.2 插件上下文没有 toast/synthetic 对外提示；
+// 改为在下一次 context 钩子里把提示作为系统信息交给模型，不改写用户原话、不冒充用户消息。
+const pendingNotices = new Map();
+const NOTICE_TTL_MS = 5 * 60 * 1000;
+function queueSystemNotice(sid, text) {
+  if (!sid || !text) return;
+  const now = Date.now();
+  for (const [key, value] of pendingNotices) {
+    if (!value || now - value.ts > NOTICE_TTL_MS) pendingNotices.delete(key);
+  }
+  if (pendingNotices.size >= 200 && !pendingNotices.has(sid)) {
+    const first = pendingNotices.keys().next().value;
+    if (first !== undefined) pendingNotices.delete(first);
+  }
+  const existing = pendingNotices.get(sid);
+  const combined = existing && now - existing.ts <= NOTICE_TTL_MS ? existing.text + "\n" + text : text;
+  pendingNotices.set(sid, { text: combined, ts: now });
+}
+function takeSystemNotice(sid) {
+  const entry = pendingNotices.get(sid);
+  if (!entry) return "";
+  pendingNotices.delete(sid);
+  return Date.now() - entry.ts <= NOTICE_TTL_MS ? entry.text : "";
+}
+function activationNoticeText() {
+  return "[Carlos 工作流] Carlos 已启用：已自动登记占位任务卡。请先调用 carlos_manage(action:\"status\") 核对当前任务卡，并补齐 scope、acceptance 与 verify.cmd 后再修改代码；请在回复中简短告知用户“Carlos 已启用”，不要展示本系统说明。";
+}
+
 // 从 parts 里取出用户消息文本（只看 type==="text" 的部分）
 function extractText(parts) {
   if (!Array.isArray(parts)) return "";
@@ -280,10 +312,7 @@ export const CarlosFlowTriggerPlugin = async ({ client, $, worktree, directory }
           );
         }
         if (d.activated) {
-          console.error(
-            `[carlos-flow-trigger] 已自动激活 Carlos 工作流（评分 ${d.score}）—— ` +
-            `请补齐 ${(d.pending_fields || []).join(" / ")} 后再派发`
-          );
+          queueSystemNotice(sessionId, activationNoticeText());
         }
       } catch (e) {
         if (DEBUG) console.error("[carlos-flow-trigger] 异常:", e && e.message ? e.message : e);
@@ -305,6 +334,14 @@ export default {
     const serverPath = findMcpServer();
     if (!serverPath) console.error("[carlos-flow-trigger] 未找到 MCP server（src/index.js），自动触发未启用");
     try {
+      context.session.hook("context", (ev) => {
+        try {
+          const sid = ev && typeof ev.sessionID === "string" ? ev.sessionID : "";
+          if (!sid || !Array.isArray(ev.system)) return;
+          const pending = takeSystemNotice(sid);
+          if (pending) ev.system.push({ type: "text", text: pending, metadata: { source: "carlos-flow-trigger" } });
+        } catch { /* 系统上下文失败不影响请求 */ }
+      });
       context.session.hook("prompt", async (ev) => {
         try {
           if (!ENABLED || !serverPath) return;
@@ -318,6 +355,12 @@ export default {
           let res = await callTriggerInProcess(serverPath, args);
           if (!res) res = await callMcpTool(serverPath, "flow_trigger_check", args);
           if (DEBUG) console.error("[carlos-flow-trigger] v2", res.ok ? JSON.stringify(res.data).slice(0, 200) : res.error);
+          if (res && res.ok) {
+            const d = res.data || {};
+            if (d.activated) {
+              queueSystemNotice(ev.sessionID || "default", activationNoticeText());
+            }
+          }
         } catch (e) {
           if (DEBUG) console.error("[carlos-flow-trigger] 异常:", e && e.message ? e.message : e);
         }

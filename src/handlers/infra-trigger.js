@@ -1,6 +1,9 @@
 // infra 领域：真实工具实现与原始契约。
 import { requestDigest, userAuthorized } from '../user-grants.js'
 import { realTargetPath, pathKey } from '../card.js'
+import { attachFlowCard, buildActivationCard } from '../flow-cards.js'
+import { friendlyGuidance } from '../friendly-guidance.js'
+import { hostForInsights } from '../insights-runtime.js'
 import {
   audit,
   bindAuditVersion,
@@ -294,11 +297,18 @@ const TOOLS = [
           }
         }
 
+        const friendlyMessage = !result.ok
+          ? friendlyGuidance('scope_violation', {
+              mode: state.mode,
+              files: result.violations || [],
+            })
+          : null
         return ok({
           ok: result.ok,
           scope,
           new_files: newFiles,
           checked: paths.length ? paths : result.checked || [],
+          ...(friendlyMessage ? { friendly_message: friendlyMessage, guidance_scene: 'scope_violation' } : {}),
           ...result,
         })
       } catch (e) {
@@ -337,7 +347,7 @@ const TOOLS = [
       },
       required: ['message'],
     },
-    handler: async (args) => {
+    handler: async (args, context) => {
       try {
         const a = args || {}
         const sessionId = a.sessionId || 'unknown'
@@ -713,7 +723,7 @@ const TOOLS = [
         }
 
         const after = loadState(sessionId)
-        return ok({
+        return ok(attachFlowCard({
           ...base,
           activated: true,
           executed,
@@ -723,7 +733,11 @@ const TOOLS = [
             : [],
           pending_fields: plan.pendingFields || [],
           note: '已自动激活：会话进入门禁态，补齐 scope/acceptance/verify.cmd 后方可派发',
-        })
+        }, hostForInsights(context, sessionId) === 'cindy' ? buildActivationCard({
+          goal: after.card && after.card.goal,
+          pendingFields: Array.isArray(after.activation_pending) ? after.activation_pending : [],
+          mode: after.mode,
+        }) : null))
       } catch (e) {
         return fail(e && e.message ? e.message : String(e))
       }
