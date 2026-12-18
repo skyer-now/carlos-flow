@@ -347,3 +347,36 @@ test('4a 泛词验收只产生 WARN，不阻断；具体验收标准不误报', 
     assert.ok(rr.findings.some((f) => f.startsWith('WARN:')), word)
   }
 })
+
+test('兼容性：旧任务卡缺 goal / card_ts 时写前 scope 查找仍按状态文件 mtime 兜底', () => {
+  const legacyProj = fs.mkdtempSync(path.join(os.tmpdir(), 'carlos-legacy-card-proj-'))
+  const stateDir = path.join(home, 'gate-state', 'runs', 'legacy-card-no-metadata')
+  const stateFile = path.join(stateDir, 'state.json')
+  try {
+    fs.mkdirSync(stateDir, { recursive: true })
+    const allowed = path.join(legacyProj, 'legacy.js')
+    const outside = path.join(legacyProj, 'outside.js')
+    fs.writeFileSync(allowed, 'old\n')
+    fs.writeFileSync(stateFile, JSON.stringify({ card: { scope: ['legacy.js'], env: { project: legacyProj } } }))
+    const ok = evaluateToolCall({
+      tool: 'Write', input: { file_path: allowed, content: 'ok' }, cwd: legacyProj, env, sessionId: 'legacy-card-no-metadata',
+    })
+    assert.equal(ok.allow, true, '缺 goal/card_ts 的旧卡在 mtime 有效期内仍应按 scope 放行')
+    const bad = evaluateToolCall({
+      tool: 'Write', input: { file_path: outside, content: 'bad' }, cwd: legacyProj, env, sessionId: 'legacy-card-no-metadata',
+    })
+    assert.equal(bad.allow, false, '旧卡仍需按 scope 拦截越界写入')
+    assert.equal(bad.kind, 'scope_violation')
+
+    const old = new Date(Date.now() - 5 * 60 * 60 * 1000)
+    fs.utimesSync(stateFile, old, old)
+    const expired = evaluateToolCall({
+      tool: 'Write', input: { file_path: allowed, content: 'late' }, cwd: legacyProj, env, sessionId: 'legacy-card-no-metadata',
+    })
+    assert.equal(expired.allow, false, '缺 card_ts 且状态文件陈旧时仍应视为无有效卡')
+    assert.equal(expired.kind, 'no_card')
+  } finally {
+    fs.rmSync(stateDir, { recursive: true, force: true })
+    fs.rmSync(legacyProj, { recursive: true, force: true })
+  }
+})

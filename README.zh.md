@@ -1,7 +1,7 @@
 # 🛡️ Carlos 工作流 (carlos-flow)
 
 [![Build Status](https://github.com/skyer-now/carlos-flow/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/skyer-now/carlos-flow/actions/workflows/ci.yml)
-[![Version](https://img.shields.io/badge/version-3.13.0-blue)](https://www.npmjs.com/package/carlos-flow)
+[![Version](https://img.shields.io/badge/version-3.14.0-blue)](https://www.npmjs.com/package/carlos-flow)
 [![npm downloads](https://img.shields.io/npm/dm/carlos-flow.svg)](https://www.npmjs.com/package/carlos-flow)
 [![Node.js](https://img.shields.io/badge/node-%3E%3D22.12.0-brightgreen.svg)](https://nodejs.org)
 [![MCP](https://img.shields.io/badge/MCP-1.29%2B-blue.svg)](https://modelcontextprotocol.io)
@@ -236,7 +236,16 @@ CI 与发布在 `windows-latest`、`ubuntu-latest`、`macos-15-intel` 上执行�
 
 ---
 
-## 🌟 核心特性与亮点 (v3.13.0)
+## 🌟 核心特性与亮点 (v3.14.0)
+
+### v3.14.0 更新说明：OpenCode 写前 scope 拦截、单活跃卡解析、只读兜底与绑定清理
+
+- OpenCode 写前 scope 拦截：当前会话已有自己的任务卡时优先用自己的卡；用户经快捷选择回复 1/2 选定任务卡后，写前拦截按选中任务卡的 scope 判定，范围外写入被拒绝。绑定只由经本人验证的用户消息写入，且写入前校验目标卡仍有效并属于当前项目；跨项目或失效卡不写绑定，并清理旧绑定。
+- 单活跃卡与严格拦截：没有自有卡和有效绑定时，当前项目恰好只有 1 张活跃卡则写前临时按该卡 scope 判定（不写绑定、不冒充用户选择）；多张活跃卡不猜卡；绑定或唯一活跃卡已解析但目标无法归属该卡时按越界拦截。
+- 统一有效口径：card_ts 4 小时有效期不再被 last_user_ts 拉长；核心候选列表、绑定校验与写前 scope 查找共用可写范围/状态判定（非 stale/完成/PASS/占位待补且 scope+new_files 非空）；候选与绑定另要求非空 goal，写前 scope 查找对缺失 card_ts 的旧卡沿用状态文件 mtime 兜底。插件内快捷选择候选列表仍使用独立旧口径。
+- 只读兜底：只读工具缺少 sessionId 时按当前项目匹配活跃任务卡，唯一活跃卡自动补全；多张活跃卡返回带差异摘要的歧义提示，不猜卡；写操作仍须显式传入 sessionId。
+- 写前判定性能：核心候选列表按状态文件 mtime（4 小时 + 5 分钟安全余量）预筛历史状态，并去掉无绑定路径的重复状态/绑定表读取。
+- 绑定清理：会话建立自己的任务卡、绑定卡失效或绑定过期后自动清除绑定；绑定只影响 scope 判定，不携带 bypass 或免检状态。
 
 ### v3.13.0 更新说明：提示指令文件精确授权、人工点验清单与统一故障提示
 

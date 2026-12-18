@@ -172,7 +172,16 @@ CI and publication run the same full test plan, checks, real package installatio
 
 ---
 
-## 🌟 Highlights & New Features in v3.13.0
+## 🌟 Highlights & New Features in v3.14.0
+
+### v3.14.0 Changelog: OpenCode pre-write scope enforcement, single-card resolution, read-only fallback and binding cleanup
+
+- OpenCode pre-write scope enforcement: a session's own task card takes priority; after the user picks a task card via quick choice (reply 1/2), the pre-write check evaluates scope against the selected card and rejects out-of-scope writes. Bindings are written only from verified user messages and only after verifying the target card is still valid and belongs to the current project; cross-project or inactive cards never create a binding and clear stale bindings.
+- Single active card & strict denial: without an own card or valid binding, exactly one active card in the current project is resolved for the pre-write scope check (without writing a binding or impersonating a user choice); multiple active cards are never guessed; if a binding or single-card resolution succeeds but the target cannot belong to that card, it is denied as out-of-scope.
+- Unified validity: the 4-hour window is never extended by last_user_ts; core candidate lists, binding validation and pre-write scope lookup share the writable-scope/state rule (not stale/completed/PASS/activation-pending, and scope+new_files non-empty). Candidates and bindings additionally require a non-empty goal; pre-write scope lookup keeps the legacy state-file mtime fallback when card_ts is missing so old cards are not misread as uncarded. The plugin's separate quick-choice candidate list still uses its previous rule.
+- Read-only fallback: read-only tools without sessionId match active task cards in the current project; a single active card is auto-filled, while multiple cards return an ambiguity hint with a difference summary instead of guessing. Write operations still require an explicit sessionId.
+- Pre-write performance: core candidate lists pre-filter historical states by state.json mtime (4-hour window plus 5-minute safety margin) and remove duplicate state/binding reads on the unbound path.
+- Binding cleanup: bindings are cleared when the session gets its own card, when the bound card becomes invalid, or when the binding expires; bindings only affect scope checks and never carry bypass or exemption state.
 
 ### v3.13.0 Changelog: exact scope for protected instruction files, manual QA checklist and consolidated guidance
 

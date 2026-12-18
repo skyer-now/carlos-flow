@@ -1,3 +1,11 @@
+## [3.14.0] - 2026-12-18 — OpenCode 会话任务卡绑定、只读兜底与绑定清理
+
+- **OpenCode 写前 scope 拦截**：当前会话已有自己的任务卡时优先用自己的卡；用户经快捷选择回复 1/2 选定任务卡后，OpenCode 的写前拦截（permission.evaluate）按选中任务卡的 scope 判定，范围外写入被拒绝。绑定只由经本人验证的用户消息写入，写入前校验目标卡仍有效且属于当前项目；自动化或子会话伪造文案、跨项目或失效卡均不写绑定，并清理旧绑定。没有自有卡与有效绑定时，若当前项目恰好只有 1 张活跃卡，写前判定临时按该卡 scope 执行（不写绑定、不冒充用户选择）；多张活跃卡不猜卡；绑定或唯一活跃卡已解析但目标无法归属该卡时按越界拦截。绑定只影响 scope 判定，不携带 bypass / 免检状态。
+- **任务卡有效口径统一**：核心侧可写范围（scope + new_files）非空、非 stale / completed_ok / verdict=PASS / activation_pending，且 card_ts 在 4 小时内，才算有效（不再被 last_user_ts 拉长）。核心候选列表、绑定校验与写前 scope 查找共用同一可写范围/状态判定；候选与绑定额外要求非空 goal，写前 scope 查找对缺失 card_ts 的旧卡保留状态文件 mtime 估龄兜底，避免把旧卡误判成无卡。OpenCode 插件内独立的快捷选择候选列表仍沿用旧口径，未与核心列表合并。
+- **只读兜底**：只读工具缺少 sessionId 时按当前项目匹配活跃任务卡（同口径排除失效、占位、空范围与超时卡），唯一活跃卡自动补 sessionId；多张活跃卡返回带差异摘要的 SESSION_AMBIGUOUS 歧义提示，不猜卡；写操作仍强制要求显式 sessionId；协议与 schema 查询类工具不参与兜底。
+- **写前判定性能**：核心候选列表解析前按状态文件 mtime 预筛历史状态（保留 4 小时 + 5 分钟安全余量，兼容时钟回拨与 saveState 续期刷新 mtime）；无绑定路径去掉重复状态与绑定表读取，本地大量历史状态下写前判定耗时约减半。
+- **绑定清理**：会话建立自己的任务卡、绑定卡失效（stale / 完成 / PASS / 占位待补 / 超时）或绑定记录过期后自动清理；绑定表独立存放在 `<FLOW_HOME>/judge/opencode-bindings.json`，不改状态 schema，文件损坏按无绑定处理。
+
 ## [3.13.0] - 2026-12-18 — 提示指令文件精确授权、人工点验清单、统一故障提示与 OpenCode 快捷选择收口
 
 - **受保护提示指令文件（1a）**：AGENTS.md、CLAUDE.md、GEMINI.md、CODEX.md、QWEN.md、copilot-instructions.md、SKILL.md 等提示指令文件必须在任务卡 scope 中精确列出该文件才允许修改，目录前缀或通配不再顺带授权；共用判定函数放在 src/judge/paths.js，统一接入 gate-eval Hook、enforceScope 事后越界与 OpenCode 权限钩子。此项收紧现有目录 scope 行为，按小版本号发布。

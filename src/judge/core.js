@@ -11,11 +11,11 @@
 //   3. 减速带是"拦一次要求确认"，不是硬拒绝——不该审的场景不能把日常开发拖慢。
 //
 // 所有函数都不抛错：内部异常按"放行 + 记降级事件"处理，判定核心自己出问题不能阻塞用户。
-import { toolClass, extractWriteTargets, classifyPath, countsTowardScale, pathKey, normalizePath } from './paths.js'
+import { toolClass, extractWriteTargets, classifyPath, countsTowardScale, pathKey, normalizePath, realKey } from './paths.js'
 import { classifyShell } from './shell.js'
 import { classifyEmotion } from './emotion.js'
 import { loadConfig, projectSettings } from './config.js'
-import { findCardScope, scopeCovers, runsDir, CARD_TTL_MS } from './card-scope.js'
+import { findCardScope, scopeCovers, runsDir, CARD_TTL_MS, isValidWritableCardState, hasWritableCardGoal, listActiveCardsForCwd } from './card-scope.js'
 import { flowHome } from './home.js'
 import { writeJsonAtomic } from '../fs-atomic.js'
 import fs from 'node:fs'
@@ -73,14 +73,19 @@ function pruneBindingStore(store, now) {
   return store
 }
 
+function readOpenCodeBinding(opencodeSid, env, now) {
+  if (typeof opencodeSid !== 'string' || !BINDING_SAFE_SID.test(opencodeSid)) return { binding: null, present: false }
+  const store = readBindingStore(env)
+  const present = Object.prototype.hasOwnProperty.call(store.bindings, opencodeSid)
+  const b = present ? store.bindings[opencodeSid] : null
+  if (!b || typeof b !== 'object' || typeof b.cardSid !== 'string' || !BINDING_SAFE_SID.test(b.cardSid) ||
+      !Number.isFinite(b.ts) || now - b.ts > OPENCODE_BINDING_TTL_MS) return { binding: null, present }
+  return { binding: { cardSid: b.cardSid, ts: b.ts }, present }
+}
+
 /** 读取某个 OpenCode 会话当前有效的绑定；没有或已过期返回 null。 */
 export function getOpenCodeBinding(opencodeSid, env = process.env, now = Date.now()) {
-  if (typeof opencodeSid !== 'string' || !BINDING_SAFE_SID.test(opencodeSid)) return null
-  const store = readBindingStore(env)
-  const b = store.bindings[opencodeSid]
-  if (!b || typeof b !== 'object' || typeof b.cardSid !== 'string' || !BINDING_SAFE_SID.test(b.cardSid)) return null
-  if (!Number.isFinite(b.ts) || now - b.ts > OPENCODE_BINDING_TTL_MS) return null
-  return { cardSid: b.cardSid, ts: b.ts }
+  return readOpenCodeBinding(opencodeSid, env, now).binding
 }
 
 /** 写入绑定；调用方必须已确认是用户本人选择。返回是否落盘成功。 */
@@ -137,19 +142,24 @@ function readBindingCardState(cardSid, env) {
   }
 }
 
-/** 绑定卡是否仍然有效：与快捷选择候选过滤同一口径，再加上可写范围非空。 */
+/** 绑定卡是否仍然有效：可写范围/状态/有效期共用核心判定，绑定另要求非空 goal。 */
 export function isValidBoundCard(st, now = Date.now()) {
-  if (!st || typeof st !== 'object') return false
-  const card = st.card
-  if (!card || typeof card !== 'object' || typeof card.goal !== 'string' || !card.goal.trim()) return false
-  if (st.stale === true || st.completed_ok === true || st.verdict === 'PASS') return false
-  if (Array.isArray(st.activation_pending) && st.activation_pending.length > 0) return false
-  const scopeList = Array.isArray(card.scope) ? card.scope.filter((x) => typeof x === 'string' && x.trim()) : []
-  const newFiles = Array.isArray(card.new_files) ? card.new_files.filter((x) => typeof x === 'string' && x.trim()) : []
-  if (scopeList.length + newFiles.length === 0) return false
-  const lastTs = Math.max(Number(st.last_user_ts) || 0, Number(st.card_ts) || 0)
-  if (!lastTs || now - lastTs > CARD_TTL_MS) return false
-  return true
+  return hasWritableCardGoal(st) && isValidWritableCardState(st, now)
+}
+
+function boundCardResolution(sid, env, now) {
+  const found = readOpenCodeBinding(sid, env, now)
+  if (!found.binding) {
+    // 只有确实存在失效/过期绑定记录时才写盘清理；无绑定记录不重复读取或改写绑定文件。
+    if (found.present) clearOpenCodeBinding(sid, env, now)
+    return null
+  }
+  const st = readBindingCardState(found.binding.cardSid, env)
+  if (!isValidBoundCard(st, now)) {
+    clearOpenCodeBinding(sid, env, now)
+    return null
+  }
+  return { cardSid: found.binding.cardSid, state: st }
 }
 
 /**
@@ -166,19 +176,8 @@ export function boundCardSessionFor(sid, env = process.env, now = Date.now()) {
     clearOpenCodeBinding(sid, env, now)
     return null
   }
-  const b = getOpenCodeBinding(sid, env, now)
-  if (!b) {
-    // 绑定记录可能已过期或损坏：清理失效条目，避免残留。
-    clearOpenCodeBinding(sid, env, now)
-    return null
-  }
-  const st = readBindingCardState(b.cardSid, env)
-  if (!isValidBoundCard(st, now)) {
-    // 绑定的卡已 stale / 完成 / PASS / 占位待补 / 超时：清掉失效绑定。
-    clearOpenCodeBinding(sid, env, now)
-    return null
-  }
-  return b.cardSid
+  const bound = boundCardResolution(sid, env, now)
+  return bound ? bound.cardSid : null
 }
 
 /** 供判定核心使用：有有效绑定时返回绑定卡 sessionId，否则回退到当前会话自己的 sessionId。 */
@@ -190,6 +189,44 @@ export function scopeCardSession(sid, env = process.env, now = Date.now()) {
 export function parseQuickChoiceTarget(text) {
   const m = /【Carlos 快捷选择】已把本次请求指向任务卡\s+([A-Za-z0-9._-]{1,96})/.exec(String(text || ''))
   return m ? m[1] : null
+}
+
+function cardBaseForState(st) {
+  const card = st && st.card && typeof st.card === 'object' ? st.card : null
+  return (card && card.env && card.env.project) || (st && st.cwd) || null
+}
+
+function cardStateMatchesCwd(st, cwd, env = process.env) {
+  if (!st || typeof cwd !== 'string' || !cwd.trim()) return false
+  const base = cardBaseForState(st)
+  if (!base) return false
+  const cwdKey = realKey(normalizePath(cwd, cwd) || '')
+  const baseKey = realKey(normalizePath(String(base), String(base)) || '')
+  return !!(cwdKey && baseKey && cwdKey === baseKey)
+}
+
+/**
+ * OpenCode 写前判定应解析到哪张任务卡：
+ *   · 当前会话已有自己的任务卡 → 仍按自己的卡（保持原有优先）；
+ *   · 否则若有有效绑定 → 按绑定卡（绑定卡必须仍属于当前项目，跨项目则清理）；
+ *   · 否则当前项目恰好只有 1 张活跃卡 → 临时解析到这张卡（不写绑定，不冒充用户选择）；
+ *   · 多张活跃卡或没有卡 → 返回 null，不猜卡，行为保持原样。
+ */
+export function resolveOpenCodeScopeCard(sid, cwd, env = process.env, now = Date.now()) {
+  if (typeof sid !== 'string' || !sid) return null
+  const own = readBindingCardState(sid, env)
+  if (own && own.card && typeof own.card === 'object') {
+    clearOpenCodeBinding(sid, env, now)
+    return { cardSid: sid, source: 'own' }
+  }
+  const bound = boundCardResolution(sid, env, now)
+  if (bound) {
+    if (cardStateMatchesCwd(bound.state, cwd, env)) return { cardSid: bound.cardSid, source: 'binding' }
+    clearOpenCodeBinding(sid, env, now)
+  }
+  const cards = listActiveCardsForCwd(cwd, env, now)
+  if (cards.length === 1) return { cardSid: cards[0].sid, source: 'single' }
+  return null
 }
 
 function short(file, cwd) {
@@ -278,14 +315,24 @@ function processUserMessage(ctx, verified) {
     if (verified && ctx.platform === 'opencode') {
       const picked = parseQuickChoiceTarget(text)
       if (picked) {
-        const saved = setOpenCodeBinding(ctx.sid, picked, env, now)
-        emitEvent('opencode_bind', { sid: ctx.sid, platform: 'opencode', card: picked, saved }, env)
+        const pickedState = readBindingCardState(picked, env)
+        const active = isValidBoundCard(pickedState, now)
+        const sameProject = active && cardStateMatchesCwd(pickedState, ctx.cwd, env)
+        if (active && sameProject) {
+          const saved = setOpenCodeBinding(ctx.sid, picked, env, now)
+          emitEvent('opencode_bind', { sid: ctx.sid, platform: 'opencode', card: picked, saved }, env)
+        } else {
+          clearOpenCodeBinding(ctx.sid, env, now)
+          emitEvent('opencode_bind_rejected', {
+            sid: ctx.sid, platform: 'opencode', card: picked,
+            reason: active ? 'other_project' : 'inactive_card',
+          }, env)
+        }
       } else {
         // 当前 OpenCode 会话自己已有任务卡：优先用自己的卡，清掉旧绑定。
         const ownCard = readBindingCardState(ctx.sid, env)
-        const had = getOpenCodeBinding(ctx.sid, env, now)
         if (ownCard && ownCard.card && typeof ownCard.card === 'object') {
-          if (had) {
+          if (readOpenCodeBinding(ctx.sid, env, now).present) {
             clearOpenCodeBinding(ctx.sid, env, now)
             emitEvent('opencode_bind_clear', { sid: ctx.sid, platform: 'opencode', reason: 'own_card' }, env)
           }
@@ -416,12 +463,22 @@ export function onToolBefore(ctx) {
           nag = { code: 'gate_state_write', hard: true, mode: cfg.features.preWrite, detail: short(gate.path, ctx.cwd), key: 'gate|' + pathKey(gate.path) }
         }
         if (!nag && cfg.features.preWrite !== 'off') {
-          // OpenCode：用户经快捷选择绑定任务卡后，写前拦截按绑定卡查 scope；
-          // 其它宿主不读绑定，仍只认自己的会话卡（绑定只影响 scope 判定，不涉及 bypass）。
-          const cardSid = ctx.platform === 'opencode' ? scopeCardSession(ctx.sid, env, now) : ctx.sid
+          // OpenCode：优先当前会话自己的卡，其次有效绑定卡，最后唯一活跃卡；
+          // 其它宿主仍只认自己的会话卡（绑定只影响 scope 判定，不涉及 bypass）。
+          let cardSid = ctx.sid
+          let strictResolvedCard = false
+          if (ctx.platform === 'opencode') {
+            const resolved = resolveOpenCodeScopeCard(ctx.sid, ctx.cwd, env, now)
+            if (resolved) {
+              cardSid = resolved.cardSid
+              strictResolvedCard = resolved.source === 'binding' || resolved.source === 'single'
+            }
+          }
           for (const t of targets) {
             const card = findCardScope(t.path, env, now, cardSid)
-            if (card && !scopeCovers(card.scope, card.base, t.path)) {
+            // 绑定或唯一活跃卡已解析成功但目标无法归属该卡（跨项目/状态刚失效/无法解析范围）时，
+            // 不能静默跳过 scope 检查，按越界拒绝。
+            if ((strictResolvedCard && !card) || (card && !scopeCovers(card.scope, card.base, t.path))) {
               nag = { code: 'scope_violation', hard: true, mode: cfg.features.preWrite, detail: short(t.path, ctx.cwd), key: 'scope|' + pathKey(t.path) }
               break
             }

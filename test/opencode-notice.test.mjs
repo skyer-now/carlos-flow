@@ -1,6 +1,7 @@
 // OpenCode 插件回归：按 OpenCode 2.4.2 真实插件上下文形状（无 toast、无 synthetic 对外提示）
 // 验证：桌面端 metadata 的用户本人判定、模式口令切换、系统上下文回执，不改写用户原话。
 import test, { after } from 'node:test'
+import { performance } from 'node:perf_hooks'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
@@ -34,7 +35,7 @@ const triggerPlugin = (await import(pathToFileURL(path.join(ROOT, 'plugins', 'ca
 const { loadState, saveState, defaultState } = await import('../src/state.js')
 const S = await import('../src/judge/session-state.js')
 const core = await import('../src/judge/core.js')
-const { listActiveCardsForCwd } = await import('../src/judge/card-scope.js')
+const { listActiveCardsForCwd, CARD_TTL_MS } = await import('../src/judge/card-scope.js')
 const { autoRuleDecision } = await import('../src/judge/rule-verdict.js')
 const { guideError } = await import('../src/handlers/shared.js')
 const { friendlyGuidance } = await import('../src/friendly-guidance.js')
@@ -548,4 +549,311 @@ test('绑定清理：自己的卡建立、绑定卡失效、绑定过期都会�
   bindCard('oc-clean-msg', clProj, '消息会话自己的卡', ['c.js'], now - 1000)
   core.onVerifiedUserMessage({ sid: 'oc-clean-msg', platform: 'opencode', agent: 'build', cwd: clProj, text: '继续' })
   assert.equal(coreBinding.getOpenCodeBinding('oc-clean-msg', process.env, now), null, '用户消息确认已有自己的卡后应清理旧绑定')
+})
+
+// ---- 修订补充：单活跃卡解析、有效期一致、绑定目标校验与严格拦截 ----
+
+test('单活跃卡未绑定：OpenCode 写前按唯一活跃卡解析 scope（内放行、外拦截），不写绑定', () => {
+  const proj = path.join(TMP, 'single-active-proj')
+  fs.mkdirSync(proj, { recursive: true })
+  const now = Date.now()
+  bindCard('single-active-card', proj, '唯一活跃任务', ['allowed.js'], now - 1000)
+  const sid = 'oc-single-unbound'
+
+  const inside = core.onPermissionEvaluate({
+    sid, platform: 'opencode', agent: 'build', cwd: proj, action: 'edit', resources: ['allowed.js'],
+  })
+  assert.equal(inside.action, 'allow', '唯一活跃卡授权范围内的写入应放行')
+
+  const outside = core.onPermissionEvaluate({
+    sid, platform: 'opencode', agent: 'build', cwd: proj, action: 'edit', resources: ['outside.js'],
+  })
+  assert.equal(outside.action, 'nag', '唯一活跃卡范围外的写入应被拦截')
+  assert.equal(outside.code, 'scope_violation')
+  assert.equal(coreBinding.getOpenCodeBinding(sid, process.env, now), null, '单卡解析不得写入“用户选择”绑定')
+})
+
+test('多活跃卡未选：不猜卡、不形成绑定，写前行为保持原样', () => {
+  const proj = path.join(TMP, 'multi-active-proj')
+  fs.mkdirSync(proj, { recursive: true })
+  const now = Date.now()
+  bindCard('multi-active-a', proj, '多卡任务A', ['a.js'], now - 2000)
+  bindCard('multi-active-b', proj, '多卡任务B', ['b.js'], now - 1000)
+  const sid = 'oc-multi-unselected'
+
+  for (const file of ['a.js', 'b.js', 'outside.js']) {
+    const r = core.onPermissionEvaluate({
+      sid, platform: 'opencode', agent: 'build', cwd: proj, action: 'edit', resources: [file],
+    })
+    assert.equal(r.action, 'allow', `多活跃卡未选择时不得擅自选卡：${file}`)
+  }
+  assert.equal(coreBinding.getOpenCodeBinding(sid, process.env, now), null, '多活跃卡未选择时不得形成绑定')
+})
+
+test('有效期口径一致：card_ts 超 4 小时时 last_user_ts 新也不得作为候选、绑定或写前依据', () => {
+  const proj = path.join(TMP, 'ttl-card-proj')
+  fs.mkdirSync(proj, { recursive: true })
+  const now = Date.now()
+  bindCard('ttl-old-card', proj, '旧卡但最近有消息', ['a.js'], now - 5 * 60 * 60 * 1000, {
+    last_user_ts: now - 1000,
+  })
+
+  assert.equal(listActiveCardsForCwd(proj, process.env, now).some((c) => c.sid === 'ttl-old-card'), false,
+    'card_ts 超 4 小时的卡不得进入活跃候选')
+  const st = loadState('ttl-old-card')
+  assert.equal(coreBinding.isValidBoundCard(st, now), false,
+    'last_user_ts 新不能把 card_ts 超 4 小时的卡判为有效')
+
+  coreBinding.setOpenCodeBinding('oc-ttl-old', 'ttl-old-card', process.env, now)
+  assert.equal(coreBinding.boundCardSessionFor('oc-ttl-old', process.env, now), null)
+  assert.equal(coreBinding.getOpenCodeBinding('oc-ttl-old', process.env, now), null, '失效卡的绑定应被清理')
+
+  const r = core.onPermissionEvaluate({
+    sid: 'oc-ttl-old', platform: 'opencode', agent: 'build', cwd: proj, action: 'edit', resources: ['outside.js'],
+  })
+  assert.equal(r.action, 'allow', '失效卡不能继续作为绑定或唯一活跃卡生效')
+})
+
+test('绑定卡有效但目标解析不到 scope：按越界拦截，不静默跳过', () => {
+  const proj = path.join(TMP, 'strict-bind-proj')
+  const other = path.join(TMP, 'strict-bind-other')
+  fs.mkdirSync(proj, { recursive: true })
+  fs.mkdirSync(other, { recursive: true })
+  const now = Date.now()
+  bindCard('strict-bind-card', proj, '有效绑定卡', ['allowed.js'], now - 1000)
+  coreBinding.setOpenCodeBinding('oc-strict-bind', 'strict-bind-card', process.env, now)
+
+  const outsideTarget = path.join(other, 'outside.js')
+  const r = core.onPermissionEvaluate({
+    sid: 'oc-strict-bind', platform: 'opencode', agent: 'build', cwd: proj, action: 'edit', resources: [outsideTarget],
+  })
+  assert.equal(r.action, 'nag', '绑定已解析成功但目标在卡所属项目外时不得静默放行')
+  assert.equal(r.code, 'scope_violation')
+})
+
+test('写绑定前校验目标卡：跨项目或不活跃的卡不写入绑定，并清理旧绑定', () => {
+  const projA = path.join(TMP, 'bind-target-proj-a')
+  const projB = path.join(TMP, 'bind-target-proj-b')
+  fs.mkdirSync(projA, { recursive: true })
+  fs.mkdirSync(projB, { recursive: true })
+  const now = Date.now()
+  bindCard('target-card-cross', projB, '跨项目卡', ['b.js'], now - 1000)
+  bindCard('target-card-stale', projA, '失效卡', ['a.js'], now - 1000, { stale: true })
+  bindCard('target-card-valid', projA, '旧有效卡', ['a.js'], now - 1000)
+
+  const quickText = (cardSid) =>
+    `【Carlos 快捷选择】已把本次请求指向任务卡 ${cardSid}（目标：测试；仅关联本次请求，不替代门禁绑定）。` +
+    `请继续处理下面的原始请求；调用 Carlos 工具时请使用 sessionId="${cardSid}"。原始请求：继续处理`
+
+  core.onVerifiedUserMessage({
+    sid: 'oc-bind-cross', platform: 'opencode', agent: 'build', cwd: projA, text: quickText('target-card-cross'),
+  })
+  assert.equal(coreBinding.getOpenCodeBinding('oc-bind-cross', process.env, now), null,
+    '跨项目目标卡不得写入绑定')
+
+  coreBinding.setOpenCodeBinding('oc-bind-stale', 'target-card-valid', process.env, now)
+  core.onVerifiedUserMessage({
+    sid: 'oc-bind-stale', platform: 'opencode', agent: 'build', cwd: projA, text: quickText('target-card-stale'),
+  })
+  assert.equal(coreBinding.getOpenCodeBinding('oc-bind-stale', process.env, now), null,
+    '不活跃目标卡不得写入绑定，并应清理旧绑定')
+})
+
+test('兼容性：缺 goal/card_ts 的旧卡可用于写前 scope，但不得进入活跃候选或绑定', () => {
+  const proj = path.join(TMP, 'legacy-opencode-proj')
+  fs.mkdirSync(proj, { recursive: true })
+  const runs = path.join(FLOW_HOME, 'gate-state', 'runs', 'legacy-opencode-card')
+  fs.mkdirSync(runs, { recursive: true })
+  fs.writeFileSync(path.join(runs, 'state.json'), JSON.stringify({
+    card: { scope: ['allowed.js'], env: { project: proj } },
+  }))
+  const now = Date.now()
+  const st = JSON.parse(fs.readFileSync(path.join(runs, 'state.json'), 'utf8'))
+  assert.equal(coreBinding.isValidBoundCard(st, now), false, '绑定校验仍要求非空 goal 与显式 card_ts')
+  assert.equal(listActiveCardsForCwd(proj, process.env, now).some((c) => c.sid === 'legacy-opencode-card'), false,
+    '旧卡不得进入核心活跃候选列表')
+  const ok = core.onPermissionEvaluate({
+    sid: 'legacy-opencode-card', platform: 'opencode', agent: 'build', cwd: proj, action: 'edit', resources: ['allowed.js'],
+  })
+  assert.equal(ok.action, 'allow', '旧卡写前 scope 查找仍按 mtime 兜底识别授权文件')
+  const bad = core.onPermissionEvaluate({
+    sid: 'legacy-opencode-card', platform: 'opencode', agent: 'build', cwd: proj, action: 'edit', resources: ['outside.js'],
+  })
+  assert.equal(bad.action, 'nag', '旧卡越界写入仍应拦截')
+  assert.equal(bad.code, 'scope_violation')
+})
+
+
+// ---- 性能：mtime 预筛与去除重复读取 ----
+
+test('性能：listActiveCardsForCwd 按 mtime 预筛历史状态，只解析近期活跃文件', () => {
+  const perfHome = path.join(TMP, 'perf-home')
+  const perfProj = path.join(TMP, 'perf-proj')
+  const perfRuns = path.join(perfHome, 'gate-state', 'runs')
+  fs.mkdirSync(perfRuns, { recursive: true })
+  fs.mkdirSync(perfProj, { recursive: true })
+  const env = { ...process.env, CARLOS_FLOW_HOME: perfHome, CARLOS_FLOW_STATE_DIR: '' }
+  const now = Date.now()
+  const writeState = (sid, cardTs) => {
+    const dir = path.join(perfRuns, sid)
+    fs.mkdirSync(dir, { recursive: true })
+    fs.writeFileSync(path.join(dir, 'state.json'), JSON.stringify({
+      ...defaultState(), mode: 'pro',
+      card: { goal: '性能任务-' + sid, scope: ['a.js'], env: { project: perfProj } },
+      card_ts: cardTs, last_user_ts: cardTs, claimed: true,
+    }))
+    return path.join(dir, 'state.json')
+  }
+  const oldTime = new Date(now - 6 * 60 * 60 * 1000)
+  for (let i = 0; i < 600; i++) {
+    const file = writeState('perf-old-' + i, now - 6 * 60 * 60 * 1000)
+    fs.utimesSync(file, oldTime, oldTime)
+  }
+  writeState('perf-active-old', now - 3000)
+  writeState('perf-active-new', now - 1000)
+
+  const origRead = fs.readFileSync
+  const reads = []
+  fs.readFileSync = function patchedReadFileSync(file, ...args) {
+    reads.push(path.resolve(String(file)))
+    return origRead.call(this, file, ...args)
+  }
+  let got
+  const t0 = performance.now()
+  try {
+    got = listActiveCardsForCwd(perfProj, env, now)
+  } finally {
+    fs.readFileSync = origRead
+  }
+  const elapsed = performance.now() - t0
+  assert.deepEqual(got.map((c) => c.sid), ['perf-active-new', 'perf-active-old'], '预筛后仍应准确识别全部近期活跃卡')
+  const runReads = reads.filter((f) => f.startsWith(path.resolve(perfRuns) + path.sep))
+  assert.equal(runReads.length, 2, '600 个陈旧状态应被 mtime 预筛跳过，只解析 2 个近期 state.json')
+  assert.ok(!runReads.some((f) => f.includes('perf-old-')), '历史旧状态不得进入 JSON 解析')
+  assert.ok(elapsed < 800, `跳过历史状态后应保持快速，实际 ${elapsed.toFixed(1)}ms`)
+})
+
+test('性能：OpenCode 无绑定单活跃卡解析不重复读取会话状态与绑定表', () => {
+  const dupHome = path.join(TMP, 'dup-perf-home')
+  const dupProj = path.join(TMP, 'dup-perf-proj')
+  const dupRuns = path.join(dupHome, 'gate-state', 'runs')
+  const activeDir = path.join(dupRuns, 'dup-active-card')
+  fs.mkdirSync(activeDir, { recursive: true })
+  fs.mkdirSync(dupProj, { recursive: true })
+  const env = { ...process.env, CARLOS_FLOW_HOME: dupHome, CARLOS_FLOW_STATE_DIR: '' }
+  const now = Date.now()
+  fs.writeFileSync(path.join(activeDir, 'state.json'), JSON.stringify({
+    ...defaultState(), mode: 'pro',
+    card: { goal: '重复读取测试', scope: ['a.js'], env: { project: dupProj } },
+    card_ts: now - 1000, last_user_ts: now - 1000, claimed: true,
+  }))
+
+  const origRead = fs.readFileSync
+  const reads = []
+  fs.readFileSync = function patchedReadFileSync(file, ...args) {
+    reads.push(path.resolve(String(file)))
+    return origRead.call(this, file, ...args)
+  }
+  let resolved
+  const t0 = performance.now()
+  try {
+    resolved = coreBinding.resolveOpenCodeScopeCard('oc-dup-unbound', dupProj, env, now)
+  } finally {
+    fs.readFileSync = origRead
+  }
+  const elapsed = performance.now() - t0
+  assert.deepEqual(resolved, { cardSid: 'dup-active-card', source: 'single' })
+  const count = (suffix) => reads.filter((f) => f.replace(/\\/g, '/').endsWith(suffix)).length
+  assert.equal(count('/oc-dup-unbound/state.json'), 1, '当前会话状态不得重复读取')
+  assert.equal(count('/judge/opencode-bindings.json'), 1, '无绑定时绑定表只读取一次')
+  assert.equal(count('/dup-active-card/state.json'), 1, '活跃卡状态只读取一次')
+  assert.equal(reads.length, 3, '无绑定单卡的完整解析最多三次文件读取')
+  assert.ok(elapsed < 500, `单次解析应保持快速，实际 ${elapsed.toFixed(1)}ms`)
+})
+
+
+// ---- 边界：mtime 安全余量、时钟回拨与旧状态续期 ----
+
+test('边界：mtime 预筛安全余量覆盖 4h+5m 内偏差，超出余量则跳过', () => {
+  const home = path.join(TMP, 'boundary-grace-home')
+  const proj = path.join(TMP, 'boundary-grace-proj')
+  const runs = path.join(home, 'gate-state', 'runs')
+  fs.mkdirSync(runs, { recursive: true })
+  fs.mkdirSync(proj, { recursive: true })
+  const env = { ...process.env, CARLOS_FLOW_HOME: home, CARLOS_FLOW_STATE_DIR: '' }
+  const now = Date.now()
+  const write = (sid, ageMs) => {
+    const dir = path.join(runs, sid)
+    fs.mkdirSync(dir, { recursive: true })
+    const file = path.join(dir, 'state.json')
+    fs.writeFileSync(file, JSON.stringify({
+      ...defaultState(), mode: 'pro',
+      card: { goal: '时间边界任务-' + sid, scope: ['a.js'], env: { project: proj } },
+      card_ts: now - 30_000, last_user_ts: now - 30_000, claimed: true,
+    }))
+    const mtime = new Date(now - ageMs)
+    fs.utimesSync(file, mtime, mtime)
+  }
+  write('mtime-within-grace', CARD_TTL_MS + 60_000)
+  write('mtime-beyond-grace', CARD_TTL_MS + 10 * 60_000)
+  const got = listActiveCardsForCwd(proj, env, now)
+  assert.deepEqual(got.map((c) => c.sid), ['mtime-within-grace'],
+    '4h+5m 内应进入解析并由 card_ts 判定有效；超出余量按 mtime 预筛跳过')
+})
+
+test('边界：时钟回拨导致 mtime 在未来时仍应识别有效卡', () => {
+  const home = path.join(TMP, 'boundary-future-home')
+  const proj = path.join(TMP, 'boundary-future-proj')
+  const runs = path.join(home, 'gate-state', 'runs')
+  const activeDir = path.join(runs, 'mtime-future-card')
+  fs.mkdirSync(activeDir, { recursive: true })
+  fs.mkdirSync(proj, { recursive: true })
+  const env = { ...process.env, CARLOS_FLOW_HOME: home, CARLOS_FLOW_STATE_DIR: '' }
+  const now = Date.now()
+  const file = path.join(activeDir, 'state.json')
+  fs.writeFileSync(file, JSON.stringify({
+    ...defaultState(), mode: 'pro',
+    card: { goal: '未来 mtime 任务', scope: ['a.js'], env: { project: proj } },
+    card_ts: now - 1000, last_user_ts: now - 1000, claimed: true,
+  }))
+  const future = new Date(now + 60 * 60 * 1000)
+  fs.utimesSync(file, future, future)
+  const got = listActiveCardsForCwd(proj, env, now)
+  assert.deepEqual(got.map((c) => c.sid), ['mtime-future-card'],
+    'mtime 在未来（now - mtime < 0）时不得被预筛跳过')
+})
+
+test('边界：旧状态经 saveState 续期刷新 mtime 后重新入选；仅更新 last_user_ts 不续期旧 card_ts', () => {
+  const proj = path.join(TMP, 'boundary-renew-proj')
+  fs.mkdirSync(proj, { recursive: true })
+  const now = Date.now()
+  const makeState = (goal, cardTs, lastUserTs) => ({
+    ...defaultState(), mode: 'pro',
+    card: { goal, scope: ['a.js'], env: { project: proj } },
+    card_ts: cardTs, last_user_ts: lastUserTs, claimed: true,
+  })
+  const fileOf = (sid) => path.join(FLOW_HOME, 'gate-state', 'runs', sid, 'state.json')
+  const oldMtime = new Date(now - 6 * 60 * 60 * 1000)
+  const sidRenew = 'boundary-renew-via-save'
+  const sidLastUser = 'boundary-last-user-only'
+
+  // 1) 新 card_ts 续期：saveState 原子替换刷新 mtime 后应重新进入候选
+  saveState(sidRenew, makeState('待续期旧状态', now - 5 * 60 * 60 * 1000, now - 5 * 60 * 60 * 1000))
+  fs.utimesSync(fileOf(sidRenew), oldMtime, oldMtime)
+  assert.equal(listActiveCardsForCwd(proj, process.env, now).some((c) => c.sid === sidRenew), false,
+    '旧 mtime 的旧状态在续期前不入候选')
+  saveState(sidRenew, makeState('已续期任务', now - 1000, now - 1000))
+  assert.ok(fs.statSync(fileOf(sidRenew)).mtimeMs > oldMtime.getTime(), 'saveState 续期必须刷新 state.json mtime')
+  assert.equal(listActiveCardsForCwd(proj, process.env, now).some((c) => c.sid === sidRenew), true,
+    'card_ts 续期且 mtime 刷新后应重新进入候选')
+
+  // 2) 仅 last_user_ts 更新：mtime 虽刷新可进入解析，但旧 card_ts 超 4h 仍应失效
+  const oldCardTs = now - 5 * 60 * 60 * 1000
+  saveState(sidLastUser, makeState('仅更新活跃时间', oldCardTs, oldCardTs))
+  fs.utimesSync(fileOf(sidLastUser), oldMtime, oldMtime)
+  saveState(sidLastUser, makeState('仅更新活跃时间', oldCardTs, now - 1000))
+  assert.ok(fs.statSync(fileOf(sidLastUser)).mtimeMs > oldMtime.getTime(),
+    '仅更新 last_user_ts 同样会刷新 mtime，确保会经过 card_ts 校验')
+  assert.equal(listActiveCardsForCwd(proj, process.env, now).some((c) => c.sid === sidLastUser), false,
+    'last_user_ts 不延长 card_ts 有效期，超过 4 小时仍应判定失效')
 })
