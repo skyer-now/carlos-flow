@@ -7,6 +7,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { JUDGE_WORKSPACE, cleanupJudgeWorkspace } from './_judge-workspace.mjs'
+import { startMcpClient } from './_mcp-client.mjs'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'carlos-opencode-notice-'))
@@ -33,6 +34,7 @@ const triggerPlugin = (await import(pathToFileURL(path.join(ROOT, 'plugins', 'ca
 const { loadState, saveState, defaultState } = await import('../src/state.js')
 const S = await import('../src/judge/session-state.js')
 const core = await import('../src/judge/core.js')
+const { listActiveCardsForCwd } = await import('../src/judge/card-scope.js')
 const { autoRuleDecision } = await import('../src/judge/rule-verdict.js')
 const { guideError } = await import('../src/handlers/shared.js')
 const { friendlyGuidance } = await import('../src/friendly-guidance.js')
@@ -454,4 +456,96 @@ test('非 OpenCode 宿主不读取绑定表', () => {
   coreBinding.setOpenCodeBinding('oc-cross-host', 'bind-host-card', process.env, now)
   const r = core.onPermissionEvaluate({ sid: 'oc-cross-host', platform: 'claude-code', agent: 'build', cwd: otherProj, action: 'edit', resources: ['y.js'] })
   assert.equal(r.action, 'allow', '其它宿主没有自己的会话卡时不得借用 OpenCode 绑定')
+})
+
+// ---- 第二阶段：只读兜底 + 绑定清理 ----
+
+test('只读兜底：唯一活跃卡自动补 sessionId；多卡返回歧义提示不猜卡；写操作仍拒绝', async () => {
+  const roProj = path.join(TMP, 'ro-proj')
+  fs.mkdirSync(roProj, { recursive: true })
+  const now = Date.now()
+  bindCard('ro-card-a', roProj, '只读兜底任务A', ['a.js'], now - 2000)
+  const client = startMcpClient({
+    entry: path.join(ROOT, 'src', 'index.js'),
+    cwd: roProj,
+    env: { CARLOS_FLOW_HOME: FLOW_HOME, CARLOS_FLOW_STATE_DIR: '' },
+  })
+  try {
+    await client.initialize()
+    const call = async (name, args) => {
+      const rpc = await client.request('tools/call', { name, arguments: args }, 30000)
+      assert.equal(rpc.error, undefined)
+      return rpc.result
+    }
+    const one = await call('flow_status', {})
+    assert.notEqual(one.structuredContent && one.structuredContent.code, 'SESSION_REQUIRED', '只读调用不得被要求 sessionId')
+    assert.match(one.content[0].text, /只读兜底任务A/, '唯一活跃卡应自动补 sessionId 并返回该卡状态')
+
+    bindCard('ro-card-b', roProj, '只读兜底任务B', ['b.js'], now - 1000)
+    const two = await call('flow_status', {})
+    assert.equal(two.isError, true, '多张活跃卡时只读兜底不得猜卡')
+    assert.equal(two.structuredContent.code, 'SESSION_AMBIGUOUS')
+    assert.match(two.content[0].text, /只读兜底任务A/)
+    assert.match(two.content[0].text, /只读兜底任务B/)
+
+    const write = await call('flow_add_user_msg', { text: '你好' })
+    assert.equal(write.isError, true, '写操作缺 sessionId 必须继续拒绝')
+    assert.equal(write.structuredContent.code, 'SESSION_REQUIRED')
+
+    const explicit = await call('flow_status', { sessionId: 'ro-card-b' })
+    assert.notEqual(explicit.isError, true, '显式 sessionId 优先，不受歧义影响')
+    assert.match(explicit.content[0].text, /只读兜底任务B/)
+  } finally {
+    await client.close()
+  }
+})
+
+test('活跃卡列表口径：stale / 完成 / PASS / 占位待补 / 空范围 / 超时均排除，按最近活跃倒序', () => {
+  const listProj = path.join(TMP, 'bind-list-proj')
+  fs.mkdirSync(listProj, { recursive: true })
+  const now = Date.now()
+  bindCard('list-active-old', listProj, '较早活跃', ['a.js'], now - 5000)
+  bindCard('list-active-new', listProj, '最近活跃', ['b.js'], now - 1000)
+  bindCard('list-stale', listProj, '过期卡', ['c.js'], now - 1000, { stale: true })
+  bindCard('list-done', listProj, '完成卡', ['d.js'], now - 1000, { completed_ok: true })
+  bindCard('list-pass', listProj, '通过卡', ['e.js'], now - 1000, { verdict: 'PASS' })
+  bindCard('list-pending', listProj, '占位卡', ['f.js'], now - 1000, { activation_pending: ['acceptance'] })
+  bindCard('list-empty', listProj, '空范围卡', [], now - 1000)
+  bindCard('list-old', listProj, '超时卡', ['g.js'], now - 5 * 60 * 60 * 1000)
+  bindCard('list-other', path.join(TMP, 'bind-list-other'), '别的项目', ['h.js'], now - 1000)
+  const got = listActiveCardsForCwd(listProj, process.env, now)
+  assert.deepEqual(got.map((c) => c.sid), ['list-active-new', 'list-active-old'])
+})
+
+test('绑定清理：自己的卡建立、绑定卡失效、绑定过期都会被清掉', () => {
+  const clProj = path.join(TMP, 'bind-clean-proj')
+  fs.mkdirSync(clProj, { recursive: true })
+  const now = Date.now()
+  bindCard('bind-clean-card', clProj, '待绑定卡', ['a.js'], now - 1000)
+
+  // 1) 当前会话已有自己的卡 → 旧绑定清掉
+  bindCard('oc-clean-own', clProj, '自己的卡', ['own.js'], now - 1000)
+  coreBinding.setOpenCodeBinding('oc-clean-own', 'bind-clean-card', process.env, now)
+  assert.equal(coreBinding.boundCardSessionFor('oc-clean-own', process.env, now), null)
+  assert.equal(coreBinding.getOpenCodeBinding('oc-clean-own', process.env, now), null, '自己的卡建立后旧绑定应被清理')
+
+  // 2) 绑定卡失效（stale）→ 清掉
+  coreBinding.setOpenCodeBinding('oc-clean-stale', 'bind-clean-card', process.env, now)
+  const st = loadState('bind-clean-card')
+  st.stale = true
+  saveState('bind-clean-card', st)
+  assert.equal(coreBinding.boundCardSessionFor('oc-clean-stale', process.env, now), null)
+  assert.equal(coreBinding.getOpenCodeBinding('oc-clean-stale', process.env, now), null, '绑定卡失效后应被清理')
+
+  // 3) 过期的绑定记录由 prune 清掉
+  bindCard('bind-clean-good', clProj, '有效卡', ['b.js'], now - 1000)
+  coreBinding.setOpenCodeBinding('oc-clean-expired', 'bind-clean-good', process.env, now - 5 * 60 * 60 * 1000)
+  assert.equal(coreBinding.getOpenCodeBinding('oc-clean-expired', process.env, now), null)
+  coreBinding.pruneOpenCodeBindings(process.env, now)
+
+  // 4) 用户本人消息到达且当前会话已有自己的卡 → 绑定被清理
+  coreBinding.setOpenCodeBinding('oc-clean-msg', 'bind-clean-good', process.env, now)
+  bindCard('oc-clean-msg', clProj, '消息会话自己的卡', ['c.js'], now - 1000)
+  core.onVerifiedUserMessage({ sid: 'oc-clean-msg', platform: 'opencode', agent: 'build', cwd: clProj, text: '继续' })
+  assert.equal(coreBinding.getOpenCodeBinding('oc-clean-msg', process.env, now), null, '用户消息确认已有自己的卡后应清理旧绑定')
 })

@@ -113,6 +113,20 @@ export function clearOpenCodeBinding(opencodeSid, env = process.env, now = Date.
   }
 }
 
+/** 清理过期绑定记录（读取时顺带整理文件；无变化不写盘）。 */
+export function pruneOpenCodeBindings(env = process.env, now = Date.now()) {
+  try {
+    const store = readBindingStore(env)
+    const before = Object.keys(store.bindings).length
+    pruneBindingStore(store, now)
+    if (Object.keys(store.bindings).length === before) return 0
+    writeJsonAtomic(opencodeBindingFile(env), store)
+    return before - Object.keys(store.bindings).length
+  } catch {
+    return 0
+  }
+}
+
 function readBindingCardState(cardSid, env) {
   if (typeof cardSid !== 'string' || !BINDING_SAFE_SID.test(cardSid)) return null
   try {
@@ -147,11 +161,23 @@ export function isValidBoundCard(st, now = Date.now()) {
 export function boundCardSessionFor(sid, env = process.env, now = Date.now()) {
   if (typeof sid !== 'string' || !sid) return null
   const own = readBindingCardState(sid, env)
-  if (own && own.card && typeof own.card === 'object') return null
+  if (own && own.card && typeof own.card === 'object') {
+    // 当前会话已有自己的任务卡：旧绑定不再有意义，顺手清掉。
+    clearOpenCodeBinding(sid, env, now)
+    return null
+  }
   const b = getOpenCodeBinding(sid, env, now)
-  if (!b) return null
+  if (!b) {
+    // 绑定记录可能已过期或损坏：清理失效条目，避免残留。
+    clearOpenCodeBinding(sid, env, now)
+    return null
+  }
   const st = readBindingCardState(b.cardSid, env)
-  if (!isValidBoundCard(st, now)) return null
+  if (!isValidBoundCard(st, now)) {
+    // 绑定的卡已 stale / 完成 / PASS / 占位待补 / 超时：清掉失效绑定。
+    clearOpenCodeBinding(sid, env, now)
+    return null
+  }
   return b.cardSid
 }
 
@@ -254,6 +280,18 @@ function processUserMessage(ctx, verified) {
       if (picked) {
         const saved = setOpenCodeBinding(ctx.sid, picked, env, now)
         emitEvent('opencode_bind', { sid: ctx.sid, platform: 'opencode', card: picked, saved }, env)
+      } else {
+        // 当前 OpenCode 会话自己已有任务卡：优先用自己的卡，清掉旧绑定。
+        const ownCard = readBindingCardState(ctx.sid, env)
+        const had = getOpenCodeBinding(ctx.sid, env, now)
+        if (ownCard && ownCard.card && typeof ownCard.card === 'object') {
+          if (had) {
+            clearOpenCodeBinding(ctx.sid, env, now)
+            emitEvent('opencode_bind_clear', { sid: ctx.sid, platform: 'opencode', reason: 'own_card' }, env)
+          }
+        } else {
+          pruneOpenCodeBindings(env, now)
+        }
       }
     }
 

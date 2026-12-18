@@ -41,6 +41,53 @@ export function scopeCovers(scopeList, base, filePath) {
 }
 
 /**
+ * 列出某项目下当前活跃的任务卡（只读兜底与快捷选择共用口径）。
+ *
+ * 过滤规则（只收紧、不猜卡）：
+ *   · 项目路径与 cwd 一致（realKey 比较，Windows 折叠大小写与短名）；
+ *   · 跳过 stale、已完成（completed_ok）、已 PASS、待补占位（activation_pending 非空）；
+ *   · 可写范围（scope + new_files）必须非空；
+ *   · 最近活跃时间（last_user_ts / card_ts 取大）距今不超过 4 小时。
+ * 返回按最近活跃时间倒序的数组；任何异常按空数组处理。
+ */
+export function listActiveCardsForCwd(cwd, env = process.env, now = Date.now()) {
+  try {
+    const dir = runsDir(env)
+    const cwdKey = realKey(normalizePath(String(cwd || ''), cwd) || '')
+    if (!cwdKey) return []
+    const cards = []
+    for (const name of fs.readdirSync(dir)) {
+      let st
+      try { st = JSON.parse(fs.readFileSync(path.join(dir, name, 'state.json'), 'utf8')) } catch { continue }
+      if (!st || typeof st !== 'object') continue
+      const card = st.card
+      if (!card || typeof card !== 'object' || typeof card.goal !== 'string' || !card.goal.trim()) continue
+      if (st.stale === true || st.completed_ok === true || st.verdict === 'PASS') continue
+      if (Array.isArray(st.activation_pending) && st.activation_pending.length > 0) continue
+      const scopeList = Array.isArray(card.scope) ? card.scope.filter((x) => typeof x === 'string' && x.trim()) : []
+      const newFiles = Array.isArray(card.new_files) ? card.new_files.filter((x) => typeof x === 'string' && x.trim()) : []
+      if (scopeList.length + newFiles.length === 0) continue
+      const lastTs = Math.max(Number(st.last_user_ts) || 0, Number(st.card_ts) || 0)
+      if (!lastTs || now - lastTs > CARD_TTL_MS) continue
+      const base = (card.env && card.env.project) || st.cwd || null
+      if (!base) continue
+      const baseKey = realKey(normalizePath(String(base), base) || '')
+      if (!baseKey || baseKey !== cwdKey) continue
+      cards.push({
+        sid: name,
+        goal: String(card.goal).trim(),
+        scope: [...scopeList, ...newFiles].slice(0, 200),
+        base,
+        lastTs,
+      })
+    }
+    cards.sort((a, b) => b.lastTs - a.lastTs)
+    return cards
+  } catch { /* 目录不存在或不可读：没有活跃卡 */ }
+  return []
+}
+
+/**
  * 找当前有效的任务卡 scope。
  * @param {string} filePath - 待检查文件路径
  * @param {Object} [env] - 环境变量

@@ -2,6 +2,7 @@
 // MCP 服务入口：目录装配、参数校验、请求补偿与传输。
 import { createCatalog, createExternalCatalog } from './handlers/catalog.js'
 import { cleanExpiredRuns } from './state.js'
+import { listActiveCardsForCwd } from './judge/card-scope.js'
 
 // 启动只观察冷会话，不再根据锁外旧观察硬删幽灵目录。
 try {
@@ -323,7 +324,8 @@ async function callTool(toolName, args = {}, context, runtime) {
   {
     const raw = args && args.sessionId
     const sidText = typeof raw === 'string' ? raw.trim() : ''
-    if ((!sidText || sidText === 'unknown') && !isReadOnlyCall(toolName, args)) {
+    const missingSid = !sidText || sidText === 'unknown'
+    if (missingSid && !isReadOnlyCall(toolName, args)) {
       return {
         content: [{
           type: 'text',
@@ -336,6 +338,47 @@ async function callTool(toolName, args = {}, context, runtime) {
         }],
         isError: true,
         structuredContent: { ok: false, code: 'SESSION_REQUIRED' },
+      }
+    }
+    // 只读兜底：只读工具缺 sessionId 时，按当前项目匹配活跃任务卡。
+    //   · 唯一活跃卡 → 自动补 sessionId（不改写任何证据，只是把查询指向它）；
+    //   · 多张活跃卡 → 不猜卡，返回带差异摘要的歧义提示，要求显式传 sessionId；
+    //   · 没有活跃卡 → 维持原有行为（落到 unknown）。
+    // 协议与 schema 查询不依赖会话状态，不做兜底（不因多卡报歧义错）。
+    // 写操作绝不走这里：写操作必须显式带 sessionId。
+    const sessionAgnostic =
+      toolName === 'flow_protocol' ||
+      (toolName === 'carlos_task' && (args && (args.action === 'protocol' || args.action === 'schema_detail'))) ||
+      (['carlos_manage', 'carlos_verify', 'carlos_review'].includes(toolName) && args && args.action === 'schema_detail')
+    if (missingSid && !sessionAgnostic) {
+      try {
+        const cwd = typeof args.cwd === 'string' && args.cwd ? args.cwd : process.cwd()
+        const cards = listActiveCardsForCwd(cwd, process.env, Date.now())
+        if (cards.length === 1) {
+          args = { ...args, sessionId: cards[0].sid }
+        } else if (cards.length > 1) {
+          const clean = (s, n) => String(s || '').replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, n)
+          const top = cards.slice(0, 3)
+          const lines = top.map((c, i) =>
+            `${i + 1}. ${clean(c.goal, 80)}（${c.sid}；范围：${c.scope.slice(0, 5).map((x) => clean(x, 60)).join('、')}；最近活跃：${new Date(c.lastTs).toISOString()}）`)
+          return {
+            content: [{
+              type: 'text',
+              text:
+                'ERROR: 当前项目有多张活跃任务卡，只读调用无法唯一判定属于哪一张，未自动补 sessionId（不猜卡）。\n' +
+                '💡 下一步：请显式传入 sessionId 后重试，例如 {"sessionId":"<任务卡会话ID>"}。候选：\n' +
+                lines.join('\n'),
+            }],
+            isError: true,
+            structuredContent: {
+              ok: false,
+              code: 'SESSION_AMBIGUOUS',
+              candidates: top.map((c) => ({ sessionId: c.sid, goal: clean(c.goal, 80), scope: c.scope.slice(0, 5), lastTs: c.lastTs })),
+            },
+          }
+        }
+      } catch {
+        /* 可吞：只读兜底失败时维持原有行为（落到 unknown） */
       }
     }
   }
