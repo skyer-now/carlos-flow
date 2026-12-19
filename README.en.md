@@ -182,6 +182,7 @@ CI and publication run the same full test plan, checks, real package installatio
 - Read-only fallback: read-only tools without sessionId match active task cards in the current project; a single active card is auto-filled, while multiple cards return an ambiguity hint with a difference summary instead of guessing. Write operations still require an explicit sessionId.
 - Pre-write performance: core candidate lists pre-filter historical states by state.json mtime (4-hour window plus 5-minute safety margin) and remove duplicate state/binding reads on the unbound path.
 - Binding cleanup: bindings are cleared when the session gets its own card, when the bound card becomes invalid, or when the binding expires; bindings only affect scope checks and never carry bypass or exemption state.
+- Release result (2026-12-18): `main` and tag `v3.14.0` pushed (commit `e2a18da`); npm `carlos-flow@3.14.0` (`latest=3.14.0`); GitHub Release `v3.14.0` published; Release workflow run `50324560289` succeeded; main CI run `50324507064` passed all three platforms on rerun.
 
 ### v3.13.0 Changelog: exact scope for protected instruction files, manual QA checklist and consolidated guidance
 
