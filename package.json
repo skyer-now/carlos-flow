@@ -1,6 +1,6 @@
 {
   "name": "carlos-flow",
-  "version": "3.14.0",
+  "version": "3.15.0",
   "description": "Carlos 工作流 — 给 AI 编程 Agent 加一层「可追溯、可核对还原」的中立护栏；约束写在代码里，不写在提示词里。留痕/派发/验证/裁定/审计/还原，标准 stdio 配置导出，宿主原生适配以实测为准。",
   "type": "module",
   "main": "src/index.js",

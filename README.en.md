@@ -172,7 +172,15 @@ CI and publication run the same full test plan, checks, real package installatio
 
 ---
 
-## 🌟 Highlights & New Features in v3.14.0
+## 🌟 Highlights & New Features in v3.15.0
+
+### v3.15.0 Changelog: remove OpenCode quick choice and bindings, contain automatic placeholder cards
+
+- Removed quick choice: no more `1/2` pending choice state, user-message rewriting, candidate notices, or the `opencode-bindings.json` binding table. Replies of `1/2` are no longer used for card selection and are handled as ordinary messages; legacy binding files are ignored and not deleted.
+- Simplified OpenCode pre-write scope resolution: own writable-valid card first, then the project's single active card. An invalid or activation-pending own card no longer blocks single-card enforcement; multiple active cards are never guessed or bound; a resolved single card still denies targets that cannot belong to it.
+- Automatic placeholder limits: `flow_trigger_check` accepts an optional `opencodeHost` flag from the OpenCode trigger plugin. When the current session has no card but the project already has active cards (except when the session's own completed card receives an explicit new request to switch cards), no placeholder is created; the plugin passes a plain-text list of existing cards (goal, scope, `sessionId`) as system context for the model to relay in its reply (showing only goal and scope, never `sessionId` to the user, and never asking the user to reply with a number). Other hosts keep the previous behavior, and a project with no active cards still opens a placeholder.
+- Migration guidance: to continue a card, say in natural language "continue the <goal> card"; for a new task, say "this is a new task". A new task first confirms which files to change, how to accept it and how to verify it before creating a new card. Plain-text notices are relayed to the user by the model.
+- Preserved: read-only fallback, card-validity rules, mtime prefilter performance, mode commands and failure guidance. OpenCode still has no native visual card push.
 
 ### v3.14.0 Changelog: OpenCode pre-write scope enforcement, single-card resolution, read-only fallback and binding cleanup
 

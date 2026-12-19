@@ -4,6 +4,7 @@ import { realTargetPath, pathKey } from '../card.js'
 import { attachFlowCard, buildActivationCard } from '../flow-cards.js'
 import { friendlyGuidance } from '../friendly-guidance.js'
 import { hostForInsights } from '../insights-runtime.js'
+import { listActiveCardsForCwd } from '../judge/card-scope.js'
 import {
   audit,
   bindAuditVersion,
@@ -344,6 +345,10 @@ const TOOLS = [
             'true = 达标时实际执行激活步骤（默认 true）；false = 只评分不动作',
         },
         cwd: { type: 'string', description: '工作目录，默认 process.cwd()' },
+        opencodeHost: {
+          type: 'boolean',
+          description: '由 OpenCode 触发插件传入；为 true 时，当前项目已有活跃任务卡则不自动新建占位卡',
+        },
       },
       required: ['message'],
     },
@@ -528,6 +533,33 @@ const TOOLS = [
               note:
                 '已清退过期的自动占位卡（未确认、未认领、未派发、无写入）。' +
                 '本次不自动开卡；若仍需门禁，请重新提出该需求，下一次检查会重新判定。',
+            })
+          }
+        }
+
+        // OpenCode 宿主：当前会话没有任务卡，但项目里已有活跃任务卡时，不自动开新占位卡。
+        // 仅由 OpenCode 触发插件传 opencodeHost=true 时生效；其它宿主行为保持不变。
+        // 当前会话是已结案权威完成卡且本条是明确新需求换卡（completedSwitch）时不受此限制。
+        if (a.opencodeHost === true && !completedSwitch) {
+          const activationCwd = typeof a.cwd === 'string' && a.cwd.trim() ? a.cwd : process.cwd()
+          const activeCards = listActiveCardsForCwd(activationCwd, process.env, Date.now()).map((c) => ({
+            sessionId: c.sid,
+            goal: c.goal,
+            scope: c.scope,
+          }))
+          if (activeCards.length > 0) {
+            audit('run', sessionId, {
+              kind: 'activation_skipped_project_has_active_cards',
+              count: activeCards.length,
+              active_session_ids: activeCards.map((c) => c.sessionId).slice(0, 20),
+            })
+            return ok({
+              ...base,
+              activated: false,
+              skip_reason: 'project_has_active_cards',
+              active_cards: activeCards,
+              executed: [],
+              note: `项目已有 ${activeCards.length} 张进行中的任务卡，本次不自动新建占位卡；继续哪张卡请在调用 Carlos 工具时传对应 sessionId，新任务请先补齐任务卡。`,
             })
           }
         }

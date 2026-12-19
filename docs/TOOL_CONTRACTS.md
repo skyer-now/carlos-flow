@@ -49,7 +49,7 @@
 - 生产入口 `TriggerEngine.processUserMessage` 真实调用线性意图模型；最终分数 = max(旧关键词/上下文/意图/情绪分, 模型分)，**是双车道兼容，不是替换旧评分**；非代码形态 / 进度询问由抑制车道压到复核线以下。
 - `intentModel.mode`（`enforce` / `shadow` / `off`）只决定这条车道是否参与评分，**与 `gate.mode`（pro / guide）、判官 `judge.json` 的 `off|shadow|enforce` 是三套互不相干的开关**。
 - `triggerThreshold` / `autoTriggerThreshold` 只影响旧分数车道；模型车道的触发线由 `intentModel.triggerProb` / `autoProb` 决定。
-- 宿主工具 `flow_trigger_check` 只有 `message / recentMessages / complexity`，没有 `proposal`；短确认的“方案语境”只能从 `recentMessages` 保守推断，且**不是修改授权**。
+- 宿主工具 `flow_trigger_check` 的评分输入为 `message / recentMessages / complexity`（另有通用 `sessionId / cwd / execute` 与仅 OpenCode 使用的 `opencodeHost`），没有 `proposal`；短确认的“方案语境”只能从 `recentMessages` 保守推断，且**不是修改授权**。
 
 ### D. 文档卡、范围自查与验收展示
 
@@ -65,7 +65,7 @@
 
 ### Cindy 自动激活与已有卡静默处理（本地修补）
 
-`flow_trigger_check` 在本轮达到原有触发条件、但因已有卡而拒绝重新开卡时，额外返回 `resume_required: true`。包括锁内发现卡片已出现的竞争路径；不改变卡片、验证、领取或裁定状态。`main.js` 在 `will-user-message` 收到 `should_trigger: true` 且 `resume_required` 为真时，只完成后台状态核验并原样放行（`allow`），不在用户可见正文追加任何接续提示；不凭状态覆盖旧卡、不自动重验。首次自动开卡仍按原规则追加激活提示。不改变只读保护、限流、占位卡清退规则、工具参数及请求预算；没有该标志的旧后端继续原样放行。
+`flow_trigger_check` 在本轮达到原有触发条件、但因当前会话已有卡而拒绝重新开卡时，额外返回 `resume_required: true`。包括锁内发现卡片已出现的竞争路径；不改变卡片、验证、领取或裁定状态。`main.js` 在 `will-user-message` 收到 `should_trigger: true` 且 `resume_required` 为真时，只完成后台状态核验并原样放行（`allow`），不在用户可见正文追加任何接续提示；不凭状态覆盖旧卡、不自动重验。首次自动开卡仍按原规则追加激活提示。不改变只读保护、限流、占位卡清退规则、工具参数及请求预算；没有该标志的旧后端继续原样放行。
 
 #### 生效范围（宿主能力边界，2026-12-01 实测确认）
 
@@ -110,7 +110,7 @@ Cindy 0.1.150 对应官方 tag 提交 `49da5e4cefdedc7b486e1371c8e8bc5e5dcf2815`
 ### 主流程结构化卡片与模式口令（公版）
 
 - **模式口令生效**：`applyVerifiedModeSwitch(sid, text)` 在 Cindy 私有方法 `carlos/user-turn` 与 OpenCode prompt 钩子的已核实用户消息入口运行，复用 `detectModeSwitchCommand`；命中时在短锁内更新 `state.mode` / `mode_ts` 并记 `mode_on` 审计，响应返回 `mode` / `mode_switched`。只接受完整肯定短口令；引用、否定、疑问、代码块、方案讨论不切换，也不改卡片、证据或验证状态。
-- **OpenCode 回执与不改写原话**：OpenCode 2.4.2 V2 插件上下文无 toast / synthetic 对外提示通道；模式切换、自动激活与检查点提醒改为在下一次 `session.hook("context")` 作为系统信息文本（`system` 条目）交给模型，只在一轮消费一次，不拼进用户原话或 `prompt.text`，也不以用户身份插入 synthetic 消息。OpenCode 桌面端用户本人判定：顶层会话且 metadata 为空或只含 `agent/attachments/comments/displayText/model`；出现其它键（如 `source`）或子会话一律拒绝。真机显示与模型回复仍待验收，不把写入系统上下文当作用户已看到。
+- **OpenCode 回执与不改写原话**：OpenCode 2.4.2 V2 插件上下文无 toast / synthetic 对外提示通道；模式切换、自动激活、项目已有活跃卡跳过占位卡的纯文本通知与检查点提醒改为在下一次 `session.hook("context")` 作为系统信息文本（`system` 条目）交给模型，只在一轮消费一次，不拼进用户原话或 `prompt.text`，也不以用户身份插入 synthetic 消息。OpenCode 桌面端用户本人判定：顶层会话且 metadata 为空或只含 `agent/attachments/comments/displayText/model`；出现其它键（如 `source`）或子会话一律拒绝。真机显示与模型回复仍待验收，不把写入系统上下文当作用户已看到。
 - **模式切换回执**：`flow_mode` / `carlos_manage(action:"mode")` 幂等返回 `mode`、`mode_label`、`mode_switched`，并附 `cindy_ui_card`、`cindy_ui_structured`、`card_hint`。`flow_status` 返回 `mode` / `mode_label` / `mode_ts`。
 - **主流程卡片回执（零新增权限）**：`src/flow-cards.js` 生成 `cindy_ui_card`（`cindy-ui` 代码块）、`cindy_ui_structured`（同一组 JSON 操作）与 `card_hint` 展示要求。开卡/补齐回执带任务卡卡片（目标、范围、验收、待补项与风险档位，按钮含补齐任务卡、查看状态与切换对立模式）；`flow_trigger_check` 激活成功回执带「Carlos 已自动激活」卡片；`flow_mode` 带模式卡。按钮只含原生 `send` 文本指令，不代点、不自动发送。
 - **洞察/验证/裁定卡片**：`insights_card` 保留兼容，同时返回同一协议的 `cindy_ui_card` / `cindy_ui_structured` / `card_hint`；小白的按钮文案为「🌱 一键发给 AI 修复」，专业模式为「🚀 一键发送修复指令」；0 命中仍完全静默。
@@ -469,6 +469,7 @@ v2.15.0 在 ubuntu CI 上挂的两处（`URL.pathname` 取路径、超时只杀�
 - `message` 必填（quote 锚点与评分都依赖它）
 - `execute=false` 只评分不动作（供测试与预演）
 - 会话已有 `card` 时**不覆盖**（保护用户已有任务）
+- 可选 `opencodeHost: true`（仅 OpenCode 触发插件传入）：当前会话无卡、cwd 项目已有活跃任务卡时不自动新建占位卡（当前会话已有已结案权威完成卡且本条是明确新需求换卡时不受此限制）；返回 `activated: false`、`skip_reason: "project_has_active_cards"`、`active_cards`（`sessionId` / `goal` / `scope`）并记 `run/activation_skipped_project_has_active_cards` 审计。未传该标记的其它宿主保持原行为。
 
 ---
 

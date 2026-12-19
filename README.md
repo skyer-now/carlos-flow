@@ -1,7 +1,7 @@
 # 🛡️ Carlos 工作流 (carlos-flow)
 
 [![Build Status](https://github.com/skyer-now/carlos-flow/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/skyer-now/carlos-flow/actions/workflows/ci.yml)
-[![Version](https://img.shields.io/badge/version-3.14.0-blue)](https://www.npmjs.com/package/carlos-flow)
+[![Version](https://img.shields.io/badge/version-3.15.0-blue)](https://www.npmjs.com/package/carlos-flow)
 [![npm downloads](https://img.shields.io/npm/dm/carlos-flow.svg)](https://www.npmjs.com/package/carlos-flow)
 [![Node.js](https://img.shields.io/badge/node-%3E%3D22.12.0-brightgreen.svg)](https://nodejs.org)
 [![MCP](https://img.shields.io/badge/MCP-1.29%2B-blue.svg)](https://modelcontextprotocol.io)
@@ -236,7 +236,15 @@ CI 与发布在 `windows-latest`、`ubuntu-latest`、`macos-15-intel` 上执行�
 
 ---
 
-## 🌟 核心特性与亮点 (v3.14.0)
+## 🌟 核心特性与亮点 (v3.15.0)
+
+### v3.15.0 更新说明：移除 OpenCode 快捷选择与绑定，自动占位卡收口
+
+- 移除快捷选择：不再提供 `1/2` 待选状态、用户消息改写、候选提示与 `opencode-bindings.json` 绑定表；回复 `1/2` 不再用于选卡，按普通消息处理，遗留绑定表被忽略且不主动删除。
+- OpenCode 写前 scope 简化：按「当前会话可写有效自有卡 → 当前项目唯一活跃卡」解析；自有占位卡或失效卡不再挡住唯一活跃卡拦截，多活跃卡不猜卡、不绑定；唯一活跃卡无法归属目标时仍按越界拦截。
+- 自动占位卡收口：`flow_trigger_check` 支持可选 `opencodeHost` 标记；OpenCode 当前会话无卡但项目已有活跃卡时（当前会话已结案旧卡明确新需求换卡除外），不自动新建占位卡，仅通过系统上下文向模型提供纯文本已有任务卡列表（目标、范围、`sessionId`），由模型在回复中转述给用户（只展示目标、范围，不向用户展示 `sessionId`，也不要求用户回复数字）；其它宿主行为不变，项目无活跃卡时仍自动开占位卡。
+- 用户迁移指引：继续某张卡可直接用自然语言说“继续<目标>那张卡”，新任务直接说“这是新任务”；新任务会先确认要改哪些文件、怎么验收、怎么验证，再新建任务卡。纯文本提示由模型转述给用户。
+- 保留只读兜底、任务卡有效口径、mtime 预筛、模式口令与故障提示；OpenCode 不提供原生可视化卡片推送。
 
 ### v3.14.0 更新说明：OpenCode 写前 scope 拦截、单活跃卡解析、只读兜底与绑定清理
 

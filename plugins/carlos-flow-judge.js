@@ -22,7 +22,7 @@
 // 安装：与 carlos-flow-trigger 相同——放进 OpenCode 插件目录，或在 opencode.json 的 plugin 里写
 //   "carlos-flow/plugins/carlos-flow-judge.js"；然后重启 OpenCode。
 
-import { existsSync, readFileSync, readdirSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve, dirname } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -174,139 +174,6 @@ function loadCore() {
 // 改为在下一次 context 钩子里把提示作为系统信息交给模型，不改写用户原话、不冒充用户消息。
 const pendingNotices = new Map();
 const NOTICE_TTL_MS = 5 * 60 * 1000;
-const pendingChoices = new Map();
-const CHOICE_TTL_MS = 10 * 60 * 1000;
-const ACTIVE_CARD_TTL_MS = 4 * 60 * 60 * 1000;
-const MAX_CHOICE_OPTIONS = 3;
-const TASK_ACTION_RE = /(验证|测试|继续|修复|修一下|修正|任务|派发|复核|审查|裁定|实现|开发|重构|改动|修改|检查|调试|verify|test|fix|continue|task|dispatch|review|audit)/i;
-
-function sanitizeInline(value, maxLen = 80) {
-  return String(value || "")
-    .replace(/[\u0000-\u001f\u007f]+/g, " ")
-    .replace(/\s+/g, " ")
-    .trim()
-    .slice(0, maxLen);
-}
-
-function looksLikeTaskAction(text) {
-  return TASK_ACTION_RE.test(String(text || ""));
-}
-
-function choicePathKey(p) {
-  try {
-    const key = resolve(String(p || "")).replace(/\\/g, "/").replace(/\/+$/, "");
-    return process.platform === "win32" ? key.toLowerCase() : key;
-  } catch { return ""; }
-}
-
-function listActiveCardsForCwd(cwd, currentSid) {
-  const runsDir = flowStateModule && flowStateModule.RUNS_DIR;
-  if (!runsDir || !cwd) return [];
-  let names = [];
-  try { names = readdirSync(runsDir); } catch { return []; }
-  const cwdKey = choicePathKey(cwd);
-  const now = Date.now();
-  const cards = [];
-  let currentHasCard = false;
-  for (const name of names) {
-    let st;
-    try { st = JSON.parse(readFileSync(join(runsDir, name, "state.json"), "utf8")); } catch { continue; }
-    if (!st || typeof st !== "object") continue;
-    if (name === currentSid && st.card && typeof st.card === "object") {
-      currentHasCard = true;
-      break;
-    }
-    const card = st.card;
-    if (!card || typeof card !== "object" || typeof card.goal !== "string" || !card.goal.trim()) continue;
-    if (st.stale === true || st.completed_ok === true || st.verdict === "PASS") continue;
-    if (Array.isArray(st.activation_pending) && st.activation_pending.length > 0) continue;
-    const lastTs = Math.max(Number(st.last_user_ts) || 0, Number(st.card_ts) || 0);
-    if (!lastTs || now - lastTs > ACTIVE_CARD_TTL_MS) continue;
-    const proj = card.env && card.env.project;
-    if (!proj || choicePathKey(proj) !== cwdKey) continue;
-    const scope = (Array.isArray(card.scope) ? card.scope : [])
-      .map((x) => sanitizeInline(x, 80))
-      .filter(Boolean)
-      .slice(0, 5);
-    if (!scope.length) continue;
-    const goal = sanitizeInline(card.goal, 80);
-    if (!goal) continue;
-    cards.push({
-      sid: name,
-      goal,
-      scope,
-      ts: lastTs,
-    });
-  }
-  if (currentHasCard) return [];
-  cards.sort((a, b) => b.ts - a.ts);
-  return cards;
-}
-
-function choicePromptForCard(card, originalText) {
-  const scope = card.scope && card.scope.length ? `；授权范围：${card.scope.join("、")}` : "";
-  return (
-    `【Carlos 快捷选择】已把本次请求指向任务卡 ${card.sid}（目标：${card.goal}${scope}；仅关联本次请求，不替代门禁绑定）。` +
-    `请继续处理下面的原始请求；调用 Carlos 工具时请使用 sessionId="${card.sid}"。` +
-    `原始请求：${originalText}`
-  );
-}
-
-function choiceCardNotice(options) {
-  return [
-    "【Carlos 工作流】当前项目检测到多个活跃任务卡，可选择这次请求指向哪一张；也可以不选，继续使用当前会话。",
-    "如需选择，请把以下选项展示给用户，并提示回复数字即可（回复后系统会自动发送对应完整指令，无需手动复制粘贴）：",
-    ...options.map((o) => `${o.key}. ${o.label}`),
-  ].join("\n");
-}
-
-function applyQuickChoice(sid, ev, cwd, verified) {
-  if (!sid || !verified || !ev || !ev.prompt || typeof ev.prompt.text !== "string") return false;
-  const text = ev.prompt.text;
-  const now = Date.now();
-  for (const [key, value] of pendingChoices) {
-    if (!value || now - value.ts > CHOICE_TTL_MS) pendingChoices.delete(key);
-  }
-  const pending = pendingChoices.get(sid);
-  if (pending) {
-    if (now - pending.ts <= CHOICE_TTL_MS) {
-      const normalized = text.trim().replace(/[０-９]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) - 0xfee0));
-      const picked = /^(好|好的|确定|继续|可以|ok|OK)$/.test(normalized)
-        ? pending.options.find((o) => o.key === pending.recommendedKey) || pending.options[0]
-        : pending.options.find((o) => o.key === normalized);
-      pendingChoices.delete(sid);
-      if (picked) {
-        ev.prompt.text = picked.prompt;
-        log("quick-choice applied", sid, "option=" + picked.key, "target=" + picked.targetSid);
-        return "applied";
-      }
-      return false;
-    }
-    pendingChoices.delete(sid);
-  }
-  try {
-    if (!looksLikeTaskAction(text)) return false;
-    const cards = listActiveCardsForCwd(cwd, sid);
-    if (cards.length < 2) return false;
-    const options = cards.slice(0, MAX_CHOICE_OPTIONS).map((card, idx) => ({
-      key: String(idx + 1),
-      targetSid: card.sid,
-      label: `${card.goal}（${card.sid}${card.scope.length ? `；范围：${card.scope.join("、")}` : ""}）`,
-      prompt: choicePromptForCard(card, text),
-    }));
-    if (pendingChoices.size >= 100) {
-      const first = pendingChoices.keys().next().value;
-      if (first !== undefined) pendingChoices.delete(first);
-    }
-    pendingChoices.set(sid, { ts: now, recommendedKey: "1", options, originalText: text });
-    queueSystemNotice(sid, choiceCardNotice(options));
-    log("quick-choice offered", sid, "options=" + options.length);
-    return "offered";
-  } catch (e) {
-    log("quick-choice detection failed", e && e.message);
-    return false;
-  }
-}
 function queueSystemNotice(sid, text) {
   if (!sid || !text) return;
   const now = Date.now();
@@ -600,7 +467,6 @@ export default {
         if (!auth.ok && /模式/.test(prompt.text)) {
           console.error("[carlos-flow-judge] 模式口令未执行：消息未通过用户本人判定（" + auth.reason + "），sid=" + ev.sessionID);
         }
-        if (auth.ok) applyQuickChoice(ev.sessionID, ev, cwdOf(), true);
         await handlePrompt(ev.sessionID, prompt.text, cwdOf(), auth.ok, context);
       }));
       context.session.hook("experimental.idle", safe((ev) => handleIdle(context, ev, cwdOf())));

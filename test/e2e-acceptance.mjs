@@ -162,7 +162,9 @@ check("P0-2 trigger-config 词表是追加不是替换", cfgOk, cfgDetail);
 const pluginPath = join(REPO, "plugins", "carlos-flow-trigger.js");
 if (existsSync(pluginPath)) {
   const mod = await import(pathToFileURL(pluginPath).href);
-  const plugin = await mod.CarlosFlowTriggerPlugin({ client: {}, $: () => {}, worktree: REPO, directory: REPO });
+  const pluginProj = join(HOME, "plugin-proj");
+  mkdirSync(pluginProj, { recursive: true });
+  const plugin = await mod.CarlosFlowTriggerPlugin({ client: {}, $: () => {}, worktree: pluginProj, directory: pluginProj });
   check("插件导出 chat.message 钩子", typeof plugin["chat.message"] === "function",
     Object.keys(plugin).join(","));
   const psid = "plug-" + Date.now();

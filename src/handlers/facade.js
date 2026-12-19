@@ -329,6 +329,7 @@ const TOOLS = [
         sessionId: { type: 'string', description: '会话 ID' },
         message: { type: 'string', description: '待检查的消息（trigger_check）' },
         execute: { type: 'boolean', description: 'false = 只评分不动作（trigger_check）' },
+        opencodeHost: { type: 'boolean', description: '仅 OpenCode 触发插件使用的开卡避让标记（trigger_check）' },
         recentMessages: {
           type: 'array',
           maxItems: 5,
@@ -369,6 +370,7 @@ const TOOLS = [
       void a.isolateHome
       void a.expected
       void a.execute
+      void a.opencodeHost
       void a.complexity
       void a.recentMessages
       void a.artifact_uri

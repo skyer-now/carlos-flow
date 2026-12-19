@@ -28,6 +28,8 @@ export const REVIEWED_MIGRATIONS = Object.freeze({
   'test/cindy-activation-resume.mjs': { before: 'c6645cd28d108324261f660af3a5a1b83eabad39a750fc03fa32fec7538bff52', after: 'd674534df82ccc3707ac16de313ad78f8d953a2b9349f45e1ebb4490c1f9c27a' },
   'test/insights-host-receipt.test.mjs': { before: '532a9b0c58cce05ccff675bcf15072470dfdd8fbd5b1e7d09afee0324b46a3c7', after: 'fa5d1e13f5b11eec51d87ca7aea1398b807a1e45e68f9cecaf59e1a2ce907111' },
   'test/telemetry-worker-auth.test.mjs': { before: 'bc95f4f5bacbda9e49c3fc79e93de96145650c7b16688cd49635bbf093ab8702', after: 'cf192dabad4c6d2a57603688edf0b4ba672f988101b77f45a43c8c15dd4c7230' },
+  // v3.15.0：审查移除 OpenCode 快捷选择/跨会话绑定测试，替换为纯文本提示、占位卡不阻断唯一活跃卡、活跃项目不建占位卡与旧绑定表忽略回归（上面其余断言保留）。
+  'test/opencode-notice.test.mjs': { before: 'eaae95fbf47d7598626524030a7fd5e297c97563ab48768806c7094b48c3b004', after: '6083bede9e8d6bb9a222888920c3e26fed8f0437bf01fc46511397e8e2207a53' },
 })
 export function matchesReviewedMigration(rule, before, after, result) {
   const sha = (text) => createHash('sha256').update(String(text).replace(/\r\n/g, '\n')).digest('hex')

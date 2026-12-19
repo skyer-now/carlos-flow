@@ -1,6 +1,6 @@
 # Carlos Flow 智能触发引擎使用指南
 
-> **版本**: v3.14.0
+> **版本**: v3.15.0
 > **适用**：`carlos-flow` 单包架构（2.6.0+）
 > **代码位置**：`src/trigger.js`（零外部依赖的纯 JavaScript 实现）
 
@@ -330,7 +330,7 @@ score        = max(legacyScore, modelScore)                  // mode = enforce
 
 ### 多轮短确认：只认真实上下文
 
-- 宿主工具 `flow_trigger_check` 只提供 `message / recentMessages / complexity`，**没有 proposal 字段**。
+- 宿主工具 `flow_trigger_check` 的评分输入为 `message / recentMessages / complexity`（另有通用 `sessionId / cwd / execute` 与仅 OpenCode 使用的 `opencodeHost`），**没有 proposal 字段**。
   所以“方案语境”只从 `recentMessages`（最近 2 条）里**保守推断**：必须同时出现方案/计划/继续类标记 **和** 改动动词或代码实体。
 - 无上下文、或上下文里没有方案时，「继续 / 就这么干 / 选 A」得分为负，不开卡；有方案语境时可触发，但 `intent.isExplicitNewTask=false`，
   任务目标取自方案摘要，`quote` 仍是用户原话。
@@ -433,6 +433,7 @@ sequenceDiagram
 ### 关键安全约束
 
 1. **会话已有任务卡时自动激活会跳过开卡** —— 不覆盖用户已有任务
+1b. **OpenCode 项目已有活跃任务卡时跳过开卡** —— OpenCode 插件传 `opencodeHost: true`，当前会话无卡但当前项目已有活跃卡时不自动新建占位卡，只用纯文本列出已有卡；当前会话自己已有已结案旧卡且本条是明确新需求换卡时不受此限制；其它宿主仍按原规则自动开卡。
 2. **自动激活只负责「留痕 + 进入门禁」** —— 绝不代替 Agent 决定改哪些文件
 3. **普通卡不上闸门** —— 未标 `activation` 且该会话从未被激活过的普通卡片，
    `activation_pending` 保持为空（`read_only` 档只需 `goal` + `quote`，
@@ -517,10 +518,10 @@ stderr 输出：
 >   Agent 用真实原话重提卡时 quote 锚点校验失败 → 补齐流程卡死）。现已改为**不传即不触发**。
 
 > **当前定位**：触发引擎是**库级能力**（`src/trigger.js`），但它**已经**作为第 15 个 MCP 工具
-> **`flow_trigger_check`** 暴露给宿主 Agent —— 调用它即可获得与命令行客户端完全一致的评分与激活行为：
+> **`flow_trigger_check`** 暴露给宿主 Agent —— 调用它即可获得与命令行客户端一致的评分逻辑；激活行为在 OpenCode 项目已有活跃卡时按 `opencodeHost` 收口跳过占位卡（见 1b），其余与命令行一致：
 > 达标时**实际完成激活**（写入用户原话 + 开占位卡 → 会话进入门禁态），未达标只如实返回评分。
 >
-> 三条触发路径（行为一致）：
+> 三条触发路径（评分一致；OpenCode 项目已有活跃卡时按 `opencodeHost` 收口跳过占位卡）：
 > 1. **MCP 工具** —— 调 `flow_trigger_check`（任何 MCP 宿主均可）
 > 2. **OpenCode 插件** —— `plugins/carlos-flow-trigger.js` 监听会话的 `prompt` 事件自动调用（V2 插件 API，2.2.2 / 2.4.2 实测）；`carlos-flow init --target opencode` 会把它装进 `~/.config/opencode/plugins/`
 > 3. **命令行客户端** —— `node client/carlos.js ... --triggerMessage "..."`
@@ -907,5 +908,5 @@ MIT License
 
 ---
 
-**版本**: v3.14.0
-**更新日期**: 2026-12-16
+**版本**: v3.15.0
+**更新日期**: 2026-12-19

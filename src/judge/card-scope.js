@@ -91,7 +91,7 @@ export function scopeCovers(scopeList, base, filePath) {
 }
 
 /**
- * 列出某项目下当前活跃的任务卡（只读兜底与快捷选择共用口径）。
+ * 列出某项目下当前活跃的任务卡（只读兜底、OpenCode 写前唯一活跃卡解析与自动开卡收口共用口径）。
  *
  * 过滤规则（只收紧、不猜卡）：
  *   · 项目路径与 cwd 一致（realKey 比较，Windows 折叠大小写与短名）；

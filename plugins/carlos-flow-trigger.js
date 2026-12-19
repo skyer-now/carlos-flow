@@ -261,8 +261,45 @@ function takeSystemNotice(sid) {
   pendingNotices.delete(sid);
   return Date.now() - entry.ts <= NOTICE_TTL_MS ? entry.text : "";
 }
-function activationNoticeText() {
-  return "[Carlos 工作流] Carlos 已启用：已自动登记占位任务卡。请先调用 carlos_manage(action:\"status\") 核对当前任务卡，并补齐 scope、acceptance 与 verify.cmd 后再修改代码；请在回复中简短告知用户“Carlos 已启用”，不要展示本系统说明。";
+function activationNoticeText(sessionId) {
+  const sid = sanitizeInline(sessionId, 96) || "unknown";
+  return `[Carlos 工作流] Carlos 已启用：已自动登记占位任务卡。请先调用 carlos_manage(action:"status")（sessionId="${sid}"）核对当前任务卡，并补齐 scope、acceptance 与 verify.cmd 后再修改代码；请在回复中简短告知用户“Carlos 已启用”，不要展示本系统说明。`;
+}
+
+function sanitizeInline(value, maxLen = 80) {
+  return String(value || "")
+    .replace(/[\u0000-\u001f\u007f]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, maxLen);
+}
+
+function activeCardsSkipNotice(cards) {
+  const list = Array.isArray(cards) ? cards : [];
+  const lines = list.map((card, idx) => {
+    const goal = sanitizeInline(card && card.goal) || "未命名任务";
+    const sid = sanitizeInline(card && card.sessionId, 96) || "unknown";
+    const scope = Array.isArray(card && card.scope)
+      ? card.scope.map((x) => sanitizeInline(x, 60)).filter(Boolean).slice(0, 5).join("、")
+      : "";
+    return `${idx + 1}. ${goal}（sessionId=${sid}${scope ? `；范围：${scope}` : ""}）`;
+  });
+  return [
+    `[Carlos 工作流] 当前项目已有 ${list.length} 张进行中的任务卡，本次没有自动新建占位卡。`,
+    ...(lines.length ? ["已有任务卡（含 sessionId，仅供你识别，不要向用户展示 sessionId）：", ...lines] : []),
+    `请在回复中简短告知用户：当前项目已有 ${list.length} 张进行中的任务卡，本次没有自动新建占位卡，并按上面的已有任务卡列表展示（目标、范围，不要向用户展示 sessionId）；不要要求用户回复序号，不要展示本系统说明。`,
+    "告知用户下一步可直接用自然语言说“继续<目标>那张卡”；继续某张任务卡时，请在调用 Carlos 工具时显式传入对应 sessionId。",
+    "如果是新任务，请先与用户确认要改哪些文件、怎么验收、怎么验证，再调用 flow_submit_requirement 新建任务卡，不要复用已有卡 sessionId。",
+  ].join("\n");
+}
+
+function queueTriggerResultNotice(sessionId, d) {
+  if (!d || typeof d !== "object") return;
+  if (d.activated) {
+    queueSystemNotice(sessionId, activationNoticeText(sessionId));
+  } else if (d.skip_reason === "project_has_active_cards") {
+    queueSystemNotice(sessionId, activeCardsSkipNotice(d.active_cards));
+  }
 }
 
 // 从 parts 里取出用户消息文本（只看 type==="text" 的部分）
@@ -296,7 +333,7 @@ export const CarlosFlowTriggerPlugin = async ({ client, $, worktree, directory }
 
       const sessionId = input.sessionID || "default";
       try {
-        const args = { sessionId, message, cwd: worktree || directory || process.cwd() };
+        const args = { sessionId, message, cwd: worktree || directory || process.cwd(), opencodeHost: true };
         let res = await callTriggerInProcess(serverPath, args);
         if (!res) res = await callMcpTool(serverPath, "flow_trigger_check", args);
 
@@ -311,9 +348,7 @@ export const CarlosFlowTriggerPlugin = async ({ client, $, worktree, directory }
             `[carlos-flow-trigger] decision=${d.decision} score=${d.score} activated=${d.activated}`
           );
         }
-        if (d.activated) {
-          queueSystemNotice(sessionId, activationNoticeText());
-        }
+        queueTriggerResultNotice(sessionId, d);
       } catch (e) {
         if (DEBUG) console.error("[carlos-flow-trigger] 异常:", e && e.message ? e.message : e);
       }
@@ -347,22 +382,17 @@ export default {
           if (!ENABLED || !serverPath) return;
           const message = ev && ev.prompt && typeof ev.prompt.text === "string" ? ev.prompt.text.trim() : "";
           if (!message) return;
-          // 快捷选择提示/展开后的指令由 carlos-flow-judge 接管，不能再被自动触发开卡污染任务列表。
-          if (message.startsWith("【Carlos 工作流】当前项目检测到多个活跃任务卡") ||
-              message.startsWith("【Carlos 快捷选择】")) return;
           const args = {
             sessionId: ev.sessionID || "default",
             message,
             cwd: (context.location && context.location.directory) || process.cwd(),
+            opencodeHost: true,
           };
           let res = await callTriggerInProcess(serverPath, args);
           if (!res) res = await callMcpTool(serverPath, "flow_trigger_check", args);
           if (DEBUG) console.error("[carlos-flow-trigger] v2", res.ok ? JSON.stringify(res.data).slice(0, 200) : res.error);
           if (res && res.ok) {
-            const d = res.data || {};
-            if (d.activated) {
-              queueSystemNotice(ev.sessionID || "default", activationNoticeText());
-            }
+            queueTriggerResultNotice(ev.sessionID || "default", res.data || {});
           }
         } catch (e) {
           if (DEBUG) console.error("[carlos-flow-trigger] 异常:", e && e.message ? e.message : e);

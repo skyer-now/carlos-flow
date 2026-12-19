@@ -73,7 +73,9 @@ const SUITES = ['e2e', 'trigger', 'concurrency', 'scope', 'audit', 'sensitive', 
 
 // vendor 必须一起复制：src/ast-assertions.js 从 ../vendor/acorn.mjs 导入纯 JS AST 解析器，
 // 缺失会让符号级 scope 用例在沙箱里报「未找到纯 JS AST 解析器」而使基线假红。
-const COPY_NAMES = ['ui', 'src', 'client', 'bridge', 'test', 'scripts', 'vendor', 'package.json', 'package-lock.json', 'README.md', 'README.zh.md', 'README.en.md', 'CHANGELOG.md', 'RELEASE_NOTES.md']
+// telemetry 同理：client/carlos.js 自 v3.12.0 起导入 telemetry/uploader/telemetry-bootstrap.cjs，
+// 缺失会让客户端启动即 ERR_MODULE_NOT_FOUND、bridge 起不来，基线 e2e 无效执行且不跑任何变异体。
+const COPY_NAMES = ['ui', 'src', 'client', 'bridge', 'test', 'scripts', 'vendor', 'telemetry', 'package.json', 'package-lock.json', 'README.md', 'README.zh.md', 'README.en.md', 'CHANGELOG.md', 'RELEASE_NOTES.md']
 
 function fingerprint(repo) {
   const hashes = {}
@@ -175,7 +177,7 @@ export function runSuiteCommand(command, args, { cwd, env, timeout = 600000, max
   })
 }
 
-async function runSuites(repo, root, label, port) {
+async function runSuites(repo, root, label, port, { stopOnDetected = false } = {}) {
   const state = join(root, label)
   mkdirSync(state)
   const env = { ...process.env }
@@ -202,6 +204,10 @@ async function runSuites(repo, root, label, port) {
     const invalid = !!r.error || !!r.signal || r.status === null || /SyntaxError:|MODULE_NOT_FOUND|ERR_MODULE_NOT_FOUND/.test(output) || (r.status !== 0 && !failureEvidence)
     results.push({ suite, status: r.status, invalid, failureEvidence, seconds })
     console.log(`[${label}] test:${suite} exit=${r.status} ${seconds}s${invalid ? '（无效执行）' : ''}`)
+    if (stopOnDetected && !invalid && r.status !== 0) {
+      console.log(`[${label}] 首次有效检出（${suite}），停止后续套件`)
+      break
+    }
   }
   return results
 }
@@ -224,12 +230,16 @@ export async function main() {
   const baselineRepo = join(root, 'baseline-repo')
   copyRepo(snapshot, baselineRepo)
   const started = Date.now()
-  const results = []
+  const concurrency = Math.max(1, Math.min(MUTANTS.length, Number.parseInt(process.env.MUTATION_CONCURRENCY || '3', 10) || 3))
+  const completed = new Map()
+  const orderedResults = () => [...completed.entries()].sort((a, b) => a[0] - b[0]).map(([, r]) => r)
   const save = () => {
+    const results = orderedResults()
     writeFileSync(join(root, 'results.json'), JSON.stringify({ root, baseline, results, seconds: (Date.now() - started) / 1000 }, null, 2))
     writeFileSync(report, '# 真实变异报告\n\n' + `证据：${root}\n\n基线：${baseline.every((r) => !r.invalid && r.status === 0) ? 'PASS' : 'FAIL'}\n\n` + results.map((r) => `- ${r.id}：${r.verdict}；失败套件：${r.failed.join('、') || '无'}\n`).join(''))
   }
   // 同一冻结快照、同一命令清单，基线必须每个退出码均为零。
+  console.log(`加速模式：检出即停；并行度=${concurrency}`)
   const baseline = await runSuites(baselineRepo, root, 'baseline', Number(process.env.MUTATION_PORT_BASE || 20100))
   save()
   if (baseline.some((r) => r.invalid || r.status !== 0)) { process.exitCode = 1; return }
@@ -241,7 +251,7 @@ export async function main() {
     'src/handlers/gate-dispatch.js',
     'src/handlers/gate-verdict.js',
   ]
-  for (const [i, m] of MUTANTS.entries()) {
+  const runMutant = async (i, m) => {
     const repo = join(root, `mutant-${i + 1}`)
     copyRepo(snapshot, repo)
     const candidates = m.file === 'src/handlers/gate.js' ? GATE_FAMILY : [m.file]
@@ -257,14 +267,24 @@ export async function main() {
     const target = join(repo, found[0])
     writeFileSync(target, inject(m, readFileSync(target, 'utf8')))
     checkSyntax(target)
-    const runs = await runSuites(repo, root, `run-${i + 1}`, Number(process.env.MUTATION_PORT_BASE || 20100) + i + 1)
+    const runs = await runSuites(repo, root, `run-${i + 1}`, Number(process.env.MUTATION_PORT_BASE || 20100) + i + 1, { stopOnDetected: true })
     const failed = runs.filter((r) => !r.invalid && r.status !== 0).map((r) => r.suite)
     const verdict = runs.some((r) => r.invalid) ? 'INVALID' : failed.length ? 'DETECTED' : 'SURVIVED'
-    results.push({ id: m.id, desc: m.desc, file: m.file, verdict, failed, runs })
+    completed.set(i, { id: m.id, desc: m.desc, file: m.file, verdict, failed, runs })
     save()
     console.log(`[${i + 1}/${MUTANTS.length}] ${m.id} ${verdict}`)
   }
-  process.exitCode = results.length === MUTANTS.length && results.every((r) => r.verdict === 'DETECTED') ? 0 : 1
+  let nextMutant = 0
+  const worker = async () => {
+    while (true) {
+      const i = nextMutant++
+      if (i >= MUTANTS.length) return
+      await runMutant(i, MUTANTS[i])
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(concurrency, MUTANTS.length) }, () => worker()))
+  const finalResults = orderedResults()
+  process.exitCode = finalResults.length === MUTANTS.length && finalResults.every((r) => r.verdict === 'DETECTED') ? 0 : 1
   console.log(`证据保留：${root}；报告：${report}`)
 }
 
