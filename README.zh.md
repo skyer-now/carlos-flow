@@ -1,7 +1,7 @@
 # 🛡️ Carlos 工作流 (carlos-flow)
 
 [![Build Status](https://github.com/skyer-now/carlos-flow/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/skyer-now/carlos-flow/actions/workflows/ci.yml)
-[![Version](https://img.shields.io/badge/version-3.16.0-blue)](https://www.npmjs.com/package/carlos-flow)
+[![Version](https://img.shields.io/badge/version-3.16.1-blue)](https://www.npmjs.com/package/carlos-flow)
 [![npm downloads](https://img.shields.io/npm/dm/carlos-flow.svg)](https://www.npmjs.com/package/carlos-flow)
 [![Node.js](https://img.shields.io/badge/node-%3E%3D22.12.0-brightgreen.svg)](https://nodejs.org)
 [![MCP](https://img.shields.io/badge/MCP-1.29%2B-blue.svg)](https://modelcontextprotocol.io)
@@ -244,7 +244,12 @@ CI 与发布在 `windows-latest`、`ubuntu-latest`、`macos-15-intel` 上执行�
 
 ---
 
-## 🌟 核心特性与亮点 (v3.16.0)
+## 🌟 核心特性与亮点 (v3.16.1)
+
+### v3.16.1 更新说明：最小权限 npm 令牌发布链路验证
+
+- 本版无产品代码与运行时行为变更，用于验证旧 classic token 停用后最小权限 granular token 的 npm 发布、registry 回执、真实安装与 GitHub Release 链路。
+- 发布凭证轮换为仅限 `carlos-flow` 的最小权限 granular token；旧 classic tokens 已删除；账号级 2FA 与 Trusted Publisher（OIDC）尚未配置，本版仍使用 token 认证发布。
 
 ### v3.16.0 更新说明：隐私发布护栏、遥测可靠性、任务手册与安全工件句柄
 

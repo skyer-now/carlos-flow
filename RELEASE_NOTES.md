@@ -1,3 +1,11 @@
+# Carlos Flow v3.16.1 发布说明
+
+- **发布工程验证补丁**：无产品代码与运行时行为变更；用于确认旧 classic token 停用后，最小权限 npm granular token 发布链路可正常完成 npm 发布、registry 回执、真实安装与 GitHub Release。
+- **发布凭证轮换**：更新 GitHub Actions `NPM_TOKEN` 与本机 npm 配置为仅限 `carlos-flow` 的最小权限 granular token；旧 classic tokens 已删除。bypass-2FA 直接发布令牌将于 2027 年 1 月被 npm 自动吊销。
+- **文档与边界**：包含 v3.16.0 发布结果记录；发布前隐私过滤、版本一致性检查与三平台验证保持。npm 账号 2FA 与 Trusted Publisher（OIDC）尚未配置，本版仍按现有 token 认证发布，OIDC 待账号 2FA 可用后单独验证。
+
+---
+
 # Carlos Flow v3.16.0 发布说明
 
 - **隐私发布护栏**：新增发布前/推送前/提交前敏感信息过滤，覆盖本机与文档路径、API key/Token、私钥、连接串、个人邮箱/手机号、私有发布/监控/管理 URL、内网主机与敏感文件名；配置损坏 fail-closed。Release 发布 job、CI、pre-commit/pre-push 与 `prepublishOnly` 全部自动执行，文档与当前树同步清理私有部署信息，且 `carlos-mcp.json` 不再被跟踪。

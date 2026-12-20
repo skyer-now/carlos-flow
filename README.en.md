@@ -180,7 +180,12 @@ CI and publication run the same full test plan, checks, real package installatio
 
 ---
 
-## 🌟 Highlights & New Features in v3.16.0
+## 🌟 Highlights & New Features in v3.16.1
+
+### v3.16.1 Changelog: least-privilege npm token release-path verification
+
+- No product code or runtime behavior changes; this release verifies the npm publish, registry receipt, real installation and GitHub Release path using least-privilege granular tokens after old classic tokens were revoked.
+- Release credentials were rotated to granular tokens limited to `carlos-flow`; old classic tokens were deleted; account-level 2FA and npm Trusted Publisher (OIDC) are not configured yet, so this release still uses token authentication.
 
 ### v3.16.0 Changelog: privacy release guard, telemetry reliability, task handbook and safe artifact handles
 

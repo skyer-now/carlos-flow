@@ -1,3 +1,9 @@
+## [3.16.1] - 2026-12-20 — 最小权限 npm 令牌发布链路验证补丁
+
+- **发布链路验证**：本版无产品代码与运行时行为变更，用于确认旧 classic token 停用后，最小权限 npm granular token 发布链路可正常完成 npm 发布、registry 回执、真实安装与 GitHub Release。
+- **发布凭证轮换**：更新 GitHub Actions `NPM_TOKEN` 与本机 npm 配置为仅限 `carlos-flow` 的最小权限 granular token；旧的两个 classic tokens 已删除。bypass-2FA 直接发布令牌将于 2027 年 1 月被 npm 自动吊销。
+- **文档与边界**：同步 v3.16.0 发布结果记录；保留发布前版本一致性、README 同步、隐私过滤与三平台验证。账号级 2FA 与 Trusted Publisher（OIDC）尚未配置，本版仍使用 token 认证发布。
+
 ## [3.16.0] - 2026-12-20 — 隐私发布护栏、真实使用遥测可靠性、任务手册与安全工件句柄
 
 - **推送/发布前隐私过滤**：新增 `scripts/check-private-data.mjs` 与 `npm run check:privacy`，扫描本机路径、文档目录/UNC/WSL 路径、多厂商 API key/Token、私钥、凭据赋值、个人邮箱/手机号、私有发布/监控/管理后台 URL、内网主机与敏感文件名；配置损坏 fail-closed，命中输出脱敏。pre-commit、pre-push、CI `test-plan --checks`、Release 发布 job 与 `prepublishOnly` 全部自动触发；`docs/PRIVACY_RELEASE_GUARD.md` 说明完整规则、本地私有配置与触发矩阵。同步清理公开树中的私有部署标识与本机路径，停止跟踪 `carlos-mcp.json`。
