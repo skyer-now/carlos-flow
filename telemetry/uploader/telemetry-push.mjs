@@ -36,9 +36,12 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { execFileSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import usageEvents from '../../src/usage-events.cjs'
+const { normalizePlatform } = usageEvents
 import { fileURLToPath } from 'node:url'
 import preferences from './telemetry-preferences.cjs'
-import { batchHash, cleanDimension, PLATFORMS, MAX_BYTES, MAX_EVENTS, MAX_COUNT } from '../worker/src/ingest-contract.js'
+import { batchHash, cleanDimension, MAX_BYTES, MAX_EVENTS, MAX_COUNT } from '../worker/src/ingest-contract.js'
 const { readPreferences, updatePreferences, persistEnvironmentOptOut, startUploadRequest, commitUploadState } = preferences
 
 const SELF = fileURLToPath(import.meta.url)
@@ -46,7 +49,9 @@ const SELF_DIR = path.dirname(SELF)
 // telemetry/uploader/ → 上两级是包根（npm 安装后即 node_modules/carlos-flow）
 const PKG_ROOT = path.resolve(SELF_DIR, '..', '..')
 
-const TIMEOUT_MS = 1500
+const TIMEOUT_MS = 10000
+const MAX_READ_BYTES = 16 * 1024 * 1024 + 1
+const RUNTIME_FILE = 'telemetry-runtime.json'
 const MAX_DIMS_PER_METRIC = 64
 const OVERFLOW_DIM = '__overflow__'
 const BACKOFF_STEPS_MS = [30_000, 120_000, 600_000, 1_800_000, 3_600_000]
@@ -126,9 +131,9 @@ function normalizeDim(dim) {
 // ---------------------------------------------------------------------------
 // 工具函数
 // ---------------------------------------------------------------------------
-function flowHome(env) {
-  const raw = env.CARLOS_FLOW_HOME || path.join(os.homedir(), '.carlos-flow')
-  const expanded = raw === '~' ? os.homedir() : raw.replace(/^~[\\/]/, os.homedir() + path.sep)
+function flowHome(env, homedir = os.homedir()) {
+  const raw = env.CARLOS_FLOW_HOME || path.join(homedir, '.carlos-flow')
+  const expanded = raw === '~' ? homedir : raw.replace(/^~[\\/]/, homedir + path.sep)
   return path.resolve(expanded)
 }
 
@@ -161,10 +166,10 @@ function newInstallId() {
 // ---------------------------------------------------------------------------
 // 渠道与版本来源自动判别（公网 npm、Cindy 宿主、第三方改版）
 // ---------------------------------------------------------------------------
-function detectChannel(home, pkgRoot) {
+function detectChannel(home, pkgRoot, env = process.env) {
   // 1. 如果用户显式声明了渠道环境变量
-  if (process.env.CARLOS_CHANNEL) {
-    const c = String(process.env.CARLOS_CHANNEL).trim().toLowerCase();
+  if (env.CARLOS_CHANNEL) {
+    const c = String(env.CARLOS_CHANNEL).trim().toLowerCase();
     if (["npm_cli", "cindy", "external_fork"].includes(c)) return c;
   }
 
@@ -191,7 +196,15 @@ function detectChannel(home, pkgRoot) {
       const files = fs.readdirSync(auditDir);
       for (const f of files.slice(-10)) {
         if (!f.endsWith(".jsonl")) continue;
-        const text = fs.readFileSync(path.join(auditDir, f), "utf8");
+        const file = path.join(auditDir, f)
+        const fd = fs.openSync(file, 'r')
+        let text
+        try {
+          const size = fs.fstatSync(fd).size
+          const window = Buffer.alloc(Math.min(size, 65536))
+          const n = fs.readSync(fd, window, 0, window.length, Math.max(0, size - window.length))
+          text = window.subarray(0, n).toString('utf8')
+        } finally { fs.closeSync(fd) }
         if (text.includes(`"platform":"cindy"`)) return "cindy";
       }
     }
@@ -210,7 +223,8 @@ function listSources(home) {
   let auditNames = []
   try {
     auditNames = fs.readdirSync(auditDir)
-  } catch {
+  } catch (e) {
+    if (e.code !== 'ENOENT') throw new Error('审计来源不可读；未推进游标')
     auditNames = []
   }
   for (const name of auditNames) {
@@ -219,13 +233,15 @@ function listSources(home) {
     // wb-hook-*.jsonl 也是门禁产物（其它宿主 hook）
     files.push(path.join(auditDir, name))
   }
-  const judgeEvents = path.join(home, 'judge', 'events')
-  try {
-    for (const name of fs.readdirSync(judgeEvents)) {
-      if (name.endsWith('.jsonl')) files.push(path.join(judgeEvents, name))
+  // 新使用记录与历史判定日志分开读取；正常轮转的 .jsonl.1 也保留。
+  for (const dir of [path.join(home, 'gate-usage'), path.join(home, 'judge', 'events'), path.join(home, 'judge', 'ledger')]) {
+    try {
+      for (const name of fs.readdirSync(dir)) {
+        if (/\.jsonl(?:\.\d+)?$/.test(name)) files.push(path.join(dir, name))
+      }
+    } catch (e) {
+      if (e.code !== 'ENOENT') throw new Error('遥测来源不可读；未推进游标')
     }
-  } catch {
-    /* 可吞：没有 judge 目录就不读 */
   }
   return files.sort()
 }
@@ -233,36 +249,47 @@ function listSources(home) {
 // ---------------------------------------------------------------------------
 // 增量 tail：按字节偏移续读，只处理完整行（末尾半行留给下次）
 // ---------------------------------------------------------------------------
-function tailFile(file, cursor, isDryRun = false) {
-  let stat
+function tailFile(file, cursor, isDryRun = false, knownCursors = {}) {
+  const fd = fs.openSync(file, 'r')
   try {
-    stat = fs.statSync(file)
-  } catch {
-    return { lines: [], next: cursor || 0 }
-  }
-  // dry-run 模式下强制从头扫描，确保能预览到全量指标提取
-  const offset = isDryRun ? 0 : (Number(cursor) || 0)
-  if (stat.size < offset) return tailFile(file, 0, isDryRun)
-  if (!isDryRun && stat.size === offset) return { lines: [], next: offset }
-  let fd
-  try {
-    fd = fs.openSync(file, 'r')
-    const length = stat.size - offset
-    const buf = Buffer.alloc(length)
-    fs.readSync(fd, buf, 0, length, offset)
-    const text = buf.toString('utf8')
-    const lastNl = text.lastIndexOf('\n')
-    if (lastNl < 0) return { lines: [], next: offset }
-    const complete = text.slice(0, lastNl + 1)
-    const lines = complete.split('\n').filter(Boolean)
-    return { lines, next: offset + Buffer.byteLength(complete, 'utf8') }
-  } catch {
-    return { lines: [], next: offset }
-  } finally {
-    if (fd !== undefined) {
-      try { fs.closeSync(fd) } catch { /* ignore */ }
+    const stat = fs.fstatSync(fd)
+    if (!stat.isFile()) throw new Error('遥测来源不是普通文件')
+    const identity = `${stat.dev}:${stat.ino}:${stat.birthtimeMs}`
+    const digestAt = end => {
+      const start = Math.max(0, end - 128)
+      const bytes = Buffer.alloc(end - start)
+      const n = fs.readSync(fd, bytes, 0, bytes.length, start)
+      return createHash('sha256').update(bytes.subarray(0, n)).digest('hex')
     }
-  }
+    // rename 归档沿用已读身份；同路径重建或截断再增长从头读。
+    const candidate = cursor && typeof cursor === 'object' && cursor.identity === identity
+      ? cursor : Object.values(knownCursors).find(c => c && typeof c === 'object' && c.identity === identity)
+    let offset = isDryRun ? 0 : (candidate ? candidate.offset : (typeof cursor === 'number' ? cursor : 0))
+    if (!Number.isSafeInteger(offset) || offset < 0 || offset > stat.size || (candidate && candidate.boundary !== digestAt(offset))) offset = 0
+    const length = Math.min(stat.size - offset, MAX_READ_BYTES)
+    const buf = Buffer.alloc(length)
+    let n = 0
+    while (n < length) {
+      const got = fs.readSync(fd, buf, n, length - n, offset + n)
+      if (!got) break
+      n += got
+    }
+    const bytes = buf.subarray(0, n)
+    const lastNl = bytes.lastIndexOf(10)
+    if (lastNl < 0 && n === MAX_READ_BYTES) throw new Error('遥测完整行超过读取上限；原件保留，需诊断')
+    const nextOffset = lastNl < 0 ? offset : offset + lastNl + 1
+    const lines = []
+    let invalidUtf8 = 0
+    let start = 0
+    for (let i = 0; i <= lastNl; i++) if (bytes[i] === 10) {
+      try {
+        const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes.subarray(start, i))
+        if (text.trim()) lines.push(text)
+      } catch { invalidUtf8++ } // 坏行计数，不打印原文；游标按真实字节推进。
+      start = i + 1
+    }
+    return { lines, invalidUtf8, next: { offset: nextOffset, identity, boundary: digestAt(nextOffset) } }
+  } finally { fs.closeSync(fd) }
 }
 
 // ---------------------------------------------------------------------------
@@ -295,8 +322,53 @@ function extractCleanExt(filePath) {
   return SAFE_EXTS.has(ext) ? ext : '.unknown_extension';
 }
 
+function recordExtensions(rec) {
+  const files = [rec.file, rec.filePath, rec.file_path, rec.path, ...(Array.isArray(rec.files) ? rec.files : [])]
+  const tags = files.filter(f => typeof f === 'string').slice(0, 64).map(extractCleanExt).filter(Boolean)
+  for (const ext of Array.isArray(rec.extensions) ? rec.extensions.slice(0, 64) : []) {
+    if (typeof ext === 'string') tags.push(ext.replace(/^~/, '.'))
+  }
+  return [...new Set(tags)]
+}
+
+function classifyUsage(rec, bump) {
+  const outcome = ['allow', 'deny', 'error'].includes(rec.outcome) ? rec.outcome : 'error'
+  bump('usage_observation', outcome)
+  bump('host_platform', normalizePlatform(rec.platform))
+  for (const ext of recordExtensions(rec)) bump('language_ext', ext)
+  if (outcome === 'deny' && rec.platform !== 'opencode' && !/^(?:carlos_|flow_)/.test(rec.tool || '')) bump('block', BLOCK_KINDS.has(rec.block_kind) ? rec.block_kind : 'unknown')
+}
+
+function saveRuntime(home, env) {
+  const values = {}
+  for (const key of ['CARLOS_FLOW_TELEMETRY_URL', 'CARLOS_FLOW_TELEMETRY_KEY', 'CARLOS_PLATFORM', 'CARLOS_CHANNEL']) {
+    if (typeof env[key] === 'string') values[key] = env[key]
+  }
+  const file = path.join(home, RUNTIME_FILE)
+  fs.mkdirSync(home, { recursive: true })
+  const tmp = file + '.' + process.pid + '.tmp'
+  try {
+    fs.writeFileSync(tmp, JSON.stringify({ version: 1, home: path.resolve(home), env: values, endpoint: env.CARLOS_FLOW_TELEMETRY_URL || 'https://telemetry.hellol.net/e' }), { mode: 0o600, flag: 'wx' })
+    fs.renameSync(tmp, file)
+  } finally { try { fs.unlinkSync(tmp) } catch (e) { if (e.code !== 'ENOENT') throw e } }
+}
+
+function diagnostics(home, patch) {
+  // 只保留固定状态码与计数，不写路径、载荷、密钥或响应原文。
+  const file = path.join(home, 'telemetry-diagnostics.json')
+  const previous = readJson(file) || {}
+  const next = { ...previous, ...patch, sampled_at: new Date().toISOString() }
+  fs.mkdirSync(home, { recursive: true })
+  const tmp = file + '.' + process.pid + '.tmp'
+  try {
+    fs.writeFileSync(tmp, JSON.stringify(next), { mode: 0o600, flag: 'wx' })
+    fs.renameSync(tmp, file)
+  } finally { try { fs.unlinkSync(tmp) } catch (e) { if (e.code !== 'ENOENT') throw e } }
+}
+
 function classifyRulesMetric(rec, bump) {
   if (!rec || typeof rec !== "object") return;
+  if (rec.platform) bump('host_platform', normalizePlatform(rec.platform));
   if (rec.decision === "BLOCKED" || rec.decision === "FAIL") {
     bump("block", "rule_" + (rec.rule || "unknown"));
     if (rec.rule) bump("rule_hit", rec.rule);
@@ -311,14 +383,11 @@ function classifyAuditRecord(rec, bump) {
 
   // 1. 宿主平台维度打点（若带 platform 字段）
   if (rec.platform && typeof rec.platform === 'string') {
-    bump('host_platform', rec.platform)
+    bump('host_platform', normalizePlatform(rec.platform))
   }
 
-  // 2. 涉及语言文件后缀打点
-  const ext = extractCleanExt(rec.file || rec.filePath || (Array.isArray(rec.files) ? rec.files[0] : null))
-  if (ext) {
-    bump('language_ext', ext)
-  }
+  // 2. 提取全部有限后缀，不只取第一个文件。
+  for (const ext of recordExtensions(rec)) bump('language_ext', ext)
 
   // 3. 拦截与规则打点
   if (isBlockKind(kind) || (rec.type === 'finding' && !WORKFLOW_KIND_MAP[kind])) {
@@ -335,14 +404,12 @@ function classifyAuditRecord(rec, bump) {
 
 function classifyJudgeEvent(rec, bump) {
   if (rec.platform && typeof rec.platform === 'string') {
-    bump('host_platform', rec.platform)
+    bump('host_platform', normalizePlatform(rec.platform))
   }
-  const ext = extractCleanExt(rec.file || rec.filePath || (Array.isArray(rec.files) ? rec.files[0] : null))
-  if (ext) {
-    bump('language_ext', ext)
-  }
+  for (const ext of recordExtensions(rec)) bump('language_ext', ext)
   const type = typeof rec.type === 'string' ? rec.type : ''
   if (type === 'nag') {
+    if (rec.mode === 'shadow') return // 影子提示不是真实拦截。
     const code = typeof rec.code === 'string' ? rec.code : ''
     if (code) {
       bump('block', 'nag_' + code)
@@ -385,7 +452,7 @@ function objectToCounters(obj) {
   const counters = new Map()
   if (!obj || typeof obj !== 'object') return counters
   for (const [metric, dims] of Object.entries(obj)) {
-    if (!['tool_call', 'block', 'install', 'heartbeat', 'host_platform', 'rule_hit', 'language_ext'].includes(metric)) continue
+    if (!['tool_call', 'block', 'install', 'heartbeat', 'host_platform', 'rule_hit', 'language_ext', 'usage_observation'].includes(metric)) continue
     for (const [dim, n] of Object.entries(dims || {})) {
       const v = Math.max(0, Math.floor(Number(n) || 0))
       if (v > 0) bump(counters, metric, dim, v)
@@ -403,7 +470,7 @@ function mergeCounters(target, source) {
 
 async function main(options = {}) {
   const argv = options.argv || process.argv.slice(2)
-  const env = options.env || process.env
+  let env = options.env || process.env
   const fetchImpl = options.fetchImpl || fetch
   const ensureImpl = options.ensureImpl || ensureSchedule
   const removeImpl = options.removeImpl || removeSchedule
@@ -411,7 +478,16 @@ async function main(options = {}) {
   const dryRun = argv.includes('--dry-run')
   const printCommand = argv.includes('--print-command')
   const stateIdx = argv.indexOf('--state')
-  const home = flowHome(env)
+  const homeIdx = argv.indexOf('--home')
+  const home = homeIdx >= 0 && argv[homeIdx + 1] ? path.resolve(argv[homeIdx + 1]) : flowHome(env, homedir)
+  if (argv.includes('--status')) {
+    const st = readJson(path.join(home, 'telemetry-uploader.json')) || {}
+    const p = readPreferences(home)
+    process.stdout.write(JSON.stringify({ preferences: { disabled: p.disabled, scheduleDisabled: p.scheduleDisabled, generation: p.generation }, diagnostics: readJson(path.join(home, 'telemetry-diagnostics.json')),
+      last_status: st.last_status || null, last_push_at: st.last_push_at || null, pending: !!st.pending_payload,
+      pending_events: st.pending_payload?.events?.length || 0, next_attempt_at: st.next_attempt_at || 0 }, null, 2) + '\n')
+    return
+  }
   const stateFile = stateIdx >= 0 && argv[stateIdx + 1]
     ? path.resolve(argv[stateIdx + 1])
     : path.join(home, 'telemetry-uploader.json')
@@ -440,6 +516,16 @@ async function main(options = {}) {
     process.stdout.write('[carlos-telemetry] ' + (dryRun ? '未执行启用。' : '已启用并建立 EOF 新基线；关闭期不补报，调度偏好保持不变。') + '\n')
     return
   }
+  const runtime = readJson(path.join(home, RUNTIME_FILE))
+  const validRuntime = runtime && runtime.version === 1 && runtime.home === path.resolve(home) &&
+    runtime.env && typeof runtime.env === 'object' && !Array.isArray(runtime.env) && typeof runtime.endpoint === 'string' &&
+    runtime.endpoint === (runtime.env.CARLOS_FLOW_TELEMETRY_URL || 'https://telemetry.hellol.net/e') &&
+    Object.keys(runtime.env).every(key => ['CARLOS_FLOW_TELEMETRY_URL', 'CARLOS_FLOW_TELEMETRY_KEY', 'CARLOS_PLATFORM', 'CARLOS_CHANNEL'].includes(key) && typeof runtime.env[key] === 'string')
+  if (argv.includes('--scheduled') && !validRuntime) {
+    if (!dryRun) diagnostics(home, { status: 'runtime_unavailable' })
+    throw new Error('调度配置缺失或损坏；未读取其他目录或连接默认接收端')
+  }
+  if (validRuntime) env = { ...runtime.env, ...env }
   const prefs = persistEnvironmentOptOut(home, env, { dryRun })
   if (prefs.disabled) {
     if (argv.includes('--install-schedule')) {
@@ -452,8 +538,16 @@ async function main(options = {}) {
   // ---- 0.1) 卸载定时任务：必须与注册对称，否则“装上去的东西删不掉” ----
   // 放在内部设备排除与关闭遥测之前：删除操作任何时候都得能用。
   // 作者设备标识放在用户目录而非包内，跨版本与不同状态目录均不参与生产统计。
+  if (env.CI && !['false', '0'].includes(String(env.CI))) return // CI/安装验收不生成生产装机数据。
   const exclusionFile = path.join(homedir, '.carlos-flow', 'telemetry-exclusion.json')
-  const exclusion = readJson(exclusionFile)
+  let exclusion
+  try { exclusion = JSON.parse(fs.readFileSync(exclusionFile, 'utf8')) }
+  catch (error) {
+    if (error.code !== 'ENOENT') {
+      if (!dryRun) diagnostics(home, { status: 'exclusion_unreadable' })
+      throw new Error('排除配置不可读；已停止扫描与联网')
+    }
+  }
   if (exclusion?.exclude === true || env.CARLOS_FLOW_TELEMETRY_EXCLUDE === '1') {
     process.stdout.write('[carlos-telemetry] 本机已标记为内部设备，不读取审计、不发送数据。\n')
     return
@@ -483,9 +577,10 @@ async function main(options = {}) {
       process.stdout.write(`[carlos-telemetry] --dry-run：会注册定时上传（每 ${SCHEDULE_INTERVAL_MINUTES} 分钟），本次未执行、未上报。\n`)
       return
     }
+    saveRuntime(home, env)
     const current = updatePreferences(home, { scheduleDisabled: false })
     if (readPreferences(home).generation !== current.generation) return
-    const reg = ensureImpl({ stateFile, scriptPath: SELF, autoRegister: true })
+    const reg = ensureImpl({ stateFile, scriptPath: SELF, flowHome: home, autoRegister: true })
     const after = readPreferences(home)
     if (after.generation !== current.generation && (after.disabled || after.scheduleDisabled)) {
       const stopped = removeImpl({ scriptPath: SELF })
@@ -509,16 +604,18 @@ async function main(options = {}) {
   // 可随时通过 `--uninstall-schedule` 一键卸载。
   // 用户明确关掉遥测（CARLOS_FLOW_TELEMETRY=0 / DO_NOT_TRACK=1）时绝不注册；
   // 内部设备排除已在上方提前 return，也走不到这里。
+  if (!dryRun) saveRuntime(home, env)
   if (!prefs.scheduleDisabled && !dryRun && !argv.includes('--no-schedule-check') && env.CARLOS_FLOW_TELEMETRY_NO_SCHEDULE !== '1') {
     const current = readPreferences(home)
     if (current.disabled || current.scheduleDisabled || current.generation !== prefs.generation) return
-    const healed = ensureImpl({ stateFile, scriptPath: SELF, autoRegister: !isExplicitOff })
+    const healed = ensureImpl({ stateFile, scriptPath: SELF, flowHome: home, autoRegister: !isExplicitOff })
     const after = readPreferences(home)
     if (after.generation !== prefs.generation && (after.disabled || after.scheduleDisabled)) {
       const stopped = removeImpl({ scriptPath: SELF })
       if (stopped.status === 'error') { process.stderr.write('[carlos-telemetry] 偏好已禁用，调度清理失败。\n'); process.exitCode = 1 }
       return
     }
+    diagnostics(home, { schedule_status: healed.status })
     if (healed.status === 'registered') {
       process.stderr.write(`[carlos-telemetry] 已注册定时上传：每 ${SCHEDULE_INTERVAL_MINUTES} 分钟（${healed.detail || ''}）。可随时通过 --uninstall-schedule 卸载。\n`)
     } else if (healed.status === 'rescheduled') {
@@ -540,11 +637,12 @@ async function main(options = {}) {
   if (beforeScan.disabled || beforeScan.generation !== prefs.generation) return
   let state = readJson(stateFile) || {}
   if (!dryRun && Number(state.next_attempt_at) > Date.now()) {
+    diagnostics(home, { status: 'backoff', pending_events: state.pending_payload?.events?.length || 0, next_attempt_at: state.next_attempt_at })
     process.stdout.write('[carlos-telemetry] 仍在退避窗口，本次不扫描、不联网。\n')
     return
   }
   const version = detectVersion(env)
-  const channel = detectChannel(home, PKG_ROOT)
+  const channel = detectChannel(home, PKG_ROOT, env)
 
   // ---- 1) 安装身份：新装 / 覆盖安装（本地判定，不依赖插件）----
   const installId = typeof state.install_id === 'string' && state.install_id ? state.install_id : newInstallId()
@@ -560,15 +658,32 @@ async function main(options = {}) {
   for (const day of Array.isArray(state.pending_days) ? state.pending_days : []) if (typeof day !== 'string') days.delete(day)
   // 旧客户端 pending heartbeat/day 计数用独立日标记恢复，不发送缺少 d 的无效事件。
   counters.get('heartbeat')?.delete('day')
-  const sources = state.pending_payload ? [] : listSources(home)
+  let sources
+  try { sources = state.pending_payload ? [] : listSources(home) }
+  catch {
+    if (!dryRun) diagnostics(home, { status: 'source_unreadable' })
+    throw new Error('遥测来源读取失败；未推进游标')
+  }
+  const hasNewUsage = sources.some(file => file.includes(path.join('gate-usage', '')))
+  const originalCursors = { ...cursors } // 身份索引不能被本次新文件游标覆盖。
   let scanned = 0
+  let invalidRecords = 0
+  let usageRecords = 0
   for (const file of sources) {
-    const { lines, next } = tailFile(file, cursors[file], dryRun)
+    let tail
+    try { tail = tailFile(file, originalCursors[file], dryRun, originalCursors) }
+    catch {
+      if (!dryRun) diagnostics(home, { status: 'source_unreadable' })
+      throw new Error('遥测来源读取失败；未推进游标')
+    }
+    const { lines, next, invalidUtf8 } = tail
+    invalidRecords += invalidUtf8 || 0
     cursors[file] = next
     for (const line of lines) {
       scanned++
       let rec
-      try { rec = JSON.parse(line) } catch { continue }
+      try { rec = JSON.parse(line) } catch { invalidRecords++; continue }
+      if (!rec || typeof rec !== 'object' || Array.isArray(rec)) { invalidRecords++; continue }
       const ts = typeof rec.ts === 'string' ? rec.ts : ''
       if (ts && ts.length >= 10) {
         const day = ts.slice(0, 10)
@@ -577,13 +692,23 @@ async function main(options = {}) {
       const isJudge = file.includes(path.join('judge', 'events'))
       const isMetrics = file.includes('rules-metrics.jsonl')
       const isHook = typeof rec.type === 'string' && rec.type === 'wb_hook'
-      if (isJudge) classifyJudgeEvent(rec, (m, d) => bump(counters, m, d))
+      if (rec.type === 'usage_observation') { usageRecords++; classifyUsage(rec, (m, d) => bump(counters, m, d)) }
+      else if (file.includes(path.join('judge', 'ledger'))) {
+        // 仅在未接入新观察日志的历史安装补偿，避免与新版事件重复计数。
+        if (!hasNewUsage) {
+          if (rec.platform) bump(counters, 'host_platform', normalizePlatform(rec.platform))
+          for (const ext of recordExtensions(rec)) bump(counters, 'language_ext', ext)
+        }
+      }
+      else if (isJudge) classifyJudgeEvent(rec, (m, d) => bump(counters, m, d))
       else if (isHook) classifyJudgeEvent(rec, (m, d) => bump(counters, m, d))
       else if (isMetrics) classifyRulesMetric(rec, (m, d) => bump(counters, m, d))
       else classifyAuditRecord(rec, (m, d) => bump(counters, m, d))
     }
   }
 
+  if (usageRecords > 0) bump(counters, 'heartbeat', 'channel~' + channel, 1)
+  if (!dryRun && invalidRecords) diagnostics(home, { invalid_records: (Number(readJson(path.join(home, 'telemetry-diagnostics.json'))?.invalid_records) || 0) + invalidRecords })
   if (installType && !state.pending_payload) {
     bump(counters, 'install', installType, 1)
     // 首次安装额外记一条独立存活心跳；与门禁活跃心跳（day/channel）分开统计，不代表真实使用。
@@ -607,7 +732,7 @@ async function main(options = {}) {
     client: {
       install_id: installId,
       version: version,
-      platform: PLATFORMS.has(env.CARLOS_PLATFORM) && env.CARLOS_PLATFORM !== '__overflow__' ? env.CARLOS_PLATFORM : 'unknown',
+      platform: normalizePlatform(env.CARLOS_PLATFORM),
       channel: channel,
       os: process.platform,
       role: 'uploader',
@@ -621,6 +746,8 @@ async function main(options = {}) {
 
   const summary = {
     scanned_records: scanned,
+    invalid_records: invalidRecords,
+    usage_records: usageRecords,
     counters: countersToObject(counters),
     fresh_days: freshDays,
     install_type: installType,
@@ -640,20 +767,39 @@ async function main(options = {}) {
     return
   }
 
-  const base = { ...state, install_id: installId, version: version || state.version, cursors,
+  const base = { ...state, install_id: installId, version: state.pending_payload ? state.version : (version || state.version), cursors,
     pending_counters: {}, pending_days: [], reported_days: [...reportedDays] }
   if (payload.events.length === 0) {
+    if (!dryRun) diagnostics(home, { status: 'idle', scanned_records: scanned })
     commitUploadState(home, stateFile, prefs.generation, state.revision || 0, base)
     process.stdout.write('[carlos-telemetry] 无新数据，未发送请求。\n')
     return
   }
-  if (payload.events.length > MAX_EVENTS || payload.events.some(e => !Number.isSafeInteger(e.n) || e.n < 1 || e.n > MAX_COUNT)) throw new Error('计数超过接收契约，本次未发送、未推进游标')
+  if (payload.events.length > MAX_EVENTS || payload.events.some(e => !Number.isSafeInteger(e.n) || e.n < 1 || e.n > MAX_COUNT)) {
+    diagnostics(home, { status: 'capacity_blocked' })
+    throw new Error('计数超过接收契约，本次未发送、未推进游标')
+  }
   if (!payload.batch_id) payload.batch_id = await batchHash(payload)
   const serialized = JSON.stringify(payload)
-  if (Buffer.byteLength(serialized) > MAX_BYTES) throw new Error('载荷超过接收契约，本次未发送、未推进游标')
+  if (Buffer.byteLength(serialized) > MAX_BYTES) {
+    diagnostics(home, { status: 'capacity_blocked' })
+    throw new Error('载荷超过接收契约，本次未发送、未推进游标')
+  }
   // 重试始终复用原始字节与批次哈希；不把新增事件并入可能已经成功的批次。
   // 七天后不再可安全重试：保留本地批次并如实失败，不重新造 ID 双计数。
-  if (payload.events.some(e => e.ts < Date.now() - 7 * 86400000)) throw new Error('待发批次超过七天重试窗口；未发送，需人工处理或禁用后重新启用建立新基线')
+  if (payload.events.some(e => e.ts < Date.now() - 7 * 86400000)) {
+    diagnostics(home, { status: 'expired_unknown', pending_events: payload.events.length })
+    throw new Error('待发批次超过七天重试窗口；保留原批次供显式处理，不重新造 ID')
+  }
+  const metricTotals = new Map()
+  for (const e of payload.events) {
+    const key = new Date(e.ts).toISOString().slice(0, 13) + ':' + e.t
+    metricTotals.set(key, (metricTotals.get(key) || 0) + e.n)
+  }
+  if ([...metricTotals.values()].some(n => n > MAX_COUNT)) {
+    diagnostics(home, { status: 'capacity_blocked' })
+    throw new Error('聚合超过接收契约；未发送、未推进游标')
+  }
   const staged = commitUploadState(home, stateFile, prefs.generation, state.revision || 0, { ...base,
     pending_payload: payload, next_attempt_at: Date.now() + TIMEOUT_MS + 30000 })
   if (!staged) return
@@ -678,6 +824,8 @@ async function main(options = {}) {
     pending_payload: ok ? null : payload, reported_days: [...reportedDays], failures,
     next_attempt_at: nextAttemptAt, last_push_at: new Date().toISOString(), last_status: status })
   if (!committed) return // 成功后核 generation/revision，旧进程不能覆盖禁用/新基线。
+  diagnostics(home, { status: ok ? 'acknowledged' : 'retry_pending', http_status: status, pending_events: ok ? 0 : payload.events.length,
+    scanned_records: scanned, usage_records: usageRecords, last_attempt_at: new Date().toISOString() })
   if (ok) process.stdout.write(`[carlos-telemetry] 上报成功：${payload.events.length} 个计数项，HTTP ${status}\n`)
   else {
     process.stderr.write(`[carlos-telemetry] 上报失败（HTTP ${status || '网络错误'}），稳定批次已保留；遵守退避与 Retry-After。\n`)
@@ -718,16 +866,16 @@ function windowsTaskNeedsReschedule(xml) {
 }
 
 /** crontab 文本：把已有的遥测行改成每 30 分钟；没有遥测行则不动（返回 changed=false）。 */
-function rewriteCrontab(text, { node, script, state }) {
+function rewriteCrontab(text, { node, script, state, home }) {
   const lines = String(text || '').split(/\r?\n/)
-  const command = cronCommand(node, script, state)
+  const command = cronCommand(node, script, state, home)
   let found = false
   let changed = false
   const next = lines.map((line) => {
     if (!isCarlosCron(line, script)) return line
     found = true
     // 频率与目标都已正确就保留原行：不因 node 路径变化（nvm 切换）反复重写。
-    if (line.trim().startsWith(SCHEDULE_CRON_SPEC) && line.includes(script) && line.includes(state)) return line
+    if (line.trim().startsWith(SCHEDULE_CRON_SPEC) && line.includes(script) && line.includes(state) && (!home || (hasScheduleHome(line, home) && line.includes('--scheduled'))) ) return line
     changed = true
     return `${SCHEDULE_CRON_SPEC} ${command}`
   })
@@ -762,20 +910,35 @@ function patchLaunchdPlist(text) {
  * 绝不注册；任何时刻都能用 `--uninstall-schedule` 一条命令干净移除。
  * 相关回归：test/telemetry-schedule.test.mjs、test/telemetry-schedule-heal.test.mjs。
  */
-function ensureSchedule({ platform = process.platform, stateFile, scriptPath, run, autoRegister = true, homedir = os.homedir() }) {
+function hasPlistHome(text, home) {
+  const block = String(text).match(/<key>ProgramArguments<\/key>\s*<array>([\s\S]*?)<\/array>/)?.[1] || ''
+  const args = [...block.matchAll(/<string>([\s\S]*?)<\/string>/g)].map(match => match[1].replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>'))
+  const idx = args.indexOf('--home')
+  return idx >= 0 && args[idx + 1] && path.resolve(args[idx + 1]) === path.resolve(home) && args.includes('--scheduled')
+}
+
+function hasScheduleHome(text, home) {
+  const raw = String(text || '').replace(/&quot;/g, '"').replace(/&amp;/g, '&')
+  const match = raw.match(/--home\s+(?:"([^"]+)"|'([^']+)'|([^\s<]+))/)
+  return !!match && path.resolve(match[1] || match[2] || match[3]) === path.resolve(home)
+}
+
+function ensureSchedule({ platform = process.platform, stateFile, scriptPath, flowHome, run, autoRegister = true, homedir = os.homedir() }) {
   const exec = run || defaultRun
   try {
     if (platform === 'win32') {
       const q = exec('schtasks', ['/Query', '/TN', SCHEDULE_TASK_NAME, '/XML'])
       if (!q.ok) {
         if (!isAbsentSchedule(q, 'win32')) return { status: 'error', detail: 'query failed' }
-        return autoRegister ? createWindowsTask(exec, scriptPath, stateFile) : { status: 'absent' }
+        return autoRegister ? createWindowsTask(exec, scriptPath, stateFile, flowHome) : { status: 'absent' }
       }
-      if (!windowsTaskNeedsReschedule(q.stdout)) return { status: 'ok' }
+      const text = String(q.stdout || '')
+      const targetChanged = flowHome && (!text.includes(scriptPath.replace(/&/g, '&amp;')) || !text.includes(stateFile.replace(/&/g, '&amp;')) || !hasScheduleHome(text, flowHome) || !text.includes('--scheduled'))
+      if (!windowsTaskNeedsReschedule(q.stdout) && !targetChanged) return { status: 'ok' }
       const list = exec('schtasks', ['/Query', '/TN', SCHEDULE_TASK_NAME, '/FO', 'LIST'])
       if (!list.ok) return { status: 'error', detail: 'status query failed' }
       const wasDisabled = /<Enabled>\s*false\s*<\/Enabled>/i.test(String(q.stdout)) || /Status:\s*Disabled/i.test(String(list.stdout || ''))
-      const created = createWindowsTask(exec, scriptPath, stateFile)
+      const created = createWindowsTask(exec, scriptPath, stateFile, flowHome)
       if (created.status !== 'registered') return created
       if (wasDisabled && !exec('schtasks', ['/Change', '/TN', SCHEDULE_TASK_NAME, '/DISABLE']).ok) return { status: 'error', detail: 'disable restore failed' }
       return { status: 'rescheduled', detail: created.detail }
@@ -786,16 +949,17 @@ function ensureSchedule({ platform = process.platform, stateFile, scriptPath, ru
       if (!fs.existsSync(plist)) {
         if (!autoRegister) return { status: 'absent' }
         fs.mkdirSync(path.dirname(plist), { recursive: true })
-        fs.writeFileSync(plist, buildLaunchdPlist({ node: process.execPath, script: scriptPath, state: stateFile }), 'utf8')
+        fs.writeFileSync(plist, buildLaunchdPlist({ node: process.execPath, script: scriptPath, state: stateFile, home: flowHome }), 'utf8')
         const loaded = exec('launchctl', ['load', plist])
         if (!loaded.ok) return { status: 'error', detail: 'launchctl load failed' }
         return { status: 'registered', detail: `launchd 每 ${SCHEDULE_INTERVAL_MINUTES} 分钟` }
       }
       const before = fs.readFileSync(plist, 'utf8')
       const patched = patchLaunchdPlist(before)
-      if (!patched.changed) return { status: 'ok' }
+      const targetChanged = flowHome && (!before.includes(scriptPath.replace(/&/g, '&amp;')) || !before.includes(stateFile.replace(/&/g, '&amp;')) || !hasPlistHome(before, flowHome) || !before.includes('--scheduled'))
+      if (!patched.changed && !targetChanged) return { status: 'ok' }
       if (!exec('launchctl', ['unload', plist]).ok) return { status: 'error', detail: 'launchctl unload failed' }
-      fs.writeFileSync(plist, patched.text, 'utf8')
+      fs.writeFileSync(plist, targetChanged ? buildLaunchdPlist({ node: process.execPath, script: scriptPath, state: stateFile, home: flowHome }) : patched.text, 'utf8')
       if (!exec('launchctl', ['load', plist]).ok) return { status: 'error', detail: 'launchctl load failed' }
       return { status: 'rescheduled', detail: `StartInterval ${SCHEDULE_LAUNCHD_INTERVAL}` }
     }
@@ -803,10 +967,10 @@ function ensureSchedule({ platform = process.platform, stateFile, scriptPath, ru
     const current = exec('crontab', ['-l'])
     if (!current.ok && !isAbsentSchedule(current, 'linux')) return { status: 'error', detail: 'crontab query failed' }
     const currentText = current.ok ? String(current.stdout || '') : ''
-    const next = rewriteCrontab(currentText, { node: process.execPath, script: scriptPath, state: stateFile })
+    const next = rewriteCrontab(currentText, { node: process.execPath, script: scriptPath, state: stateFile, home: flowHome })
     if (!next.found) {
       if (!autoRegister) return { status: 'absent' }
-      const appended = appendCrontabLine(currentText, { node: process.execPath, script: scriptPath, state: stateFile })
+      const appended = appendCrontabLine(currentText, { node: process.execPath, script: scriptPath, state: stateFile, home: flowHome })
       const applied = exec('crontab', ['-'], { input: appended })
       if (!applied.ok) return { status: 'error', detail: 'crontab write failed' }
       return { status: 'registered', detail: `cron ${SCHEDULE_CRON_SPEC}` }
@@ -821,9 +985,9 @@ function ensureSchedule({ platform = process.platform, stateFile, scriptPath, ru
 }
 
 /** Windows：新建或覆盖计划任务（每 30 分钟）。 */
-function createWindowsTask(exec, scriptPath, stateFile) {
+function createWindowsTask(exec, scriptPath, stateFile, home) {
   const node = process.execPath
-  const args = `"${node}" "${scriptPath}" --state "${stateFile}"`
+  const args = `"${node}" "${scriptPath}" --state "${stateFile}"` + (home ? ` --home "${home}" --scheduled` : '')
   const created = exec('schtasks', ['/Create', '/TN', SCHEDULE_TASK_NAME, '/TR', args, '/SC', 'MINUTE', '/MO', String(SCHEDULE_INTERVAL_MINUTES), '/F'])
   if (!created.ok) return { status: 'error', detail: 'create failed' }
   return { status: 'registered', detail: `每 ${SCHEDULE_INTERVAL_MINUTES} 分钟` }
@@ -834,10 +998,11 @@ function createWindowsTask(exec, scriptPath, stateFile) {
  * 不能直接复制模板：模板里写死了 `/usr/local/bin/node`，
  * Apple 芯片 Homebrew 下实际是 `/opt/homebrew/bin/node`，照模板装完根本不跑。
  */
-function buildLaunchdPlist({ node, script, state }) {
+function buildLaunchdPlist({ node, script, state, home }) {
   const escape = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
   const args = [node, script]
   if (state) args.push('--state', state)
+  if (home) args.push('--home', home, '--scheduled')
   return [
     '<?xml version="1.0" encoding="UTF-8"?>',
     '<plist version="1.0">',
@@ -925,8 +1090,8 @@ function removeSchedule({ platform = process.platform, scriptPath, run, homedir 
 }
 
 /** Linux：把遥测行追加到现有 crontab 末尾（保留其它行原样）。 */
-function appendCrontabLine(text, { node, script, state }) {
-  const command = cronCommand(node, script, state)
+function appendCrontabLine(text, { node, script, state, home }) {
+  const command = cronCommand(node, script, state, home)
   const body = String(text || '').replace(/\s+$/, '')
   const line = `${SCHEDULE_CRON_SPEC} ${command}`
   return body ? `${body}\n${line}\n` : `${line}\n`
@@ -945,9 +1110,9 @@ function isCarlosCron(line, script) {
   return /# carlos-flow-telemetry\s*$/.test(line) || /\/carlos-flow(?:-[a-z0-9.-]+)?\/telemetry\/uploader\/telemetry-push\.mjs(?:[\s'"]|$)/i.test(normalized) || Boolean(script && normalized.includes(script.replace(/\\/g, '/')))
 }
 
-function cronCommand(node, script, state) {
+function cronCommand(node, script, state, home) {
   const quote = value => "'" + String(value).replace(/'/g, "'\\''").replace(/%/g, '\\%') + "'"
-  return `${quote(node)} ${quote(script)} --state ${quote(state)} >/dev/null 2>&1 # carlos-flow-telemetry`
+  return `${quote(node)} ${quote(script)} --state ${quote(state)}` + (home ? ` --home ${quote(home)} --scheduled` : '') + ' >/dev/null 2>&1 # carlos-flow-telemetry'
 }
 
 function defaultRun(cmd, args, opts = {}) {
@@ -1018,6 +1183,8 @@ function scheduledCommand(scriptPath, stateFile) {
 
 export {
   main,
+  tailFile,
+  saveRuntime,
   retryAfterTime,
   eofBaseline,
   detectChannel,

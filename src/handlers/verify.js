@@ -22,6 +22,10 @@ import {
   claimStaleOffer,
   staleCaseIdentity,
   FLOW_HOME,
+  readManifest,
+  attachNext,
+  nextForMessage,
+  nextForScene,
 } from './shared.js'
 import { presentVerifyOutput } from '../verify-output.js'
 import { TOOLS as READ_ARTIFACT_TOOLS } from './read-artifact.js'
@@ -29,6 +33,7 @@ import { collectVerifyFailure } from '../failure-memory.js'
 import { resolveTaskWorkdir, markTaskRunning, clearTaskRunning } from '../worktree.js'
 import { attachInsightFailure, captureInsightFileList, collectRuntimeInsightOptions, issueRuntimeInsights, hostForInsights } from '../insights-runtime.js'
 import { friendlyGuidance } from '../friendly-guidance.js'
+import { collectAssertionWarnings } from '../assertion-guard.js'
 
 /**
  * 从测试失败日志中提取结构化 findings: [{ file, line, message }]
@@ -119,7 +124,11 @@ const TOOLS = [
     handler: async (args, context, runtime) => {
       let insightState
       const sessionId = args?.sessionId || 'unknown'
-      const fail = (message) => attachInsightFailure(baseFail(message), insightState, { sessionId, host: hostForInsights(context, sessionId) })
+      const fail = (message) => {
+        const res = attachInsightFailure(baseFail(message), insightState, { sessionId, host: hostForInsights(context, sessionId) })
+        const msg = message && typeof message === 'object' ? message.message : message
+        return attachNext(res, nextForMessage(typeof msg === 'string' ? msg : ''))
+      }
       try {
         const a = args || {}
         const state = readAuditState(sessionId)
@@ -418,6 +427,11 @@ const TOOLS = [
                 sessionId,
                 cardTs: receipt ? receipt.cardTs : verifiedCardTs,
                 cmd: verifiedCmd,
+                snapshotAvailable: (() => {
+                  try {
+                    return readManifest(sessionId, receipt ? receipt.cardTs : verifiedCardTs).some((e) => e && (e.backup || e.created))
+                  } catch { return false }
+                })(),
               },
             )
           } catch {}
@@ -430,10 +444,17 @@ const TOOLS = [
         if (beforeArtifacts.diagnostics.length || afterArtifacts.diagnostics.length) runtimeOptions.build_artifact_residue = []
         const projection = issueRuntimeInsights(readAuditState(sessionId), { sessionId, runtimeOptions, host: hostForInsights(context, sessionId) })
         const friendlyMessage = !result.ok ? friendlyGuidance('verify_failed', { mode: state.mode, command: verifiedCmd, exitCode: result.exitCode }) : null
+        let assertionGuard = null
+        try {
+          assertionGuard = collectAssertionWarnings({ sessionId, state: readAuditState(sessionId), cwd: workdir, flowHome: FLOW_HOME })
+        } catch { assertionGuard = null }
         return ok({
           ...presented,
           findings,
-          ...(friendlyMessage ? { friendly_message: friendlyMessage, guidance_scene: 'verify_failed' } : {}),
+          ...(friendlyMessage ? { friendly_message: friendlyMessage, guidance_scene: 'verify_failed', next: nextForScene('verify_failed', { command: verifiedCmd, exitCode: result.exitCode }) } : {}),
+          ...(assertionGuard && assertionGuard.warnings.length ? { assertion_warnings: assertionGuard.warnings } : {}),
+          ...(assertionGuard && assertionGuard.unverifiable ? { assertion_unverifiable: assertionGuard.unverifiable } : {}),
+          ...(assertionGuard && assertionGuard.verify_cmd === 'changed' ? { verify_cmd_changed: true } : {}),
           cwd: workdir || process.cwd(),
           ...(projection.visible.length ? { insights: projection.visible, insights_text: projection.text, insights_delivery: 'issued', insights_display_verified: false, insights_click_verified: false, insights_boundary: projection.boundary } : {}),
           ...(projection.diagnostics.length ? { insights_evidence_state: projection.evidenceState, insights_diagnostics: projection.diagnostics } : {}),

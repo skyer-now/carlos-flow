@@ -9,13 +9,13 @@
 // 安全口径：本用例只在临时目录里生成**模拟凭据**（写死的假 token），
 // 不读取、不引用任何真实密钥或用户配置文件。
 
-import { mkdtempSync, mkdirSync, writeFileSync, symlinkSync, rmSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, symlinkSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { createHash } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
 import { pathToFileURL } from 'node:url'
-import { resolveArtifactForRead } from '../src/verify-output.js'
+import { resolveArtifactForRead, resolveArtifactForHandle, presentVerifyOutput } from '../src/verify-output.js'
 
 let pass = 0
 let fail = 0
@@ -229,6 +229,59 @@ try {
     JSON.stringify(probeResult),
   )
   check('handler 空 context 同样拒绝', probeResult.empty_ctx_ok === false, JSON.stringify(probeResult))
+
+  console.log('\n▶ 不透明句柄：CLI/直连安全读取与防篡改')
+  const published = await presentVerifyOutput(
+    { ok: true, exitCode: 0, stdout: 'handle-line\n'.repeat(600), stderr: '' },
+    { flowHome: home, sessionId, outputHash: 'handle-test' },
+  )
+  const handle = published.output_metadata?.artifact?.handle
+  check('大输出发布返回不透明句柄', typeof handle === 'string' && /^carlos-artifact:\/\/[a-f0-9]{64}$/.test(handle), String(handle || ''))
+  const byHandle = resolveArtifactForHandle({ uri: handle, flowHome: home })
+  check('无会话上下文可用句柄解析工件', byHandle.ok === true && byHandle.path.endsWith('available-output.json'), byHandle.error || '')
+  const handleFiles = readdirSync(join(home, 'verify-output-handles')).filter((f) => f.endsWith('.json'))
+  const rawHandleHex = String(handle || '').slice('carlos-artifact://'.length)
+  const recordRaw = handleFiles.map((f) => readFileSync(join(home, 'verify-output-handles', f), 'utf8')).join('\n')
+  check('句柄登记文件不保存明文句柄', handleFiles.length === 1 && !recordRaw.includes(rawHandleHex), `files=${handleFiles.length}`)
+  const handleProbe = join(home, 'handle-probe.mjs')
+  writeFileSync(handleProbe, [
+    `import { TOOLS } from ${JSON.stringify(verifyUrl)}`,
+    `const tool = TOOLS.find((t) => t.name === 'flow_read_artifact')`,
+    `const call = async (args, context) => {`,
+    `  const r = await tool.handler(args, context)`,
+    `  const text = r.content[0].text`,
+    `  try { return { ...JSON.parse(text), ok: JSON.parse(text).ok !== false } } catch { return { ok: false, error: text } }`,
+    `}`,
+    `const handle = ${JSON.stringify(handle)}`,
+    `const noCtx = await call({ artifact_uri: handle, limit: 600 })`,
+    `const rightCtx = await call({ artifact_uri: handle }, { session_id: ${JSON.stringify(sessionId)} })`,
+    `const wrongCtx = await call({ artifact_uri: handle }, { session_id: ${JSON.stringify(otherSession)} })`,
+    `const wrongArg = await call({ artifact_uri: handle, sessionId: ${JSON.stringify(otherSession)} })`,
+    `const forged = await call({ artifact_uri: 'carlos-artifact://' + 'f'.repeat(64) })`,
+    `const pathNoCtx = await call({ artifact_uri: ${JSON.stringify(ownFile)} })`,
+    `console.log(JSON.stringify({`,
+    `  no_ctx_ok: noCtx.ok, no_ctx_lines: (noCtx.lines || []).length,`,
+    `  right_ctx_ok: rightCtx.ok, wrong_ctx_ok: wrongCtx.ok, wrong_arg_ok: wrongArg.ok,`,
+    `  forged_ok: forged.ok, path_no_ctx_ok: pathNoCtx.ok,`,
+    `}))`,
+  ].join('\n'), 'utf8')
+  const handleOut = execFileSync(process.execPath, [handleProbe], {
+    env: { ...process.env, CARLOS_FLOW_HOME: home },
+    encoding: 'utf8',
+  })
+  const hr = JSON.parse(handleOut.trim().split(/\r?\n/).pop())
+  check('CLI/直连无会话上下文可用句柄读取', hr.no_ctx_ok === true && hr.no_ctx_lines === 600, JSON.stringify(hr))
+  check('宿主正确会话上下文可读句柄', hr.right_ctx_ok === true, JSON.stringify(hr))
+  check('跨会话上下文使用句柄被拒', hr.wrong_ctx_ok === false, JSON.stringify(hr))
+  check('显式错误 sessionId 使用句柄被拒', hr.wrong_arg_ok === false, JSON.stringify(hr))
+  check('伪造句柄被拒', hr.forged_ok === false, JSON.stringify(hr))
+  check('路径句柄在 CLI 无上下文时仍被拒', hr.path_no_ctx_ok === false, JSON.stringify(hr))
+  const recFile = join(home, 'verify-output-handles', handleFiles[0])
+  const rec = JSON.parse(readFileSync(recFile, 'utf8'))
+  rec.dir = otherDirName
+  writeFileSync(recFile, JSON.stringify(rec), 'utf8')
+  const tampered = resolveArtifactForHandle({ uri: handle, flowHome: home })
+  check('篡改句柄登记指向其他工件目录被 proof 拒绝', tampered.ok === false, tampered.ok ? '竟然放行' : '')
 } finally {
   rmSync(home, { recursive: true, force: true })
 }

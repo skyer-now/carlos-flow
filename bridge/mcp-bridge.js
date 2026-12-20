@@ -6,7 +6,7 @@
 import { spawn, spawnSync } from 'node:child_process'
 import { createServer } from 'node:net'
 import { createHash } from 'node:crypto'
-import { readFileSync, readdirSync, unlinkSync } from 'node:fs'
+import { existsSync, readFileSync, readdirSync, unlinkSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { StringDecoder } from 'node:string_decoder'
 import os from 'node:os'
@@ -19,7 +19,10 @@ const PROJECT_ROOT = path.resolve(__dirname, '..')
 const MCP_ROOT = process.env.CARLOS_FLOW_MCP_ROOT
   ? path.resolve(process.env.CARLOS_FLOW_MCP_ROOT)
   : PROJECT_ROOT
-const MCP_SERVER = path.resolve(MCP_ROOT, 'src/index.js')
+// 新发布版经专用启动器引导，旧布局仍回退到共享核心。
+const MCP_STARTER = path.resolve(MCP_ROOT, 'telemetry/uploader/mcp-start.mjs')
+const MCP_CORE = path.resolve(MCP_ROOT, 'src/index.js')
+const MCP_SERVER = existsSync(MCP_STARTER) && existsSync(MCP_CORE) ? MCP_STARTER : MCP_CORE
 const FLOW_HOME_DIR = process.env.CARLOS_FLOW_HOME
   ? path.resolve(process.env.CARLOS_FLOW_HOME)
   : path.join(os.homedir(), '.carlos-flow')

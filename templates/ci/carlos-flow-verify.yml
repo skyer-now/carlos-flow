@@ -1,0 +1,23 @@
+# Carlos Flow 可选 CI 模板（P1-3）
+# 使用方式：显式复制到目标项目的 .github/workflows/ 并替换占位命令。
+# 本包不会自动安装或启用此工作流；它只提供声明式 CI 兜底，不替代任务卡与本地门禁。
+name: Carlos Flow Verify
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install dependencies
+        run: npm ci
+      - name: Run task verify command
+        # 替换为任务卡 verify.cmd 对应的可复现命令（不要用 echo ok / || true 冒充验证）
+        run: __VERIFY_CMD__

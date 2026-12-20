@@ -165,3 +165,17 @@ npm run test:mutation       # 20 类变异体必须 20/20 全部被抓住
 - **发布说明必须在打 tag 之前定稿**：GitHub Release 正文取的是打 tag 那一刻的 `RELEASE_NOTES.md`，发版后再补文档不会回写历史 Release（v3.1.0 实证：补记后页面与实际内容不一致，需人工同步一次）。
 - **`npm publish` 变绿不等于已上线**：以 registry 可查为准（`scripts/verify-npm-publish.mjs`），查不到即判失败。
 - **发布后必须实测安装**：真实安装本轮版本 → MCP `initialize` 回对版本号 → `tools/list` 回对工具面。
+
+---
+
+## 🔐 推送与发布前隐私过滤（强制）
+
+- **触发时机**：任何 `git commit`、`git push`（含分支/tag）、`npm publish`、GitHub Release，以及运行 `check-all.sh` 前。
+- **必须运行**：`node scripts/check-private-data.mjs`（或 `npm run check:privacy`）；pre-commit / pre-push hook、CI 的 `test-plan --checks`、Release 发布 job 与 `prepublishOnly` 已接入。命中任一项即阻断，不得绕过。
+- **禁止进入公开仓库/发布包的内容**：
+  1. 真实的本机路径、用户文档/桌面/下载/OneDrive/iCloud、WSL/UNC 路径、证据目录或用户名目录（运行时推导 + 本地配置识别）；
+  2. 真实 API key、Token、密码、私钥、连接串、`.npmrc` 凭据、个人邮箱/手机号或含密钥参数的 URL；
+  3. 私有发布网站、监控面板、管理后台、云控制台、隧道/预览域名、内网/私有 IP、对象存储私有 URI、敏感文件名（`.wrangler`、`.env`、私钥/凭据文件等），以及本地 `privacy-guard.json` 配置的私有 URL/主机（已知泄露地址用哈希指纹拦截）。
+- **公开契约例外**：README/遥测文档中明确公开的遥测摄取端点可按 `allow_url_prefixes` 放行；管理与监控看板入口不得放行。
+- **配置位置**：`$CARLOS_FLOW_HOME/privacy-guard.json` 或 `CARLOS_FLOW_PRIVACY_GUARD_JSON` / `CARLOS_FLOW_PRIVACY_GUARD`；配置损坏/指定文件缺失按 fail-closed 处理。不得把真实私有配置、密钥或地址写入仓库。
+- **发现泄露**：先撤销内容、必要时清理 Git 历史，并轮换已暴露的 key/管理入口；不得只删当前文件后继续推送。详见 [`docs/PRIVACY_RELEASE_GUARD.md`](./docs/PRIVACY_RELEASE_GUARD.md)。

@@ -50,7 +50,7 @@
 ### 开发验收证据包
 
 - 默认由 `test/insights-acceptance.mjs` 输出到 `CARLOS_INSIGHTS_EVIDENCE_DIR`；未设置时写入系统临时目录。
-- 本机交付批次示例：`D:/cindy/task-evidence/carlos-flow-insights/<批次>/`。
+- 本机交付批次示例：`<证据根目录>/carlos-flow-insights/<批次>/`（默认由 `CARLOS_INSIGHTS_EVIDENCE_DIR` 或系统临时目录指定；验收结果仅存本机，不入仓库、不随 npm 包发布）。
 - 不进入现有 `verify-output`（30 份 / 7 天）清理池，也不随 npm 包发布。
 
 ## 2. 证据包结构
@@ -101,7 +101,7 @@
 
 ### 外部门户语料（Node 发行版自带 npm 源码）
 
-- 结果文件：`D:/cindy/task-evidence/carlos-flow-insights/blind-eval-20261216/stats.json`
+- 结果文件：`<证据根目录>/carlos-flow-insights/blind-eval-20261216/stats.json`
 - 语料：`external-node-npm-source`（`.../node_modules/npm/lib`），`externalBlind:true`
 - 文件数 109，扫描字节 425950，package.json 已找到
 - 重复实现候选 10（需人工逐条复核；已抽查 `commands/adduser.js` 与 `commands/login.js` 为真实近似重复实现）
@@ -112,7 +112,7 @@
 
 ### 本仓公开源码诊断（非外部盲验）
 
-- 结果文件：`D:/cindy/task-evidence/carlos-flow-insights/blind-eval-20261216/repo-src-stats.json`
+- 结果文件：`<证据根目录>/carlos-flow-insights/blind-eval-20261216/repo-src-stats.json`
 - 文件数 76，扫描字节 1232482，`externalBlind:false`
 - 重复实现候选 10；空 catch 候选 38（未带注释说明的空 catch，属于诊断候选而非人工确认的缺陷）
 - 未声明依赖命中 0；ESM 导出签名 312（52 个文件有导出）；接口自比较误报 0；构建产物基线误报 0

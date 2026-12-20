@@ -38,7 +38,7 @@ node <npm-global-root>/carlos-flow/telemetry/uploader/telemetry-push.mjs --insta
 
 任何模式都不在公开 npm 包嵌入共享密钥。匿名模式不证明真实客户端身份；白名单、限流和配额降低垃圾灌入风险，不构成完全防伪。
 
-`DASHBOARD_KEY` 必须独立存在，只通过 Header 校验，不回退到 `INGEST_KEY`，不接受 `?key=`。普通网页访问只返回无统计的静态登录外壳，管理密钥在当前页面会话中用于 `/stats` 请求，不放入 URL 或长期浏览器存储。未配置管理密钥时 `/stats` 返回 503。
+`DASHBOARD_KEY` 必须独立存在，只通过 Header 校验，不回退到 `INGEST_KEY`，不接受 `?key=`。在未关闭管理入口时，普通网页访问只返回无统计的静态登录外壳，管理密钥在当前页面会话中用于 `/stats` 请求，不放入 URL 或长期浏览器存储；未配置管理密钥时 `/stats` 返回 503。当前部署配置设置 `ADMIN_ENTRY_DISABLED = "1"` 时，`/`、`/dashboard`、`/stats` 统一返回 404，管理页面与统计接口不对外暴露；`/health` 与公开摄取 `/e` 保持可用。若要重新开放管理入口，需先配置 Cloudflare Access/Zero Trust 或 IP allowlist，再显式将 `ADMIN_ENTRY_DISABLED` 设为非 `1` 并重新部署。
 
 ## 4. 有界摄取与可靠重试
 
@@ -63,15 +63,21 @@ node <npm-global-root>/carlos-flow/telemetry/uploader/telemetry-push.mjs --insta
 
 沿用同一个 Worker 和 D1，不创建另一套账户或数据库：
 
-1. 核实实际部署账户、Worker 名称与 D1 绑定；复用已登录的 CLI，不读出凭据值。
+1. 核实实际部署账户、Worker 名称与 D1 绑定；复用已登录的 CLI，不读出凭据值。公开仓库中的 `wrangler.toml` 只是占位模板，真实 Worker 名、D1 ID、Rate Limit namespace 与部署配置放在仓库外的私有运维目录，不提交。
 2. 应用 `worker/schema.sql` 的增量表、索引和收据触发器，不清空历史表。
-3. 设置精确摄取模式和独立管理 secret，保持密钥在部署系统内；公开模式需两个边缘限流绑定。
-4. 整体部署 `worker/src/index.js` 与导入的 `ingest-contract.js`，不是只粘贴入口。
-5. 查看真实部署回执，验证无鉴权看板统计拒绝、非法载荷拒绝且 D1 未变化，再核定时清理。
+3. 设置精确摄取模式和独立管理 secret，保持密钥在部署系统内；公开模式需两个边缘限流绑定；生产配置使用 `PUBLIC_INGEST = "1"`、`ADMIN_ENTRY_DISABLED = "1"`、`workers_dev = false`。
+4. 用私有配置整体部署 `worker/src/index.js` 与导入的 `ingest-contract.js`，不是只粘贴入口。
+5. 查看真实部署回执，验证管理入口 `/dashboard`、`/stats` 与根路径返回 404（或受 Access 保护）、公开 `/e` 非法载荷拒绝且 D1 未变化、`/health` 可用，再核定时清理。
 
 仓库内 mock/SQLite 测试不能证明线上配置已生效。线上版本、部署、模式、留存与操作回执单独记录；未知时标未验证。
 
-## 7. 验证入口
+## 7. 真实使用链路与诊断
+
+真实使用记录新增于 `gate-usage`，由共享核心与宿主钩子输出有限标签；`usage_observation` 分开统计允许、拒绝与异常，不冒充已执行写入或既有审计事件数。npm MCP 配置使用独立 `mcp-start.mjs` 启动器，离线 `.cindy` 核心不启动联网。系统调度显式保持 home，并读取本地私密运行配置；失败、过期和坏行有脱敏诊断，详见 [可靠性边界与诊断](../docs/TELEMETRY_DELIVERY.md)。
+
+`telemetry-push.mjs --status` 只读输出最近确认、待发数量与失败原因，不输出密钥或载荷。旧用户需升级及更新已生成宿主配置；不能把本地测试通过等同于全部设备已接收。
+
+## 8. 验证入口
 
 - `test:telemetry-worker`：鉴权、模式、请求上限、白名单、XSS 展示和实际 SQLite 批次/清理回归。
 - `test:telemetry-schedule`：三系统注册、自愈和卸载契约；mock 调度不等于三系统真机调度已验证。

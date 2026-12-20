@@ -8,7 +8,7 @@ import {
   bindAuditVersion,
   readAuditState,
   ok,
-  fail,
+  fail as baseFail,
   loadState,
   readAuditDetailed,
   verifyAuditChain,
@@ -19,9 +19,12 @@ import {
   resolveRepoRoot,
   FLOW_HOME,
 } from './shared.js'
+import { attachNext, nextForMessage } from '../friendly-guidance.js'
 import { presentVerifyOutput } from '../verify-output.js'
 import { redact } from '../redact.js'
 import { analyzeStructure } from '../judge/structure.js'
+import { inspectFailureMemory, failureMemoryWarnings } from '../failure-memory.js'
+import { collectAssertionWarnings } from '../assertion-guard.js'
 
 function audit_axis_submitted(args, axisCardTs, reqBatchId) {
   return {
@@ -73,6 +76,12 @@ function runGitAsync(args, targetCwd, timeoutMs = 10000) {
     })
   })
 }
+const fail = (message) => {
+  const res = baseFail(message)
+  const msg = message && typeof message === 'object' ? message.message : message
+  return attachNext(res, nextForMessage(typeof msg === 'string' ? msg : ''))
+}
+
 const TOOLS = [
 {
     name: 'flow_audit_axes',
@@ -199,12 +208,26 @@ const TOOLS = [
           bindAuditVersion(sid, latest)
         })
 
+        // 自动 WARN 提醒：断言/测试完整性 + 历史重复失败升级建议；只附在审查 Prompt，不改变任何门禁结论。
+        let assertionWarnings = []
+        try {
+          assertionWarnings = collectAssertionWarnings({ sessionId: sid, state, cwd: targetCwd, flowHome: FLOW_HOME }).warnings || []
+        } catch { assertionWarnings = [] }
+        let memoryWarnings = []
+        try { memoryWarnings = failureMemoryWarnings({ flowHome: FLOW_HOME, cwd: targetCwd }) } catch { memoryWarnings = [] }
+        const autoWarnLines = [
+          ...assertionWarnings.map((w) => `- [${w.code}] ${w.file || ''} ${w.message}`.trim()),
+          ...memoryWarnings.map((w) => `- [${w.source || 'failure-memory'}] ${w.finding}`),
+        ]
+        const autoWarnBlock = autoWarnLines.length
+          ? `\n\n=== [自动 WARN 提醒（不改变审查结论，仅需核实）] ===\n${autoWarnLines.join('\n')}`
+          : ''
         const res = { standards: null, spec: null }
         for (const axis of resolvedAxes) {
           const prompt = buildContractPrompt(
             'auditor',
             state.card,
-            pureDiff ? `\n\n=== [Auditor 单向隔离信道: 当前真实代码 Diff 补丁] ===\n${pureDiff}` : '',
+            (pureDiff ? `\n\n=== [Auditor 单向隔离信道: 当前真实代码 Diff 补丁] ===\n${pureDiff}` : '') + autoWarnBlock,
             { axis },
           )
           const { file } = writeDispatchPrompt(sid, 'auditor', prompt, targetCwd, { axis })
@@ -220,6 +243,8 @@ const TOOLS = [
           ...res,
           structure: structureMetrics,
           axes: resolvedAxes,
+          ...(assertionWarnings.length ? { assertion_warnings: assertionWarnings } : {}),
+          ...(memoryWarnings.length ? { failure_memory_warnings: memoryWarnings } : {}),
           ...((!structureMetrics.unanalyzable) &&
               (structureMetrics.cc_added > 20 || structureMetrics.dup_lines > 30)
             ? { structure_warn: `本轮新增圈复杂度 ${structureMetrics.cc_added}，重复行 ${structureMetrics.dup_lines}` }
@@ -422,6 +447,12 @@ const TOOLS = [
     handler: async (args) => {
       try {
         const a = args || {}
+        // carlos_review(action:"lessons") 的内部只读查询：不新增顶层工具，也不改 flow_audit 的既有契约。
+        if (a.type === 'failure_memory_lessons') {
+          const cwd = typeof a.cwd === 'string' && a.cwd.trim() ? a.cwd : process.cwd()
+          const inspected = inspectFailureMemory({ flowHome: FLOW_HOME, cwd })
+          return ok({ ...inspected, view: 'failure_memory' })
+        }
         const opts = {}
         if (a.sessionId != null && a.sessionId !== '')
           opts.sessionId = a.sessionId

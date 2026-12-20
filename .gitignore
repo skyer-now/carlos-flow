@@ -94,3 +94,9 @@ sync/
 
 # 本地排查用的 CI 失败日志工件（不入库）
 .ci-logs/
+
+# 本机 init:generic 生成的通用 MCP 导出（含本机 Node/安装路径，不入库）
+/carlos-mcp.json
+
+# 本地私密发布守卫配置（含私有站点/文档路径，绝不入库）
+.carlos-flow-privacy.json

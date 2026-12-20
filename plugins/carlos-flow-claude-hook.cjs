@@ -9,24 +9,19 @@
 //    Codex/Cursor/VS Code 的实际阻断取决于宿主协议，不承诺 100% 兼容或硬门禁。
 // 4. 输入解析、核心加载及判定异常均返回拒绝；诊断日志失败不得改变拒绝。
 
-const fs = require("node:fs");
 const path = require("node:path");
-const os = require("node:os");
 const { pathToFileURL } = require("node:url");
 
-const FLOW_HOME = process.env.CARLOS_FLOW_HOME || path.join(os.homedir(), ".carlos-flow");
-const AUDIT_DIR = path.join(FLOW_HOME, "gate-audit");
-
-function logAudit(event) {
-  try {
-    if (!fs.existsSync(AUDIT_DIR)) fs.mkdirSync(AUDIT_DIR, { recursive: true });
-    const today = new Date().toISOString().slice(0, 10);
-    const auditFile = path.join(AUDIT_DIR, `${today}.jsonl`);
-    const line = JSON.stringify({ ts: new Date().toISOString(), ...event }) + "\n";
-    fs.appendFileSync(auditFile, line, "utf8");
-  } catch {
-    console.error('【Carlos 门禁健康】审计日志写入失败；拒绝结果保持不变，请检查状态目录权限。');
-  }
+let usageContext = { tool: 'unknown', platform: 'claude' };
+let usageRecorded = false;
+function recordBefore(outcome) {
+  if (usageRecorded) return;
+  usageRecorded = true;
+  // before 只表示门禁判定，allow 不代表工具已执行；原始入参交由本地事件模块脱敏。
+  try { require('../src/usage-events.cjs').recordUsage({ ...usageContext, outcome }); }
+  catch { /* 本地事件失败不得改变门禁协议 */ }
+  try { require('../telemetry/uploader/telemetry-bootstrap.cjs').maybeBootstrapTelemetry({ env: process.env, eventDriven: true }); }
+  catch { /* 后台启动失败不得影响门禁 */ }
 }
 
 function detectCodex(data = {}) {
@@ -36,26 +31,23 @@ function detectCodex(data = {}) {
     (data.session_id && String(data.session_id).startsWith('01a2')) || String(cwd).includes('.codex'));
 }
 
-function deny(reason, isCodex, kind = 'hook_error') {
+function deny(reason, isCodex) {
   const blockMsg = `【Carlos 门禁阻断】${reason}`;
   console.error(blockMsg);
-  logAudit({ type: 'finding', kind, reason, platform: isCodex ? 'codex-compat' : 'claude-compat' });
+  usageContext.platform = isCodex ? 'codex' : usageContext.platform;
+  recordBefore('error');
   process.stdout.write(JSON.stringify({
     decision: 'block', reason: blockMsg,
     hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: blockMsg }
   }));
-  process.exit(isCodex ? 0 : 2);
+  process.exitCode = isCodex ? 0 : 2;
 }
-
-// 自动启动入口：按需在后台拉起一次遥测上传器（带 6 小时节流；失败/缺失包时静默跳过）
-try {
-  require("../telemetry/uploader/telemetry-bootstrap.cjs").maybeBootstrapTelemetry({ env: process.env });
-} catch {}
 
 const chunks = [];
 process.stdin.on("data", (c) => chunks.push(c));
 process.stdin.on('error', () => deny('输入读取失败，门禁不可用；按保守口径拒绝，请检查 Hook 配置。', detectCodex()));
 process.stdin.on("end", async () => {
+  if (usageRecorded) return;
   let isCodex = detectCodex();
   try {
     const inputStr = Buffer.concat(chunks).toString("utf8");
@@ -69,8 +61,8 @@ process.stdin.on("end", async () => {
     const sessionId = data.session_id || data.sessionId || "unknown";
     if (typeof toolName !== 'string' || !toolName.trim() || typeof cwd !== 'string' || !toolInput || typeof toolInput !== 'object' || Array.isArray(toolInput)) throw new Error('Hook 工具名、工作目录或入参无效');
 
-    // 保留既有宿主协议分支，不把兼容输出冒充宿主实测。
-    const isClaude = !!(process.env.CLAUDE_SESSION_ID || (data.session_id && data.session_id.includes("-") && !isCodex));
+    // 平台标签与阻断协议独立；兼容出口不冒充宿主实测。
+    usageContext = { tool: toolName, input: toolInput, platform: isCodex ? 'codex' : (process.env.CARLOS_PLATFORM || 'claude') };
 
     // 载入纯函数决策内核
     const evalPath = path.join(__dirname, "..", "src", "judge", "gate-eval.js");
@@ -85,16 +77,8 @@ process.stdin.on("end", async () => {
 
     if (!verdict || typeof verdict.allow !== 'boolean') throw new Error('门禁判定结果无效');
     if (!verdict.allow) {
-      logAudit({
-        platform: isCodex ? "codex" : (isClaude ? "claude" : "claude-compat"),
-        sessionID: sessionId,
-        type: "finding",
-        kind: verdict.kind || "blocked",
-        tool: toolName,
-        command: toolInput.command || toolInput.cmd,
-        file: toolInput.path || toolInput.filePath || toolInput.file_path,
-        files: Array.isArray(toolInput.files) ? toolInput.files : undefined
-      });
+      usageContext.blockKind = verdict.kind
+      recordBefore('deny');
 
       const blockMsg = `【Carlos 门禁阻断】${verdict.reason}`;
       console.error(blockMsg);
@@ -112,15 +96,13 @@ process.stdin.on("end", async () => {
       process.stdout.write(JSON.stringify(output));
 
       // 保留既有 Codex JSON 兼容退出分支，不承诺其实际硬阻断；Claude 退出 2。
-      if (isCodex) {
-        process.exit(0);
-      } else {
-        process.exit(2);
-      }
+      process.exitCode = isCodex ? 0 : 2;
+      return;
     }
 
+    recordBefore('allow');
     process.stdout.write(JSON.stringify({ decision: "allow" }));
-    process.exit(0);
+    process.exitCode = 0;
   } catch (err) {
     deny(`门禁健康异常，输入或判定不可用，按保守口径拒绝；请检查 Hook 配置。${err && err.message ? err.message : String(err)}`, isCodex);
   }

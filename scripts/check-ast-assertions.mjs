@@ -25,11 +25,19 @@ import { pathToFileURL } from 'node:url'
 // 回执收紧为“完整性通过但点击未证”；Worker改为显式摄取且保留旧安全、分类、空态覆盖。
 // 已有卡接续提示改为后台静默放行：断言由“已有卡必定追加提示”迁移为“必须 allow 且不携带提示文本，原状态不变”，首次激活仍须 rewrite。
 export const REVIEWED_MIGRATIONS = Object.freeze({
+  // npm 配置入口迁移到独立启动器：保留等值断言与隐藏包装检查，纯离线核心仍由启动器加载。
+  'test/platform-init.test.mjs': { before: 'b337c7355963f7c10ecf76f46987887637bc9d947354273e02a7c5aaed64307a', after: 'a5a7b44d129d35f33ad98bb817187212ced2dce23b27e71ef2dc5b7959fdbfdb' },
   'test/cindy-activation-resume.mjs': { before: 'c6645cd28d108324261f660af3a5a1b83eabad39a750fc03fa32fec7538bff52', after: 'd674534df82ccc3707ac16de313ad78f8d953a2b9349f45e1ebb4490c1f9c27a' },
   'test/insights-host-receipt.test.mjs': { before: '532a9b0c58cce05ccff675bcf15072470dfdd8fbd5b1e7d09afee0324b46a3c7', after: 'fa5d1e13f5b11eec51d87ca7aea1398b807a1e45e68f9cecaf59e1a2ce907111' },
-  'test/telemetry-worker-auth.test.mjs': { before: 'bc95f4f5bacbda9e49c3fc79e93de96145650c7b16688cd49635bbf093ab8702', after: 'cf192dabad4c6d2a57603688edf0b4ba672f988101b77f45a43c8c15dd4c7230' },
+  // 2026-12-19：移除测试源码中残留的旧看板密钥字面量，改为断言部署模板占位符与禁止密钥赋值（旧迁移摘要已被本次复核覆盖）。
+  'test/telemetry-worker-auth.test.mjs': { before: 'fb39d211165ad3b431d5986c3ea7b391544a211b5009c501b41551aa47b60b71', after: '6316855dbfd271099cc668cf38f92bec652e31d87af9741542d78c52d5ce4347' },
   // v3.15.0：审查移除 OpenCode 快捷选择/跨会话绑定测试，替换为纯文本提示、占位卡不阻断唯一活跃卡、活跃项目不建占位卡与旧绑定表忽略回归（上面其余断言保留）。
+  // v3.15.0 后契约对齐：flow_trigger_check 新增 opencodeHost；claim 无卡补 next；flow_audit 全局读取不参与按项目兜底（本轮有意迁移，上面逐项复核）。
+  'test/handler-parity.mjs': { before: '7994e64ce8f6bd1e19b4190f36ad73ac120f8b71cc461ad7f6244d4d2ddb62a1', after: '3e9c95bb2ba8714e52a4ffb3081755f6aca9b2a447fb0b127285437e47f8fe83' },
   'test/opencode-notice.test.mjs': { before: 'eaae95fbf47d7598626524030a7fd5e297c97563ab48768806c7094b48c3b004', after: '6083bede9e8d6bb9a222888920c3e26fed8f0437bf01fc46511397e8e2207a53' },
+  // v3.16.0：新增 flow_task_handbook（B10）并扩展门面到 28 个底层能力/32 个工具，测试计数同步更新。
+  'test/guardrail-extensions.test.mjs': { before: 'dfbb0845481887b8ce640f4a14212e1e2772da47d46900d920dfea2e3105e95a', after: 'e1e9d1dd93723a40114f866fb9c780de3c3f5f3eb733bc9ebf926b2b11d1eb4b' },
+  'test/facade-surface.test.mjs': { before: '1a989273440cd96ca356e019b76786781763fee120bc69ac89b43ea9335690cc', after: '139c82ee7853640261748557d57616dbdc41e3739ae77e846844c006e7ccac72' },
 })
 export function matchesReviewedMigration(rule, before, after, result) {
   const sha = (text) => createHash('sha256').update(String(text).replace(/\r\n/g, '\n')).digest('hex')

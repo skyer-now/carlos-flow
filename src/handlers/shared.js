@@ -6,6 +6,8 @@ import { findProjectRoot, REPO_ROOT_CACHE, resolveRepoRoot, dispatchDirInsidePro
 import { auditRequests } from './shared-context.js'
 import { applyProjection, ok, fail, asStringArray, asRawArray, asObject } from './shared-projection.js'
 import { activationCardGuide, guideError } from './shared-guide.js'
+import { attachNext, nextForMessage, nextForScene } from '../friendly-guidance.js'
+import { failureMemoryWarnings } from '../failure-memory.js'
 import { spawnSync } from 'node:child_process'
 import {
   existsSync,
@@ -355,9 +357,24 @@ function collectAxisWarnings(state) {
         (lf.restore.mismatched || []).join(', '),
     })
   }
+  const appendMemoryWarnings = () => {
+    // ③ 历史重复失败（≥2 次）的规则升级建议：仅 WARN 提醒，不改变裁定结果。
+    try {
+      const cwd = state.card && state.card.env && typeof state.card.env.project === 'string' && state.card.env.project
+        ? state.card.env.project
+        : process.cwd()
+      for (const w of failureMemoryWarnings({ flowHome: FLOW_HOME, cwd })) {
+        if (out.length >= WARN_FINDINGS_LIMIT) break
+        out.push(w)
+      }
+    } catch { /* 记忆不可用不阻断既有审查提醒 */ }
+  }
   // ② 两轴里的 WARN（坏味道等 judgement call）
   const ax = state.audit_axes
-  if (!ax || typeof ax !== 'object') return out
+  if (!ax || typeof ax !== 'object') {
+    appendMemoryWarnings()
+    return out
+  }
   for (const name of ['standards', 'spec']) {
     const a = ax[name]
     if (!a || !a.verdict) continue
@@ -369,6 +386,7 @@ function collectAxisWarnings(state) {
       out.push({ axis: name, finding: String(f) })
     }
   }
+  appendMemoryWarnings()
   return out
 }
 
@@ -676,4 +694,4 @@ async function invalidateLastFalsify(sid, cardTs, reason, identity) {
 
 
 import { issueStaleOffer, claimStaleOffer, staleCaseIdentity, calculateTaskReceipt, cleanExpiredRuns } from '../state.js'
-export { preflightAuditEvent, preflightAuditInput, observeDocAcceptance, docEvidenceIdentity, completedCardEligibility, bindAuditVersion, readAuditState, archiveCardAudit, historicalAuditEntries, auditCardIdentity, isCurrentAuditFailure, auditIdentity, pendingAuditEntries, storeAuditEntries, matchesAuditRequest, isRetryableVerdict, recoverRequestAudit, auditRequests, audit, log, findProjectRoot, ok, fail, activationCardGuide, guideError, asStringArray, REPO_ROOT_CACHE, resolveRepoRoot, dispatchDirInsideProject, asRawArray, asObject, cardVerifyCmd, verifyPassed, fingerprintKind, fingerprintFailed, fingerprintError, verifyState, WARN_FINDINGS_LIMIT, collectAxisWarnings, evidenceIdentity, introducedChanges, falsifyInvalidationMarker, falsifyInvalidationHardDeny, hardDenyFalsifyInvalidation, clearHardDenyFalsifyInvalidation, readHardDenyFalsifyInvalidation, readFalsifyInvalidationFailure, markFalsifyInvalidationFailure, clearFalsifyInvalidationFailure, invalidateLastFalsify, spawnSync, existsSync, readFileSync, readdirSync, statSync, realpathSync, mkdirSync, writeFileSync, unlinkSync, createServer, connect, AsyncLocalStorage, serveStdio, PROTOCOL, loadProjectSensitiveConfig, parseCard, validateCard, validateNewFiles, riskTier, isSensitive, isMetadata, needsConfirm, pathKey, checkNewFilesBoundary, detectProjectTestCommand, validateAgentMesh, checkCardScopeRules, checkCommandRules, checkGitDiffRules, checkCodePatternRules, checkPhantomDependencies, deriveWizardStatus, generateQASheet, storageOverview, loadState, saveState, defaultState, appendAudit, readAuditDetailed, getUserMessages, writeUserMessage, pathExists, gitHead, isStale, isBypassed, verifyAuditChain, withStateLock, commitState, switchCardCas, freshCardState, cardStateDigest, nextCardTs, auditHashMode, workspaceFingerprintAsync, FLOW_HOME, AUDIT_DIR, RUNS_DIR, sanitizeId, buildContractPrompt, snapshotFiles, readManifest, readManifestAll, writeDispatchPrompt, saveAgentResult, runVerifyCommand, runNegativeControl, snapshotIdentity, computeOutputHash, enforceScope, formatError, MAX_DISPATCH, path, issueStaleOffer, claimStaleOffer, staleCaseIdentity, applyProjection, calculateTaskReceipt, cleanExpiredRuns }
+export { preflightAuditEvent, attachNext, nextForMessage, nextForScene, preflightAuditInput, observeDocAcceptance, docEvidenceIdentity, completedCardEligibility, bindAuditVersion, readAuditState, archiveCardAudit, historicalAuditEntries, auditCardIdentity, isCurrentAuditFailure, auditIdentity, pendingAuditEntries, storeAuditEntries, matchesAuditRequest, isRetryableVerdict, recoverRequestAudit, auditRequests, audit, log, findProjectRoot, ok, fail, activationCardGuide, guideError, asStringArray, REPO_ROOT_CACHE, resolveRepoRoot, dispatchDirInsideProject, asRawArray, asObject, cardVerifyCmd, verifyPassed, fingerprintKind, fingerprintFailed, fingerprintError, verifyState, WARN_FINDINGS_LIMIT, collectAxisWarnings, evidenceIdentity, introducedChanges, falsifyInvalidationMarker, falsifyInvalidationHardDeny, hardDenyFalsifyInvalidation, clearHardDenyFalsifyInvalidation, readHardDenyFalsifyInvalidation, readFalsifyInvalidationFailure, markFalsifyInvalidationFailure, clearFalsifyInvalidationFailure, invalidateLastFalsify, spawnSync, existsSync, readFileSync, readdirSync, statSync, realpathSync, mkdirSync, writeFileSync, unlinkSync, createServer, connect, AsyncLocalStorage, serveStdio, PROTOCOL, loadProjectSensitiveConfig, parseCard, validateCard, validateNewFiles, riskTier, isSensitive, isMetadata, needsConfirm, pathKey, checkNewFilesBoundary, detectProjectTestCommand, validateAgentMesh, checkCardScopeRules, checkCommandRules, checkGitDiffRules, checkCodePatternRules, checkPhantomDependencies, deriveWizardStatus, generateQASheet, storageOverview, loadState, saveState, defaultState, appendAudit, readAuditDetailed, getUserMessages, writeUserMessage, pathExists, gitHead, isStale, isBypassed, verifyAuditChain, withStateLock, commitState, switchCardCas, freshCardState, cardStateDigest, nextCardTs, auditHashMode, workspaceFingerprintAsync, FLOW_HOME, AUDIT_DIR, RUNS_DIR, sanitizeId, buildContractPrompt, snapshotFiles, readManifest, readManifestAll, writeDispatchPrompt, saveAgentResult, runVerifyCommand, runNegativeControl, snapshotIdentity, computeOutputHash, enforceScope, formatError, MAX_DISPATCH, path, issueStaleOffer, claimStaleOffer, staleCaseIdentity, applyProjection, calculateTaskReceipt, cleanExpiredRuns }

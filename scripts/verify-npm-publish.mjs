@@ -16,6 +16,7 @@ const pkg = JSON.parse(fs.readFileSync(path.join(HERE, '..', 'package.json'), 'u
 const name = pkg.name
 const version = pkg.version
 const registry = process.env.NPM_REGISTRY || 'https://registry.npmjs.org'
+const distTag = process.env.NPM_DIST_TAG || process.env.NPM_TAG || 'latest'
 // 轮询窗口：npm 对大包会返回 “Your package is being processed and may take a few
 // minutes to become available.”，此时命令已退出 0、但 registry 还没收录。
 // v3.4.6 实测从 publish 到可查用了约 6 分钟，原先的 3 分钟窗口会把成功发布
@@ -28,9 +29,11 @@ const probe = async () => {
   if (!res.ok) return { ok: false, reason: `HTTP ${res.status}` }
   const doc = await res.json()
   const has = Boolean(doc.versions && doc.versions[version])
+  const resolvedTag = doc['dist-tags'] && doc['dist-tags'][distTag]
+  const tagOk = resolvedTag === version
   return {
-    ok: has,
-    reason: has ? 'found' : `latest=${doc['dist-tags'] && doc['dist-tags'].latest}`,
+    ok: has && tagOk,
+    reason: has ? (tagOk ? 'found' : `dist-tag ${distTag}=${resolvedTag || '(缺失)'}`) : `latest=${doc['dist-tags'] && doc['dist-tags'].latest}`,
     tarball: has ? doc.versions[version].dist.tarball : null,
   }
 }
@@ -43,14 +46,14 @@ while (Date.now() < deadline) {
     last = { ok: false, reason: e && e.message ? e.message : String(e) }
   }
   if (last.ok) {
-    console.log(`✅ registry 已能查到 ${name}@${version}（${last.tarball}）`)
+    console.log(`✅ registry 已能查到 ${name}@${version}（dist-tag ${distTag}，${last.tarball}）`)
     process.exit(0)
   }
   await new Promise((r) => setTimeout(r, 5000))
 }
 
 // 失败要写进公开运行注解：所有者没有 admin 权限，下载不了 Actions 日志。
-const msg = `发布后核验失败：registry 查不到 ${name}@${version}（最后探测：${last.reason}）`
+const msg = `发布后核验失败：registry 未确认 ${name}@${version} 的 dist-tag ${distTag}（最后探测：${last.reason}）`
 console.log(`::error title=npm-publish-verify::${msg.replace(/%/g, '%25')}`)
 console.error(msg)
 process.exit(1)

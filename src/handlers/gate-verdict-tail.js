@@ -2,6 +2,7 @@
 import { collectAxisWarnings, isStale, loadState, observeDocAcceptance, generateQASheet, FLOW_HOME } from './shared.js'
 import { issueRuntimeInsights } from '../insights-runtime.js'
 import { FLOW_CARD_HINT } from '../flow-cards.js'
+import { collectAssertionWarnings } from '../assertion-guard.js'
 
 async function postVerdictSideEffects(state, verdict) {
   // 裁定落盘后任务结束：清掉工作区运行标记，允许后续受控清理。
@@ -42,6 +43,19 @@ async function buildVerdictResponse({ state, verdict, notes, sessionId, findings
     result.unverifiable = unverifiableList
   }
   if (findings.length) result.findings = findings
+  let assertionGuard = null
+  try {
+    assertionGuard = collectAssertionWarnings({
+      sessionId,
+      state,
+      cwd: (state.card && state.card.env && state.card.env.project) || process.cwd(),
+      flowHome,
+    })
+  } catch { assertionGuard = null }
+  if (assertionGuard && assertionGuard.warnings.length) {
+    result.assertion_warnings = assertionGuard.warnings
+    if (assertionGuard.unverifiable) result.assertion_unverifiable = assertionGuard.unverifiable
+  }
   if (docAcceptance && state.completed_ok) {
     result.code_checks = 'not_applicable'
     result.doc_acceptance = docAcceptance

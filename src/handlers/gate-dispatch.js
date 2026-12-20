@@ -5,7 +5,7 @@ import {
   bindAuditVersion,
   readAuditState,
   ok,
-  fail,
+  fail as baseFail,
   guideError,
   resolveRepoRoot,
   dispatchDirInsideProject,
@@ -20,6 +20,7 @@ import {
   MAX_DISPATCH,
   FLOW_HOME,
 } from './shared.js'
+import { attachNext, nextForMessage } from '../friendly-guidance.js'
 import { autoRuleDecision } from '../judge/rule-verdict.js'
 import { requestDigest, userAuthorized, takeGrant, verifiedTurnTexts, directModeTrustsAgent } from '../user-grants.js'
 import { attachConfirmRequest, isConfirmRelated } from './user-auth.js'
@@ -36,6 +37,13 @@ import {
   docContentTokens,
 } from '../card.js'
 import { staleCardMessage } from './gate-helpers.js'
+import { writeVerifyBaseline } from '../assertion-guard.js'
+
+const fail = (message) => {
+  const res = baseFail(message)
+  const msg = message && typeof message === 'object' ? message.message : message
+  return attachNext(res, nextForMessage(typeof msg === 'string' ? msg : ''))
+}
 
 const TOOLS = [
 {
@@ -198,6 +206,8 @@ const TOOLS = [
         if (!cardTsAtDispatch) {
           return fail('当前任务卡缺少有效的服务端状态卡号（state.card_ts），拒绝派发。')
         }
+        // 记录派发时的 verify.cmd 摘要基线（只读哈希，不保存命令明文），供后续检测任务内改弱验证命令。
+        writeVerifyBaseline(sessionId, { card: state.card, card_ts: cardTsAtDispatch })
 
         // 计数与清零在短锁内合并（不整体回写校验时的快照）
         let bypassReset = false

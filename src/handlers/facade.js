@@ -407,14 +407,14 @@ const TOOLS = [
     name: 'carlos_review',
     description:
       '【高阶复合门面】统一派发交叉复核独立审查、提交审查结论与记录最终裁定。' +
-      '支持 action: "axes"（派发审查）/ "submit"（提交单轴结论）/ "guard"（交叉复核自查）/ "verdict"（记录裁定）。',
+      '支持 action: "axes"（派发审查）/ "submit"（提交单轴结论）/ "guard"（交叉复核自查）/ "verdict"（记录裁定）/ "lessons"（只读查看失败记忆与升级建议）/ "handbook"（导出权威 PASS 后的确定性任务手册）。',
     inputSchema: {
       type: 'object',
       properties: {
         action: {
           type: 'string',
-          enum: ['axes', 'submit', 'guard', 'verdict', 'audit', 'advisory_axes', 'advisory_submit', 'advisory_guard', 'schema_detail'],
-          description: '操作类型：axes/submit/guard/verdict/audit/advisory_axes/advisory_submit/advisory_guard/schema_detail',
+          enum: ['axes', 'submit', 'guard', 'verdict', 'audit', 'lessons', 'handbook', 'advisory_axes', 'advisory_submit', 'advisory_guard', 'schema_detail'],
+          description: '操作类型：axes/submit/guard/verdict/audit/lessons/handbook/advisory_axes/advisory_submit/advisory_guard/schema_detail',
         },
         target_action: { type: 'string', description: '待查询详尽 Schema 的动作名（schema_detail）' },
         sessionId: { type: 'string', description: '会话 ID' },
@@ -509,6 +509,7 @@ const TOOLS = [
       if (!targetTool) return fail('未知 action：' + action)
       const forwarded = { ...args }
       delete forwarded.action
+      if (action === 'lessons') forwarded.type = 'failure_memory_lessons'
       return callTool(targetTool, forwarded, context, runtime)
     },
   },
@@ -595,7 +596,7 @@ return TOOLS
 // 旧实现直接返回 flow_protocol 的静态协议文本，却把描述写成「专用参数 Schema」——
 // Agent 拿到后以为参数已给出，实际仍要猜（2026-12 实测被明确指为「假 Schema」）。
 // 底层工具就在同一个包里，按名字查表即可。
-const INNER_MODULES = ['./gate.js', './verify.js', './audit.js', './infra.js', './advisory.js', './judge.js']
+const INNER_MODULES = ['./gate.js', './verify.js', './audit.js', './infra.js', './advisory.js', './task-handbook.js', './judge.js']
 async function findInnerTool(name) {
   for (const mod of INNER_MODULES) {
     try {
@@ -657,6 +658,8 @@ export const FACADE_ACTIONS = Object.freeze({
     guard: 'flow_audit_guard',
     verdict: 'flow_verdict',
     audit: 'flow_audit',
+    lessons: 'flow_audit',
+    handbook: 'flow_task_handbook',
     advisory_axes: 'flow_advisory_axes',
     advisory_submit: 'flow_advisory_submit',
     advisory_guard: 'flow_advisory_guard',

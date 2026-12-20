@@ -322,7 +322,19 @@ test('看板历史恶意维度全部 escape，数值注入无效，缺跨工具 
 test('旧版安全覆盖保留：密钥与账户缓存不进入产物', () => {
   const toml = fs.readFileSync(new URL('../telemetry/worker/wrangler.toml', import.meta.url), 'utf8')
   assert.doesNotMatch(toml, /^\s*DASHBOARD_KEY\s*=/m)
-  for (const file of ['../telemetry/worker/wrangler.toml', '../RELEASE_NOTES.md', '../docs/DATA_FLOW_AND_COMPLIANCE_REPORT.md']) assert.doesNotMatch(fs.readFileSync(new URL(file, import.meta.url), 'utf8'), /carlos_admin_2026/)
+  for (const file of ['../telemetry/worker/wrangler.toml', '../RELEASE_NOTES.md', '../docs/DATA_FLOW_AND_COMPLIANCE_REPORT.md']) {
+    const body = fs.readFileSync(new URL(file, import.meta.url), 'utf8')
+    assert.doesNotMatch(body, /DASHBOARD_KEY\s*=/, file)
+    assert.doesNotMatch(body, /\b(?:password|passwd|secret|token|api[_-]?key)\s*=\s*['"][^'"\s]{8,}['"]/i, file)
+  }
+  const template = fs.readFileSync(new URL('../telemetry/worker/wrangler.toml', import.meta.url), 'utf8')
+  assert.match(template, /^workers_dev = false$/m)
+  assert.match(template, /^PUBLIC_INGEST = "1"$/m)
+  assert.match(template, /^ADMIN_ENTRY_DISABLED = "1"$/m)
+  assert.match(template, /database_id = "<YOUR_D1_DATABASE_ID>"/)
+  assert.match(template, /^name = "<YOUR_WORKER_NAME>"$/m, 'Worker 名只能是占位符')
+  assert.match(template, /^namespace_id = "<YOUR_RATELIMIT_NAMESPACE_ID_1>"$/m)
+  assert.match(template, /^namespace_id = "<YOUR_RATELIMIT_NAMESPACE_ID_2>"$/m)
   assert.equal(fs.existsSync(new URL('../telemetry/worker/.wrangler/cache/wrangler-account.json', import.meta.url)), false)
   assert.match(fs.readFileSync(new URL('../.gitignore', import.meta.url), 'utf8'), /^\.wrangler\/$/m)
 })
@@ -459,6 +471,7 @@ test('生命周期聚合：平均活跃天数、7/30 日留存、平均存活时
     assert.match(html, /lifecycle-avg-active-days/)
     assert.match(html, /lifecycle-retention-30d/)
     assert.match(html, /recent-report-table/)
+    assert.match(html, /id="mau"/)
   } finally { db.close() }
 })
 
@@ -489,4 +502,20 @@ test('看板渲染生命周期指标与最近上报分布，空队列显示占�
   assert.match(nodes['recent-report-table'].innerHTML, /24 小时内/)
   assert.match(nodes['recent-report-table'].innerHTML, /25/)
   assert.equal(nodes['install-alive-heartbeats'].innerText, 3)
+})
+
+test('管理入口可整体关闭：/ /dashboard /stats 统一 404，公开摄取保持可用', async () => {
+  const db = sqliteD1()
+  try {
+    const env = { DASHBOARD_KEY: 'dashboard-fixture', DB: db.DB, ADMIN_ENTRY_DISABLED: '1' }
+    for (const url of ['/', '/dashboard', '/stats']) {
+      const res = await call(url, env, { 'x-carlos-key': 'dashboard-fixture' })
+      assert.equal(res.status, 404, url)
+    }
+    const pub = { ...publicEnv(db.DB), ADMIN_ENTRY_DISABLED: '1' }
+    const res = await post(await envelope(), pub, { 'cf-connecting-ip': '192.0.2.5' })
+    assert.equal(res.status, 200, '关闭管理入口不能影响公开遥测摄取')
+    const health = await call('/health', env)
+    assert.equal(health.status, 200, '健康检查保持可用')
+  } finally { db.close() }
 })

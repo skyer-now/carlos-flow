@@ -7,7 +7,7 @@ import {
   bindAuditVersion,
   log,
   ok,
-  fail,
+  fail as baseFail,
   asStringArray,
   resolveRepoRoot,
   asRawArray,
@@ -37,7 +37,9 @@ import {
   nextCardTs,
   snapshotFiles,
   path,
+  FLOW_HOME,
 } from './shared.js'
+import { attachNext, nextForMessage } from '../friendly-guidance.js'
 import { autoRuleDecision } from '../judge/rule-verdict.js'
 import { requestDigest, userAuthorized, takeGrant, verifiedTurnTexts, directModeTrustsAgent } from '../user-grants.js'
 import { attachConfirmRequest, isConfirmRelated } from './user-auth.js'
@@ -56,6 +58,13 @@ import {
 import { staleCardMessage } from './gate-helpers.js'
 import { attachFlowCard, buildTaskCard } from '../flow-cards.js'
 import { hostForInsights } from '../insights-runtime.js'
+import { recommendAcceptance } from '../acceptance-map.js'
+
+const fail = (message) => {
+  const res = baseFail(message)
+  const msg = message && typeof message === 'object' ? message.message : message
+  return attachNext(res, nextForMessage(typeof msg === 'string' ? msg : ''))
+}
 
 const TOOLS = [
 {
@@ -942,6 +951,19 @@ const TOOLS = [
             '这张卡没有 verify.cmd：后续 carlos_verify(action:"run") 会直接拒绝，PASS 也无法成立；' +
               '请重新提交任务卡并带上 verify: { cmd: "<可执行的验证命令>" }（例如 npm test / node test.js）。',
           )
+        const acceptanceRecommendations = card.kind === 'doc'
+          ? []
+          : recommendAcceptance({ flowHome: FLOW_HOME, cwd: scopeRoot || execDir || process.cwd(), limit: 3 })
+        const advisoryNext = advisories.length
+          ? {
+              code: verifyMissing ? 'VERIFY_CMD_MISSING' : 'NON_GIT_WORKSPACE',
+              action: 'complete_card_prerequisites',
+              tool: 'flow_submit_requirement',
+              requires_user: true,
+              ...(verifyMissing ? { fields: ['verify.cmd'] } : {}),
+              ...(nonGitWorkspace && card.kind !== 'doc' ? { non_git_workspace: true } : {}),
+            }
+          : null
         return ok(attachFlowCard({
           ok: true,
           tier,
@@ -950,11 +972,13 @@ const TOOLS = [
           state,
           sensitive: sensitivePaths,
           ...(metadataPaths.length ? { metadata: metadataPaths } : {}),
+          ...(acceptanceRecommendations.length ? { acceptance_recommendations: acceptanceRecommendations } : {}),
           ...(advisories.length
             ? {
                 ...(nonGitWorkspace && card.kind !== 'doc' ? { non_git_workspace: true } : {}),
                 ...(verifyMissing ? { verify_missing: true } : {}),
                 next_step: advisories.join(' '),
+                ...(advisoryNext ? { next: advisoryNext } : {}),
               }
             : {}),
         }, hostForInsights(context, sessionId) === 'cindy' ? buildTaskCard(card, {

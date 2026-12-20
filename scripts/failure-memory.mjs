@@ -4,6 +4,8 @@
 // 用法（所有写入都限定在 CARLOS_FLOW_HOME 或显式给出的输出目录）：
 //   node scripts/failure-memory.mjs list   --cwd <项目目录>
 //   node scripts/failure-memory.mjs confirm <候选ID> --cwd <项目目录> [--note <说明>]
+//   node scripts/failure-memory.mjs reject <候选ID> --cwd <项目目录>
+//   node scripts/failure-memory.mjs delete <文本|候选ID> --cwd <项目目录> [--candidate-only]
 //   node scripts/failure-memory.mjs qa-sheet --session <会话ID> --out <绝对输出目录> [--notes <说明>]
 //
 // 退出码：0 成功；1 失败（含「未指定输出目录」「未找到候选」「导出写入失败」）。
@@ -11,9 +13,10 @@ import path from 'node:path'
 import { FLOW_HOME, loadState, isStale } from '../src/state.js'
 import { redact } from '../src/redact.js'
 import {
-  loadProjectFailureMemory,
-  listCandidates,
+  inspectFailureMemory,
   confirmFailureExperience,
+  deleteFailureExperience,
+  rejectFailureCandidate,
   resolveProjectIdentity,
 } from '../src/failure-memory.js'
 import { exportQASheet } from '../ui/narrator.js'
@@ -48,21 +51,23 @@ async function main() {
   const cwd = typeof args.cwd === 'string' ? path.resolve(args.cwd) : process.cwd()
 
   if (command === 'list') {
-    const mem = loadProjectFailureMemory({ flowHome: FLOW_HOME, cwd })
-    const candidates = listCandidates({ flowHome: FLOW_HOME, cwd })
+    const inspected = inspectFailureMemory({ flowHome: FLOW_HOME, cwd })
     const identity = resolveProjectIdentity(cwd)
     emit({
       ok: true,
       // 输出不露本机绝对目录：只给脱敏后的 home 与项目身份
       flowHome: redact(FLOW_HOME),
       identity: { key: identity.key, kind: identity.kind, name: identity.name, root: redact(identity.root) },
-      degraded: mem.degraded,
-      degraded_reason: mem.degraded_reason,
-      trimmed: mem.trimmed === true,
-      legacy: mem.legacy,
-      rules: mem.rules,
-      candidates: candidates.ok ? candidates.candidates : [],
-      candidates_error: candidates.ok ? null : candidates.reason,
+      degraded: inspected.degraded,
+      degraded_reason: inspected.degraded_reason,
+      trimmed: inspected.trimmed === true,
+      legacy: inspected.legacy,
+      rules: inspected.rules,
+      candidates: inspected.candidates,
+      candidates_error: inspected.candidates_error,
+      thresholds: inspected.thresholds,
+      groups: inspected.groups,
+      upgrade_suggestions: inspected.upgrade_suggestions,
     })
     return 0
   }
@@ -77,6 +82,27 @@ async function main() {
       flowHome: FLOW_HOME,
       cwd,
       note: typeof args.note === 'string' ? args.note : '',
+    })
+    emit(res)
+    return res.ok ? 0 : 1
+  }
+
+  if (command === 'reject') {
+    const id = args._[1]
+    if (!id) { emit({ ok: false, reason: '缺少候选ID' }); return 1 }
+    const res = rejectFailureCandidate(id, { flowHome: FLOW_HOME, cwd })
+    emit(res)
+    return res.ok ? 0 : 1
+  }
+
+  if (command === 'delete') {
+    const target = args._.slice(1).join(' ').trim()
+    if (!target) { emit({ ok: false, reason: '缺少要删除的记忆文本或候选ID' }); return 1 }
+    const res = deleteFailureExperience(target, {
+      flowHome: FLOW_HOME,
+      cwd,
+      removeCandidates: true,
+      removeRules: args['candidate-only'] !== true,
     })
     emit(res)
     return res.ok ? 0 : 1
@@ -114,10 +140,12 @@ async function main() {
 
   emit({
     ok: false,
-    reason: '未知命令；可用：list | confirm | qa-sheet',
+    reason: '未知命令；可用：list | confirm | reject | delete | qa-sheet',
     usage: [
       'node scripts/failure-memory.mjs list --cwd <项目目录>',
       'node scripts/failure-memory.mjs confirm <候选ID> --cwd <项目目录> [--note <说明>]',
+      'node scripts/failure-memory.mjs reject <候选ID> --cwd <项目目录>',
+      'node scripts/failure-memory.mjs delete <文本|候选ID> --cwd <项目目录> [--candidate-only]',
       'node scripts/failure-memory.mjs qa-sheet --session <会话ID> --out <绝对输出目录> [--notes <说明>]',
     ],
   })

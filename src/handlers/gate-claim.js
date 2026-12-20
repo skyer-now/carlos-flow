@@ -5,7 +5,7 @@ import {
   bindAuditVersion,
   readAuditState,
   ok,
-  fail,
+  fail as baseFail,
   guideError,
   resolveRepoRoot,
   isStale,
@@ -13,6 +13,7 @@ import {
   buildContractPrompt,
   MAX_DISPATCH,
 } from './shared.js'
+import { attachNext, nextForMessage } from '../friendly-guidance.js'
 import { autoRuleDecision } from '../judge/rule-verdict.js'
 import { requestDigest, userAuthorized, takeGrant, verifiedTurnTexts, directModeTrustsAgent } from '../user-grants.js'
 import { attachConfirmRequest, isConfirmRelated } from './user-auth.js'
@@ -29,6 +30,12 @@ import {
   docContentTokens,
 } from '../card.js'
 import { staleCardMessage } from './gate-helpers.js'
+
+const fail = (message) => {
+  const res = baseFail(message)
+  const msg = message && typeof message === 'object' ? message.message : message
+  return attachNext(res, nextForMessage(typeof msg === 'string' ? msg : ''))
+}
 
 const TOOLS = [
 {

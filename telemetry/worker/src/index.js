@@ -9,8 +9,10 @@ export default {
   async fetch(request, env) {
     const url = new URL(request.url);
 
-    // 普通浏览器只拿静态空壳；统计必须另用独立管理 Header 获取。
+    const adminEntryDisabled = env.ADMIN_ENTRY_DISABLED === '1';
+    // 管理入口默认可由 ADMIN_ENTRY_DISABLED=1 整体关闭；关闭后看板/统计路径统一 404，不泄露入口形态。
     if (request.method === 'GET' && (url.pathname === '/' || url.pathname === '/dashboard')) {
+      if (adminEntryDisabled) return jsonResponse({ ok: false, error: 'not found' }, 404);
       const nonce = crypto.randomUUID().replace(/-/g, '');
       return htmlResponse(dashboardHtml().replace('<script>', `<script nonce="${nonce}">`), nonce);
     }
@@ -22,6 +24,7 @@ export default {
 
     // 3. API 统计接口（内部专用权限控制）
     if (request.method === "GET" && url.pathname === "/stats") {
+      if (adminEntryDisabled) return jsonResponse({ ok: false, error: 'not found' }, 404);
       const auth = checkAdminKey(request, env, url);
       if (auth === "unconfigured") return jsonResponse({ ok: false, error: "admin key not configured" }, 503);
       if (auth !== "ok") return jsonResponse({ ok: false, error: "unauthorized" }, 401);
@@ -162,6 +165,11 @@ async function buildStats(env) {
        (SELECT COUNT(*) FROM installs WHERE julianday(last_seen) < julianday(?2)) AS age_30d_plus`).bind(
          sevenDaysAgoIso, thirtyDaysAgoIso, oneDayAgoIso, threeDaysAgoIso).all();
 
+  const usage = await env.DB.prepare(`SELECT je.key AS dim, SUM(CAST(je.value AS INTEGER)) AS n
+       FROM metrics_hourly m, json_each(m.dim_json) je
+      WHERE m.metric = 'usage_observation'
+      GROUP BY je.key ORDER BY n DESC LIMIT 10`).all();
+
   const tools = await env.DB.prepare(`SELECT je.key AS dim, SUM(CAST(je.value AS INTEGER)) AS n
        FROM metrics_hourly m, json_each(m.dim_json) je
       WHERE m.metric = 'tool_call'
@@ -301,6 +309,7 @@ async function buildStats(env) {
     generated_at: new Date().toISOString(),
     totals: totalsRow,
     lifecycle,
+    usage_observations: rowsOf(usage),
     tool_calls: rowsOf(tools),
     blocks: rowsOf(blocks),
     heartbeats: rowsOf(heartbeats),
@@ -435,7 +444,7 @@ function dashboardHtml() {
     <div class="card" style="margin-bottom:0;">
       <div class="stat-label">⚡ 今日活跃设备 (DAU)</div>
       <div class="stat-value" style="color: var(--success);" id="dau">0</div>
-      <div class="stat-sub">近 7 天活跃 (WAU): <b id="wau">0</b></div>
+      <div class="stat-sub">近 7 天活跃 (WAU): <b id="wau">0</b> · 近 30 天活跃 (MAU): <b id="mau">0</b></div>
     </div>
     <div class="card" style="margin-bottom:0;">
       <div class="stat-label">📊 已上传门禁事件总数</div>
@@ -452,6 +461,12 @@ function dashboardHtml() {
       <div class="stat-value" style="color: var(--success);" id="install-alive-heartbeats">0</div>
       <div class="stat-sub">首次安装时上报一次 · 不代表门禁活跃</div>
     </div>
+  </div>
+
+  <div class="card">
+    <h2 style="font-size: 16px; margin: 0 0 12px 0;">🔎 实际调用与钩子判定观察</h2>
+    <p style="font-size: 12px;">允许仅表示调用成功或写前检查放行，不代表文件已写入；异常与拒绝单独统计。</p>
+    <div id="usage-observations">暂无调用观察</div>
   </div>
 
   <div class="card" id="lifecycle-section">
@@ -704,7 +719,7 @@ function dashboardHtml() {
     const safeNumber = value => Number.isSafeInteger(Number(value)) && Number(value) >= 0 ? Number(value) : 0;
     function safeStats(raw) {
       const data = { ...raw, totals: Object.fromEntries(Object.entries(raw.totals || {}).map(([k,v]) => [k,safeNumber(v)])) };
-      for (const key of ['tool_calls','blocks','heartbeats','geos','host_platforms','rule_hits','language_exts']) data[key] = (raw[key] || []).map(r => ({dim:escapeText(r.dim),n:safeNumber(r.n)}));
+      for (const key of ['tool_calls','blocks','heartbeats','geos','host_platforms','rule_hits','language_exts','usage_observations']) data[key] = (raw[key] || []).map(r => ({dim:escapeText(r.dim),n:safeNumber(r.n)}));
       data.hourly = (raw.hourly || []).map(r => ({hour:String(Math.min(23,safeNumber(r.hour))).padStart(2,'0'),n:safeNumber(r.n)}));
       if (raw.multi_tools) data.multi_tools = { single_tool_users:safeNumber(raw.multi_tools.single_tool_users), dual_tool_users:safeNumber(raw.multi_tools.dual_tool_users), multi_tool_users:safeNumber(raw.multi_tools.multi_tool_users), avg_tools_per_user:Number.isFinite(Number(raw.multi_tools.avg_tools_per_user)) ? Math.max(0,Number(raw.multi_tools.avg_tools_per_user)) : 0, combos:(raw.multi_tools.combos || []).map(c => ({combo:escapeText(c.combo),count:safeNumber(c.count)})) };
       if (raw.lifecycle && typeof raw.lifecycle === 'object') {
@@ -742,6 +757,16 @@ function dashboardHtml() {
         document.getElementById('upgrade-installs').innerText = data.totals.installs_upgrade || 0;
         document.getElementById('dau').innerText = data.totals.dau || 0;
         document.getElementById('wau').innerText = data.totals.wau || 0;
+        const mauNode = document.getElementById('mau');
+        if (mauNode) mauNode.innerText = data.totals.mau || 0;
+
+        const usageNode = document.getElementById('usage-observations');
+        if (usageNode) {
+          const names = { allow: '允许', deny: '拒绝', error: '异常' };
+          usageNode.innerText = (data.usage_observations || []).length
+            ? data.usage_observations.map(r => (names[r.dim] || '其它') + '：' + r.n).join(' · ')
+            : '暂无调用观察';
+        }
 
         let totalCalls = 0;
         (data.tool_calls || []).forEach(r => totalCalls += r.n);

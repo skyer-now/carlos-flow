@@ -47,6 +47,33 @@ function axisLine(name, axis, cardTs) {
   return `- **${name}**：${strength} ${verdict}（${bound}）；证据：${evidence}`
 }
 
+// 按改动文件类型派生 2~3 条纯模板人工点验步骤（P1-1/B7）：只提示，不影响 PASS。
+function deriveManualChecklist(card = {}) {
+  const files = [
+    ...(Array.isArray(card.scope) ? card.scope : []),
+    ...(Array.isArray(card.new_files) ? card.new_files : []),
+  ].map((x) => String(x || '').replace(/\\/g, '/').toLowerCase()).filter(Boolean)
+  if (!files.length) return []
+  const out = []
+  const has = (re) => files.some((f) => re.test(f))
+  if (has(/\.(html?|css|scss|less|jsx|tsx|vue|svelte)$/)) {
+    out.push('- [ ] （待人工确认）检查界面布局、样式与交互在真实环境中符合预期，且无可见回归')
+  }
+  if (has(/\.(m?js|cjs|ts|tsx?|jsx|vue)$/)) {
+    out.push('- [ ] （待人工确认）抽查改动代码的关键分支与回归行为，确认错误路径和边界场景符合验收')
+  }
+  if (has(/\.(md|markdown|txt|rst|adoc)$/)) {
+    out.push('- [ ] （待人工确认）核对文档内容、命令示例与链接是否和当前实现一致')
+  }
+  if (has(/(^|\/)(package\.json|package-lock\.json|dockerfile|makefile|.*\.(ya?ml|toml|json|ini|conf))$/)) {
+    out.push('- [ ] （待人工确认）核对配置、依赖与构建脚本变更不会破坏安装、启动或已有环境')
+  }
+  if (has(/(^|\/)(client|scripts|bin|cli)(\/|$)/) || has(/\.(sh|ps1|cmd|bat)$/)) {
+    out.push('- [ ] （待人工确认）手工运行 CLI/脚本入口，核对 --help、错误提示与退出码符合预期')
+  }
+  return out.slice(0, 3)
+}
+
 export function generateQASheet(state = {}, notes = '', options = {}) {
   const card = state.card || {}
   const lv = state.last_verify || null
@@ -224,6 +251,7 @@ export function generateQASheet(state = {}, notes = '', options = {}) {
     '- [ ] 对照授权范围与 new_files 清单确认无遗漏授权文件，也无意外越界改动',
     '- [ ] 若涉及界面、外部服务或人工体验，请在真实环境手动点验（自动验证命令无法覆盖）',
     '- [ ] 如需还原，先检查 flow_revert_plan 的输出并人工确认后再执行；还原不会自动执行',
+    ...deriveManualChecklist(card),
     ...(Array.isArray(options.insights) && options.insights.length
       ? ['', formatInsightsText(options.insights)]
       : []),

@@ -1,6 +1,7 @@
 // 字段投影与统一响应包装（从 shared.js 拆出，行为不变）。
 import { auditRequests } from './shared-context.js'
 import { formatError } from '../dispatch.js'
+import { nextForScene, attachNext } from '../friendly-guidance.js'
 
 // ---- 通用工具函数 ----------------------------------------------------------
 
@@ -89,11 +90,17 @@ const fail = (message) => {
   const explained = alreadyHuman
     ? String(message)
     : formatError(String(message))
-  return {
+  let result = {
     content: [{ type: 'text', text: 'ERROR: ' + explained }],
     isError: true,
     ...(recovery ? { structuredContent: { ok: false, code: 'ACTIVATION_INCOMPLETE', recovery } } : {}),
   }
+  // 占位卡补齐是最高频的阻断之一：保留既有 recovery 结构，同时补统一的 next。
+  if (recovery) {
+    const missing = Array.isArray(recovery.missing) ? recovery.missing : []
+    result = attachNext(result, nextForScene('activation_pending', { missing }))
+  }
+  return result
 }
 
 
@@ -102,4 +109,4 @@ const asRawArray = (v) => (Array.isArray(v) ? v : [])
 const asObject = (v) =>
   v && typeof v === 'object' && !Array.isArray(v) ? v : {}
 
-export { applyProjection, ok, fail, asStringArray, asRawArray, asObject }
+export { applyProjection, ok, fail, attachNext, asStringArray, asRawArray, asObject }

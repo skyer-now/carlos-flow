@@ -95,6 +95,13 @@ if ! node scripts/lang-audit.mjs >/dev/null 2>&1; then
   exit 1
 fi
 
+# 5. 隐私过滤：本机路径、API key、私有站点/监控面板地址
+if ! node scripts/check-private-data.mjs; then
+  echo "❌ pre-commit 失败：隐私过滤拦截（本机路径 / API key / 私有地址）"
+  echo "   请先移除敏感内容并轮换已泄露凭据；必要时把私有站点加入本地 privacy-guard.json"
+  exit 1
+fi
+
 echo "✅ 提交前自动检查全部通过（pre-commit hook 放行）"
 echo "=============================================="
 exit 0
@@ -132,7 +139,25 @@ while read -r LOCAL_REF LOCAL_SHA REMOTE_REF REMOTE_SHA; do
     PUSHING_TAG=1
     TAG_NAME="\${REMOTE_REF#refs/tags/}"
   fi
+  # 所有分支/标签推送都先跑隐私过滤：既查待推送提交增量，也查当前树。
+  if [ "$LOCAL_SHA" != "0000000000000000000000000000000000000000" ]; then
+    PRIVACY_RANGE=""
+    if [ "$REMOTE_SHA" != "0000000000000000000000000000000000000000" ]; then
+      PRIVACY_RANGE="$REMOTE_SHA..$LOCAL_SHA"
+    elif git rev-parse --verify origin/main >/dev/null 2>&1; then
+      PRIVACY_BASE="$(git merge-base origin/main "$LOCAL_SHA" 2>/dev/null || true)"
+      [ -n "$PRIVACY_BASE" ] && PRIVACY_RANGE="$PRIVACY_BASE..$LOCAL_SHA"
+    fi
+    if [ -n "$PRIVACY_RANGE" ] && ! node scripts/check-private-data.mjs --range "$PRIVACY_RANGE"; then
+      echo "❌ pre-push 隐私过滤拦截：待推送提交含不允许公开的路径/凭据/私有地址"
+      exit 1
+    fi
+  fi
 done
+if ! node scripts/check-private-data.mjs; then
+  echo "❌ pre-push 隐私过滤拦截：工作树含不允许公开的路径/凭据/私有地址"
+  exit 1
+fi
 
 if [ "$PUSHING_TAG" -eq 0 ]; then
   exit 0
@@ -245,8 +270,8 @@ function main() {
 
   console.log("");
   console.log("生效范围：");
-  console.log("  1. git commit 时自动执行 pre-commit（版本号与首页介绍一致性、产物体检、语言体检）");
-  console.log("  2. git push tag 时自动执行 pre-push（Gatekeeper 冒烟、tag 重名校验）");
+  console.log("  1. git commit 时自动执行 pre-commit（版本号与首页介绍一致性、产物体检、语言体检、隐私过滤）");
+  console.log("  2. git push 时自动执行 pre-push（隐私过滤、tag Gatekeeper 冒烟与 tag 重名校验）");
   console.log("自检：node scripts/install-hooks.mjs --check");
 }
 

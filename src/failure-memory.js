@@ -24,6 +24,7 @@ export const MAX_FILE_BYTES = 64 * 1024
 // 读侧硬上限：超过它才当“损坏/异常大”；预算内超限按降级+裁剪处理，给出自愈路径。
 export const MAX_HARD_BYTES = 1024 * 1024
 export const MAX_CANDIDATES = 60
+export const UPGRADE_MIN_OCCURRENCES = 2
 
 const MEMORY_FILE = 'failure-memory.json'
 const CANDIDATE_FILE = 'candidates.json'
@@ -242,12 +243,18 @@ function sanitizeRules(rules) {
     if (!r || typeof r !== 'object') continue
     const text = clip(redact(r.text))
     if (!text) continue
-    out.push({
+    const item = {
       text,
       tag: clip(redact(r.tag || 'general'), 40),
       source: clip(redact(r.source || 'unknown'), 40),
       added_at: typeof r.added_at === 'string' ? r.added_at : nowIso(),
-    })
+    }
+    if (Number.isInteger(r.occurrences) && r.occurrences > 0) item.occurrences = r.occurrences
+    if (typeof r.last_seen === 'string') item.last_seen = r.last_seen
+    if (typeof r.kind === 'string' && r.kind.trim()) item.kind = clip(redact(r.kind), 40)
+    if (typeof r.cmd === 'string' && r.cmd.trim()) item.cmd = clip(redact(r.cmd), 200)
+    if (typeof r.snapshot_available === 'boolean') item.snapshot_available = r.snapshot_available
+    out.push(item)
   }
   return out
 }
@@ -332,15 +339,31 @@ export function saveProjectFailureMemory(item, options = {}) {
     }
     const rules = sanitizeRules(read.missing ? [] : read.value.rules)
     const key = normalizeRuleText(text)
-    if (rules.some((r) => normalizeRuleText(r.text) === key)) {
-      return { ok: true, added: false, deduped: true, count: rules.length }
+    const same = rules.find((r) => normalizeRuleText(r.text) === key)
+    if (same) {
+      same.occurrences = Math.max(1, Number(same.occurrences) || 1) + 1
+      same.last_seen = nowIso()
+      const { list: next } = enforceBudget(rules, identity.key)
+      try {
+        atomicWriteJson(file, { project: identity.key, rules: next })
+      } catch (e) {
+        return { ok: false, added: false, deduped: true, reason: `写入失败：${e && e.code ? e.code : 'UNKNOWN'}` }
+      }
+      registerProject(flowHome, identity)
+      return { ok: true, added: false, deduped: true, count: next.length, occurrences: same.occurrences }
     }
-    rules.push({
+    const newRule = {
       text,
       tag: clip(redact((item && item.tag) || 'general'), 40),
       source: clip(redact((item && item.source) || 'manual'), 40),
       added_at: nowIso(),
-    })
+      occurrences: Number.isInteger(item && item.occurrences) && item.occurrences > 0 ? item.occurrences : 1,
+      last_seen: typeof (item && item.last_seen) === 'string' ? item.last_seen : nowIso(),
+    }
+    if (item && typeof item.kind === 'string' && item.kind.trim()) newRule.kind = clip(redact(item.kind), 40)
+    if (item && typeof item.cmd === 'string' && item.cmd.trim()) newRule.cmd = clip(redact(item.cmd), 200)
+    if (item && typeof item.snapshot_available === 'boolean') newRule.snapshot_available = item.snapshot_available
+    rules.push(newRule)
     const { list: next, dropped } = enforceBudget(rules, identity.key)
     try {
       atomicWriteJson(file, { project: identity.key, rules: next })
@@ -390,11 +413,21 @@ function firstAssertionLine(result = {}) {
  */
 export function collectVerifyFailure(result, options = {}) {
   const kind = classifyVerifyFailure(result)
-  if (kind !== 'assertion') return { collected: false, kind }
+  if (kind !== 'assertion') {
+    return {
+      collected: false,
+      kind,
+      provable: false,
+      reason: kind === 'none' ? '未检测到失败输出' : '非业务断言失败，不能作为可复现规则升级证据',
+    }
+  }
   const flowHome = options.flowHome
   const identity = resolveProjectIdentity(options.cwd, options)
   const text = clip(redact(firstAssertionLine(result)), 300)
-  if (!text) return { collected: false, kind, reason: '无法提取断言事实' }
+  if (!text) return { collected: false, kind, provable: false, reason: '无法提取断言事实' }
+  const snapshotAvailable =
+    typeof options.snapshotAvailable === 'boolean' ? options.snapshotAvailable :
+    typeof options.snapshot_available === 'boolean' ? options.snapshot_available : null
 
   const file = candidatePath(flowHome, identity)
   return withFileLock(file, () => {
@@ -407,17 +440,48 @@ export function collectVerifyFailure(result, options = {}) {
     const list = (read.missing ? [] : read.value.candidates).slice(-MAX_CANDIDATES)
     const normalized = normalizeRuleText(text)
     const existing = list.find((c) => normalizeRuleText(c.text) === normalized)
-    if (existing) return { collected: false, kind, deduped: true, id: existing.id }
+    const now = nowIso()
+    if (existing) {
+      existing.occurrences = Math.max(1, Number(existing.occurrences) || 1) + 1
+      existing.last_seen = now
+      if (!existing.first_seen) existing.first_seen = existing.added_at || now
+      const sid = clip(redact(options.sessionId || 'unknown'), 80)
+      const sessions = Array.isArray(existing.sessions) ? existing.sessions.map(String) : []
+      existing.sessions = [...new Set([...sessions, sid])].slice(-5)
+      if (snapshotAvailable === true) existing.snapshot_available = true
+      else if (existing.snapshot_available === undefined && snapshotAvailable !== null) existing.snapshot_available = snapshotAvailable
+      if (!existing.cmd && options.cmd) existing.cmd = clip(redact(options.cmd), 200)
+      try {
+        atomicWriteJson(file, { project: identity.key, candidates: list })
+      } catch (e) {
+        return { collected: false, kind, reason: `写入失败：${e && e.code ? e.code : 'UNKNOWN'}` }
+      }
+      registerProject(flowHome, identity)
+      return {
+        collected: false,
+        kind,
+        deduped: true,
+        id: existing.id,
+        occurrences: existing.occurrences,
+        upgrade_ready: existing.occurrences >= UPGRADE_MIN_OCCURRENCES,
+      }
+    }
 
     const entry = {
-      id: createHash('sha256').update(normalized + '\0' + nowIso()).digest('hex').slice(0, 12),
+      id: createHash('sha256').update(normalized + '\0' + now).digest('hex').slice(0, 12),
       text,
       kind,
       cmd: clip(redact(options.cmd || ''), 200),
       exit_code: Number.isInteger(result.exitCode) ? result.exitCode : null,
       card_ts: options.cardTs == null ? null : options.cardTs,
       session_id: clip(redact(options.sessionId || 'unknown'), 80),
-      added_at: nowIso(),
+      added_at: now,
+      first_seen: now,
+      last_seen: now,
+      occurrences: 1,
+      sessions: [clip(redact(options.sessionId || 'unknown'), 80)],
+      evidence_group: kind,
+      snapshot_available: snapshotAvailable,
       confirmed: false,
     }
     const next = list.concat(entry).slice(-MAX_CANDIDATES)
@@ -427,7 +491,7 @@ export function collectVerifyFailure(result, options = {}) {
       return { collected: false, kind, reason: `写入失败：${e && e.code ? e.code : 'UNKNOWN'}` }
     }
     registerProject(flowHome, identity)
-    return { collected: true, kind, id: entry.id }
+    return { collected: true, kind, id: entry.id, occurrences: 1, upgrade_ready: false, snapshot_available: snapshotAvailable }
   })
 }
 
@@ -456,7 +520,16 @@ export function confirmFailureExperience(id, options = {}) {
   const hit = list.find((c) => c.id === id)
   if (!hit) return { ok: false, reason: '未找到该候选记录' }
   const saved = saveProjectFailureMemory(
-    { rule: hit.text, tag: hit.kind, source: `verified:${clip(redact(options.note || ''), 60) || 'audit'}` },
+    {
+      rule: hit.text,
+      tag: hit.kind,
+      source: `verified:${clip(redact(options.note || ''), 60) || 'audit'}`,
+      kind: hit.kind,
+      cmd: hit.cmd,
+      occurrences: Math.max(1, Number(hit.occurrences) || 1),
+      last_seen: hit.last_seen || hit.added_at,
+      snapshot_available: hit.snapshot_available,
+    },
     { flowHome, cwd: options.cwd },
   )
   if (!saved.ok) return saved
@@ -475,6 +548,189 @@ export function confirmFailureExperience(id, options = {}) {
   })
   if (!updated.ok) return { ok: false, added: saved.added, reason: updated.reason }
   return { ok: true, added: saved.added, deduped: !!saved.deduped, count: saved.count }
+}
+
+/** 失败类型 → 升级层级（不自动修改仓库，只给建议）。 */
+export function classifyUpgradeLayer(text) {
+  const s = String(text || '')
+  if (/TypeError|ReferenceError|类型|类型错误|undefined|null is not|not a function|does not exist/i.test(s)) return 'type'
+  if (/\blint\b|eslint|prettier|no-unused|格式|静态检查|stylelint|tsc\b/i.test(s)) return 'static'
+  if (/duplicate|重复|module|模块|coupling|依赖|循环引用|architecture|架构|boundary|边界/i.test(s)) return 'architecture'
+  if (/README|\bdocs?\b|文档|注释|comment/i.test(s)) return 'docs'
+  return 'test'
+}
+
+const LAYER_ADVICE = Object.freeze({
+  type: '补充输入/类型校验或类型标注，并为该断言失败增加针对性回归测试。',
+  static: '把该错误固化为静态检查/lint 规则，并增加一条能在违反时失败的示例测试。',
+  architecture: '抽取共享约束或边界检查，消除重复/耦合，并用契约测试证明修复。',
+  docs: '把约束写入项目文档或注释规范，并补充可执行的文档示例校验。',
+  test: '保留并强化该断言，把失败场景补成独立回归测试，不要删除或弱化断言。',
+})
+
+/** 为一条重复失败记录生成结构化升级建议与证明方式（不写仓库）。 */
+export function buildUpgradeSuggestion(record = {}, options = {}) {
+  const occurrences = Math.max(1, Number(record.occurrences) || 1)
+  const text = clip(redact(record.text || record.rule || ''), 300)
+  if (!text) return null
+  const layer = classifyUpgradeLayer(text)
+  const kind = typeof record.kind === 'string' && record.kind.trim() ? record.kind : 'manual'
+  const cmd = typeof record.cmd === 'string' ? record.cmd.trim() : ''
+  const snapshotAvailable = record.snapshot_available === true
+  let proveReason = ''
+  if (kind !== 'assertion') proveReason = '非业务断言失败记录，无法用同一断言复现证明'
+  else if (!cmd) proveReason = '缺少可复现的验证命令'
+  else if (!snapshotAvailable) proveReason = '缺少派发前的文件快照，无法证明改动前确实失败'
+  const proof = proveReason
+    ? { available: false, reason: proveReason }
+    : { available: true, command: cmd, note: '在派发前快照上运行同一命令应复现断言失败，在当前改动上应通过' }
+  return {
+    text,
+    kind,
+    occurrences,
+    threshold_met: occurrences >= UPGRADE_MIN_OCCURRENCES,
+    layer,
+    suggestion: LAYER_ADVICE[layer],
+    auto_apply: false,
+    proof,
+    ...(Array.isArray(record.sessions) ? { sessions: record.sessions.slice(-5) } : {}),
+  }
+}
+
+/**
+ * 只读聚合：出现次数、证据分组与 ≥2 次的规则升级建议。
+ * 不修改仓库文件；损坏文件按 degraded 如实返回。
+ */
+export function inspectFailureMemory(options = {}) {
+  const flowHome = options.flowHome
+  const mem = loadProjectFailureMemory(options)
+  const candidatesResult = listCandidates(options)
+  const candidates = candidatesResult.ok ? candidatesResult.candidates : []
+  const byKind = {}
+  for (const c of candidates) {
+    const k = typeof c.kind === 'string' ? c.kind : 'unknown'
+    byKind[k] = (byKind[k] || 0) + 1
+  }
+  const combined = []
+  for (const c of candidates) combined.push({ ...c, source_type: 'candidate' })
+  for (const r of mem.rules) combined.push({ ...r, source_type: 'confirmed_rule' })
+  const best = new Map()
+  for (const item of combined) {
+    const key = normalizeRuleText(item.text)
+    if (!key) continue
+    const prev = best.get(key)
+    const occ = Math.max(1, Number(item.occurrences) || 1)
+    if (!prev || occ > (Number(prev.occurrences) || 1) || (item.source_type === 'confirmed_rule' && occ >= (Number(prev.occurrences) || 1))) {
+      const merged = { ...item, occurrences: occ }
+      if (!merged.cmd && prev?.cmd) merged.cmd = prev.cmd
+      if (merged.snapshot_available !== true && prev?.snapshot_available === true) merged.snapshot_available = true
+      best.set(key, merged)
+    }
+  }
+  const upgrade_suggestions = [...best.values()]
+    .filter((x) => (Number(x.occurrences) || 1) >= UPGRADE_MIN_OCCURRENCES)
+    .map((x) => buildUpgradeSuggestion(x, options))
+    .filter(Boolean)
+    .sort((a, b) => b.occurrences - a.occurrences)
+    .slice(0, 8)
+  const byLayer = {}
+  for (const s of upgrade_suggestions) byLayer[s.layer] = (byLayer[s.layer] || 0) + 1
+  return {
+    ok: candidatesResult.ok,
+    project: mem.project,
+    degraded: mem.degraded,
+    degraded_reason: mem.degraded_reason,
+    trimmed: mem.trimmed === true,
+    legacy: mem.legacy,
+    rules: mem.rules,
+    candidates,
+    candidates_error: candidatesResult.ok ? null : candidatesResult.reason,
+    thresholds: { min_occurrences: UPGRADE_MIN_OCCURRENCES },
+    groups: { by_kind: byKind, by_layer: byLayer },
+    upgrade_suggestions,
+  }
+}
+
+/** 驳回/移除单条待核实候选（只改候选，不动已确认规则）。 */
+export function rejectFailureCandidate(id, options = {}) {
+  const flowHome = options.flowHome
+  const identity = resolveProjectIdentity(options.cwd, options)
+  const file = candidatePath(flowHome, identity)
+  const read = readJson(file, MAX_HARD_BYTES)
+  if (!read.ok) return { ok: false, removed: 0, reason: read.reason }
+  if (read.missing) return { ok: false, removed: 0, reason: '该候选不存在' }
+  if (!read.value || typeof read.value !== 'object' || !Array.isArray(read.value.candidates)) {
+    return { ok: false, removed: 0, reason: '候选文件结构不符合预期，拒绝覆盖' }
+  }
+  const target = String(id || '').trim()
+  if (!target) return { ok: false, removed: 0, reason: '缺少候选 ID' }
+  const next = read.value.candidates.filter((c) => String(c && c.id || '') !== target)
+  const removed = read.value.candidates.length - next.length
+  if (removed === 0) return { ok: false, removed: 0, reason: '未找到该候选记录' }
+  try {
+    atomicWriteJson(file, { project: identity.key, candidates: next })
+  } catch (e) {
+    return { ok: false, removed: 0, reason: `写入失败：${e && e.code ? e.code : 'UNKNOWN'}` }
+  }
+  return { ok: true, removed, remaining: next.length }
+}
+
+/** 删除/驳回单条记忆：精确匹配候选 ID 或文本；默认同时移除同名已确认规则。 */
+export function deleteFailureExperience(target, options = {}) {
+  const flowHome = options.flowHome
+  const identity = resolveProjectIdentity(options.cwd, options)
+  const rawTarget = String(target || '').trim()
+  if (!rawTarget) return { ok: false, removed_rules: 0, removed_candidates: 0, reason: '缺少要删除的记忆文本或候选 ID' }
+  const wantCandidates = options.removeCandidates !== false
+  const wantRules = options.removeRules !== false
+  const candFile = candidatePath(flowHome, identity)
+  const memFile = memoryPath(flowHome, identity)
+  const candRead = readJson(candFile, MAX_HARD_BYTES)
+  const memRead = readJson(memFile, MAX_HARD_BYTES)
+  if (wantCandidates && !candRead.ok) return { ok: false, removed_rules: 0, removed_candidates: 0, reason: candRead.reason }
+  if (wantRules && !memRead.ok) return { ok: false, removed_rules: 0, removed_candidates: 0, reason: memRead.reason }
+  if (wantCandidates && !candRead.missing && (!candRead.value || typeof candRead.value !== 'object' || !Array.isArray(candRead.value.candidates))) {
+    return { ok: false, removed_rules: 0, removed_candidates: 0, reason: '候选文件结构不符合预期，拒绝覆盖' }
+  }
+  if (wantRules && !memRead.missing && (!memRead.value || typeof memRead.value !== 'object' || !Array.isArray(memRead.value.rules))) {
+    return { ok: false, removed_rules: 0, removed_candidates: 0, reason: '记忆文件结构不符合预期，拒绝覆盖' }
+  }
+  const targetKey = normalizeRuleText(rawTarget)
+  const candList = wantCandidates && !candRead.missing ? candRead.value.candidates : []
+  const matchedCands = candList.filter((c) => c && (String(c.id || '') === rawTarget || normalizeRuleText(c.text) === targetKey))
+  const matchedTexts = new Set(matchedCands.map((c) => normalizeRuleText(c.text)))
+  const rules = wantRules && !memRead.missing ? sanitizeRules(memRead.value.rules) : []
+  const nextRules = rules.filter((r) => {
+    const key = normalizeRuleText(r.text)
+    return key !== targetKey && !matchedTexts.has(key)
+  })
+  const removedRules = wantRules ? rules.length - nextRules.length : 0
+  const nextCands = wantCandidates ? candList.filter((c) => !matchedCands.includes(c)) : candList
+  const removedCandidates = wantCandidates ? candList.length - nextCands.length : 0
+  if (removedRules === 0 && removedCandidates === 0) {
+    return { ok: false, removed_rules: 0, removed_candidates: 0, reason: '未找到匹配的记忆规则或候选' }
+  }
+  try {
+    if (wantRules && removedRules > 0) atomicWriteJson(memFile, { project: identity.key, rules: nextRules })
+    if (wantCandidates && removedCandidates > 0) atomicWriteJson(candFile, { project: identity.key, candidates: nextCands })
+  } catch (e) {
+    return { ok: false, removed_rules: 0, removed_candidates: 0, reason: `写入失败：${e && e.code ? e.code : 'UNKNOWN'}` }
+  }
+  return { ok: true, removed_rules: removedRules, removed_candidates: removedCandidates, remaining_rules: nextRules.length, remaining_candidates: nextCands.length }
+}
+
+/** 供交叉复核 WARN 使用的精简告警（最多 3 条，不暴露路径/凭据）。 */
+export function failureMemoryWarnings(options = {}) {
+  let inspected
+  try { inspected = inspectFailureMemory(options) } catch { return [] }
+  return inspected.upgrade_suggestions.slice(0, 3).map((s) => ({
+    axis: 'failure-memory',
+    source: 'failure-memory',
+    occurrence_count: s.occurrences,
+    layer: s.layer,
+    proof_available: s.proof.available === true,
+    finding: `历史同类失败出现 ${s.occurrences} 次（≥${UPGRADE_MIN_OCCURRENCES} 次建议升级为${s.layer}规则）：${s.text}；建议：${s.suggestion}${s.proof.available ? `；证明命令：${s.proof.command}` : `；暂无法证明：${s.proof.reason}`}（仅建议，不自动改仓库）`,
+  }))
 }
 
 /** 供派发 Prompt 注入的摘要：只取本项目最近 3 条。 */

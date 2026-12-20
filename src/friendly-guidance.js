@@ -234,3 +234,116 @@ export function friendlyGuidance(sceneInput, options = {}) {
   }
   return text
 }
+
+
+/**
+ * 统一、跨宿主可读的下一步结构（P0-1）。
+ *
+ * 设计约束：
+ * - 只描述「下一步动作」，不重写原有三段式提示；
+ * - 字段保持稳定、紧凑，不携带本机路径、凭据或长文本；
+ * - 同一对象的文本回执追加 `NEXT: {...}`，structuredContent 同时保留同一份，
+ *   兼容只读 text 的宿主与读 structuredContent 的宿主。
+ */
+export function guidanceSceneFor(msg) {
+  const s = String(msg || '')
+  if (/验证结果已过期|验证.*?(?:过期|STALE)|STALE.*验证|验证通过后代码又有改动/i.test(s)) return 'verify_stale'
+  if (/占位卡尚未补齐|激活占位卡/.test(s)) return 'activation_pending'
+  if (/审查者（auditor）处于只读审查模式|auditor.*只读/i.test(s)) return 'auditor_readonly'
+  if (/两轴审查未齐|双轴|交叉复核未齐|审查轴未齐|两轴审计未齐|两轴.*未齐/.test(s)) return 'cross_review_pending'
+  if (/没有留痕|record/i.test(s)) return 'no_card'
+  if (/越界改动|超出.*scope|scope 授权范围|越界写入/.test(s)) return 'scope_violation'
+  if (/敏感密钥凭据|受保护的宿主配置|项目自声明敏感名单|凭据类文件|敏感文件|密钥文件/.test(s)) return 'sensitive_file'
+  if (/验证未通过|验证.*失败|验证.*不能记录\s*PASS/.test(s)) return 'verify_failed'
+  return null
+}
+
+function nextSceneForMessage(msg) {
+  const s = String(msg || '')
+  if (/未指定验证命令|未指定\s*verify\.cmd|卡片未指定\s*verify|卡片未指定验证命令/i.test(s)) return 'verify_missing'
+  if (/尚未做负对照|负对照未执行/.test(s)) return 'falsify_missing'
+  if (/负对照未通过|负对照.*不成立/.test(s)) return 'falsify_failed'
+  if (/PASS 裁定必须由已领取 auditor|必须由已领取 auditor 角色/.test(s)) return 'role_required'
+  if (/未\s*claim|尚未领取.*(?:角色|名额)|请先\s*flow_claim/.test(s)) return 'claim_required'
+  if (/尚未执行验证|还没有运行验证/.test(s)) return 'verify_required'
+  if (/尚未派发任何执行|dispatch_count=0/.test(s)) return 'dispatch_required'
+  if (/连续.*次.*验证失败|验证.*熔断/.test(s)) return 'verify_loop'
+  return guidanceSceneFor(s)
+}
+
+const SCENE_NEXT = Object.freeze({
+  no_card: { code: 'NO_CARD', action: 'submit_card', tool: 'flow_submit_requirement', fields: ['goal', 'quote', 'scope', 'acceptance', 'verify.cmd'] },
+  activation_pending: { code: 'ACTIVATION_PENDING', action: 'complete_card', tool: 'flow_submit_requirement', requires_user: true },
+  scope_violation: { code: 'SCOPE_VIOLATION', action: 'request_scope_append_or_revert', tool: 'flow_submit_requirement', requires_user: true },
+  sensitive_file: { code: 'SENSITIVE_FILE', action: 'ask_user_to_edit_manually', requires_user: true },
+  auditor_readonly: { code: 'AUDITOR_READONLY', action: 'claim_executor_or_review_only', tool: 'flow_claim', fields: ['role'] },
+  role_required: { code: 'VERDICT_ROLE_REQUIRED', action: 'claim_auditor_then_verdict', tool: 'flow_claim', fields: ['role'] },
+  claim_required: { code: 'CLAIM_REQUIRED', action: 'claim_role', tool: 'flow_claim', fields: ['role'] },
+  cross_review_pending: { code: 'CROSS_REVIEW_PENDING', action: 'complete_cross_review', tools: ['flow_audit_axes', 'flow_audit_submit'] },
+  verify_stale: { code: 'VERIFY_STALE', action: 'rerun_verify', tool: 'flow_run_verify', args: { force: true } },
+  verify_failed: { code: 'VERIFY_FAILED', action: 'fix_and_verify', tool: 'flow_run_verify' },
+  verify_required: { code: 'VERIFY_REQUIRED', action: 'run_verify', tool: 'flow_run_verify' },
+  dispatch_required: { code: 'DISPATCH_REQUIRED', action: 'claim_and_dispatch', tools: ['flow_claim', 'flow_dispatch'], fields: ['role'] },
+  verify_loop: { code: 'VERIFY_LOOP', action: 'change_code_then_verify', tool: 'flow_run_verify', args: { force: true } },
+  verify_missing: { code: 'VERIFY_CMD_MISSING', action: 'resubmit_card', tool: 'flow_submit_requirement', fields: ['verify.cmd'], requires_user: true },
+  falsify_missing: { code: 'FALSIFY_REQUIRED', action: 'run_falsify', tool: 'flow_falsify' },
+  falsify_failed: { code: 'FALSIFY_FAILED', action: 'fix_verify_command_or_code_then_falsify', tool: 'flow_falsify' },
+})
+
+function sceneMissing(options = {}) {
+  const src = options && options.missing
+  if (Array.isArray(src)) {
+    const list = src.map((x) => String(x || '').trim()).filter(Boolean)
+    if (list.length) return list.slice(0, 12)
+  }
+  return undefined
+}
+
+/** 由场景生成统一的 next 对象；未知场景返回 null（不猜测）。 */
+export function nextForScene(sceneInput, options = {}) {
+  const scene = SCENE_ALIASES[String(sceneInput || '').trim()] || String(sceneInput || '').trim()
+  const base = SCENE_NEXT[scene]
+  if (!base) return null
+  const out = { ...base }
+  if (Array.isArray(base.tools)) out.tools = [...base.tools]
+  if (base.fields) out.fields = [...base.fields]
+  if (base.args) out.args = { ...base.args }
+  if (scene === 'activation_pending') {
+    const missing = sceneMissing(options)
+    if (missing) out.missing = missing
+  }
+  if (options.command && (scene === 'verify_failed' || scene === 'falsify_failed')) {
+    out.args = { ...(out.args || {}), command: String(options.command).slice(0, 200) }
+  }
+  return out
+}
+
+/** 从既有错误文案推导场景与 next；无法识别时返回 null。 */
+export function nextForMessage(message, options = {}) {
+  const scene = nextSceneForMessage(message)
+  if (!scene) return null
+  const merged = { ...options }
+  if (scene === 'activation_pending' && !merged.missing) {
+    const m = String(message || '').match(/待补[:：]\s*([^）)。\n]+)/)
+    if (m) merged.missing = m[1].split(/[、,，]/).map((x) => x.trim()).filter(Boolean)
+  }
+  return nextForScene(scene, merged)
+}
+
+/** 给任意失败回执补 next：不覆盖已有 structuredContent，文本头保留原提示。 */
+export function attachNext(result, nextSpec, options = {}) {
+  if (!result || typeof result !== 'object') return result
+  const next = typeof nextSpec === 'string' ? nextForScene(nextSpec, options) : nextSpec
+  if (!next) return result
+  const existing = result.structuredContent && typeof result.structuredContent === 'object'
+    ? result.structuredContent
+    : null
+  result.structuredContent = { ...(existing || { ok: false }), next }
+  if (Array.isArray(result.content)) {
+    for (const part of result.content) {
+      if (!part || part.type !== 'text' || typeof part.text !== 'string') continue
+      if (!part.text.includes('\nNEXT: ')) part.text += '\nNEXT: ' + JSON.stringify(next)
+    }
+  }
+  return result
+}

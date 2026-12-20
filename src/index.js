@@ -3,6 +3,26 @@
 import { createCatalog, createExternalCatalog } from './handlers/catalog.js'
 import { cleanExpiredRuns } from './state.js'
 import { listActiveCardsForCwd } from './judge/card-scope.js'
+import { AsyncLocalStorage } from 'node:async_hooks'
+import { recordUsage } from './usage-events.cjs'
+
+// 门面递归分发共用观察上下文，每个外层调用只追加一次本地记录。
+const usageCalls = new AsyncLocalStorage()
+function usageOutcome(result) {
+  const texts = Array.isArray(result?.content) ? result.content.filter(item => item?.type === 'text' && typeof item.text === 'string').map(item => item.text) : []
+  const details = [result?.structuredContent]
+  // 兼容核心以文本 JSON 返回的有限状态字段，不持久化响应正文。
+  for (const text of texts) {
+    if (text.length > 65536 || !text.trimStart().startsWith('{')) continue
+    try { details.push(JSON.parse(text)) } catch {}
+  }
+  if (details.some(detail => detail?.denied === true || detail?.decision === 'deny' || detail?.outcome === 'deny' ||
+      ['SESSION_MISMATCH', 'SESSION_REQUIRED', 'SESSION_AMBIGUOUS'].includes(detail?.code))) return 'deny'
+  const failed = result?.isError === true || details.some(detail => detail?.ok === false)
+  // 成功的协议文档也会提到拒绝，只有失败回执才用固定措辞辅助判别。
+  if (failed && texts.some(text => /已拒绝|拒绝执行|不允许|\bdenied\b|\bdeny\b/i.test(text))) return 'deny'
+  return failed ? 'error' : 'allow'
+}
 
 // 启动只观察冷会话，不再根据锁外旧观察硬删幽灵目录。
 try {
@@ -247,6 +267,28 @@ function validateToolArgs(toolName, args) {
 
 // ---- CallTool：先校验参数，再分发到工具 handler ----
 async function callTool(toolName, args = {}, context, runtime) {
+  if (usageCalls.getStore()) return callToolInner(toolName, args, context, runtime)
+  return usageCalls.run(true, async () => {
+    let outcome = 'error'
+    try {
+      const result = await callToolInner(toolName, args, context, runtime)
+      // 观察失败不覆盖原始返回值，也不改变门禁结论。
+      try { outcome = usageOutcome(result) } catch {}
+      return result
+    } finally {
+      try {
+        recordUsage({
+          tool: toolName,
+          outcome,
+          platform: process.env.CARLOS_PLATFORM || globalThis[Symbol.for('carlos-flow.platform')],
+          input: args,
+        })
+      } catch {}
+    }
+  })
+}
+
+async function callToolInner(toolName, args = {}, context, runtime) {
   // 路由与校验一律查完整目录，不受对外可见面影响。
   const t = ALL_TOOLS.find((x) => x.name === toolName)
   if (!t) {
@@ -314,7 +356,7 @@ async function callTool(toolName, args = {}, context, runtime) {
     ['carlos_task', new Set(['protocol', 'schema_detail'])],
     ['carlos_manage', new Set(['status', 'stats', 'revert', 'schema_detail'])],
     ['carlos_verify', new Set(['check_scope', 'read_artifact', 'diff_hunks', 'schema_detail', 'judge'])],
-    ['carlos_review', new Set(['audit', 'guard', 'schema_detail'])],
+    ['carlos_review', new Set(['audit', 'lessons', 'guard', 'schema_detail'])],
   ])
   const isReadOnlyCall = (name, a) => {
     if (READ_ONLY_CALLS.has(name)) return true
@@ -348,7 +390,9 @@ async function callTool(toolName, args = {}, context, runtime) {
     // 写操作绝不走这里：写操作必须显式带 sessionId。
     const sessionAgnostic =
       toolName === 'flow_protocol' ||
+      toolName === 'flow_audit' ||
       (toolName === 'carlos_task' && (args && (args.action === 'protocol' || args.action === 'schema_detail'))) ||
+      (toolName === 'carlos_review' && args && (args.action === 'audit' || args.action === 'lessons')) ||
       (['carlos_manage', 'carlos_verify', 'carlos_review'].includes(toolName) && args && args.action === 'schema_detail')
     if (missingSid && !sessionAgnostic) {
       try {

@@ -85,7 +85,7 @@ function findMcpServer() {
     try {
       const j = JSON.parse(readFileSync(join(dir, "opencode.json"), "utf8").replace(/^﻿/, ""));
       const cmd = j && j.mcp && j.mcp["carlos-flow"] && j.mcp["carlos-flow"].command;
-      const entry = Array.isArray(cmd) ? cmd.find((x) => typeof x === "string" && /index\.js$/.test(x)) : null;
+      const entry = Array.isArray(cmd) ? cmd.find((x) => typeof x === "string" && /(?:index\.js|mcp-start\.mjs)$/.test(x)) : null;
       if (entry) return resolve(entry);
     } catch { /* 没有该配置：忽略 */ }
   }

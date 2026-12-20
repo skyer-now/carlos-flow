@@ -18,7 +18,7 @@ const tools = createCatalog(() => { throw new Error('目录体检不得执行门
 const schemas = tools.map(({ name, description, inputSchema }) => ({ name, description, inputSchema }))
 // v3.1 起：底层 22 个操作保持原顺序与契约；4 个门面新增了动作（advisory_*），
 // 另有 3 个内部互审操作与 1 个工件句柄化读取操作（flow_read_artifact）追加在对应类目。
-assert.equal(tools.length, 31)
+assert.equal(tools.length, 32)
 // 受限契约对照（文档卡 kind 引入后；2026-12-05 审定）：
 //   旧的单一固定摘要 d6f7614b… 在 HEAD 上就已不成立（HEAD 实算 9561bd84…），本次不盲改，
 //   而是把 22 个底层操作拆成可逐项解释的三部分，再给出新的完整摘要：
@@ -41,16 +41,19 @@ assert.ok(!bypassTool.description.includes('确认卡片上点击允许'), 'A：
 assert.ok(bypassTool.description.includes('升级前已签发、未过期的单次卡片授权仍可兑现一次'), 'A：描述必须如实说明已签发单次卡片授权的兼容策略')
 const first22BeforeA = structuredClone(first22)
 first22BeforeA.find(t => t.name === 'flow_bypass').description = bypassTool.description.slice(0, bypassTailAt) + OLD_BYPASS_TAIL
+// v3.15.0（2026-12-19）审定：flow_trigger_check 新增可选 opencodeHost 参数（OpenCode 触发插件用于
+// 项目已有活跃卡时不自动新建占位卡的避让标记），因此底层 22 个操作契约摘要更新；仅新增该可选属性，
+// 其余工具、顺序、必填约束与行为保持不变。哈希在报文公开前逐项复核。
 // B01: flow_audit_submit 的 inputSchema 声明 required:['batch_id','axis','verdict']
 const auditSubmitSchema = first22.find(t => t.name === 'flow_audit_submit').inputSchema
 assert.deepEqual(auditSubmitSchema.required, ['batch_id', 'axis', 'verdict'], 'B01：flow_audit_submit 必须在 schema 层声明 required（batch_id 必填）')
 for (const field of auditSubmitSchema.required) assert.ok(field in auditSubmitSchema.properties, 'B01：required 字段必须在 properties 中声明：' + field)
 const first22WithoutB01 = structuredClone(first22BeforeA)
 delete first22WithoutB01.find(t => t.name === 'flow_audit_submit').inputSchema.required
-assert.equal(sha(first22WithoutB01.filter(t => t.name !== 'flow_submit_requirement')), '89b176284d19156a871fc7c052a0b523a9b7908be62a46dc91c3bd843abe0664', 'B01：除 required 外其余 21 个底层操作与旧摘要逐项一致')
-assert.equal(sha(first22WithoutB01), 'ecefd3e6bd2530ac48182261e42b84b54a294cb713a679a1192384ea5d013203', 'B01：除 required 外底层 22 个操作与旧摘要逐项一致')
-assert.equal(sha(first22BeforeA.filter(t => t.name !== 'flow_submit_requirement')), '0781b912e2218b133a85928e369b4acaa2028e5e6020e534e882513859244a30', '除 flow_bypass 描述外其余 21 个底层操作与 HEAD 逐项一致')
-assert.equal(sha(first22.filter(t => t.name !== 'flow_submit_requirement')), 'b6fa1dcea2bd420899ef888398e3990ad7fb7b821df5fe706bd1470b675b5c87', '其余 21 个底层操作固定摘要（含 A：flow_bypass 无授权直接拒绝的新描述）')
+assert.equal(sha(first22WithoutB01.filter(t => t.name !== 'flow_submit_requirement')), '430a7bcac4cc278126f1fbb2f7cfa5713636037f612f9570788f458c898a4e0f', 'B01：除 required 外其余 21 个底层操作与旧摘要逐项一致')
+assert.equal(sha(first22WithoutB01), '9caeca006ba0881da8b66db7f3266384bf87773851dcfbdba41360468b47baa1', 'B01：除 required 外底层 22 个操作与旧摘要逐项一致')
+assert.equal(sha(first22BeforeA.filter(t => t.name !== 'flow_submit_requirement')), 'f5cde161deb9e1bde7bd8e962af49ed5d62ebbc95faee6aeba2b98cc85479294', '除 flow_bypass 描述外其余 21 个底层操作与 HEAD 逐项一致')
+assert.equal(sha(first22.filter(t => t.name !== 'flow_submit_requirement')), '043d9b6b24acc54b2797d897229a8a6c8b2ceb22a5fd72f205cffbb764a7b82e', '其余 21 个底层操作固定摘要（含 A：flow_bypass 无授权直接拒绝的新描述）')
 const submitContract = structuredClone(first22.find(t => t.name === 'flow_submit_requirement'))
 assert.equal(Object.keys(submitContract.inputSchema.properties)[0], 'kind', 'kind 是 flow_submit_requirement 的首个属性')
 assert.deepEqual(submitContract.inputSchema.properties.kind, {
@@ -64,8 +67,8 @@ assert.ok(!submitContract.inputSchema.required, 'kind 是可选参数：缺省�
 submitContract.description = submitContract.description.slice(0, -kindSuffix.length)
 delete submitContract.inputSchema.properties.kind
 assert.equal(sha(submitContract), 'c27966d96791ec692a0d42253239ed32db366259600661dcbe75029a3a592682', 'flow_submit_requirement 去掉 kind 新增后的剩余契约')
-assert.equal(sha(first22BeforeA), 'fc4cb1224c4e7c4527521ca2863a403b841f73964991685d961651ebb6a1bedc', '除 flow_bypass 描述外底层 22 个操作与 HEAD 摘要逐项一致')
-assert.equal(sha(first22), '9e555259f4861167ab788180ca11ad94250f88ef91d1e241b467c2b2a143cde2', '底层 22 个操作的顺序、描述、Schema 固定摘要（含 kind、B01 required 与 A 的 flow_bypass 新描述）')
+assert.equal(sha(first22BeforeA), '891d62686752dfdb3a6475e5d6c2bd15125f501e1a82780b4301606756e433ae', '除 flow_bypass 描述外底层 22 个操作与 HEAD 摘要逐项一致')
+assert.equal(sha(first22), '0242dcbcd748736b328fe656321f82f4a61a904de8a4b565448c5c10f25e8996', '底层 22 个操作的顺序、描述、Schema 固定摘要（含 kind、B01 required 与 A 的 flow_bypass 新描述）')
 const facadeNames = tools.filter(t => t.name.startsWith('carlos_')).map(t => t.name)
 assert.deepEqual(facadeNames, ['carlos_task', 'carlos_verify', 'carlos_review', 'carlos_manage'], '四个门面顺序固定')
 assert.ok(tools.some(t => t.name === 'flow_read_artifact'), '工件读取工具 flow_read_artifact 必须存在')
@@ -108,7 +111,11 @@ for (let i = 0; i < cases.length; i++) {
   // 原子 claim 无 required 字段：缺业务前置条件是领域拒绝，不伪称 Schema 缺参。
   // B01 后审查提交（i===2）在 Schema 层声明 batch_id/axis/verdict 必填，缺参走 INVALID_TOOL_ARGUMENTS，末尾额外断言 missing 含 batch_id。
   if (i === 0) {
-    assert.equal(result.structuredContent, undefined)
+    // 原子 claim 无卡属于高频业务拒绝：P0-1 起文本回执附加 NEXT，并在 structuredContent.next 给出统一机器可读指引。
+    assert.equal(result.structuredContent.code, undefined)
+    assert.equal(result.structuredContent.ok, false)
+    assert.equal(result.structuredContent.next?.code, 'NO_CARD')
+    assert.equal(result.structuredContent.next?.tool, 'flow_submit_requirement')
     continue
   }
   assert.equal(result.structuredContent.code, 'INVALID_TOOL_ARGUMENTS')

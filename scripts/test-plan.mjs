@@ -10,19 +10,19 @@ export const TEST_SUITES = Object.freeze([
   'test:gate', 'test:stale', 'test:scope', 'test:audit', 'test:artifact', 'test:bridge',
   'test:clean', 'test:ui', 'test:sensitive', 'test:lock', 'test:falsify', 'test:mcp',
   'test:dispatch', 'test:hardening', 'test:cas', 'test:roll', 'test:judge-confirm',
-  'test:confirm-source', 'test:prune', 'test:stage2', 'test:unit', 'test:worktree',
+  'test:confirm-source', 'test:prune', 'test:stage2', 'test:extensions', 'test:handbook', 'test:privacy', 'test:unit', 'test:worktree',
   'test:ast', 'test:facade', 'test:judge', 'test:cindy-judge', 'test:atomic',
   'test:encoding', 'test:advisory', 'test:advisory-int', 'test:advisory-mut',
   'test:windows', 'test:comm-output', 'test:comm-progress', 'test:comm-pipeline',
   'check:test-isolation', 'test:path-alias', 'test:ux-fixes', 'test:unverifiable',
   'test:unverifiable-bypass', 'test:telemetry-cli', 'test:telemetry-worker',
   'test:telemetry-schedule', 'test:telemetry-preferences', 'test:repair',
-  'test:release-contract', 'test:insights-runtime', 'test:meta', 'test:flow-cards', 'test:opencode-notice', 'check:ci-coverage',
+  'test:release-contract', 'test:release-options', 'test:insights-runtime', 'test:meta', 'test:flow-cards', 'test:opencode-notice', 'check:ci-coverage',
 ])
 export const CHECK_SUITES = Object.freeze([
   'lint', 'check:anchors', 'check:readme', 'check:version', 'check:full',
   'check:claims', 'check:params', 'check:no-dead-handler', 'check:portability',
-  'check:pack', 'check:templates', 'check:ast', 'check:lang', 'test:lang',
+  'check:pack', 'check:privacy', 'check:templates', 'check:ast', 'check:lang', 'test:lang',
   'check:ci-coverage', 'check:identity', 'check:parity', 'check:hooks', 'check:pkg-clean', 'audit:catch',
 ])
 export function commandsForGroup(group) {

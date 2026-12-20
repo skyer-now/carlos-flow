@@ -1275,3 +1275,23 @@ npm run test:all            # 全量测试（含 sensitive / lock / falsify）
 3. **双模与 Prompt**：专业/小白复用 `state.mode`；完整修复 Prompt 由固定模板与已核实字段生成，不拼接原始审查文本，不包含凭据值。
 4. **宿主边界**：仅 Cindy 渲染 `cindy-ui` 卡片与按钮；其它宿主为纯文本。没有宿主原生按键与安全草稿写入通道时，双击 Ctrl 快捷填入返回 `supported:false`（未接入），不注册全局键盘监听。
 5. **独立展示记录**：已展示建议保存于 `$CARLOS_FLOW_HOME/insights/shown.json`，不写任务 `state.json`。
+
+### G. 护栏扩展契约（P0-1 / P0-2 / P1-2 / P1-1 / P1-3 / P1-4）
+
+- **统一下一步 `next`**：高频拒绝在保留原提示文本的前提下，文本回执追加 `NEXT: <紧凑JSON>`，并在 `structuredContent.next` 放置同一对象；稳定字段为 `code`、`action`、`tool`/`tools`、`fields`/`missing`、`requires_user` 等；未识别场景不猜测、不附加。占位卡 guide 的既有 `ACTIVATION_INCOMPLETE` 与 `recovery` 字段保留。
+- **失败记忆升级建议与删除/驳回**：`src/failure-memory.js` 为相同断言失败累计 `occurrences`，达到 2 次才生成 `upgrade_suggestions`（层级：`type`/`static`/`architecture`/`docs`/`test`；`auto_apply:false`）。`proof.available=false` 时必须给出原因（非断言、缺命令或缺派发前快照）。只读查询通过 `carlos_review(action:"lessons")` 复用现有 `flow_audit` 入口，不新增顶层工具；重复失败提醒以 `failure-memory` WARN 进入复核提醒，不阻断裁定。CLI `failure-memory.mjs reject <候选ID>` 与 `delete <文本|候选ID> [--candidate-only]` 用于逐条驳回候选或删除已确认经验，删除后该条不再进入注入。
+- **测试/静态风险 WARN**：派发时为 `verify.cmd` 写入哈希基线（仅摘要）；审查路径按派发前快照比对测试文件，删除测试、AST 断言退化、任务内改 `verify.cmd` 以 `assertion_warnings` / `assertion_unverifiable` / `verify_cmd_changed` 暴露为 WARN，不改变门禁结论；非 JS/ESM 或快照不可用如实标无法判断。对本次改动的 JS/ESM 文件还比对新增空 catch（`EMPTY_CATCH_ADDED`）与未显式 `windowsHide:true` 的子进程调用（`WINDOWS_HIDE_MISSING`），仅新增风险给 WARN，旧代码不误报。
+- **验收地图与点验派生**：`src/acceptance-map.js` 只从权威 PASS 卡（auditor + 有效验证/负对照/双轴证据）沉淀验收项到 `CARLOS_FLOW_HOME/projects/<projectKey>/acceptance-map.json`；`flow_submit_requirement` 成功回执在命中历史时附带 `acceptance_recommendations`，仅推荐、不代填，无历史静默缺席，与 QA Sheet 分开。`generateQASheet` 第 7 节仍保留通用人工点验清单，并按改动文件类型（界面/代码/文档/配置/CLI）追加最多 3 条标注「待人工确认」的模板步骤，不影响 PASS。
+- **可选 CI/钩子**：`templates/ci/carlos-flow-verify.yml` 与 `templates/hooks/pre-commit.example` 只随包提供模板，默认不安装；说明见 `docs/CI_AND_HOOKS.md`。短原则索引见 `docs/PRINCIPLES_INDEX.md`，不改聊天提示/系统通知。
+
+### H. 推送/发布前隐私过滤契约
+
+- 任何提交、推送、npm 发布与 GitHub Release 前，必须通过 `scripts/check-private-data.mjs` 隐私过滤；CI 通过 `test-plan --checks` 的 `check:privacy` 覆盖，Release publish job、`prepublishOnly`、pre-commit/pre-push 与 `check-all.sh` 再次兜底。
+- 拦截内容：运行时推导的本机/文档目录路径、UNC/WSL 路径与本地私有目录；多厂商 API key/Token、私钥块、连接串、`.npmrc` 凭据与个人邮箱/手机号；私有发布站点/监控看板/云控制台/隧道/内网地址、对象存储私有 URI 与敏感文件名（`.wrangler`、`.env`、私钥/凭据文件等）。含已泄露地址哈希指纹与本地 `privacy-guard.json` 配置；公开遥测摄取端点可显式允许；命中输出脱敏。详见 `docs/PRIVACY_RELEASE_GUARD.md`。
+- 配置损坏或显式指定的配置不存在时 fail-closed；真实私有站点/路径不得写入公开仓库，只能写入 `$CARLOS_FLOW_HOME/privacy-guard.json` 或环境变量。
+
+### I. 不透明工件句柄与任务手册导出（原 B6 / B10）
+
+- **不透明工件句柄**：大输出工件在 `output_metadata.artifact.handle` 返回 `carlos-artifact://<64位小写十六进制>`（同时保留既有宿主路径句柄）。`flow_read_artifact` 的 `artifact_uri` 可传不透明句柄供 CLI/直连读取：句柄仅由本插件签发，登记在 `$CARLOS_FLOW_HOME/verify-output-handles/`，登记文件按 `sha256(handle)` 命名并带包含句柄的 proof，不保存明文句柄；读取时重验路径归属、符号链接与工件内容 SHA-256，不接受调用方传入的任意路径。宿主调用若带可信会话上下文，句柄归属会话不一致会被拒；路径句柄仍要求可信会话身份，CLI 直连不能用路径绕过。
+- **任务手册（B10）**：`carlos_review(action:"handbook", sessionId, cwd?)`（底层 `flow_task_handbook`）只在任务处于当前权威 PASS 且未过期时导出 Markdown；不调用大模型、不自动采集、不重跑命令、不改任务状态/门禁结论。输出落 `$CARLOS_FLOW_HOME/task-handbooks/<项目身份>/handbook-<会话>.md`，不写项目根；内容含 schema 版本、递增条目序号、基线 commit、目标/原话、改动文件及 `classifyPath` 角色、验证/负对照命令退出码与输出指纹、交叉复核结论；落盘前统一脱敏。重复导出按状态指纹幂等，状态变化时追加条目并累计文件去重，拒绝 `.git` 完整目录段与越界路径。
+- **发布流水线选项（原 B8 / B9）**：`.github/workflows/release.yml` 的 `workflow_dispatch` 支持 `npm_tag`（`latest`/`next`，默认 `latest`；`next` 发布到预发布 dist-tag 且不替换 latest、GitHub Release 标为 prerelease）与 `publish_auth`（默认 `token`；`oidc` 需先在 npmjs.com 配置 Trusted Publisher 才可用）。`verify-npm-publish.mjs` 校验目标 dist-tag 指向本轮版本；版本号仍以 `package.json` 为唯一真源，由 `sync-version.mjs` 对齐 lock/ghost/TRIGGER_GUIDE/README。任何模式发布前均执行隐私过滤。

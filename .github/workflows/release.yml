@@ -9,6 +9,18 @@ on:
         description: '待发布的已有版本 tag'
         required: true
         type: string
+      npm_tag:
+        description: 'npm dist-tag（默认 latest；预发布验收可用 next，不替换 latest）'
+        required: false
+        default: 'latest'
+        type: choice
+        options: [latest, next]
+      publish_auth:
+        description: 'npm 认证方式（默认 token；oidc 需先在 npmjs.com 配置 Trusted Publisher）'
+        required: false
+        default: 'token'
+        type: choice
+        options: [token, oidc]
 
 concurrency:
   group: carlos-release-${{ inputs.tag || github.ref_name }}
@@ -104,6 +116,8 @@ jobs:
       CARLOS_FLOW_TELEMETRY_BOOTSTRAP: '0'
       TARGET_TAG: ${{ needs.identity.outputs.tag }}
       TARGET_SHA: ${{ needs.identity.outputs.sha }}
+      NPM_TAG: ${{ inputs.npm_tag || 'latest' }}
+      PUBLISH_AUTH: ${{ inputs.publish_auth || 'token' }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -121,21 +135,36 @@ jobs:
           [ "$MAIN" = "$TARGET_SHA" ] || { echo '验证期间 main 已变化，停止发布'; exit 1; }
           [ "$(git rev-parse "refs/tags/$TARGET_TAG^{commit}")" = "$TARGET_SHA" ] || exit 1
           [ "$(git rev-parse HEAD)" = "$TARGET_SHA" ] || exit 1
+      - name: 发布前隐私过滤
+        run: node scripts/check-private-data.mjs
+      - name: 校验 npm 发布标签与认证方式
+        env:
+          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          set -euo pipefail
+          case "$NPM_TAG" in latest|next) ;; *) echo '非法 npm_tag，只支持 latest 或 next'; exit 1 ;; esac
+          case "$PUBLISH_AUTH" in token|oidc) ;; *) echo '非法 publish_auth，只支持 token 或 oidc'; exit 1 ;; esac
+          if [ "$PUBLISH_AUTH" = 'token' ] && [ -z "${NPM_TOKEN:-}" ]; then echo 'token 模式缺少 NPM_TOKEN'; exit 1; fi
       - name: 异常关闭的 npm 发布闸
         id: gate
         run: node scripts/publish-gate.mjs
         env:
           RELEASE_PAUSED: '0'
+      - name: 清理 token 配置（仅 OIDC 模式）
+        if: steps.gate.outputs.publish == 'true' && env.PUBLISH_AUTH == 'oidc'
+        run: |
+          set -euo pipefail
+          npm config delete //registry.npmjs.org/:_authToken || true
       - name: 发布 npm
         if: steps.gate.outputs.publish == 'true'
-        run: npm publish --access public --provenance
+        run: npm publish --access public --provenance --tag "$NPM_TAG"
         env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          NODE_AUTH_TOKEN: ${{ inputs.publish_auth != 'oidc' && secrets.NPM_TOKEN || '' }}
       - name: registry 必须确认本轮版本
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/release-evidence"
-          node scripts/verify-npm-publish.mjs 2>&1 | tee "$RUNNER_TEMP/release-evidence/registry.log"
+          NPM_DIST_TAG="$NPM_TAG" node scripts/verify-npm-publish.mjs 2>&1 | tee "$RUNNER_TEMP/release-evidence/registry.log"
       - name: 从 registry 真实安装并验证配置链路
         run: node scripts/verify-release-install.mjs 2>&1 | tee "$RUNNER_TEMP/release-evidence/install.log"
         env:
@@ -148,7 +177,8 @@ jobs:
           name: Carlos Flow ${{ needs.identity.outputs.tag }}
           body_path: RELEASE_NOTES.md
           draft: false
-          prerelease: false
+          prerelease: ${{ inputs.npm_tag == 'next' }}
+          make_latest: ${{ inputs.npm_tag == 'next' && 'false' || 'true' }}
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       - name: 保存发布收尾证据（成功与失败）

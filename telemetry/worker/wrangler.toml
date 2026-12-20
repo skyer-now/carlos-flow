@@ -1,34 +1,37 @@
-name = "fancy-scarlos-telemetrynow-e910"
+# 公开部署模板：真实 Worker 名、D1 Database ID 与 Rate Limit namespace_id 不得入库。
+# 部署前将本文件复制到仓库外的私有运维目录（例如
+# $CARLOS_FLOW_HOME/private-ops/telemetry-wrangler.toml），填入真实值后：
+#   npx wrangler deploy -c <私有配置路径>
+# 若配置文件在仓库外，请把 main 写成仓库内 src/index.js 的绝对路径。
+name = "<YOUR_WORKER_NAME>"
 main = "src/index.js"
 compatibility_date = "2024-11-01"
+# 关闭 workers.dev 直连入口，仅保留显式绑定的公开遥测域名。
+workers_dev = false
 
 [[d1_databases]]
 binding = "DB"
-database_name = "carlos-telemetry"
-database_id = "f2f1facf-7cb1-4e65-befd-acd3d0449a8e"
+database_name = "<YOUR_D1_DATABASE_NAME>"
+database_id = "<YOUR_D1_DATABASE_ID>"
 
 [vars]
 ENV_NAME = "prod"
-# DASHBOARD_KEY 不得写在此文件（会随仓库公开）。请用加密变量设置：
-#   npx wrangler secret put DASHBOARD_KEY
-# 未设置 DASHBOARD_KEY 时 /stats 返回 503；网页仅提供无统计的静态登录空壳。
-# 默认私有：必须通过 secret 配置 INGEST_KEY，否则 /e 返回 503。
-# 官方公网部署前置：维护者必须显式设置 PUBLIC_INGEST = "1"，且删除 INGEST_KEY。
-# PUBLIC_INGEST 仅精确字符串 "1" 有效；与 INGEST_KEY 同时存在将返回 503。
-# 不得把任何真实密钥写入仓库、公开包、URL 或客户端默认配置。
-# 公网模式两个 ratelimit binding 必须可用，且请求来自可信 Cloudflare cf 元数据；
-# 缺失绑定 fail-closed 503。边缘限流按机房执行，不承诺跨机房全局硬上限；
-# schema.sql 的收据触发器另外提供 D1 原子全局日配额（1000 新批次/日）。
-# 上线前必须应用新增收据/配额表及触发器，不能只粘贴 index.js（另有模块导入）。
+# 公开遥测摄取 /e 保持启用；管理看板入口默认整体关闭（/、/dashboard、/stats 返回 404）。
+PUBLIC_INGEST = "1"
+ADMIN_ENTRY_DISABLED = "1"
+# DASHBOARD_KEY 只能通过 wrangler secret put 存放在 Cloudflare 加密变量中，
+# 不得写入此文件、README、Release Notes、脚本或任何仓库内容。
+# INGEST_KEY 仅在私有摄取模式使用；公开模式 PUBLIC_INGEST=1 时不得同时设置。
+# 公网模式两个 ratelimit binding 必须可用；缺失绑定或歧义配置一律 fail-closed 503。
 
 [[ratelimits]]
 name = "INGEST_IP_LIMIT"
-namespace_id = "361101"
+namespace_id = "<YOUR_RATELIMIT_NAMESPACE_ID_1>"
 simple = { limit = 10, period = 60 }
 
 [[ratelimits]]
 name = "INGEST_TOTAL_LIMIT"
-namespace_id = "361102"
+namespace_id = "<YOUR_RATELIMIT_NAMESPACE_ID_2>"
 simple = { limit = 60, period = 60 }
 
 [triggers]

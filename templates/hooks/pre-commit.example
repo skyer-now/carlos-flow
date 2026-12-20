@@ -1,0 +1,11 @@
+#!/bin/sh
+# Carlos Flow 可选本地 pre-commit 钩子模板（P1-3；默认不安装）
+# 只有在用户显式复制并自行启用时才会运行；安装前请备份原有钩子。
+# 本模板不联网、不读取凭据，只执行项目自己的验证命令。
+set -eu
+VERIFY_CMD="__VERIFY_CMD__"
+if [ "$VERIFY_CMD" = "__VERIFY_CMD__" ]; then
+  echo "请先把 VERIFY_CMD 替换成项目真实验证命令" >&2
+  exit 1
+fi
+sh -c "$VERIFY_CMD"

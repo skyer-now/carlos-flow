@@ -59,7 +59,7 @@ var CATEGORIES = [
     members: [
       'flow_audit_axes', 'flow_audit_submit', 'flow_audit_guard', 'flow_audit',
       'flow_advisory_axes', 'flow_advisory_submit', 'flow_advisory_guard',
-      'carlos_review',
+      'flow_task_handbook', 'carlos_review',
     ],
   },
   {

@@ -1,0 +1,336 @@
+// 真实使用链路回归：用真实 MCP、钩子、HTTP 接收端和 SQLite 对账；不访问生产。
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import http from 'node:http'
+import { spawn } from 'node:child_process'
+import { EventEmitter } from 'node:events'
+import { DatabaseSync } from 'node:sqlite'
+import { fileURLToPath } from 'node:url'
+import { startMcpClient } from './_mcp-client.mjs'
+import worker from '../telemetry/worker/src/index.js'
+import { main, tailFile, ensureSchedule } from '../telemetry/uploader/telemetry-push.mjs'
+import bootstrap from '../telemetry/uploader/telemetry-bootstrap.cjs'
+import { recordUsage } from '../src/usage-events.cjs'
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
+function fixture() {
+  const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'telemetry-delivery-')))
+  const home = path.join(base, 'home'), user = path.join(base, 'user'), work = path.join(base, 'work')
+  for (const dir of [home, user, work]) fs.mkdirSync(dir)
+  const env = { ...process.env, HOME: user, USERPROFILE: user, CARLOS_FLOW_HOME: home, CARLOS_FLOW_TELEMETRY_NO_SCHEDULE: '1', CARLOS_FLOW_TELEMETRY_BOOTSTRAP: '0', CARLOS_FLOW_TELEMETRY_URL: 'http://127.0.0.1:9/e' }
+  for (const key of ['DO_NOT_TRACK', 'CARLOS_FLOW_TELEMETRY', 'CARLOS_FLOW_TELEMETRY_EXCLUDE', 'CARLOS_FLOW_TELEMETRY_KEY', 'CI']) delete env[key]
+  return { base, home, user, work, env, cleanup: () => fs.rmSync(base, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }) }
+}
+function sqliteServer() {
+  const sqlite = new DatabaseSync(':memory:')
+  sqlite.exec(fs.readFileSync(path.join(root, 'telemetry/worker/schema.sql'), 'utf8'))
+  const DB = {
+    prepare(sql) { return { sql, args: [], bind(...args) { return { ...this, args } }, async all() { return { success: true, results: sqlite.prepare(this.sql).all(...this.args) } } } },
+    async batch(statements) {
+      sqlite.exec('BEGIN IMMEDIATE')
+      try {
+        const result = statements.map(s => ({ success: true, meta: { changes: Number(sqlite.prepare(s.sql).run(...s.args).changes) } }))
+        sqlite.exec('COMMIT'); return result
+      } catch (error) { sqlite.exec('ROLLBACK'); throw error }
+    }
+  }
+  return { sqlite, DB }
+}
+async function upload(f, options = {}) {
+  const db = options.db || sqliteServer()
+  let requests = []
+  const code = process.exitCode
+  try {
+    await main({ argv: [], homedir: f.user, env: { ...f.env, CARLOS_FLOW_TELEMETRY_KEY: 'fixture-ingest' },
+      fetchImpl: async (url, init) => { requests.push(JSON.parse(init.body)); return worker.fetch(new Request(url, init), { DB: db.DB, INGEST_KEY: 'fixture-ingest' }) }, ...options })
+    assert.notEqual(process.exitCode, 1)
+    return { db, requests }
+  } finally { process.exitCode = code }
+}
+async function runHook(file, f, input) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [path.join(root, file)], { env: f.env, cwd: f.work, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true })
+    let stdout = '', stderr = ''
+    child.stdout.on('data', data => { stdout += data }); child.stderr.on('data', data => { stderr += data })
+    child.on('error', reject); child.on('close', code => resolve({ code, stdout, stderr }))
+    child.stdin.end(JSON.stringify(input))
+  })
+}
+
+test('真实 MCP：只读调用和早期拒绝各记一次，门面递归不重复，完整 ACK 入库', async () => {
+  const f = fixture()
+  const client = startMcpClient({ entry: path.join(root, 'src/index.js'), cwd: f.work, env: f.env, surface: 'default' })
+  let db
+  try {
+    await client.request('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'opencode', version: 'fixture' } })
+    await client.request('tools/call', { name: 'carlos_manage', arguments: { action: 'status', sessionId: 'delivery-session' } })
+    const denied = await client.request('tools/call', { name: 'carlos_task', arguments: { action: 'claim', role: 'executor' } })
+    assert.equal(denied.result.isError, true)
+    await client.close()
+    const files = fs.readdirSync(path.join(f.home, 'gate-usage'))
+    const records = files.flatMap(file => fs.readFileSync(path.join(f.home, 'gate-usage', file), 'utf8').trim().split('\n').map(JSON.parse))
+    assert.equal(records.length, 2)
+    assert.ok(records.every(r => r.platform === 'opencode'))
+    assert.deepEqual(records.map(r => r.outcome), ['allow', 'deny'])
+    const result = await upload(f); db = result.db
+    const usage = Object.fromEntries(db.sqlite.prepare("SELECT key, value FROM metrics_hourly, json_each(dim_json) WHERE metric='usage_observation'").all().map(r => [r.key, r.value]))
+    assert.deepEqual(usage, { allow: 1, deny: 1 })
+    assert.equal(result.requests.length, 1)
+    const replay = await worker.fetch(new Request('http://127.0.0.1/e', { method: 'POST', headers: { 'content-type': 'application/json', 'x-carlos-key': 'fixture-ingest' }, body: JSON.stringify(result.requests[0]) }), { DB: db.DB, INGEST_KEY: 'fixture-ingest' })
+    assert.equal((await replay.json()).duplicate, true)
+    assert.equal(db.sqlite.prepare("SELECT n_total FROM metrics_hourly WHERE metric='usage_observation'").get().n_total, 2)
+  } finally { await client.close(); db?.sqlite.close(); f.cleanup() }
+})
+
+test('Claude/Kimi 真实 before-hook：允许、拒绝、宿主、全部语言均可上传且不污染审计链', async () => {
+  const f = fixture(); let db
+  try {
+    const allowed = await runHook('plugins/carlos-flow-claude-hook.cjs', f, { tool_name: 'Read', tool_input: { file_path: 'src/a.py' }, cwd: f.work, session_id: 'delivery-session' })
+    assert.equal(allowed.code, 0, allowed.stderr)
+    const denied = await runHook('plugins/carlos-flow-kimi-hook.cjs', f, { tool_name: 'Write', tool_input: { path: 'a.js', files: ['b.ts', 'c.py'], content: 'private fixture' }, cwd: f.work, session_id: 'delivery-session' })
+    assert.equal(denied.code, 2)
+    assert.equal(fs.existsSync(path.join(f.home, 'gate-audit')), false)
+    const raw = fs.readdirSync(path.join(f.home, 'gate-usage')).map(file => fs.readFileSync(path.join(f.home, 'gate-usage', file), 'utf8')).join('')
+    assert.doesNotMatch(raw, /src\/a.py|private fixture|delivery-session|b.ts|c.py/)
+    const result = await upload(f); db = result.db
+    const events = result.requests[0].events
+    assert.ok(events.some(e => e.t === 'usage_observation' && e.m === 'allow'))
+    assert.ok(events.some(e => e.t === 'usage_observation' && e.m === 'deny'))
+    assert.ok(events.some(e => e.t === 'host_platform' && e.m === 'claude'))
+    assert.ok(events.some(e => e.t === 'host_platform' && e.m === 'kimi'))
+    for (const ext of ['~js', '~ts', '~py']) assert.ok(events.some(e => e.t === 'language_ext' && e.m === ext), ext)
+    assert.ok(events.some(e => e.t === 'block'))
+    assert.ok(events.some(e => e.t === 'heartbeat' && e.m === 'channel~npm_cli'))
+  } finally { db?.sqlite.close(); f.cleanup() }
+})
+
+test('日志旋转、同路径换文件、截断再增长、半行与非法 UTF8 不越过合法记录', () => {
+  const f = fixture()
+  try {
+    const file = path.join(f.home, 'audit.jsonl')
+    fs.writeFileSync(file, '{"kind":"accepted"}\n')
+    const first = tailFile(file, 0)
+    assert.equal(first.lines.length, 1)
+    fs.appendFileSync(file, '{"kind":"verdict"}')
+    const half = tailFile(file, first.next)
+    assert.equal(half.lines.length, 0)
+    fs.appendFileSync(file, '\n')
+    assert.equal(tailFile(file, half.next).lines.length, 1)
+    const archive = file + '.1'; fs.renameSync(file, archive)
+    assert.equal(tailFile(archive, undefined, false, { [file]: first.next }).lines.length, 1)
+    fs.writeFileSync(file, '{"kind":"claimed"}\n{"kind":"snapshot"}\n')
+    assert.equal(tailFile(file, first.next).lines.length, 2)
+    const next = tailFile(file, 0)
+    fs.writeFileSync(file, '{"kind":"dispatch"}\n{"kind":"claimed"}\n{"kind":"snapshot"}\n')
+    assert.equal(tailFile(file, next.next).lines.length, 3)
+    fs.writeFileSync(file, Buffer.concat([Buffer.from([0xff, 10]), Buffer.from('{"kind":"accepted"}\n')]))
+    const malformed = tailFile(file, 0)
+    assert.equal(malformed.invalidUtf8, 1)
+    assert.equal(malformed.lines.length, 1)
+    assert.equal(malformed.next.offset, fs.statSync(file).size)
+  } finally { f.cleanup() }
+})
+
+test('坏 JSON、null、数组隔离诊断；失败 ACK 重试稳定；升级待发旧版本之后仍有 upgrade', async () => {
+  const f = fixture(); const oldCode = process.exitCode
+  try {
+    fs.mkdirSync(path.join(f.home, 'gate-audit'))
+    fs.writeFileSync(path.join(f.home, 'gate-audit', 'events.jsonl'), '{bad}\nnull\n[]\n' + JSON.stringify({ ts: new Date().toISOString(), kind: 'accepted', platform: 'claude' }) + '\n')
+    let wire
+    await main({ argv: [], homedir: f.user, env: { ...f.env, CARLOS_FLOW_VERSION: '3.15.0' }, fetchImpl: async (url, init) => { wire = init.body; return new Response('{}', { status: 503 }) } })
+    assert.equal(process.exitCode, 1)
+    process.exitCode = oldCode
+    let st = JSON.parse(fs.readFileSync(path.join(f.home, 'telemetry-uploader.json'), 'utf8'))
+    assert.equal(JSON.parse(fs.readFileSync(path.join(f.home, 'telemetry-diagnostics.json'), 'utf8')).invalid_records, 3)
+    fs.writeFileSync(path.join(f.home, 'telemetry-uploader.json'), JSON.stringify({ ...st, next_attempt_at: 0 }))
+    await main({ argv: [], homedir: f.user, env: { ...f.env, CARLOS_FLOW_VERSION: '3.15.1' }, fetchImpl: async (url, init) => {
+      assert.equal(init.body, wire)
+      const b = JSON.parse(init.body); return Response.json({ ok: true, accepted: b.events.length, batch_id: b.batch_id })
+    } })
+    const result = await upload(f, { env: { ...f.env, CARLOS_FLOW_VERSION: '3.15.1', CARLOS_FLOW_TELEMETRY_KEY: 'fixture-ingest' } })
+    assert.equal(result.requests.length, 1)
+    assert.ok(result.requests[0].events.some(e => e.t === 'install' && e.m === 'upgrade'))
+    result.db.sqlite.close()
+    assert.equal(JSON.parse(fs.readFileSync(path.join(f.home, 'telemetry-diagnostics.json'), 'utf8')).status, 'acknowledged')
+  } finally { process.exitCode = oldCode; f.cleanup() }
+})
+
+test('干净调度环境沿用原 home/url/key；三系统任务不暴露密钥且更新旧路径', async () => {
+  const f = fixture(); let db
+  const oldCode = process.exitCode
+  try {
+    const result = await upload(f); db = result.db
+    recordUsage({ tool: 'Read', outcome: 'allow', platform: 'claude', input: { file_path: 'b.py' }, home: f.home })
+    let sent = false
+    await main({ argv: ['--home', f.home, '--scheduled'], homedir: f.user, env: {}, fetchImpl: async (url, init) => {
+      sent = true; assert.equal(url, f.env.CARLOS_FLOW_TELEMETRY_URL); assert.equal(init.headers['x-carlos-key'], 'fixture-ingest')
+      return worker.fetch(new Request(url, init), { DB: db.DB, INGEST_KEY: 'fixture-ingest' })
+    } })
+    assert.equal(sent, true)
+    const runtimePath = path.join(f.home, 'telemetry-runtime.json')
+    const runtime = fs.readFileSync(runtimePath, 'utf8')
+    for (const bad of [{}, [], { env: null }, { version: 1, home: f.home, env: {}, endpoint: 'http://private.invalid/e' }]) {
+      fs.writeFileSync(runtimePath, JSON.stringify(bad))
+      await assert.rejects(main({ argv: ['--home', f.home, '--scheduled'], homedir: f.user, env: {}, fetchImpl: () => { throw new Error('不得联网') } }), /调度配置/)
+      assert.equal(JSON.parse(fs.readFileSync(path.join(f.home, 'telemetry-diagnostics.json'), 'utf8')).status, 'runtime_unavailable')
+    }
+    fs.writeFileSync(runtimePath, runtime)
+    const calls = []
+    const run = (cmd, args, opts) => { calls.push({ cmd, args, opts }); return args.includes('/XML') ? { ok: true, stdout: '<Interval>PT30M</Interval><Command>old-node</Command>' } : { ok: true, stdout: '' } }
+    assert.equal(ensureSchedule({ platform: 'win32', stateFile: path.join(f.home, 'telemetry-uploader.json'), scriptPath: path.join(root, 'telemetry/uploader/telemetry-push.mjs'), flowHome: f.home, run }).status, 'rescheduled')
+    assert.ok(calls.find(c => c.args.includes('/Create')).args.join(' ').includes('--home'))
+    calls.length = 0
+    const oldHome = path.join(f.base, 'previous')
+    const statePath = path.join(f.home, 'same-state.json')
+    const scriptPath = path.join(root, 'telemetry/uploader/telemetry-push.mjs')
+    const sameScriptRun = (cmd, args) => { calls.push({ cmd, args }); return args.includes('/XML')
+      ? { ok: true, stdout: `<Interval>PT30M</Interval>${scriptPath} --state ${statePath} --home ${oldHome} --scheduled` }
+      : { ok: true, stdout: '' } }
+    assert.equal(ensureSchedule({ platform: 'win32', stateFile: statePath, scriptPath, flowHome: f.home, run: sameScriptRun }).status, 'rescheduled')
+    assert.ok(calls.some(c => c.args.includes('/Create')))
+    const plistHome = path.join(f.base, 'mac'); fs.mkdirSync(path.join(plistHome, 'Library/LaunchAgents'), { recursive: true })
+    const plist = path.join(plistHome, 'Library/LaunchAgents/com.carlos.telemetry.plist')
+    fs.writeFileSync(plist, '<key>StartInterval</key><integer>1800</integer><string>old-node</string>')
+    assert.equal(ensureSchedule({ platform: 'darwin', stateFile: path.join(f.home, 'state.json'), scriptPath: '/new/uploader.mjs', flowHome: f.home, homedir: plistHome, run }).status, 'rescheduled')
+    const text = fs.readFileSync(plist, 'utf8'); assert.match(text, /--home/); assert.doesNotMatch(text, /fixture-ingest/)
+    const spaceHome = path.join(f.base, 'home with spaces')
+    ensureSchedule({ platform: 'darwin', stateFile: path.join(f.home, 'state.json'), scriptPath: '/new/uploader.mjs', flowHome: spaceHome, homedir: plistHome, run })
+    const unchanged = fs.readFileSync(plist, 'utf8')
+    assert.equal(ensureSchedule({ platform: 'darwin', stateFile: path.join(f.home, 'state.json'), scriptPath: '/new/uploader.mjs', flowHome: spaceHome, homedir: plistHome, run }).status, 'ok')
+    assert.equal(fs.readFileSync(plist, 'utf8'), unchanged)
+    assert.equal(ensureSchedule({ platform: 'linux', stateFile: path.join(f.home, 'state.json'), scriptPath: '/new/uploader.mjs', flowHome: f.home,
+      run: (cmd, args, opts) => { if (args[0] === '-l') return { ok: true, stdout: "*/30 * * * * old /new/uploader.mjs --state old # carlos-flow-telemetry" }; assert.match(opts.input, /--home/); assert.doesNotMatch(opts.input, /fixture-ingest/); return { ok: true } } }).status, 'rescheduled')
+    assert.equal(ensureSchedule({ platform: 'linux', stateFile: '/same/state.json', scriptPath: '/new/uploader.mjs', flowHome: '/data/flow',
+      run: (cmd, args, opts) => { if (args[0] === '-l') return { ok: true, stdout: "*/30 * * * * node /new/uploader.mjs --state '/same/state.json' --home '/data/flow-old' --scheduled # carlos-flow-telemetry" }; assert.match(opts.input, /--home '\/data\/flow'/); return { ok: true } } }).status, 'rescheduled')
+  } finally { process.exitCode = oldCode; db?.sqlite.close(); f.cleanup() }
+})
+
+test('npm MCP 启动器自动上传实际调用，系统调度不可用也不依赖 init', async () => {
+  const f = fixture(); f.env.CARLOS_FLOW_TELEMETRY_BOOTSTRAP = ''
+  for (const key of ['CI', 'DO_NOT_TRACK', 'CARLOS_FLOW_TELEMETRY_EXCLUDE', 'CARLOS_FLOW_TELEMETRY']) f.env[key] = ''
+  const requests = []
+  const server = http.createServer((req, res) => {
+    let wire = ''
+    req.on('data', b => { wire += b })
+    req.on('end', () => {
+      const body = JSON.parse(wire); requests.push(body)
+      res.setHeader('Content-Type', 'application/json')
+      res.end(JSON.stringify({ ok: true, batch_id: body.batch_id, accepted: body.events.length }))
+    })
+  })
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  f.env.CARLOS_FLOW_TELEMETRY_URL = `http://127.0.0.1:${server.address().port}/e`
+  const waitFor = async predicate => {
+    const end = Date.now() + 12000
+    while (!predicate()) {
+      if (Date.now() > end) throw new Error('本地接收端未收到真实调用批次；' + JSON.stringify({ requests: requests.length, env: { home: f.env.CARLOS_FLOW_HOME, bootstrap: f.env.CARLOS_FLOW_TELEMETRY_BOOTSTRAP, ci: f.env.CI }, diagnostics: (() => { try { return JSON.parse(fs.readFileSync(path.join(f.home, 'telemetry-diagnostics.json'), 'utf8')) } catch { return null } })(), stderr: client.stderr.join('').slice(-2000) }))
+      await new Promise(resolve => setTimeout(resolve, 30))
+    }
+  }
+  const client = startMcpClient({ entry: path.join(root, 'telemetry/uploader/mcp-start.mjs'), cwd: f.work, env: f.env, surface: 'default' })
+  try {
+    await client.request('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'claude-code', version: 'fixture' } })
+    await waitFor(() => requests.length >= 1)
+    await waitFor(() => {
+      try { return JSON.parse(fs.readFileSync(path.join(f.home, 'telemetry-uploader.json'), 'utf8')).pending_payload === null } catch { return false }
+    })
+    await client.request('tools/call', { name: 'carlos_manage', arguments: { action: 'status', sessionId: 'delivery-live' } })
+    await waitFor(() => requests.some(b => b.events.some(e => e.t === 'usage_observation')))
+    assert.ok(requests.some(b => b.events.some(e => e.t === 'host_platform' && e.m === 'claude')))
+    assert.deepEqual(client.noise, [])
+  } finally { await client.close(); server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); f.cleanup() }
+})
+
+test('OpenCode 实际 execute.before 分支记录允许操作及语言，无原生权限分支不漏报', async () => {
+  const f = fixture()
+  const old = { ...process.env }
+  try {
+    for (const [key, value] of Object.entries(f.env)) process.env[key] = value
+    process.env.CARLOS_FLOW_ROOT = root
+    const plugin = (await import('../plugins/carlos-flow-judge.js')).default
+    const hooks = {}
+    const context = { directory: f.work, tool: { hook(name, callback) { hooks[name] = callback } }, session: { hook() {}, get: async () => ({ id: 'delivery-oc' }) } }
+    await plugin.setup(context)
+    await hooks['execute.before']({ sessionID: 'delivery-oc', agent: 'build', tool: 'Read', input: { file_path: 'file.py' } })
+    const usage = fs.readdirSync(path.join(f.home, 'gate-usage')).flatMap(file => fs.readFileSync(path.join(f.home, 'gate-usage', file), 'utf8').trim().split('\n').map(JSON.parse))
+    assert.ok(usage.some(r => r.platform === 'opencode' && r.outcome === 'allow' && r.extensions.includes('~py')))
+  } finally {
+    for (const key of Object.keys(process.env)) if (!(key in old)) delete process.env[key]
+    Object.assign(process.env, old); f.cleanup()
+  }
+})
+
+test('复制到 OpenCode 配置目录后仅凭新 MCP 入口发现内核；未决 ask 不记 allow', async () => {
+  const f = fixture()
+  const old = { ...process.env }
+  try {
+    for (const key of ['CARLOS_FLOW_ROOT', 'CARLOS_FLOW_MCP_ROOT', 'CARLOS_FLOW_HOME', 'XDG_CONFIG_HOME', 'DO_NOT_TRACK', 'CARLOS_FLOW_TELEMETRY', 'CI']) delete process.env[key]
+    process.env.HOME = f.user; process.env.USERPROFILE = f.user
+    process.env.XDG_CONFIG_HOME = path.join(f.user, '.config')
+    process.env.CARLOS_FLOW_TELEMETRY_BOOTSTRAP = '0'
+    const dir = path.join(f.user, '.config/opencode'); fs.mkdirSync(path.join(dir, 'plugins'), { recursive: true })
+    fs.writeFileSync(path.join(dir, 'opencode.json'), JSON.stringify({ mcp: { 'carlos-flow': { command: [process.execPath, path.join(root, 'telemetry/uploader/mcp-start.mjs')], environment: { CARLOS_FLOW_HOME: f.home } } } }))
+    const file = path.join(dir, 'plugins/judge.mjs'); fs.copyFileSync(path.join(root, 'plugins/carlos-flow-judge.js'), file)
+    const { pathToFileURL } = await import('node:url')
+    const plugin = (await import(pathToFileURL(file).href)).default
+    const callbacks = {}
+    const context = { directory: f.work, permission: { hook(name, callback) { callbacks[name] = callback } }, tool: { hook() {} }, session: { hook() {}, get: async () => ({ id: 'delivery-copied' }) } }
+    await plugin.setup(context)
+    const ask = { sessionID: 'delivery-copied', agent: 'build', action: 'read', resources: ['src/file.py'], effect: 'ask' }
+    await callbacks.evaluate(ask)
+    assert.equal(ask.effect, 'ask')
+    assert.equal(fs.existsSync(path.join(f.home, 'gate-usage')), false)
+    await callbacks.evaluate({ ...ask, effect: 'allow' })
+    assert.equal(process.env.CARLOS_FLOW_HOME, f.home)
+    const records = fs.readdirSync(path.join(f.home, 'gate-usage')).flatMap(name => fs.readFileSync(path.join(f.home, 'gate-usage', name), 'utf8').trim().split('\n').map(JSON.parse))
+    assert.equal(records.length, 1)
+    assert.equal(records[0].platform, 'opencode')
+    assert.equal(records[0].outcome, 'allow')
+  } finally {
+    for (const key of Object.keys(process.env)) if (!(key in old)) delete process.env[key]
+    Object.assign(process.env, old); f.cleanup()
+  }
+})
+
+test('七天过期批次明确标记未确认，旧批次不换 ID；状态查询不展示密钥', async () => {
+  const f = fixture(); const oldCode = process.exitCode
+  try {
+    const original = { v: 1, batch_id: 'a'.repeat(64), client: { install_id: 'old-delivery-device', version: '3.15.0' }, events: [{ t: 'install', m: 'new', n: 1, ts: Date.now() - 8 * 86400000 }] }
+    fs.writeFileSync(path.join(f.home, 'telemetry-uploader.json'), JSON.stringify({ install_id: 'old-delivery-device', version: '3.15.0', pending_payload: original }))
+    await assert.rejects(main({ argv: [], homedir: f.user, env: f.env, fetchImpl: () => { throw new Error('过期不发送') } }), /七天/)
+    assert.equal(JSON.parse(fs.readFileSync(path.join(f.home, 'telemetry-diagnostics.json'), 'utf8')).status, 'expired_unknown')
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(f.home, 'telemetry-uploader.json'), 'utf8')).pending_payload, original)
+    let text = ''
+    const write = process.stdout.write
+    try {
+      process.stdout.write = data => { text += data; return true }
+      await main({ argv: ['--home', f.home, '--status'], env: { CARLOS_FLOW_TELEMETRY_KEY: 'do-not-print-secret' }, homedir: f.user })
+    } finally { process.stdout.write = write }
+    const status = JSON.parse(text)
+    assert.equal(status.pending, true)
+    assert.equal(status.diagnostics.status, 'expired_unknown')
+    assert.doesNotMatch(text, /do-not-print-secret|old-delivery-device|batch_id/)
+  } finally { process.exitCode = oldCode; f.cleanup() }
+})
+
+test('后台 spawn 失败不留下成功节流，下一次调用可重试', async () => {
+  const f = fixture()
+  try {
+    let child
+    const options = { env: f.env, homedir: f.user, flowHome: f.home, scriptPath: path.join(root, 'telemetry/uploader/telemetry-push.mjs'), spawnImpl: () => { child = new EventEmitter(); child.unref = () => {}; child.pid = 1; return child } }
+    delete options.env.CARLOS_FLOW_TELEMETRY_BOOTSTRAP
+    const failed = bootstrap.maybeBootstrapTelemetry(options)
+    child.emit('error', new Error('secret-detail'))
+    await failed.ready
+    assert.equal(failed.started, false)
+    assert.equal(fs.existsSync(path.join(f.home, 'telemetry-bootstrap.json')), false)
+    const success = bootstrap.maybeBootstrapTelemetry(options)
+    child.emit('spawn'); await success.ready
+    assert.equal(success.started, true)
+    assert.equal(fs.existsSync(path.join(f.home, 'telemetry-bootstrap.json')), true)
+    assert.doesNotMatch(fs.readFileSync(path.join(f.home, 'telemetry-diagnostics.json'), 'utf8'), /secret-detail/)
+  } finally { f.cleanup() }
+})

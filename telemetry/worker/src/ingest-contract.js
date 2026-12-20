@@ -10,6 +10,8 @@ const tools = `carlos_task.start carlos_task.start.doc carlos_task.claim carlos_
 const blocks = `no_card no_card_blocked scope_violation dangerous_shell system_protected system_tamper shell_tool_no_card shell_tool_out_of_scope shell_redirect_no_card shell_redirect_out_of_scope shell_write_unresolved shell_redirect_unresolved hook_error inline_script_write_no_card no_path invalid_path blocked verdict_denied claim_denied new_files_boundary_violation doc_baseline_failed dispatch_project_root_missing dispatch_project_root_mismatch activation_gate_held falsify_denied command_denied verdict_overwrite bypass_denied scope_self_authorized_rejected carlos_bash_denied whitelist_no_scope whitelist_violation whitelist_no_path git_force_push git_reset_hard nag_credential_write nag_gate_state_write nag_scale_escalation nag_danger_shell hook_unknown unknown`;
 const extensions = `js mjs cjs ts tsx jsx py pyw java go rs c cpp h cs php rb swift kt dart html css scss less vue svelte json yaml yml toml xml sql sh bash ps1 cmd bat md txt mts cts ipynb r rmd scala lua ex exs jsonc jsonl ini cfg conf properties lock csv tsv log rst adoc pdf png jpg jpeg gif webp svg ico zip gz tgz db sqlite sqlite3 other unknown_extension extensionless dotfile dockerfile makefile env`;
 export const DIMENSIONS = {
+  // 实际工具调用或 before-hook 观察，允许只证明判定已发生，不冒充执行完成。
+  usage_observation: new Set(['allow', 'deny', 'error']),
   tool_call: new Set(tools.split(' ').map(s => s.replace(/\./g, '~'))),
   block: new Set([...blocks.split(' '), ...Array.from({ length: 16 }, (_, i) => 'rule_r' + (i + 1)), 'rule_unknown']),
   install: new Set(['new', 'upgrade']),

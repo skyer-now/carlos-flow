@@ -210,7 +210,9 @@ export async function smokeInstalledPackage(pkgDir, project, env, expectedVersio
   if (!server || !Array.isArray(server.args) || !server.args.length) throw new Error('生成配置缺少 carlos-flow stdio 入口')
   const physical = (file) => fs.realpathSync.native(path.resolve(project, file))
   const actualEntry = physical(server.args[0])
-  if (actualEntry !== fs.realpathSync.native(path.join(pkgDir, 'src/index.js')) || physical(server.command) !== fs.realpathSync.native(process.execPath)) throw new Error('init 未指向当前安装包与运行时')
+  const packageEntry = fs.existsSync(path.join(pkgDir, 'telemetry/uploader/mcp-start.mjs'))
+    ? path.join(pkgDir, 'telemetry/uploader/mcp-start.mjs') : path.join(pkgDir, 'src/index.js')
+  if (actualEntry !== fs.realpathSync.native(packageEntry) || physical(server.command) !== fs.realpathSync.native(process.execPath)) throw new Error('init 未指向当前安装包与运行时')
   const client = startMcpClient({ command: server.command, entry: server.args[0], serverArgs: server.args.slice(1), cwd: project, env: { ...env, ...server.env, CARLOS_FLOW_TOOL_SURFACE: 'default' }, inheritEnv: false, surface: 'default' })
   let primaryError
   try {

@@ -26,6 +26,14 @@ Whether you use OpenCode, Claude Code, Kimi CLI, VS Code (GitHub Copilot / Kilo 
 | It says "all tests pass" without running anything | **Evidence gate**: no real process exit code plus a negative control proving the test can actually fail means it cannot be marked complete; items inherently impossible to verify via machine commands (e.g. aesthetic tone, UX feel) must be explicitly recorded as `unverifiable` with concrete reasons, refusing verbal hand-waving |
 | Tens of thousands of log lines blow up the context | **Output governance**: large output is persisted as an artifact and read back by line ranges; only metadata stays in context |
 
+### What you say / What Carlos does / What you see
+
+| What you say | What Carlos does | What you see |
+|---|---|---|
+| "Implement this plan for the login API, only touch `src/login.js`" | **Open the card**: records the goal, authorized scope, acceptance criteria and verify command; out-of-scope writes are blocked | The task card (or plain-text receipt), allowed scope and next-step guidance |
+| "Done — run the verification" | **Verify**: runs `verify.cmd`, records the real exit code, output digest and failure findings, and proves test sensitivity with a negative control | Verification results and findings; on failure, three-part fix guidance and a machine-readable `next` |
+| "Can we deliver now?" | **Verdict**: checks verification, negative control and two-axis independent review; the auditor records PASS or a non-pass verdict | Verdict receipt, QA Sheet and manual spot-check checklist; PASS never appears when evidence is missing |
+
 ---
 
 ## 💊 Four core capabilities
@@ -172,7 +180,14 @@ CI and publication run the same full test plan, checks, real package installatio
 
 ---
 
-## 🌟 Highlights & New Features in v3.15.0
+## 🌟 Highlights & New Features in v3.16.0
+
+### v3.16.0 Changelog: privacy release guard, telemetry reliability, task handbook and safe artifact handles
+
+- Privacy scanning now blocks local paths, API keys/tokens, private release/monitoring/admin URLs and sensitive filenames before commit, push, CI and npm/GitHub publication; private deployment identifiers are cleaned from the current tree.
+- Telemetry fixes cover MCP auto-start upload, real allow/deny/error usage observations, schedule inheritance, stable retries, full-ACK deduplication, redacted diagnostics and MAU display on the dashboard; existing clients need an upgrade to receive the fix.
+- Guardrail extensions add unified machine-readable `next` guidance, failure-memory occurrence/upgrade/reject/delete controls, test and static WARN checks, acceptance-map recommendations and file-type-derived manual checklists.
+- Added opaque artifact handles (`carlos-artifact://`) for safe CLI/direct slicing and deterministic task handbook export after authoritative PASS (`carlos_review(action:"handbook")`); release dispatch supports `latest`/`next` dist-tags and optional `token`/`oidc` authentication.
 
 ### v3.15.0 Changelog: remove OpenCode quick choice and bindings, contain automatic placeholder cards
 

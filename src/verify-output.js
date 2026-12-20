@@ -42,6 +42,12 @@ const sha = (text) => createHash('sha256').update(text).digest('hex')
 const ARTIFACT_DIR_RE = /^[a-f0-9]{64}-[a-f0-9]{32}-p\d+$/ // <sha256(sessionId)>-<32hex>-p<pid>
 const ARTIFACT_FILE_NAME = 'available-output.json' // 本插件唯一写入的工件文件名
 const ARTIFACT_READ_MAX_BYTES = 8 * 1024 * 1024 // 单次读取上限，避免超大文件直接进上下文
+const ARTIFACT_HANDLE_PREFIX = 'carlos-artifact://' // 不透明工件句柄 URI 前缀
+const ARTIFACT_HANDLE_RE = /^[a-f0-9]{64}$/ // 32 字节随机句柄（仅小写十六进制）
+const ARTIFACT_HANDLE_DIR_NAME = 'verify-output-handles' // 句柄登记目录（与工件目录同属 FLOW_HOME）
+const ARTIFACT_HANDLE_MAX_FILES = 60 // 句柄登记最多保留条数
+const ARTIFACT_HANDLE_FILE_MAX_BYTES = 4096 // 单条登记文件上限
+const securedHandleDirs = new Set() // 已在本进程收紧权限的句柄目录，避免重复 icacls
 
 // 路径比较口径：Windows 大小写不敏感，真实长名与句柄大小写可能不同。
 const samePath = (a, b) => process.platform === 'win32'
@@ -102,7 +108,15 @@ function resolveArtifactForReadUnguarded(uri, flowHome, sessionId) {
   if (!dirName.startsWith(sha(String(sid)) + '-')) {
     return { ok: false, error: '该工件不属于当前会话' }
   }
+  return resolveArtifactDirForRead(flowHome, dirName)
+}
 
+function resolveArtifactDirForRead(flowHome, dirName) {
+  if (!ARTIFACT_DIR_RE.test(String(dirName || ''))) {
+    return { ok: false, error: '工件目录名不符合本插件生成规则' }
+  }
+  const base = path.resolve(flowHome, 'verify-output')
+  const target = path.join(base, dirName, ARTIFACT_FILE_NAME)
   let baseStat
   let dirStat
   let fileStat
@@ -125,7 +139,6 @@ function resolveArtifactForReadUnguarded(uri, flowHome, sessionId) {
   if (fileStat.size > ARTIFACT_READ_MAX_BYTES) {
     return { ok: false, error: `工件超过单次读取上限 ${ARTIFACT_READ_MAX_BYTES} 字节` }
   }
-
   // 真实路径必须与句柄逐段一致：短名、大小写别名、junction 都会在这里被拒。
   let realBase
   let realTarget
@@ -145,8 +158,125 @@ function resolveArtifactForReadUnguarded(uri, flowHome, sessionId) {
   if (!samePath(path.dirname(realTarget), path.join(realBase, dirName))) {
     return { ok: false, error: '工件所在目录与句柄不一致，拒绝读取' }
   }
-
   return { ok: true, path: target }
+}
+
+function handleProof(handle, dirName, sessionHash, artifactHash) {
+  return sha(['carlos-artifact-handle-v1', handle, dirName, sessionHash, artifactHash].join('\n'))
+}
+
+function handleBase(flowHome) {
+  return path.resolve(flowHome, ARTIFACT_HANDLE_DIR_NAME)
+}
+
+async function ensureHandleBase(flowHome) {
+  const base = handleBase(flowHome)
+  guard(flowHome)
+  try { fs.mkdirSync(base, { mode: 0o700 }) } catch (e) { if (e.code !== 'EEXIST') throw e }
+  guard(base)
+  if (!securedHandleDirs.has(base)) {
+    await privateDirectory(base)
+    securedHandleDirs.add(base)
+  }
+  return base
+}
+
+function pruneHandleFiles(base) {
+  try {
+    const entries = fs.readdirSync(base, { withFileTypes: true })
+      .filter((e) => e.isFile() && /^[a-f0-9]{64}\.json$/.test(e.name))
+      .map((e) => {
+        const full = path.join(base, e.name)
+        try { return { full, mtimeMs: fs.lstatSync(full).mtimeMs } } catch { return null }
+      })
+      .filter(Boolean)
+      .sort((a, b) => b.mtimeMs - a.mtimeMs)
+    for (const item of entries.slice(ARTIFACT_HANDLE_MAX_FILES)) {
+      try { fs.unlinkSync(item.full) } catch {}
+    }
+  } catch {}
+}
+
+async function issueArtifactHandle({ flowHome, dirName, sessionId, artifactSha256 }) {
+  const base = await ensureHandleBase(flowHome)
+  const handle = randomBytes(32).toString('hex')
+  const sessionHash = sha(String(sessionId ?? 'unknown'))
+  const record = {
+    v: 1,
+    dir: dirName,
+    session_sha256: sessionHash,
+    artifact_sha256: artifactSha256,
+    created_at: Date.now(),
+    proof: handleProof(handle, dirName, sessionHash, artifactSha256),
+  }
+  const file = path.join(base, sha(handle) + '.json')
+  const fd = fs.openSync(file, 'wx', 0o600)
+  try {
+    fs.writeFileSync(fd, JSON.stringify(record), 'utf8')
+    fs.fsyncSync(fd)
+  } finally {
+    fs.closeSync(fd)
+  }
+  pruneHandleFiles(base)
+  return { handle: ARTIFACT_HANDLE_PREFIX + handle, handle_sha256: sha(handle), file }
+}
+
+/**
+ * 通过不透明随机句柄读取工件（CLI/直连安全路径）：
+ * 句柄仅由本插件签发，不包含路径；登记文件按 sha256(handle) 索引，且用
+ * 包含句柄本身的 proof 防篡改。读前重新校验目录归属、符号链接、文件指纹。
+ * URI 形如 `carlos-artifact://<64 hex>`，不接受调用方传入的路径。
+ */
+export function resolveArtifactForHandle(input) {
+  try {
+    const opts = input && typeof input === 'object' ? input : {}
+    const flowHome = opts.flowHome
+    const uri = String(opts.handle ?? opts.uri ?? '').trim()
+    if (typeof flowHome !== 'string' || !flowHome.trim()) return { ok: false, error: '未提供工件根目录' }
+    if (!uri.startsWith(ARTIFACT_HANDLE_PREFIX)) return { ok: false, error: '工件句柄格式不合法' }
+    const handle = uri.slice(ARTIFACT_HANDLE_PREFIX.length)
+    if (!ARTIFACT_HANDLE_RE.test(handle)) return { ok: false, error: '工件句柄格式不合法' }
+    const base = handleBase(flowHome)
+    let baseStat
+    try { baseStat = fs.lstatSync(base) } catch { return { ok: false, error: '工件句柄不存在或已清理' } }
+    if (!baseStat.isDirectory() || baseStat.isSymbolicLink()) {
+      return { ok: false, error: '工件句柄目录不安全，拒绝读取' }
+    }
+    const recFile = path.join(base, sha(handle) + '.json')
+    let recStat
+    try { recStat = fs.lstatSync(recFile) } catch { return { ok: false, error: '工件句柄不存在或已清理' } }
+    if (!recStat.isFile() || recStat.isSymbolicLink() || recStat.size > ARTIFACT_HANDLE_FILE_MAX_BYTES) {
+      return { ok: false, error: '工件句柄登记不安全，拒绝读取' }
+    }
+    let rec
+    try { rec = JSON.parse(fs.readFileSync(recFile, 'utf8')) } catch { return { ok: false, error: '工件句柄登记无法解析' } }
+    if (!rec || typeof rec !== 'object' || rec.v !== 1) return { ok: false, error: '工件句柄登记版本不支持' }
+    if (typeof rec.dir !== 'string' || !ARTIFACT_DIR_RE.test(rec.dir) ||
+        typeof rec.session_sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(rec.session_sha256) ||
+        typeof rec.artifact_sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(rec.artifact_sha256) ||
+        typeof rec.proof !== 'string' || !/^[a-f0-9]{64}$/.test(rec.proof)) {
+      return { ok: false, error: '工件句柄登记字段不合法' }
+    }
+    if (rec.proof !== handleProof(handle, rec.dir, rec.session_sha256, rec.artifact_sha256)) {
+      return { ok: false, error: '工件句柄校验失败' }
+    }
+    const resolved = resolveArtifactDirForRead(flowHome, rec.dir)
+    if (resolved.ok !== true) return resolved
+    let content
+    try { content = fs.readFileSync(resolved.path) } catch { return { ok: false, error: '工件不存在或已按保留周期清理' } }
+    if (sha(content) !== rec.artifact_sha256) {
+      return { ok: false, error: '工件内容与句柄登记的指纹不一致，拒绝读取' }
+    }
+    return {
+      ok: true,
+      path: resolved.path,
+      session_sha256: rec.session_sha256,
+      artifact_sha256: rec.artifact_sha256,
+      handle_sha256: sha(handle),
+    }
+  } catch (e) {
+    return { ok: false, error: '工件句柄校验异常，拒绝读取' }
+  }
 }
 
 // 诊断同样有界，防止巨大异常绕过保护。
@@ -421,6 +551,19 @@ export async function presentVerifyOutput(result, { flowHome, sessionId, outputH
     fs.writeFileSync(path.join(dir, '.published'), '', { flag: 'wx', mode: 0o600 })
     activeArtifacts.delete(dir)
     const retention = pruneArtifacts(base, { protect: dir })
+    let handle = null
+    let handleError = null
+    try {
+      const issued = await issueArtifactHandle({
+        flowHome,
+        dirName: path.basename(dir),
+        sessionId,
+        artifactSha256: sha(available),
+      })
+      handle = issued.handle
+    } catch (e) {
+      handleError = bounded(errorText(e))
+    }
 
     return {
       ...original,
@@ -437,6 +580,8 @@ export async function presentVerifyOutput(result, { flowHome, sessionId, outputH
           path: file,
           bytes: Buffer.byteLength(available, 'utf8'),
           sha256: sha(available),
+          handle,
+          ...(handleError ? { handle_error: handleError } : {}),
           available: true,
           availability_scope: 'at_publication',
           retention_may_remove: true,

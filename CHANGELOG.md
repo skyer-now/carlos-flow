@@ -1,3 +1,13 @@
+## [3.16.0] - 2026-12-20 — 隐私发布护栏、真实使用遥测可靠性、任务手册与安全工件句柄
+
+- **推送/发布前隐私过滤**：新增 `scripts/check-private-data.mjs` 与 `npm run check:privacy`，扫描本机路径、文档目录/UNC/WSL 路径、多厂商 API key/Token、私钥、凭据赋值、个人邮箱/手机号、私有发布/监控/管理后台 URL、内网主机与敏感文件名；配置损坏 fail-closed，命中输出脱敏。pre-commit、pre-push、CI `test-plan --checks`、Release 发布 job 与 `prepublishOnly` 全部自动触发；`docs/PRIVACY_RELEASE_GUARD.md` 说明完整规则、本地私有配置与触发矩阵。同步清理公开树中的私有部署标识与本机路径，停止跟踪 `carlos-mcp.json`。
+- **遥测真实使用数据与可诊断可靠性**：补齐 MCP 自动启动上传器；MCP、Claude/Kimi/OpenCode 的允许、拒绝与异常产生独立使用观察记录（含宿主与有限语言标签，不记录路径/命令/内容/会话标识）；系统调度继承状态目录与接收端配置、旧任务迁移、文件旋转/替换游标与完整 ACK 确认；失败保留稳定批次与退避，`--status` 输出脱敏诊断；看板总览补齐 MAU 显示与使用观察聚合。
+- **护栏扩展**：高频拒绝统一附带机器可读 `next`（文本 `NEXT:` 与 `structuredContent.next`）；失败记忆统计出现次数、达到阈值生成升级建议并支持逐条驳回/删除；审查路径新增测试删除/断言退化/verify.cmd 被改 WARN，以及空 catch 与缺少 `windowsHide` 静态 WARN；从权威 PASS 任务卡自动沉淀验收地图（仅推荐不代填）；QA Sheet 人工点验清单按文件类型派生最多 3 条；提供可选 CI/钩子模板与短原则索引。
+- **CLI 安全工件句柄（原 B6）**：大输出工件新增不透明句柄 `carlos-artifact://<64位十六进制>`，登记在 FLOW_HOME 且带 proof 与文件指纹校验；CLI/直连无需可信会话上下文即可按句柄读取，宿主跨会话使用被拒；路径读取仍要求可信会话身份，不放宽任意路径读取。
+- **任务手册确定性导出（原 B10）**：`carlos_review(action:"handbook")` 导出权威 PASS 后的 Markdown 任务手册到 `CARLOS_FLOW_HOME/task-handbooks/`；不调用大模型、不自动采集、不重跑命令；带 schema 版本、递增序号、基线 commit、目标/文件角色/验证与负对照退出码，落盘前脱敏，重复导出幂等、变化后追加并累计去重，拒绝 `.git` 目录段。
+- **发布流水线选项（原 B8/B9）**：`workflow_dispatch` 支持 `npm_tag`（`latest`/`next`）与 `publish_auth`（`token`/`oidc`）；`next` 发布预发布 dist-tag 且不替换 latest，发布后核对 registry 目标 dist-tag；OIDC 模式需先在 npmjs.com 配置 Trusted Publisher，默认仍为 token 模式；所有模式发布前均执行隐私过滤。
+- **边界**：真实宿主界面点击、原生双击 Ctrl、线上已安装旧客户端自动升级仍需各自通道证据；OIDC 免令牌发布需外部 npm 配置后才可用。本版本不把本地测试或 CI 通过当作真实用户全部接收的证明。
+
 ## [3.15.0] - 2026-12-19 — 移除 OpenCode 快捷选择与绑定，收敛自动占位卡并保留纯文本提示
 
 - **移除快捷选择与跨会话绑定**：删除 OpenCode 插件的 `1/2` 待选状态、用户消息改写、候选卡提示与 `opencode-bindings.json` 读写/清理；用户回复 `1/2` 不再用于选卡，按普通消息处理。遗留绑定表不再读取或改写，也不主动删除已有文件。
@@ -5,6 +15,7 @@
 - **自动占位卡收口**：`flow_trigger_check` 新增可选 `opencodeHost` 参数并由 OpenCode 触发插件传入；当前会话无卡且项目已有活跃卡时（当前会话已结案旧卡明确新需求换卡除外）不自动新建占位卡，返回 `skip_reason: "project_has_active_cards"`、候选卡摘要并写审计事件；触发插件通过系统上下文向模型提供纯文本已有卡列表（含 `sessionId` 与范围，供模型识别），要求模型在回复中转述给用户（只展示目标、范围，不展示 `sessionId`，不要求回复数字）。用户迁移：继续某张卡可直接说“继续<目标>那张卡”，新任务直接说“这是新任务”；新任务先确认改动文件、验收与验证方式，再调用 `flow_submit_requirement` 新建任务卡。其它宿主不传该标记，行为不变；项目无活跃卡时仍自动开占位卡。
 - **保留**：只读兜底、唯一活跃卡自动补 `sessionId`、任务卡有效口径与 mtime 预筛性能优化、模式口令/检查点提醒/四类故障文本提示；OpenCode 不提供原生可视化卡片推送。
 - **测试**：更新 OpenCode 插件回归（22 项），覆盖移除 `1/2` 改写、自有占位卡不阻断唯一活跃卡、项目已有活跃卡不新建占位卡、多卡纯文本提示、遗留绑定表忽略、其它宿主兼容及原有边界。
+- **更正（Claude Code 钩子表述）**：`src/judge/claude-code-hook.mjs` 是未接线的实验脚本，`init --target claude` 不会安装它，也不参与门禁；实际生效的是 `plugins/carlos-flow-claude-hook.cjs` 的 PreToolUse。3.6.0 历史条目保留不改，仅更正当前状态说明。
 - **发布结果（2026-12-19）**：`main` 与 tag `v3.15.0` 已推送（提交 `c1c9d32`）；npm `carlos-flow@3.15.0`（`latest=3.15.0`）；GitHub Release `v3.15.0` 已发布；Release 工作流运行 `50498159929` 三平台验证与发布全部成功；本地全量测试、检查与变异负对照 28/28 通过。
 
 ## [3.14.0] - 2026-12-18 — OpenCode 会话任务卡绑定、只读兜底与绑定清理
@@ -643,8 +654,8 @@
 
 ### 🛡️ 安全与合规 | Security & Compliance
 
-- **清除公共插件包内的个人本机路径**：Cindy 插件市场驳回 v3.4.14 时给出的理由是「新增的 `sync/resolve-npm-path.cjs` 硬编码了作者本机路径（`D:\dev-env\node-v22.23.4-win-x64`）。当前打包检查对 `sync/` 仅告警，而说明中指出 Forge 可能将其打入包。请删除该本机调试脚本，或改为通用配置并确保 `sync/` 不进入公共插件产物；同时在实际打包产物检查中确认不含个人路径后重新提交。」
-  - **`sync/` 已整体移出包树**：它是本机同步守护脚本（gitignore 的本地运维工具），与门禁运行时无关，却被 Forge 整目录打包。现已迁到包树之外的位置（`D:/cindy/publish-output/carlos-local-ops/sync`），守护脚本本身改为路径通用（不再硬编码任何本机路径，日志写到 `~/.carlos-flow/logs/`），本地自动化能力保留。
+- **清除公共插件包内的个人本机路径**：Cindy 插件市场驳回 v3.4.14 时给出的理由是「新增的 `sync/resolve-npm-path.cjs` 硬编码了作者本机路径（`<开发机路径>`）。当前打包检查对 `sync/` 仅告警，而说明中指出 Forge 可能将其打入包。请删除该本机调试脚本，或改为通用配置并确保 `sync/` 不进入公共插件产物；同时在实际打包产物检查中确认不含个人路径后重新提交。」
+  - **`sync/` 已整体移出包树**：它是本机同步守护脚本（gitignore 的本地运维工具），与门禁运行时无关，却被 Forge 整目录打包。现已迁到包树之外的位置（`<开发机路径>`），守护脚本本身改为路径通用（不再硬编码任何本机路径，日志写到 `~/.carlos-flow/logs/`），本地自动化能力保留。
   - **检测脚本改为运行时推导**：`scripts/full-audit.mjs` 与 `scripts/verify-install-e2e.sh` 原先用「拼接字面量」表示个人路径模式——这本身就等于把作者用户名/工具链路径写进随包分发的脚本。现改为运行时推导（当前家目录 / 当前工具链目录 / 仓库上级目录），既不泄露任何人的环境，又能在**任何**机器上查出**那台机器**的路径；测试夹具（`C:/xxx`、`/home/bob` 之类）不会误报。
   - **文档与版本历史通用化**：`docs/` 与 `CHANGELOG.md` 中残留的开发机证据目录、用户名路径统一改为通用占位符，历史修复记录本身完整保留。
 
@@ -1784,7 +1795,7 @@
 | T-58 | `scripts/verify-install-e2e.sh` 里路径内插进 `node -e` 字符串 | Windows 路径含**反斜杠与空格** → 被拆坏，测试在 Windows 上假失败（实测 tools/list 返回 0 个工具） | 路径一律经**环境变量**传给 node 进程；包目录布局多平台探测（lib/node_modules、node_modules、Lib/…） |
 
 > 补充：另修正 `verify-activation-e2e.sh` 的跨仓串味（opencode 包里原本指向 cindy 仓），
-> 以及 README 里 `D:/dev-env/rea`、`ghidra`、`jdk` 等开发机路径（全部换成通用示例）。
+> 以及 README 里 `<开发机路径>`、`ghidra`、`jdk` 等开发机路径（全部换成通用示例）。
 
 
 
@@ -1855,4 +1866,14 @@
 - `runVerifyCommand` 不再硬编码 `cmd.exe`（Linux/macOS 上命令根本没跑，exitCode=127，门禁失守）
 - OpenCode DB 路径多路探测（XDG / macOS 原生 / Windows APPDATA），修复 macOS/Windows 读不到用户原话
 - npm 包补入 `scripts/` 目录 —— 装包后 `npm run test:e2e` 不再因缺文件失败
+
+## [3.16.0] - 2026-12-20 — 隐私发布护栏、真实使用遥测可靠性、任务手册与安全工件句柄
+
+- **推送/发布前隐私过滤**：新增 `scripts/check-private-data.mjs` 与 `npm run check:privacy`，扫描本机路径、文档目录/UNC/WSL 路径、多厂商 API key/Token、私钥、凭据赋值、个人邮箱/手机号、私有发布/监控/管理后台 URL、内网主机与敏感文件名；配置损坏 fail-closed，命中输出脱敏。pre-commit、pre-push、CI `test-plan --checks`、Release 发布 job 与 `prepublishOnly` 全部自动触发；`docs/PRIVACY_RELEASE_GUARD.md` 说明完整规则、本地私有配置与触发矩阵。同步清理公开树中的私有部署标识与本机路径，停止跟踪 `carlos-mcp.json`。
+- **遥测真实使用数据与可诊断可靠性**：补齐 MCP 自动启动上传器；MCP、Claude/Kimi/OpenCode 的允许、拒绝与异常产生独立使用观察记录（含宿主与有限语言标签，不记录路径/命令/内容/会话标识）；系统调度继承状态目录与接收端配置、旧任务迁移、文件旋转/替换游标与完整 ACK 确认；失败保留稳定批次与退避，`--status` 输出脱敏诊断；看板总览补齐 MAU 显示与使用观察聚合。
+- **护栏扩展**：高频拒绝统一附带机器可读 `next`（文本 `NEXT:` 与 `structuredContent.next`）；失败记忆统计出现次数、达到阈值生成升级建议并支持逐条驳回/删除；审查路径新增测试删除/断言退化/verify.cmd 被改 WARN，以及空 catch 与缺少 `windowsHide` 静态 WARN；从权威 PASS 任务卡自动沉淀验收地图（仅推荐不代填）；QA Sheet 人工点验清单按文件类型派生最多 3 条；提供可选 CI/钩子模板与短原则索引。
+- **CLI 安全工件句柄（原 B6）**：大输出工件新增不透明句柄 `carlos-artifact://<64位十六进制>`，登记在 FLOW_HOME 且带 proof 与文件指纹校验；CLI/直连无需可信会话上下文即可按句柄读取，宿主跨会话使用被拒；路径读取仍要求可信会话身份，不放宽任意路径读取。
+- **任务手册确定性导出（原 B10）**：`carlos_review(action:"handbook")` 导出权威 PASS 后的 Markdown 任务手册到 `CARLOS_FLOW_HOME/task-handbooks/`；不调用大模型、不自动采集、不重跑命令；带 schema 版本、递增序号、基线 commit、目标/文件角色/验证与负对照退出码，落盘前脱敏，重复导出幂等、变化后追加并累计去重，拒绝 `.git` 目录段。
+- **发布流水线选项（原 B8/B9）**：`workflow_dispatch` 支持 `npm_tag`（`latest`/`next`）与 `publish_auth`（`token`/`oidc`）；`next` 发布预发布 dist-tag 且不替换 latest，发布后核对 registry 目标 dist-tag；OIDC 模式需先在 npmjs.com 配置 Trusted Publisher，默认仍为 token 模式；所有模式发布前均执行隐私过滤。
+- **边界**：真实宿主界面点击、原生双击 Ctrl、线上已安装旧客户端自动升级仍需各自通道证据；OIDC 免令牌发布需外部 npm 配置后才可用。本版本不把本地测试或 CI 通过当作真实用户全部接收的证明。
 

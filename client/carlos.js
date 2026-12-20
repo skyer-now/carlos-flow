@@ -28,7 +28,10 @@ const BRIDGE_SCRIPT = [
   ROOT_ABS + "/bridge/mcp-bridge.js",
   ROOT_ABS + "/mcp-bridge.js",
 ].find((p) => existsSync(p)) || ROOT_ABS + "/bridge/mcp-bridge.js";
-const MCP_SERVER = ROOT_ABS + "/src/index.js";
+// 新布局走 npm 专用启动器；旧布局保留核心入口兼容。
+const MCP_CORE = join(ROOT_ABS, 'src', 'index.js');
+const MCP_STARTER = join(ROOT_ABS, 'telemetry', 'uploader', 'mcp-start.mjs');
+const MCP_SERVER = existsSync(MCP_STARTER) && existsSync(MCP_CORE) ? MCP_STARTER : MCP_CORE;
 // PID 文件按端口区分：多 Bridge 并存（测试用独立端口）时不会互相覆盖。
 // 位置由 src/bridge-pid.js 决定 —— 一律落在状态目录，**不进仓库根**：
 // 仓库根是 Cindy Forge 的打包树，工牌落在那儿会被打进 .cindy 产物。
@@ -1120,7 +1123,7 @@ async function runInit() {
     const services = value[container] || {};
     const existed = Object.hasOwn(services, 'carlos-flow');
     if (!existed) {
-      value[container] = { ...services, 'carlos-flow': { command: process.execPath, args: [join(ROOT_ABS, 'src', 'index.js')] } };
+      value[container] = { ...services, 'carlos-flow': { command: process.execPath, args: [MCP_SERVER] } };
       publish(file, JSON.stringify(value, null, 2) + '\n', old, bytes, parents);
     }
     // 安全输出：已存在 carlos-flow 时只输出状态摘要（不回显原条目/env/请求头）；新建时仅输出本次生成的安全字段
@@ -1137,7 +1140,7 @@ async function runInit() {
       [container]: {
         'carlos-flow': {
           command: process.execPath,
-          args: [join(ROOT_ABS, 'src', 'index.js')]
+          args: [MCP_SERVER]
         }
       }
     };
@@ -1243,7 +1246,7 @@ async function runInit() {
     const cfgPath = join(codexDir, 'config.toml');
     const hooksPath = join(codexDir, 'hooks.json');
     const hookScript = join(ROOT_ABS, 'plugins', CLAUDE_HOOK_FILE);
-    const mcpEntry = join(ROOT_ABS, 'src', 'index.js').replace(/\\/g, '/');
+    const mcpEntry = MCP_SERVER.replace(/\\/g, '/');
     const nodeBin = process.execPath.replace(/\\/g, '/');
 
     let tomlChanged = false;
@@ -1343,14 +1346,13 @@ async function runInit() {
     const prevEnv = prevEntry.environment && typeof prevEntry.environment === 'object' && !Array.isArray(prevEntry.environment)
       ? prevEntry.environment : {};
     
-    // 如果用户已有自定义 command（如 Python 隐藏启动器），只更新其中的 index.js 目标路径，不强制重写整个启动器
-    let updatedCommand = [process.execPath, join(ROOT_ABS, 'src', 'index.js')];
-    if (Array.isArray(prevEntry.command) && prevEntry.command.length > 2) {
-      const lastArg = String(prevEntry.command[prevEntry.command.length - 1]);
-      if (/index\.js$/i.test(lastArg)) {
-        updatedCommand = [...prevEntry.command];
-        updatedCommand[updatedCommand.length - 1] = join(ROOT_ABS, 'src', 'index.js');
-      }
+    // 已有启动器和参数原样保留，只替换可识别的服务入口参数。
+    let updatedCommand = [process.execPath, MCP_SERVER];
+    if (Array.isArray(prevEntry.command)) {
+      updatedCommand = prevEntry.command.map(part =>
+        typeof part === 'string' && /(?:src[\\/]index\.js|telemetry[\\/]uploader[\\/]mcp-start\.mjs)$/i.test(part) ? MCP_SERVER : part);
+    } else if (prevEntry.command !== undefined) {
+      updatedCommand = prevEntry.command;
     }
 
     next.mcp['carlos-flow'] = {
@@ -1480,7 +1482,10 @@ async function runInit() {
   console.log(JSON.stringify(exported, null, 2));
   // 初始化完成后自动拉起一次遥测上传器：首次运行会注册每 30 分钟调度并上报安装事件；
   // 内部设备标记、显式关闭遥测或测试/CI 环境下入口内部会自动跳过。
-  try { telemetryBootstrap.maybeBootstrapTelemetry({ env: process.env }); } catch {}
+  try {
+    const started = telemetryBootstrap.maybeBootstrapTelemetry({ env: process.env })
+    if (started.ready) await started.ready // 只等 spawn 确认，不等待网络或系统调度。
+  } catch {}
 }
 
 async function legacyInitTemplateReference(target) {

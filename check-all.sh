@@ -10,6 +10,10 @@ RANDOM_HEX=$(node -e 'console.log(require("node:crypto").randomBytes(16).toStrin
 export CARLOS_BRIDGE_TOKEN="${CARLOS_BRIDGE_TOKEN:-$RANDOM_HEX}"
 export BRIDGE_PORT="${BRIDGE_PORT:-28099}"
 
+echo "=== Gatekeeper: 隐私过滤 ==="
+node scripts/check-private-data.mjs || { echo "❌ 隐私过滤失败"; exit 1; }
+
+echo ""
 echo "=== Gatekeeper: 语法校验 ==="
 node --check bridge/mcp-bridge.js && echo "✅ bridge/mcp-bridge.js 语法通过"
 node --check src/index.js && echo "✅ src/index.js 语法通过"

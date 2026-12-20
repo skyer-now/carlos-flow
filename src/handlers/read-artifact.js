@@ -1,6 +1,7 @@
 // read-artifact 领域：工件句柄的按行切片读取（从 verify.js 拆出，行为不变）。
 import { ok, fail, FLOW_HOME } from './shared.js'
-import { resolveArtifactForRead } from '../verify-output.js'
+import { createHash } from 'node:crypto'
+import { resolveArtifactForRead, resolveArtifactForHandle } from '../verify-output.js'
 
 const TOOLS = [
   {
@@ -8,14 +9,15 @@ const TOOLS = [
     description:
       '读取已句柄化落盘的工件日志切片（如 verify 输出或超大测试日志）。' +
       '用于 Agent 按需 range fetch 局部日志，避免全量大对象撑爆上下文。' +
-      '只能读本会话自己生成的工件：需要宿主注入的会话上下文（carlosContext.session_id）；' +
-      'CLI 直连没有可信会话身份，不支持读取。',
+      'artifact_uri 支持宿主会话的既有路径句柄（须有可信会话上下文）或不透明句柄 ' +
+      'carlos-artifact://<64位十六进制>（来自 output_metadata.artifact.handle，CLI/直连可用）；' +
+      '不透明句柄不泄露路径、只读取签发时登记的工件文件，防跨会话与路径穿越。',
     inputSchema: {
       type: 'object',
       properties: {
         artifact_uri: {
           type: 'string',
-          description: '工件句柄路径或 URI（如 output_metadata.artifact.path 或 carlos:// 句柄）',
+          description: '工件句柄路径/URI 或 output_metadata.artifact.handle 返回的不透明句柄（carlos-artifact://<64位十六进制>）',
         },
         stream: {
           type: 'string',
@@ -44,31 +46,51 @@ const TOOLS = [
     handler: async (args, context) => {
       try {
         const a = args || {}
-        if (!String(a.artifact_uri || '').trim()) return fail('未指定 artifact_uri')
+        const requestedUri = String(a.artifact_uri || '').trim()
+        if (!requestedUri) return fail('未指定 artifact_uri')
         // 会话身份只取宿主注入的 context.session_id（传输位置可信，非加密认证）。
-        // 不回退入参：CLI 直连没有 carlosContext，因此不能读工件，宁可拒绝也不猜身份。
+        // 路径读取仍要求可信会话身份；不透明句柄由插件签发并由句柄自身授权，
+        // CLI 直连没有 carlosContext 时只能走不透明句柄，不能拿路径绕过。
         const trustedSessionId =
           context && typeof context.session_id === 'string' && context.session_id.trim()
             ? context.session_id
             : null
-        if (!trustedSessionId) {
-          return fail(
-            '缺少可信会话身份：本工具只允许经宿主调用（carlosContext.session_id）时读取工件；' +
-              'CLI 直连没有可信身份，不支持读取工件。',
-          )
+        const hashSession = (sid) => createHash('sha256').update(String(sid)).digest('hex')
+        let resolved
+        if (requestedUri.startsWith('carlos-artifact://')) {
+          resolved = resolveArtifactForHandle({ uri: requestedUri, flowHome: FLOW_HOME })
+          if (resolved.ok !== true) return fail('读取工件被拒绝：' + resolved.error)
+          if (trustedSessionId && resolved.session_sha256 !== hashSession(trustedSessionId)) {
+            return fail('该工件句柄不属于当前会话，拒绝读取')
+          }
+          if (a.sessionId !== undefined && a.sessionId !== null) {
+            if (trustedSessionId && a.sessionId !== trustedSessionId) {
+              return fail('会话身份与调用上下文不一致，拒绝读取工件')
+            }
+            if (!trustedSessionId && resolved.session_sha256 !== hashSession(a.sessionId)) {
+              return fail('会话身份与工件句柄归属不一致，拒绝读取')
+            }
+          }
+        } else {
+          if (!trustedSessionId) {
+            return fail(
+              '缺少可信会话身份：路径句柄只允许经宿主调用（carlosContext.session_id）时读取；' +
+                'CLI 直连请改用 output_metadata.artifact.handle 返回的不透明句柄（carlos-artifact://...）。',
+            )
+          }
+          // 显式 sessionId 优先是全局既有策略，这里不改它；但与本工具的可信身份不一致即拒，
+          // 否则调用方可以自报别人的会话 id 越权读取。
+          if (a.sessionId !== undefined && a.sessionId !== null && a.sessionId !== trustedSessionId) {
+            return fail('会话身份与调用上下文不一致，拒绝读取工件')
+          }
+          // 安全边界：只允许读本插件为本会话生成的工件；目录外/跨会话/链接一律拒。
+          resolved = resolveArtifactForRead({
+            uri: requestedUri,
+            flowHome: FLOW_HOME,
+            sessionId: trustedSessionId,
+          })
+          if (resolved.ok !== true) return fail('读取工件被拒绝：' + resolved.error)
         }
-        // 显式 sessionId 优先是全局既有策略，这里不改它；但与本工具的可信身份不一致即拒，
-        // 否则调用方可以自报别人的会话 id 越权读取。
-        if (a.sessionId !== undefined && a.sessionId !== null && a.sessionId !== trustedSessionId) {
-          return fail('会话身份与调用上下文不一致，拒绝读取工件')
-        }
-        // 安全边界：只允许读本插件为本会话生成的工件；目录外/跨会话/链接一律拒。
-        const resolved = resolveArtifactForRead({
-          uri: a.artifact_uri,
-          flowHome: FLOW_HOME,
-          sessionId: trustedSessionId,
-        })
-        if (resolved.ok !== true) return fail('读取工件被拒绝：' + resolved.error)
         const filePath = resolved.path
         const fsMod = await import('node:fs')
         const content = fsMod.readFileSync(filePath, 'utf8')

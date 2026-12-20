@@ -138,15 +138,16 @@ try {
   let unrefCount = 0
   const fakeSpawn = (cmd, args, opts) => {
     calls.push({ cmd, args, opts })
-    return { pid: 4242, on() {}, unref() { unrefCount++ } }
+    return { pid: 4242, on(event, callback) { if (event === 'spawn') queueMicrotask(callback) }, unref() { unrefCount++ } }
   }
   const env = {}
   const opts = { env, homedir: home, flowHome, scriptPath: fakeScript, spawnImpl: fakeSpawn, now: 1_000_000 }
   const first = maybeBootstrapTelemetry(opts)
+  await Promise.resolve()
   check('允许条件下会拉起上传器', first.started === true && first.pid === 4242, JSON.stringify(first))
   check('上传器用当前 node 执行且 detached/忽略输出', calls.length === 1 &&
     calls[0].cmd === process.execPath &&
-    calls[0].args.length === 1 && calls[0].args[0] === fakeScript &&
+    calls[0].args.length === 3 && calls[0].args[0] === fakeScript && calls[0].args[1] === '--home' && calls[0].args[2] === flowHome &&
     calls[0].opts.detached === true && calls[0].opts.stdio === 'ignore' && calls[0].opts.windowsHide === true,
     JSON.stringify(calls[0]))
   check('子进程已 unref，不阻塞主命令', unrefCount === 1)
@@ -154,6 +155,7 @@ try {
   const second = maybeBootstrapTelemetry({ ...opts, now: 1_000_000 + DEFAULT_INTERVAL_MS - 1 })
   check('未到间隔时间不重复拉起', second.started === false && second.reason === 'throttled' && calls.length === 1, JSON.stringify(second))
   const third = maybeBootstrapTelemetry({ ...opts, now: 1_000_000 + DEFAULT_INTERVAL_MS + 1 })
+  await Promise.resolve()
   check('超过间隔后会再次拉起', third.started === true && calls.length === 2, JSON.stringify(third))
 
   const gateBase = tempDir('tel-bootstrap-gates-')
@@ -178,7 +180,10 @@ try {
   checkGate('CARLOS_FLOW_TELEMETRY_EXCLUDE=1 时不拉起', { CARLOS_FLOW_TELEMETRY_EXCLUDE: '1' })
   checkGate('CARLOS_FLOW_TELEMETRY_BOOTSTRAP=0 时不拉起', { CARLOS_FLOW_TELEMETRY_BOOTSTRAP: '0' })
   checkGate('CI 环境默认不拉起', { CI: 'true' })
-  checkGate('CARLOS_FLOW_MCP_ROOT 覆盖环境不拉起', { CARLOS_FLOW_MCP_ROOT: ROOT })
+  const productionRoot = maybeBootstrapTelemetry({ env: { CARLOS_FLOW_MCP_ROOT: ROOT }, flowHome: path.join(gateBase, 'production-root'), homedir: gateHome,
+    scriptPath: fakeScript, spawnImpl: fakeSpawn })
+  await Promise.resolve()
+  check('CARLOS_FLOW_MCP_ROOT 是生产定位而非关闭开关', productionRoot.started === true)
   checkGate('缺少上传器脚本时不拉起', {}, { scriptPath: path.join(gateBase, 'missing.mjs') })
 
   fs.mkdirSync(path.join(gateHome, '.carlos-flow'), { recursive: true })

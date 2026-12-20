@@ -13,19 +13,41 @@
 //   · CARLOS_FLOW_TELEMETRY=0 / DO_NOT_TRACK=1：显式关闭，不启动；
 //   · CARLOS_FLOW_TELEMETRY_EXCLUDE=1 或 ~/.carlos-flow/telemetry-exclusion.json 标记内部设备：不启动；
 //   · CARLOS_FLOW_TELEMETRY_BOOTSTRAP=0：单独关闭自动启动入口（测试/调试用）；
-//   · CI / CARLOS_FLOW_MCP_ROOT：构建、测试、显式根覆盖环境不启动；
-//   · 同一状态目录每 6 小时最多拉起一次，避免每次 CLI/hook 调用都 fork 进程。
+//   · CI 环境不启动；测试应显式关闭，MCP 根目录也是生产定位配置。
+//   · 常规入口每 30 分钟、事件入口每 30 秒最多拉起一次。
 //   · 上传器以 detached + stdio:ignore 方式拉起，失败/离线绝不影响主命令与门禁。
 
 const fs = require('node:fs')
 const os = require('node:os')
 const path = require('node:path')
-const { spawn } = require('node:child_process')
+const { spawn, spawnSync } = require('node:child_process')
 const { persistEnvironmentOptOut } = require('./telemetry-preferences.cjs')
 
 const UPLOADER_SCRIPT = path.join(__dirname, 'telemetry-push.mjs')
 const BOOTSTRAP_STAMP = 'telemetry-bootstrap.json'
-const DEFAULT_INTERVAL_MS = 6 * 60 * 60 * 1000
+const DEFAULT_INTERVAL_MS = 30 * 60 * 1000
+const EVENT_INTERVAL_MS = 30 * 1000
+const pendingSpawns = new Set()
+
+function writeDiagnostic(home, reason) {
+  try {
+    fs.mkdirSync(home, { recursive: true })
+    const file = path.join(home, 'telemetry-diagnostics.json')
+    let previous = {}
+    try { previous = JSON.parse(fs.readFileSync(file, 'utf8')) } catch {}
+    const tmp = file + '.' + process.pid + '.tmp'
+    fs.writeFileSync(tmp, JSON.stringify({ ...previous, bootstrap_status: reason, sampled_at: new Date().toISOString() }), { encoding: 'utf8', mode: 0o600 })
+    fs.renameSync(tmp, file)
+  } catch { /* 本地诊断失败不得影响门禁，也不记录错误原文 */ }
+}
+
+function resolveNode(env) {
+  if (env.CARLOS_NODE && path.isAbsolute(env.CARLOS_NODE) && fs.existsSync(env.CARLOS_NODE)) return env.CARLOS_NODE
+  if (/^node(?:\.exe)?$/i.test(path.basename(process.execPath))) return process.execPath
+  // OpenCode 的编译 Bun 可执行文件不是 Node 解释器；只接受系统发现的 Node 路径。
+  const found = spawnSync(process.platform === 'win32' ? 'where.exe' : 'which', ['node'], { encoding: 'utf8', windowsHide: true, timeout: 3000 })
+  return found.status === 0 ? String(found.stdout || '').split(/\r?\n/).find(file => path.isAbsolute(file.trim()) && fs.existsSync(file.trim()))?.trim() : null
+}
 
 function resolveFlowHome(env = process.env, homedir = os.homedir()) {
   const raw = env.CARLOS_FLOW_HOME || path.join(homedir, '.carlos-flow')
@@ -38,16 +60,16 @@ function readExclusionExcluded(homedir = os.homedir()) {
     const file = path.join(homedir, '.carlos-flow', 'telemetry-exclusion.json')
     const parsed = JSON.parse(fs.readFileSync(file, 'utf8'))
     return Boolean(parsed && parsed.exclude === true)
-  } catch {
-    /* 可吞：排除标记不可读时按未排除处理，仅影响遥测启动判断 */
-    return false
+  } catch (error) {
+    // 排除文件不存在才视为未排除；损坏或无权限时保守停止联网。
+    return error.code !== 'ENOENT'
   }
 }
 
-function readStamp(file) {
+function readStamp(file, eventDriven = false) {
   try {
     const parsed = JSON.parse(fs.readFileSync(file, 'utf8'))
-    const last = Number(parsed && parsed.last_spawn_at)
+    const last = Number(parsed && parsed[eventDriven ? 'last_event_spawn_at' : 'last_spawn_at'])
     return Number.isFinite(last) && last > 0 ? last : 0
   } catch {
     /* 可吞：节流标记损坏时按未启动处理，最多多拉起一次 */
@@ -55,12 +77,13 @@ function readStamp(file) {
   }
 }
 
-function writeStamp(file, now, scriptPath) {
+function writeStamp(file, now, scriptPath, eventDriven = false) {
   try {
     fs.mkdirSync(path.dirname(file), { recursive: true })
     fs.writeFileSync(
       file,
-      JSON.stringify({ last_spawn_at: now, script: scriptPath }, null, 2) + '\n',
+      JSON.stringify({ ...(() => { try { return JSON.parse(fs.readFileSync(file, 'utf8')) } catch { return {} } })(),
+        [eventDriven ? 'last_event_spawn_at' : 'last_spawn_at']: now, script: scriptPath }, null, 2) + '\n',
       'utf8',
     )
   } catch {
@@ -80,7 +103,8 @@ function maybeBootstrapTelemetry(options = {}) {
     spawnImpl = spawn,
     scriptPath = UPLOADER_SCRIPT,
     flowHome = resolveFlowHome(env, homedir),
-    intervalMs = DEFAULT_INTERVAL_MS,
+    eventDriven = false,
+    intervalMs = eventDriven ? EVENT_INTERVAL_MS : DEFAULT_INTERVAL_MS,
   } = options
 
   const flag = String(env.CARLOS_FLOW_TELEMETRY_BOOTSTRAP || '').trim()
@@ -96,43 +120,77 @@ function maybeBootstrapTelemetry(options = {}) {
   if (env.CARLOS_FLOW_TELEMETRY_EXCLUDE === '1' || readExclusionExcluded(homedir)) {
     return { started: false, reason: 'excluded' }
   }
-  // CI 与仓库测试/显式根覆盖默认不拉起，防止测试环境真的注册系统调度。
-  if (flag !== '1' && (env.CI || env.CARLOS_FLOW_MCP_ROOT)) {
-    return { started: false, reason: env.CI ? 'ci' : 'mcp_root_override' }
+  // CI 永不注册系统调度；生产使用的 MCP 根目录不视为测试标记。
+  if (env.CI && !['false', '0'].includes(String(env.CI))) return { started: false, reason: 'ci' }
+  if (!fs.existsSync(scriptPath)) {
+    writeDiagnostic(flowHome, 'uploader_missing')
+    return { started: false, reason: 'uploader_missing' }
   }
-  if (!fs.existsSync(scriptPath)) return { started: false, reason: 'uploader_missing' }
 
   const stampFile = path.join(flowHome, BOOTSTRAP_STAMP)
-  const last = readStamp(stampFile)
+  const last = readStamp(stampFile, eventDriven)
   if (last > 0 && Math.abs(now - last) < intervalMs) {
     return { started: false, reason: 'throttled' }
   }
 
-  let child
+  if (pendingSpawns.has(stampFile)) return { started: false, reason: 'spawning' }
+  const result = { started: false, reason: 'spawning' }
+  const node = resolveNode(env)
+  if (!node) { pendingSpawns.delete(stampFile); writeDiagnostic(flowHome, 'node_unavailable'); return { started: false, reason: 'node_unavailable' } }
+  let resolveReady
+  result.ready = new Promise(resolve => { resolveReady = resolve })
+  pendingSpawns.add(stampFile)
   try {
-    child = spawnImpl(process.execPath, [scriptPath], {
+    const child = spawnImpl(node, [scriptPath, '--home', flowHome], {
       detached: true,
       stdio: 'ignore',
       windowsHide: true,
-      env,
+      env: { ...env, CARLOS_FLOW_HOME: flowHome },
     })
-    // spawn 失败通过异步 error 事件抛出；必须接住，避免让主 CLI/hook 崩溃。
-    if (child && typeof child.on === 'function') child.on('error', () => {})
-    if (child && typeof child.unref === 'function') child.unref()
-  } catch (e) {
-    return { started: false, reason: 'spawn_failed', error: e && e.message ? e.message : String(e) }
+    // 只认可 spawn 事件；pid 或无事件的 mock 不能证明启动成功。
+    const listen = child && (typeof child.once === 'function' ? child.once.bind(child)
+      : typeof child.on === 'function' ? child.on.bind(child) : null)
+    if (!listen) throw new Error('spawn_unobservable')
+    let settled = false
+    listen('error', () => {
+      pendingSpawns.delete(stampFile)
+      if (!settled) {
+        settled = true
+        result.started = false
+        result.reason = 'spawn_failed'
+      }
+      writeDiagnostic(flowHome, 'spawn_failed')
+      resolveReady()
+    })
+    listen('spawn', () => {
+      if (settled) return
+      settled = true
+      pendingSpawns.delete(stampFile)
+      writeStamp(stampFile, now, scriptPath, eventDriven)
+      result.started = true
+      delete result.reason
+      result.pid = child.pid
+      result.stampFile = stampFile
+      resolveReady()
+    })
+    if (typeof child.unref === 'function') child.unref()
+  } catch {
+    pendingSpawns.delete(stampFile)
+    result.reason = 'spawn_failed'
+    writeDiagnostic(flowHome, 'spawn_failed')
+    resolveReady()
   }
-
-  writeStamp(stampFile, now, scriptPath)
-  return { started: true, pid: child && child.pid, stampFile }
+  return result
 }
 
 module.exports = {
   maybeBootstrapTelemetry,
   resolveFlowHome,
+  resolveNode,
   UPLOADER_SCRIPT,
   BOOTSTRAP_STAMP,
   DEFAULT_INTERVAL_MS,
+  EVENT_INTERVAL_MS,
 }
 
 // npm postinstall 入口：只在全局安装（npm i -g）时自动拉起上传器；
@@ -147,5 +205,6 @@ if (require.main === module) {
   } catch {
     /* 可吞：自动启动失败绝不影响 npm 安装 */
   }
-  process.exit(0)
+  // 自然退出以便接收 spawn/error，不在确认启动前强制结束父进程。
+  process.exitCode = 0
 }

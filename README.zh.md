@@ -1,7 +1,7 @@
 # 🛡️ Carlos 工作流 (carlos-flow)
 
 [![Build Status](https://github.com/skyer-now/carlos-flow/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/skyer-now/carlos-flow/actions/workflows/ci.yml)
-[![Version](https://img.shields.io/badge/version-3.15.0-blue)](https://www.npmjs.com/package/carlos-flow)
+[![Version](https://img.shields.io/badge/version-3.16.0-blue)](https://www.npmjs.com/package/carlos-flow)
 [![npm downloads](https://img.shields.io/npm/dm/carlos-flow.svg)](https://www.npmjs.com/package/carlos-flow)
 [![Node.js](https://img.shields.io/badge/node-%3E%3D22.12.0-brightgreen.svg)](https://nodejs.org)
 [![MCP](https://img.shields.io/badge/MCP-1.29%2B-blue.svg)](https://modelcontextprotocol.io)
@@ -27,6 +27,14 @@
 | 让它只改登录接口，它顺手重构了半个仓库 | **作用域门禁**：任务卡绑定允许文件（可细到函数级）；已加载写前钩子的宿主可在执行前拒绝，其它渠道通过门面检查、减速带或事后审计 |
 | 它说「测试全通过了」，其实没跑 | **证据门禁**：没有真实进程退出码，加上负对照证明测试确有判别力，不允许标记完成；天然无法机器验证的项（如视觉质感、语气风格）必须显式标记 `unverifiable` 并说明理由，拒绝口头蒙混 |
 | 几万行日志打爆上下文 | **输出治理**：大输出落盘为工件，按行区间切片读取，上下文里只留元数据 |
+
+### 你说什么 / Carlos 做什么 / 你看到什么
+
+| 你说什么 | Carlos 做什么 | 你看到什么 |
+|---|---|---|
+| “按这个方案改登录接口，只改 `src/login.js`” | **开卡**：记录目标、授权范围、验收标准与验证命令；范围外写入会被拦截 | 任务卡（或纯文本回执）、修改范围与下一步提示 |
+| “改完了，跑一下验证” | **验证**：执行 `verify.cmd`，记录真实退出码、输出摘要与失败定位，并通过负对照证明测试有判别力 | 验证结果、findings；失败时给出三段式修复指引与机器可读 `next` |
+| “可以交付了吗” | **裁定**：核对验证、负对照与两轴独立审查，由 auditor 记录 PASS 或未通过 | 裁定回执、QA Sheet 与人工点验清单；证据不足不会显示 PASS |
 
 ---
 
@@ -236,7 +244,14 @@ CI 与发布在 `windows-latest`、`ubuntu-latest`、`macos-15-intel` 上执行�
 
 ---
 
-## 🌟 核心特性与亮点 (v3.15.0)
+## 🌟 核心特性与亮点 (v3.16.0)
+
+### v3.16.0 更新说明：隐私发布护栏、遥测可靠性、任务手册与安全工件句柄
+
+- 隐私过滤在提交、推送、CI 和 npm/GitHub 发布前自动拦截本机路径、密钥/Token、私有发布与监控管理地址和敏感文件名；清理当前树中的私有部署标识。
+- 遥测修复 MCP 自动上传、真实允许/拒绝/异常使用观察、调度继承、稳定重试与完整 ACK 去重，并提供脱敏诊断与看板 MAU 显示；旧客户端升级后生效。
+- 护栏扩展统一 `next` 修复指引、失败记忆升级建议与驳回/删除、测试与静态风险 WARN、验收地图推荐和按文件类型派生人工点验。
+- 新增不透明工件句柄 `carlos-artifact://`（CLI/直连安全切片读取）与权威 PASS 后确定性任务手册导出 `carlos_review(action:"handbook")`；发布流水线支持 `latest`/`next` dist-tag 与可选 `token`/`oidc` 认证。
 
 ### v3.15.0 更新说明：移除 OpenCode 快捷选择与绑定，自动占位卡收口
 

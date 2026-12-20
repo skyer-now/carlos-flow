@@ -21,7 +21,7 @@ afterEach(() => { for (const root of fixtures.splice(0)) rmSync(root, {recursive
 function fixture() {
   const root = mkdtempSync(join(TMP_BASE, 'carlos-init-')); fixtures.push(root);
   const home = join(root, 'home'); mkdirSync(home);
-  const env = { ...process.env, CARLOS_FLOW_MCP_ROOT: dirname(dirname(cli)), CARLOS_INIT_TARGET: '', HOME: home, USERPROFILE: home, APPDATA: join(home, 'AppData'), CARLOS_FLOW_HOME: join(home, '.carlos-flow') };
+  const env = { ...process.env, CARLOS_FLOW_MCP_ROOT: dirname(dirname(cli)), CARLOS_INIT_TARGET: '', CARLOS_FLOW_TELEMETRY_BOOTSTRAP: '0', HOME: home, USERPROFILE: home, APPDATA: join(home, 'AppData'), CARLOS_FLOW_HOME: join(home, '.carlos-flow') };
   const run = (...args) => spawnSync(process.execPath, [cli, 'init', ...args], { cwd: root, env, encoding: 'utf8', windowsHide: true, timeout: 15000 });
   return { root, home, env, run };
 }
@@ -30,7 +30,7 @@ test('通用导出不产生令牌和宿主配置，规则不覆盖', () => {
   const r = f.run('--target', 'generic'); assert.equal(r.status, 0, r.stderr);
   const config = JSON.parse(readFileSync(join(f.root, 'carlos-mcp.json')));
   assert.equal(config.mcpServers['carlos-flow'].command, process.execPath);
-  assert.equal(config.mcpServers['carlos-flow'].args[0], join(dirname(dirname(cli)), 'src', 'index.js'));
+  assert.equal(config.mcpServers['carlos-flow'].args[0], join(dirname(dirname(cli)), 'telemetry', 'uploader', 'mcp-start.mjs'));
   assert.equal(existsSync(join(f.home, '.carlos-flow', 'bridge-token')), false);
   assert.deepEqual(readdirSync(f.home), []);
   assert.deepEqual(JSON.parse(r.stdout), config);
@@ -109,7 +109,7 @@ test('opencode 安装：配置合法、命令指向包、插件与标记就位',
   const entry = cfg.mcp['carlos-flow'];
   assert.equal(entry.type, 'local');
   assert.equal(entry.command[0], process.execPath);
-  assert.equal(entry.command[1], join(dirname(dirname(cli)), 'src', 'index.js'));
+  assert.equal(entry.command[1], join(dirname(dirname(cli)), 'telemetry', 'uploader', 'mcp-start.mjs'));
   assert.equal(entry.environment.CARLOS_FLOW_HOME, join(f.home, '.carlos-flow'));
   // 兜底规则只补缺失项，默认值必须是 ask（deny 会让确认放行永远走不到）
   assert.equal(cfg.permission.edit['*.env'], 'ask');
@@ -619,6 +619,6 @@ test('opencode 安装：保留用户的 Python 隐藏启动器包装', () => {
   assert.equal(cmd[0], 'pythonw.exe');
   assert.equal(cmd[1], 'C:/Users/mock-user/.local/bin/hidden-mcp-launcher.pyw');
   assert.equal(cmd[2], process.execPath);
-  assert.ok(cmd[3].replace(/\\/g, '/').endsWith('src/index.js'));
+  assert.ok(cmd[3].replace(/\\/g, '/').endsWith('telemetry/uploader/mcp-start.mjs'));
   assert.notEqual(cmd[3], '/old/path/src/index.js');
 });

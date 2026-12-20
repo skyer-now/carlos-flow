@@ -1,7 +1,10 @@
 #!/usr/bin/env node
-// Claude Code 官方钩子对接脚本（v3.6.0）
+// 未接线的 Claude Code 钩子实验脚本（v3.6.0 遗留，不参与门禁）
 //
-// 适配事件：
+// 事实更正：
+// - init --target claude 不会安装或调用本脚本；实际生效的是 plugins/carlos-flow-claude-hook.cjs 的 PreToolUse；
+// - 本脚本仅保留作为未来「用户消息钩子口令识别」的参考骨架，当前 Stop 为无条件放行，不得据此宣称已对接；
+// - 以下事件分支仅用于历史参考，不代表当前产品已启用：
 // 1. UserPromptSubmit: 消息预检与 5 轮历史累积
 // 2. PreToolUse: 行为层影响面 (I0-I4) 拦截与确认码签发
 // 3. Stop: 回合末检查点 (Checkpoint) 复核

@@ -1,3 +1,15 @@
+# Carlos Flow v3.16.0 发布说明
+
+- **隐私发布护栏**：新增发布前/推送前/提交前敏感信息过滤，覆盖本机与文档路径、API key/Token、私钥、连接串、个人邮箱/手机号、私有发布/监控/管理 URL、内网主机与敏感文件名；配置损坏 fail-closed。Release 发布 job、CI、pre-commit/pre-push 与 `prepublishOnly` 全部自动执行，文档与当前树同步清理私有部署信息，且 `carlos-mcp.json` 不再被跟踪。
+- **遥测真实使用数据修复**：补齐 MCP 自动启动上传器、Claude/Kimi/OpenCode 的允许/拒绝/异常使用观察、宿主与有限语言标签、调度配置继承与旧任务迁移、文件旋转与替换游标、稳定重试与完整 ACK 去重、脱敏 `--status` 诊断；看板总览显示 MAU 与使用观察聚合。已安装旧客户端仍需升级后生效，离线/关闭遥测/旧客户端不在 100% 实时接收承诺内。
+- **护栏增强**：统一机器可读 `next` 修复指引；失败记忆出现次数统计、升级建议与逐条驳回/删除；测试/静态检查 WARN（删除测试、断言退化、verify.cmd 被改、空 catch、缺少 windowsHide）；权威 PASS 验收地图推荐；按文件类型派生人工点验清单；可选 CI/钩子模板与短原则索引。
+- **CLI 安全工件句柄（B6）**：大输出返回不透明 `carlos-artifact://` 句柄，登记于 FLOW_HOME 并校验 proof/内容指纹；CLI/直连可按句柄切片读取，路径读取仍限于可信宿主会话，不放宽任意路径读取。
+- **任务手册确定性导出（B10）**：`carlos_review(action:"handbook")` 仅对当前权威 PASS、未过期任务导出脱敏 Markdown 到 FLOW_HOME；带 schema 版本、序号、基线 commit、文件角色、验证/负对照退出码；同证据幂等、变化后追加、累计文件去重，拒绝 `.git` 目录段。
+- **发布流水线选项（B8/B9）**：支持手动发布 `npm_tag=latest|next` 与 `publish_auth=token|oidc`；`next` 不替换 latest 并核对 registry dist-tag；OIDC 需先在 npmjs.com 配置 Trusted Publisher 后可用，默认 token 路径保持；发布前始终执行隐私过滤。
+- **边界**：真实宿主界面点击、原生双击 Ctrl、线上已安装旧客户端与 OIDC 外部配置不在本地自动化可证明范围内；正式上线以目标提交三系统 CI、npm registry/latest、真实安装与 GitHub Release 回执为准。
+
+---
+
 # Carlos Flow v3.15.0 发布说明
 
 - **移除 OpenCode 快捷选择与绑定**：不再提供回复 `1/2` 选卡、改写用户消息、待选状态与 `opencode-bindings.json` 绑定表；遗留绑定表被忽略且不主动删除。用户回复 `1/2` 不再用于选卡，按普通消息处理。

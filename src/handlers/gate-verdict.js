@@ -35,6 +35,9 @@ import {
   formatError,
   path,
   issueStaleOffer,
+  attachNext,
+  nextForMessage,
+  nextForScene,
   FLOW_HOME,
 } from './shared.js'
 import { autoRuleDecision } from '../judge/rule-verdict.js'
@@ -55,6 +58,7 @@ import {
 } from '../card.js'
 import { staleCardMessage } from './gate-helpers.js'
 import { postVerdictSideEffects, buildVerdictResponse } from './gate-verdict-tail.js'
+import { recordAcceptedCard } from '../acceptance-map.js'
 
 const TOOLS = [
 {
@@ -95,7 +99,11 @@ const TOOLS = [
       let insightState
       const sessionId = args?.sessionId || 'unknown'
       const insightOptions = {}
-      const fail = (message) => attachInsightFailure(baseFail(message), insightState, { sessionId, host: hostForInsights(context, sessionId), insightOptions })
+      const fail = (message) => {
+        const res = attachInsightFailure(baseFail(message), insightState, { sessionId, host: hostForInsights(context, sessionId), insightOptions })
+        const msg = message && typeof message === 'object' ? message.message : message
+        return attachNext(res, nextForMessage(typeof msg === 'string' ? msg : ''))
+      }
       try {
         const a = args || {}
         // 必须早于失效旧完成/负对照等任何业务写；超长 notes 不能留下半次裁定。
@@ -412,9 +420,10 @@ const TOOLS = [
               }
               return {
                 ...fail(formatError(`验证结果已过期（STALE）：${isHeadChanged ? '检测到 Git 分支/HEAD 已变动' : '验证通过后代码又有改动'}，请重新执行 flow_run_verify 再记录裁定。`)),
-                structuredContent: { code: 'VERIFY_STALE', detectedAt: offer?.detectedAt || Date.now(),
+                structuredContent: { ok: false, code: 'VERIFY_STALE', detectedAt: offer?.detectedAt || Date.now(),
                   cause: isHeadChanged ? 'git_head_changed' : 'working_diff_changed',
                   ...(offer ? { expected: { caseKey: offer.caseKey }, expiresAt: offer.expiresAt } : {}),
+                  next: nextForScene('verify_stale'),
                 },
               }
             }
@@ -568,6 +577,7 @@ const TOOLS = [
               code: 'VERDICT_ROLE_REQUIRED',
               claimed_role: state.claimed_role || null,
               next_step: roleNextStep,
+              next: nextForScene('role_required'),
             }
             return roleRes
           }
@@ -868,6 +878,14 @@ const TOOLS = [
           else delete state.doc_acceptance
         })
         await postVerdictSideEffects(state, verdict)
+        if (verdict === 'PASS' && state.completed_ok) {
+          try {
+            recordAcceptedCard(state, {
+              flowHome: FLOW_HOME,
+              cwd: a.cwd || (state.card && state.card.env && state.card.env.project) || process.cwd(),
+            })
+          } catch { /* 验收地图沉淀失败不影响裁定回执 */ }
+        }
         if (cardReplaced) {
           audit('decision', sessionId, {
             kind: 'verdict_denied',

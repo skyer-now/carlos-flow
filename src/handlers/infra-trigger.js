@@ -2,7 +2,7 @@
 import { requestDigest, userAuthorized } from '../user-grants.js'
 import { realTargetPath, pathKey } from '../card.js'
 import { attachFlowCard, buildActivationCard } from '../flow-cards.js'
-import { friendlyGuidance } from '../friendly-guidance.js'
+import { friendlyGuidance, attachNext, nextForMessage } from '../friendly-guidance.js'
 import { hostForInsights } from '../insights-runtime.js'
 import { listActiveCardsForCwd } from '../judge/card-scope.js'
 import {
@@ -11,7 +11,7 @@ import {
   readAuditState,
   archiveCardAudit,
   ok,
-  fail,
+  fail as baseFail,
   asStringArray,
   resolveRepoRoot,
   dispatchDirInsideProject,
@@ -170,6 +170,12 @@ function classifyExplicitNewTask(message, oldCard, result) {
   const overlap = shared / fresh.size
   if (overlap > 0.5) return { ok: false, reason: 'same_as_previous_goal', overlap, ...hit }
   return { ok: true, reason: 'explicit_new_task', overlap, marker, verb: hit.verb, entity: hit.entity }
+}
+
+const fail = (message) => {
+  const res = baseFail(message)
+  const msg = message && typeof message === 'object' ? message.message : message
+  return attachNext(res, nextForMessage(typeof msg === 'string' ? msg : ''))
 }
 
 const TOOLS = [
