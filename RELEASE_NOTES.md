@@ -3,6 +3,7 @@
 - **发布工程验证补丁**：无产品代码与运行时行为变更；用于确认旧 classic token 停用后，最小权限 npm granular token 发布链路可正常完成 npm 发布、registry 回执、真实安装与 GitHub Release。
 - **发布凭证轮换**：更新 GitHub Actions `NPM_TOKEN` 与本机 npm 配置为仅限 `carlos-flow` 的最小权限 granular token；旧 classic tokens 已删除。bypass-2FA 直接发布令牌将于 2027 年 1 月被 npm 自动吊销。
 - **文档与边界**：包含 v3.16.0 发布结果记录；发布前隐私过滤、版本一致性检查与三平台验证保持。npm 账号 2FA 与 Trusted Publisher（OIDC）尚未配置，本版仍按现有 token 认证发布，OIDC 待账号 2FA 可用后单独验证。
+- **发布结果（2026-12-20）**：`main` 与 tag `v3.16.1` 已推送（发布提交 `27d9a60`）；npm `carlos-flow@3.16.1`（`latest=3.16.1`）；GitHub Release `v3.16.1` 已发布；Release 工作流运行 `50645153338` 身份校验、三平台验证（含隐私过滤）与发布全部成功；验证了最小权限 npm granular token 认证发布链路，未使用 OIDC。
 
 ---
 

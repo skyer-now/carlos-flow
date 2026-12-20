@@ -250,6 +250,7 @@ CI 与发布在 `windows-latest`、`ubuntu-latest`、`macos-15-intel` 上执行�
 
 - 本版无产品代码与运行时行为变更，用于验证旧 classic token 停用后最小权限 granular token 的 npm 发布、registry 回执、真实安装与 GitHub Release 链路。
 - 发布凭证轮换为仅限 `carlos-flow` 的最小权限 granular token；旧 classic tokens 已删除；账号级 2FA 与 Trusted Publisher（OIDC）尚未配置，本版仍使用 token 认证发布。
+- 发布结果（2026-12-20）：`main` 与 tag `v3.16.1` 已推送（发布提交 `27d9a60`）；npm `carlos-flow@3.16.1`（`latest=3.16.1`）；GitHub Release `v3.16.1` 已发布；Release 工作流运行 `50645153338` 三平台验证（含隐私过滤）与发布全部成功；本次验证最小权限 npm granular token 认证发布链路，未使用 OIDC。
 
 ### v3.16.0 更新说明：隐私发布护栏、遥测可靠性、任务手册与安全工件句柄
 

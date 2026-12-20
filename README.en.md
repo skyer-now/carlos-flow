@@ -186,6 +186,7 @@ CI and publication run the same full test plan, checks, real package installatio
 
 - No product code or runtime behavior changes; this release verifies the npm publish, registry receipt, real installation and GitHub Release path using least-privilege granular tokens after old classic tokens were revoked.
 - Release credentials were rotated to granular tokens limited to `carlos-flow`; old classic tokens were deleted; account-level 2FA and npm Trusted Publisher (OIDC) are not configured yet, so this release still uses token authentication.
+- Release result (2026-12-20): `main` and tag `v3.16.1` pushed (release commit `27d9a60`); npm `carlos-flow@3.16.1` (`latest=3.16.1`); GitHub Release `v3.16.1` published; Release workflow run `50645153338` passed all three platform verification (including privacy filter) and publication jobs; this verified least-privilege npm granular token authentication, not OIDC.
 
 ### v3.16.0 Changelog: privacy release guard, telemetry reliability, task handbook and safe artifact handles
 
