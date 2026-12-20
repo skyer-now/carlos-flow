@@ -8,6 +8,8 @@
 - **发布流水线选项（原 B8/B9）**：`workflow_dispatch` 支持 `npm_tag`（`latest`/`next`）与 `publish_auth`（`token`/`oidc`）；`next` 发布预发布 dist-tag 且不替换 latest，发布后核对 registry 目标 dist-tag；OIDC 模式需先在 npmjs.com 配置 Trusted Publisher，默认仍为 token 模式；所有模式发布前均执行隐私过滤。
 - **边界**：真实宿主界面点击、原生双击 Ctrl、线上已安装旧客户端自动升级仍需各自通道证据；OIDC 免令牌发布需外部 npm 配置后才可用。本版本不把本地测试或 CI 通过当作真实用户全部接收的证明。
 
+- **发布结果（2026-12-20）**：`main` 与 tag `v3.16.0` 已推送（发布提交 `bd83c69`）；npm `carlos-flow@3.16.0`（`latest=3.16.0`）；GitHub Release `v3.16.0` 已发布；Release 工作流运行 `50584651351` 身份校验、三平台验证（含隐私过滤）与发布全部成功；main CI 运行 `50584624349` 首次 macOS `test:hardening` MCP 超时后重跑 attempt 2 三平台全绿；本地 `test:all`、`check:all`、`test:package`（47/47）与隐私过滤通过；遥测 Worker 已更新部署，线上健康检查 200、管理入口 404、公开摄取非法请求 400。
+
 ## [3.15.0] - 2026-12-19 — 移除 OpenCode 快捷选择与绑定，收敛自动占位卡并保留纯文本提示
 
 - **移除快捷选择与跨会话绑定**：删除 OpenCode 插件的 `1/2` 待选状态、用户消息改写、候选卡提示与 `opencode-bindings.json` 读写/清理；用户回复 `1/2` 不再用于选卡，按普通消息处理。遗留绑定表不再读取或改写，也不主动删除已有文件。

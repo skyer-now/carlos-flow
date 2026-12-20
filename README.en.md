@@ -189,6 +189,8 @@ CI and publication run the same full test plan, checks, real package installatio
 - Guardrail extensions add unified machine-readable `next` guidance, failure-memory occurrence/upgrade/reject/delete controls, test and static WARN checks, acceptance-map recommendations and file-type-derived manual checklists.
 - Added opaque artifact handles (`carlos-artifact://`) for safe CLI/direct slicing and deterministic task handbook export after authoritative PASS (`carlos_review(action:"handbook")`); release dispatch supports `latest`/`next` dist-tags and optional `token`/`oidc` authentication.
 
+- Release result (2026-12-20): `main` and tag `v3.16.0` pushed (release commit `bd83c69`); npm `carlos-flow@3.16.0` (`latest=3.16.0`); GitHub Release `v3.16.0` published; Release workflow run `50584651351` passed all three platform verification and publication jobs; main CI run `50584624349` passed all three platforms on attempt 2; the telemetry Worker was deployed and verified.
+
 ### v3.15.0 Changelog: remove OpenCode quick choice and bindings, contain automatic placeholder cards
 
 - Removed quick choice: no more `1/2` pending choice state, user-message rewriting, candidate notices, or the `opencode-bindings.json` binding table. Replies of `1/2` are no longer used for card selection and are handled as ordinary messages; legacy binding files are ignored and not deleted.

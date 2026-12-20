@@ -253,6 +253,8 @@ CI 与发布在 `windows-latest`、`ubuntu-latest`、`macos-15-intel` 上执行�
 - 护栏扩展统一 `next` 修复指引、失败记忆升级建议与驳回/删除、测试与静态风险 WARN、验收地图推荐和按文件类型派生人工点验。
 - 新增不透明工件句柄 `carlos-artifact://`（CLI/直连安全切片读取）与权威 PASS 后确定性任务手册导出 `carlos_review(action:"handbook")`；发布流水线支持 `latest`/`next` dist-tag 与可选 `token`/`oidc` 认证。
 
+- 发布结果（2026-12-20）：`main` 与 tag `v3.16.0` 已推送（发布提交 `bd83c69`）；npm `carlos-flow@3.16.0`（`latest=3.16.0`）；GitHub Release `v3.16.0` 已发布；Release 工作流运行 `50584651351` 三平台验证与发布全部成功；main CI 运行 `50584624349` 重跑 attempt 2 三平台全绿；遥测 Worker 已更新部署并验证。
+
 ### v3.15.0 更新说明：移除 OpenCode 快捷选择与绑定，自动占位卡收口
 
 - 移除快捷选择：不再提供 `1/2` 待选状态、用户消息改写、候选提示与 `opencode-bindings.json` 绑定表；回复 `1/2` 不再用于选卡，按普通消息处理，遗留绑定表被忽略且不主动删除。

@@ -7,6 +7,7 @@
 - **任务手册确定性导出（B10）**：`carlos_review(action:"handbook")` 仅对当前权威 PASS、未过期任务导出脱敏 Markdown 到 FLOW_HOME；带 schema 版本、序号、基线 commit、文件角色、验证/负对照退出码；同证据幂等、变化后追加、累计文件去重，拒绝 `.git` 目录段。
 - **发布流水线选项（B8/B9）**：支持手动发布 `npm_tag=latest|next` 与 `publish_auth=token|oidc`；`next` 不替换 latest 并核对 registry dist-tag；OIDC 需先在 npmjs.com 配置 Trusted Publisher 后可用，默认 token 路径保持；发布前始终执行隐私过滤。
 - **边界**：真实宿主界面点击、原生双击 Ctrl、线上已安装旧客户端与 OIDC 外部配置不在本地自动化可证明范围内；正式上线以目标提交三系统 CI、npm registry/latest、真实安装与 GitHub Release 回执为准。
+- **发布结果（2026-12-20）**：`main` 与 tag `v3.16.0` 已推送（发布提交 `bd83c69`）；npm `carlos-flow@3.16.0`（`latest=3.16.0`）；GitHub Release `v3.16.0` 已发布；Release 工作流运行 `50584651351` 三平台验证与发布全部成功；main CI 运行 `50584624349` 重跑 attempt 2 三平台全绿；遥测 Worker 线上健康检查 200、管理入口 404、公开摄取非法请求 400。
 
 ---
 
