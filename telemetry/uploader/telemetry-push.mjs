@@ -538,7 +538,8 @@ async function main(options = {}) {
   // ---- 0.1) 卸载定时任务：必须与注册对称，否则“装上去的东西删不掉” ----
   // 放在内部设备排除与关闭遥测之前：删除操作任何时候都得能用。
   // 作者设备标识放在用户目录而非包内，跨版本与不同状态目录均不参与生产统计。
-  if (env.CI && !['false', '0'].includes(String(env.CI))) return // CI/安装验收不生成生产装机数据。
+  // CI/安装验收不生成生产装机数据；但显式只读/演练控制（--print-command、--dry-run）不写状态、不联网，仍应可执行。
+  if (env.CI && !['false', '0'].includes(String(env.CI)) && !printCommand && !dryRun) return
   const exclusionFile = path.join(homedir, '.carlos-flow', 'telemetry-exclusion.json')
   let exclusion
   try { exclusion = JSON.parse(fs.readFileSync(exclusionFile, 'utf8')) }

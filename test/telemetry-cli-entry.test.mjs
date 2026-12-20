@@ -42,6 +42,7 @@ const env = {
   // 指向必然连不上的本地端口：万一真的触发上报，会立刻失败并可被断言抓到
   CARLOS_FLOW_TELEMETRY_URL: 'http://127.0.0.1:9/e',
 }
+delete env.CI
 delete env.CARLOS_FLOW_TELEMETRY
 delete env.DO_NOT_TRACK
 delete env.CARLOS_FLOW_TELEMETRY_EXCLUDE
