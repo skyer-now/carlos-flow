@@ -92,6 +92,8 @@
     "test:handbook": "node --test test/task-handbook.test.mjs",
     "test:report": "node --test test/report.test.mjs",
     "test:error-guidance": "node --test test/error-guidance-convergence.test.mjs",
+    "test:failure-next": "node --test test/failure-next.test.mjs",
+    "test:report-command": "node --test test/native-report-command.test.mjs",
     "test:pure-borrowed": "node --test test/pure-borrowed-features.test.mjs",
     "test:privacy": "node --test test/privacy-guard.test.mjs",
     "test:unit": "node test/auto-verify-qasheet.test.mjs && node test/knowledge-mesh.test.mjs && node test/proactive-guidelines.test.mjs",
