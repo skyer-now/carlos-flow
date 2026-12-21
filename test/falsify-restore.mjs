@@ -1016,9 +1016,14 @@ const fileBBytesBeforeIncomplete = fs.readFileSync(fileB, 'utf8');
   fs.writeFileSync(fixtureFile, FIXED_B, "utf8");
   const cmdB = `node -e "const c=require('fs').readFileSync(process.argv[1],'utf8');process.exit(/status = .fixed./.test(c)?0:1)" "${fixtureFile}"`;
   const rB = await runNegativeControl(sidB, cmdB, wkB);
-  check("16c. 含凭据文件被安全排除在改动前态比对之外（如实记入 excluded_sensitive）",
-    rB.ok === true && Array.isArray(rB.excluded_sensitive) && rB.excluded_sensitive.includes(fixtureFile));
-  check("16d. finally 之后工作区原文件保留修复后内容不被篡改",
+  check("16c. 含凭据文件被排除的派发快照在负对照前明确拒绝（不误报缺快照）",
+    rB.ok === false &&
+      /当前任务卡派发快照基线未通过全量安全核验/.test(String(rB.error || "")) &&
+      /目标已被排除/.test(String(rB.error || "")) &&
+      Array.isArray(rB.snapshot_excluded) &&
+      rB.snapshot_excluded.some((e) => e && e.path === fixtureFile && e.reason === "secret_content"),
+    JSON.stringify({ ok: rB.ok, error: String(rB.error || "").slice(0, 200), snapshot_excluded: rB.snapshot_excluded }).slice(0, 320));
+  check("16d. 负对照拒绝后工作区原文件保留修复后内容不被篡改",
     Buffer.from(fs.readFileSync(fixtureFile)).equals(Buffer.from(FIXED_B, "utf8")));
 
   // 16g. 既有敏感路径规则的负例保持：只看路径，不看内容。
