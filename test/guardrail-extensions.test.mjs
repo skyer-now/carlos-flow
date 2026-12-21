@@ -125,7 +125,7 @@ test('P0-2：只读查询挂到现有 flow_audit 门面入口，不新增顶层�
   fm.collectVerifyFailure(fail, { flowHome, cwd: repo, cmd: 'npm test', snapshotAvailable: true })
   fm.collectVerifyFailure(fail, { flowHome, cwd: repo, cmd: 'npm test', snapshotAvailable: true })
   const tools = createCatalog(() => { throw new Error('not called') })
-  assert.equal(tools.length, 32)
+  assert.equal(tools.length, 33)
   const audit = tools.find((t) => t.name === 'flow_audit')
   const res = await audit.handler({ type: 'failure_memory_lessons', cwd: repo })
   const body = JSON.parse(res.content[0].text)

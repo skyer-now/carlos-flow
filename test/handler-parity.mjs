@@ -18,7 +18,7 @@ const tools = createCatalog(() => { throw new Error('目录体检不得执行门
 const schemas = tools.map(({ name, description, inputSchema }) => ({ name, description, inputSchema }))
 // v3.1 起：底层 22 个操作保持原顺序与契约；4 个门面新增了动作（advisory_*），
 // 另有 3 个内部互审操作与 1 个工件句柄化读取操作（flow_read_artifact）追加在对应类目。
-assert.equal(tools.length, 32)
+assert.equal(tools.length, 33)
 // 受限契约对照（文档卡 kind 引入后；2026-12-05 审定）：
 //   旧的单一固定摘要 d6f7614b… 在 HEAD 上就已不成立（HEAD 实算 9561bd84…），本次不盲改，
 //   而是把 22 个底层操作拆成可逐项解释的三部分，再给出新的完整摘要：

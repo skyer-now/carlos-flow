@@ -414,6 +414,12 @@ const TOOLS = [
 
         if (!merged) return fail('命令已执行，但卡或原验证已变化；旧结果未覆盖新证据，禁止重放。')
         if (fingerprintFailed(fingerprint)) return fail(fingerprintError(fingerprint))
+        audit('run', sessionId, {
+          kind: 'verify_result',
+          ok: result.ok === true,
+          exitCode: result.exitCode,
+          card_ts: receipt ? receipt.cardTs : verifiedCardTs,
+        })
         // 阶段二接线：只把明确的业务断言失败采集为“待核实经验”。
         // 语法/缺模块/权限/超时/未知 IO 一律不入库（分类函数内部拒绝）。
         // 采集失败不影响验证结果，也不向调用方谎报保存成功。
@@ -686,6 +692,7 @@ const TOOLS = [
           restore_ok: r.restore ? r.restore.ok : null,
           restore_mismatched: r.restore ? r.restore.mismatched : [],
           recovered_files: r.recovered ? r.recovered.files : 0,
+          card_ts: falsifiedCardTs,
         })
 
         if (fingerprintFailed(falsifiedFingerprint))

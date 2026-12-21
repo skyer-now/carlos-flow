@@ -257,6 +257,7 @@ const TOOLS = [
           files: snapshotTargets.length,
           new_files: newFiles.length,
           ok: true,
+          card_ts: cardTsAtDispatch,
         })
 
         // Phase 1-1: 记录「派发前基线」。

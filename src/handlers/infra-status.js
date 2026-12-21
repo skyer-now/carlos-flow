@@ -146,6 +146,7 @@ const TOOLS = [
             note: '单文件上限由 CARLOS_FLOW_AUDIT_MAX_BYTES 控制（默认 8MB），超出后滚动为 <date>.N.jsonl。',
           },
           trigger_state: o.triggerUsage,
+          reports: o.reportUsage,
           stale: {
             threshold_days: inactiveDays,
             count: o.staleCandidates.length,

@@ -180,7 +180,13 @@ CI and publication run the same full test plan, checks, real package installatio
 
 ---
 
-## 🌟 Highlights & New Features in v3.16.1
+## 🌟 Highlights & New Features in v3.17.0
+
+### v3.17.0 Changelog: workflow reports (HTML / Markdown)
+
+- Added `flow_report` (also reachable via `carlos_manage(action:"report")`): read-only report from local task state and audit logs in self-contained HTML (inline CSS/SVG, dark mode, narrow-screen layout, CSP, no external assets/scripts) or Markdown; ranges today / last 3 days / last week / last month / since install.
+- Returns fixed summary lines (approved / unapproved / blocked) plus dynamic next-step guidance; saves to `CARLOS_FLOW_HOME/reports/`, keeping the latest 30 reports in total; generation does not modify gate state, audit chain or telemetry and never outputs user quotes, full session IDs, absolute paths, commands or credentials.
+- Accepted/snapshot/falsify audit events now include `card_ts`, and real verification writes a lightweight `verify_result`; historical gaps display "no historical check records"; `flow_stats` includes reports usage. No native host slash command was added in this round.
 
 ### v3.16.1 Changelog: least-privilege npm token release-path verification
 

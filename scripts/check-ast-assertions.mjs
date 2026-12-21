@@ -33,11 +33,12 @@ export const REVIEWED_MIGRATIONS = Object.freeze({
   'test/telemetry-worker-auth.test.mjs': { before: 'fb39d211165ad3b431d5986c3ea7b391544a211b5009c501b41551aa47b60b71', after: '6316855dbfd271099cc668cf38f92bec652e31d87af9741542d78c52d5ce4347' },
   // v3.15.0：审查移除 OpenCode 快捷选择/跨会话绑定测试，替换为纯文本提示、占位卡不阻断唯一活跃卡、活跃项目不建占位卡与旧绑定表忽略回归（上面其余断言保留）。
   // v3.15.0 后契约对齐：flow_trigger_check 新增 opencodeHost；claim 无卡补 next；flow_audit 全局读取不参与按项目兜底（本轮有意迁移，上面逐项复核）。
-  'test/handler-parity.mjs': { before: '7994e64ce8f6bd1e19b4190f36ad73ac120f8b71cc461ad7f6244d4d2ddb62a1', after: '3e9c95bb2ba8714e52a4ffb3081755f6aca9b2a447fb0b127285437e47f8fe83' },
+  // v3.17.0：新增 flow_report（工作流报告）并扩展为 29 底层/33 工具，契约计数同步更新。
+  'test/handler-parity.mjs': { before: '3e9c95bb2ba8714e52a4ffb3081755f6aca9b2a447fb0b127285437e47f8fe83', after: '244221d07b340b4c56a1ecbdc1178de17b4082db749528583c038ff0065f11ec' },
   'test/opencode-notice.test.mjs': { before: 'eaae95fbf47d7598626524030a7fd5e297c97563ab48768806c7094b48c3b004', after: '6083bede9e8d6bb9a222888920c3e26fed8f0437bf01fc46511397e8e2207a53' },
   // v3.16.0：新增 flow_task_handbook（B10）并扩展门面到 28 个底层能力/32 个工具，测试计数同步更新。
-  'test/guardrail-extensions.test.mjs': { before: 'dfbb0845481887b8ce640f4a14212e1e2772da47d46900d920dfea2e3105e95a', after: 'e1e9d1dd93723a40114f866fb9c780de3c3f5f3eb733bc9ebf926b2b11d1eb4b' },
-  'test/facade-surface.test.mjs': { before: '1a989273440cd96ca356e019b76786781763fee120bc69ac89b43ea9335690cc', after: '139c82ee7853640261748557d57616dbdc41e3739ae77e846844c006e7ccac72' },
+  'test/guardrail-extensions.test.mjs': { before: 'e1e9d1dd93723a40114f866fb9c780de3c3f5f3eb733bc9ebf926b2b11d1eb4b', after: 'd4a65b01de730a9b2b0ea758210f8e90eeca1cae0de560284c64f5e710340909' },
+  'test/facade-surface.test.mjs': { before: '139c82ee7853640261748557d57616dbdc41e3739ae77e846844c006e7ccac72', after: '85a710b79808dc39809c1727dcf4e4ee419d4d2fe485550aefef464a538f5e6f' },
 })
 export function matchesReviewedMigration(rule, before, after, result) {
   const sha = (text) => createHash('sha256').update(String(text).replace(/\r\n/g, '\n')).digest('hex')

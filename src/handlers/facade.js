@@ -516,15 +516,15 @@ const TOOLS = [
 {
     name: 'carlos_manage',
     description:
-      '【高阶复合门面】统一管理门禁状态查询、撤销任务、一键回滚计划与存储度量。' +
-      '支持 action: "status"（查状态）/ "cancel"（一键撤销）/ "revert"（回滚计划）/ "stats"（存储分析）/ "bypass"（免检开关）。',
+      '【高阶复合门面】统一管理门禁状态查询、撤销任务、一键回滚计划、存储度量与工作流报告。' +
+      '支持 action: "status"（查状态）/ "cancel"（一键撤销）/ "revert"（回滚计划）/ "stats"（存储分析）/ "report"（工作流报告）/ "bypass"（免检开关）。',
     inputSchema: {
       type: 'object',
       properties: {
         action: {
           type: 'string',
-          enum: ['status', 'cancel', 'revert', 'stats', 'bypass', 'mode', 'schema_detail'],
-          description: '操作类型：status/cancel/revert/stats/bypass/mode/schema_detail',
+          enum: ['status', 'cancel', 'revert', 'stats', 'report', 'bypass', 'mode', 'schema_detail'],
+          description: '操作类型：status/cancel/revert/stats/report/bypass/mode/schema_detail',
         },
         target_action: { type: 'string', description: '待查询详尽 Schema 的动作名（schema_detail）' },
         sessionId: { type: 'string', description: '会话 ID' },
@@ -534,6 +534,8 @@ const TOOLS = [
         cwd: { type: 'string', description: '工作目录' },
         mode: { type: 'string', enum: ['pro', 'guide'], description: '工作流模式（mode）' },
         includeSnapshots: { type: 'boolean', description: '包含快照信息（status）' },
+        range: { type: 'string', description: '报告时间范围（report）：今天/最近三天/最近一周/最近一月/安装以来，或 today/3d/week/month/all（缺省今天）' },
+        format: { type: 'string', description: '报告格式（report）：html 或 md/markdown（缺省 html）' },
         limit: { type: 'integer', description: '返回条数/天数（stats）' },
         inactiveDays: { type: 'integer', description: '陈旧会话阈值天数（stats）' },
         detail: {
@@ -565,6 +567,8 @@ const TOOLS = [
       void a.detail
       void a.fields
       void a.target_action
+      void a.range
+      void a.format
 
       if (action === 'schema_detail') {
         const target = a.target_action || 'status'
@@ -596,7 +600,7 @@ return TOOLS
 // 旧实现直接返回 flow_protocol 的静态协议文本，却把描述写成「专用参数 Schema」——
 // Agent 拿到后以为参数已给出，实际仍要猜（2026-12 实测被明确指为「假 Schema」）。
 // 底层工具就在同一个包里，按名字查表即可。
-const INNER_MODULES = ['./gate.js', './verify.js', './audit.js', './infra.js', './advisory.js', './task-handbook.js', './judge.js']
+const INNER_MODULES = ['./gate.js', './verify.js', './audit.js', './infra.js', './advisory.js', './task-handbook.js', './report.js', './judge.js']
 async function findInnerTool(name) {
   for (const mod of INNER_MODULES) {
     try {
@@ -670,6 +674,7 @@ export const FACADE_ACTIONS = Object.freeze({
     cancel: 'flow_cancel',
     revert: 'flow_revert_plan',
     stats: 'flow_stats',
+    report: 'flow_report',
     bypass: 'flow_bypass',
     mode: 'flow_mode',
     schema_detail: 'flow_protocol',

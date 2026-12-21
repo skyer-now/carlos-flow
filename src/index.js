@@ -350,11 +350,11 @@ async function callToolInner(toolName, args = {}, context, runtime) {
   const READ_ONLY_CALLS = new Set([
     'flow_protocol', 'flow_status', 'flow_stats', 'flow_audit', 'flow_audit_guard',
     'flow_diff_hunks', 'flow_revert_plan', 'flow_check_scope', 'flow_read_artifact',
-    'flow_judge',
+    'flow_report', 'flow_judge',
   ])
   const READ_ONLY_FACADE_ACTIONS = new Map([
     ['carlos_task', new Set(['protocol', 'schema_detail'])],
-    ['carlos_manage', new Set(['status', 'stats', 'revert', 'schema_detail'])],
+    ['carlos_manage', new Set(['status', 'stats', 'revert', 'report', 'schema_detail'])],
     ['carlos_verify', new Set(['check_scope', 'read_artifact', 'diff_hunks', 'schema_detail', 'judge'])],
     ['carlos_review', new Set(['audit', 'lessons', 'guard', 'schema_detail'])],
   ])
@@ -391,6 +391,8 @@ async function callToolInner(toolName, args = {}, context, runtime) {
     const sessionAgnostic =
       toolName === 'flow_protocol' ||
       toolName === 'flow_audit' ||
+      toolName === 'flow_report' ||
+      (toolName === 'carlos_manage' && args && args.action === 'report') ||
       (toolName === 'carlos_task' && (args && (args.action === 'protocol' || args.action === 'schema_detail'))) ||
       (toolName === 'carlos_review' && args && (args.action === 'audit' || args.action === 'lessons')) ||
       (['carlos_manage', 'carlos_verify', 'carlos_review'].includes(toolName) && args && args.action === 'schema_detail')
@@ -458,11 +460,11 @@ async function callToolInner(toolName, args = {}, context, runtime) {
       // 精确事件再由生产者及 audit 最终封口，首写前显式预检长输入入口。
       const observationOnly =
         ['flow_protocol', 'flow_stats', 'flow_status', 'flow_diff_hunks',
-          'flow_audit_guard', 'flow_audit', 'flow_revert_plan', 'flow_check_scope', 'flow_read_artifact'].includes(toolName) ||
+          'flow_audit_guard', 'flow_audit', 'flow_revert_plan', 'flow_check_scope', 'flow_read_artifact', 'flow_report'].includes(toolName) ||
         (['carlos_task', 'carlos_verify', 'carlos_review', 'carlos_manage'].includes(toolName) && args.action === 'schema_detail') ||
         (toolName === 'carlos_task' && args.action === 'protocol') ||
         (toolName === 'carlos_verify' && ['diff_hunks', 'check_scope', 'read_artifact'].includes(args.action)) ||
-        (toolName === 'carlos_manage' && ['status', 'stats', 'revert'].includes(args.action)) ||
+        (toolName === 'carlos_manage' && ['status', 'stats', 'revert', 'report'].includes(args.action)) ||
         (toolName === 'carlos_review' && ['audit', 'guard'].includes(args.action)) ||
         (toolName === 'flow_judge' && args.op === 'status') ||
         (toolName === 'carlos_verify' && args.action === 'judge' && args.op === 'status')

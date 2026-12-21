@@ -5,12 +5,18 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { createHash } from 'node:crypto'
+import { startMcpClient } from './_mcp-client.mjs'
 import {
   aggregateReport,
   buildNextSuggestions,
   buildSummaryLines,
   collectAuditEvents,
   collectStateSnapshots,
+  generateWorkflowReport,
+  localDateKey,
+  renderHtml,
+  safeWriteReport,
   normalizeReportFormat,
   normalizeReportRange,
   parseReportRequest,
@@ -473,4 +479,184 @@ test('目标摘要白名单：截断 ≤60 字，脱敏路径/凭据/控制字�
   assert.equal(out.includes('\n'), false)
   assert.equal(/[\u0000-\u001F]/.test(out), false)
   assert.equal(sanitizeGoal('短目标').length <= 60, true)
+})
+
+function hashTree(dir) {
+  const out = []
+  const walk = (d) => {
+    let names = []
+    try { names = fs.readdirSync(d, { withFileTypes: true }) } catch { return }
+    names.sort((a, b) => (a.name < b.name ? -1 : 1))
+    for (const ent of names) {
+      const full = path.join(d, ent.name)
+      if (ent.isDirectory()) { walk(full); continue }
+      if (!ent.isFile()) continue
+      out.push(`${path.relative(dir, full)}:${createHash('sha256').update(fs.readFileSync(full)).digest('hex')}`)
+    }
+  }
+  walk(dir)
+  return out.join('|')
+}
+
+test('HTML 渲染：自包含/CSP/内联 SVG/深色与窄屏/无脚本外链，动态文本全部转义', () => {
+  const auditDir = makeDir('html-audit')
+  const runsDir = makeDir('html-runs')
+  writeJsonl(path.join(auditDir, '2026-12-21.jsonl'), [
+    baseEvent('decision', 'accepted', 'html-s1', localIso(2026, 12, 21, 8, 0), { goal: '修复 <script>alert(1)</script> C:/Users/dave/private/a.js sk-' + 'd'.repeat(32), card_ts: 7001 }),
+    baseEvent('resolution', 'verdict', 'html-s1', localIso(2026, 12, 21, 8, 10), { verdict: 'PASS', card_ts: 7001 }),
+    baseEvent('decision', 'scope_violation', 'html-s1', localIso(2026, 12, 21, 8, 11), { card_ts: 7001, violations: ['x'] }),
+  ])
+  fs.mkdirSync(path.join(runsDir, 'html-s1'), { recursive: true })
+  fs.writeFileSync(path.join(runsDir, 'html-s1', 'state.json'), JSON.stringify({
+    card_ts: 7001, card: { goal: '修复 <script>alert(1)</script> C:/Users/dave/private/a.js sk-' + 'd'.repeat(32), quote: 'quote-canary' }, verdict: 'PASS', completed_ok: true,
+  }))
+  const now = new Date(2026, 11, 21, 9, 30)
+  const period = resolveReportPeriod('today', now)
+  const audit = collectAuditEvents({ auditDir, start: period.start_ms, end: period.end_ms })
+  const states = collectStateSnapshots({ runsDir })
+  const model = aggregateReport({ events: audit.events, states: states.states, start: period.start_ms, end: period.end_ms, range: 'today', format: 'html', now })
+  const html = renderHtml(model)
+  assert.match(html, /^<!doctype html>/i)
+  assert.ok(html.includes("default-src 'none'; style-src 'unsafe-inline'"))
+  assert.ok(html.includes('prefers-color-scheme:dark'))
+  assert.ok(html.includes('@media (max-width:640px)'))
+  assert.ok(html.includes('<svg'))
+  assert.ok(html.includes('<style>'))
+  assert.equal(/<script/i.test(html), false)
+  assert.equal(/<iframe/i.test(html), false)
+  assert.equal(/<link/i.test(html), false)
+  assert.equal(/https?:\/\//i.test(html), false)
+  assert.equal(html.includes('<script>alert(1)</script>'), false)
+  assert.ok(html.includes('&lt;script&gt;alert(1)&lt;/script&gt;') || html.includes('&lt;script&gt;'))
+  assert.equal(html.includes('dave'), false)
+  assert.equal(html.includes('sk-' + 'd'.repeat(10)), false)
+  assert.equal(html.includes('quote-canary'), false)
+})
+
+test('安全落盘：生成 HTML/Markdown、保留 30 份且不误删其他文件、只读不改门禁审计', async () => {
+  const flowHome = makeDir('gen-home')
+  const auditDir = path.join(flowHome, 'gate-audit')
+  const runsDir = path.join(flowHome, 'gate-state', 'runs')
+  writeJsonl(path.join(auditDir, '2026-12-21.jsonl'), [
+    baseEvent('decision', 'accepted', 'gen-s1', localIso(2026, 12, 21, 8, 0), { goal: '生成报告任务', card_ts: 8001 }),
+    baseEvent('resolution', 'verdict', 'gen-s1', localIso(2026, 12, 21, 8, 5), { verdict: 'PASS', card_ts: 8001 }),
+    baseEvent('run', 'verify_result', 'gen-s1', localIso(2026, 12, 21, 8, 6), { ok: true, exitCode: 0, card_ts: 8001 }),
+  ])
+  fs.mkdirSync(path.join(runsDir, 'gen-s1'), { recursive: true })
+  fs.writeFileSync(path.join(runsDir, 'gen-s1', 'state.json'), JSON.stringify({
+    card_ts: 8001, card: { goal: '生成报告任务', quote: '秘密' }, verdict: 'PASS', completed_ok: true, last_verify: { ok: true, card_ts: 8001 },
+  }))
+  const beforeAudit = hashTree(auditDir)
+  const beforeState = hashTree(runsDir)
+  const now = new Date(2026, 11, 21, 9, 30)
+  const htmlRes = generateWorkflowReport({ range: 'today', format: 'html', flowHome, now })
+  assert.equal(htmlRes.ok, true, htmlRes.reason)
+  assert.equal(htmlRes.action, 'report')
+  assert.equal(htmlRes.range, 'today')
+  assert.equal(htmlRes.format, 'html')
+  assert.match(htmlRes.file_path, /workflow-report-today-\d{8}-\d{6}-[0-9a-f]{4}\.html$/)
+  assert.equal(fs.existsSync(htmlRes.file_path), true)
+  assert.equal(htmlRes.metrics.tasks, 1)
+  assert.equal(htmlRes.metrics.verify_passed, 1)
+  assert.equal('tasks' in htmlRes, false)
+  assert.equal('html' in htmlRes, false)
+  assert.ok(htmlRes.summary_lines.some((l) => l.includes(htmlRes.file_path)))
+  assert.equal(JSON.stringify(htmlRes).includes('秘密'), false)
+  const html = fs.readFileSync(htmlRes.file_path, 'utf8')
+  assert.ok(html.includes("default-src 'none'"))
+
+  const mdRes = generateWorkflowReport({ range: 'today', format: 'md', flowHome, now: new Date(now.getTime() + 1000) })
+  assert.equal(mdRes.ok, true, mdRes.reason)
+  assert.equal(mdRes.format, 'md')
+  assert.ok(mdRes.file_path.endsWith('.md'))
+  const md = fs.readFileSync(mdRes.file_path, 'utf8')
+  assert.match(md, /^# Carlos 工作流报告/)
+  assert.equal(/<script/i.test(md), false)
+  assert.equal(hashTree(auditDir), beforeAudit, '生成报告不得修改审计链')
+  assert.equal(hashTree(runsDir), beforeState, '生成报告不得修改门禁状态')
+  assert.equal(fs.existsSync(path.join(flowHome, 'gate-telemetry')), false)
+
+  // 保留最近 30 份：预置 35 份旧报告 + 非报告文件/子目录/临时文件，全部保留其他文件
+  const reportsDir = path.join(flowHome, 'reports')
+  for (let i = 0; i < 35; i++) {
+    const stamp = `202601${String(1 + (i % 28)).padStart(2, '0')}-${String(i % 24).padStart(2, '0')}0000`
+    fs.writeFileSync(path.join(reportsDir, `workflow-report-today-${stamp}-${(0x1000 + i).toString(16).slice(-4)}.html`), 'old')
+  }
+  const keepOther = path.join(reportsDir, 'my-notes.txt')
+  fs.writeFileSync(keepOther, 'keep me')
+  fs.writeFileSync(path.join(reportsDir, '.workflow-report-today-20260101-000000-ab12.html.tmp-x'), 'tmp')
+  fs.mkdirSync(path.join(reportsDir, 'nested'), { recursive: true })
+  const third = generateWorkflowReport({ range: 'today', format: 'html', flowHome, now: new Date(now.getTime() + 5000) })
+  assert.equal(third.ok, true, third.reason)
+  const remaining = fs.readdirSync(reportsDir).filter((n) => /^workflow-report-(today|3d|week|month|all)-\d{8}-\d{6}-[0-9a-f]{4}\.(html|md)$/.test(n))
+  assert.equal(remaining.length, 30)
+  assert.ok(remaining.includes(path.basename(third.file_path)))
+  assert.ok(fs.existsSync(keepOther))
+  assert.ok(fs.existsSync(path.join(reportsDir, 'nested')))
+  assert.ok(fs.existsSync(path.join(reportsDir, '.workflow-report-today-20260101-000000-ab12.html.tmp-x')))
+
+  // 并发两次生成不冲突、互不覆盖
+  const concurrent = await Promise.all([
+    Promise.resolve(generateWorkflowReport({ range: 'today', format: 'html', flowHome, now: new Date(now.getTime() + 9000) })),
+    Promise.resolve(generateWorkflowReport({ range: 'today', format: 'html', flowHome, now: new Date(now.getTime() + 9000) })),
+  ])
+  assert.equal(concurrent.every((x) => x.ok), true)
+  assert.notEqual(concurrent[0].file_path, concurrent[1].file_path)
+  assert.ok(fs.existsSync(concurrent[0].file_path) && fs.existsSync(concurrent[1].file_path))
+
+  // 非法范围/格式：报错且不写文件、不创建 reports
+  const freshHome = path.join(tmp, 'invalid-home')
+  assert.throws(() => generateWorkflowReport({ range: '去年', format: 'html', flowHome: freshHome, now }), /未知时间范围/)
+  assert.throws(() => generateWorkflowReport({ range: 'today', format: 'pdf', flowHome: freshHome, now }), /未知输出格式/)
+  assert.equal(fs.existsSync(path.join(freshHome, 'reports')), false)
+})
+
+test('安全落盘拒绝符号链接 reports，失败不返回假路径', () => {
+  const flowHome = makeDir('symlink-home')
+  const outside = makeDir('symlink-outside')
+  let linked = false
+  try {
+    fs.symlinkSync(outside, path.join(flowHome, 'reports'), process.platform === 'win32' ? 'junction' : 'dir')
+    linked = true
+  } catch { linked = false }
+  if (!linked) return
+  const res = safeWriteReport({ content: 'x', flowHome, range: 'today', format: 'html', now: new Date(2026, 11, 21, 9, 30) })
+  assert.equal(res.ok, false)
+  assert.equal('path' in res, false)
+  assert.equal(fs.readdirSync(outside).length, 0)
+})
+
+test('真实 MCP：carlos_manage(report) 与 flow_report 无 sessionId 可调用，默认面只暴露四门面', async () => {
+  const home = makeDir('mcp-report-home')
+  fs.mkdirSync(path.join(home, 'gate-audit'), { recursive: true })
+  const now = new Date()
+  const localMidnight = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0).getTime()
+  const ts = new Date(Math.max(localMidnight + 1000, now.getTime() - 1000)).toISOString()
+  writeJsonl(path.join(home, 'gate-audit', `${localDateKey(now)}.jsonl`), [
+    baseEvent('decision', 'accepted', 'mcp-s1', ts, { goal: 'MCP 报告任务', card_ts: 9101 }),
+    baseEvent('resolution', 'verdict', 'mcp-s1', ts, { verdict: 'PASS', card_ts: 9101 }),
+  ])
+  const client = startMcpClient({
+    entry: path.join(process.cwd(), 'src', 'index.js'),
+    cwd: process.cwd(),
+    surface: 'default',
+    env: { CARLOS_FLOW_HOME: home },
+  })
+  try {
+    await client.initialize()
+    const list = await client.request('tools/list', {})
+    assert.deepEqual((list.result?.tools || []).map((t) => t.name).sort(), ['carlos_manage', 'carlos_review', 'carlos_task', 'carlos_verify'])
+    const res = await client.request('tools/call', { name: 'carlos_manage', arguments: { action: 'report', range: '今天', format: 'html' } })
+    assert.ok(!res.result?.isError, res.result?.content?.[0]?.text)
+    const payload = JSON.parse(res.result.content[0].text)
+    assert.equal(payload.ok, true)
+    assert.equal(payload.action, 'report')
+    assert.ok(fs.existsSync(payload.file_path))
+    assert.match(payload.summary_lines[0], /^📊 今天的工作流报告/)
+    const bad = await client.request('tools/call', { name: 'carlos_manage', arguments: { action: 'report', range: '去年' } })
+    assert.equal(bad.result?.isError, true)
+    assert.match(bad.result?.content?.[0]?.text || '', /未知时间范围/)
+  } finally {
+    client.close()
+  }
 })

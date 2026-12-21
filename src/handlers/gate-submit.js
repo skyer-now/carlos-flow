@@ -885,6 +885,7 @@ const TOOLS = [
           kind: 'accepted',
           tier,
           goal: card.goal,
+          card_ts: state.card_ts,
         })
         for (const f of findings)
           audit('finding', sessionId, { kind: 'card_finding', detail: f, tier })

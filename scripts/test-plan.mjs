@@ -10,7 +10,7 @@ export const TEST_SUITES = Object.freeze([
   'test:gate', 'test:stale', 'test:scope', 'test:audit', 'test:artifact', 'test:bridge',
   'test:clean', 'test:ui', 'test:sensitive', 'test:lock', 'test:falsify', 'test:mcp',
   'test:dispatch', 'test:hardening', 'test:cas', 'test:roll', 'test:judge-confirm',
-  'test:confirm-source', 'test:prune', 'test:stage2', 'test:extensions', 'test:handbook', 'test:privacy', 'test:unit', 'test:worktree',
+  'test:confirm-source', 'test:prune', 'test:stage2', 'test:extensions', 'test:handbook', 'test:report', 'test:privacy', 'test:unit', 'test:worktree',
   'test:ast', 'test:facade', 'test:judge', 'test:cindy-judge', 'test:atomic',
   'test:encoding', 'test:advisory', 'test:advisory-int', 'test:advisory-mut',
   'test:windows', 'test:comm-output', 'test:comm-progress', 'test:comm-pipeline',

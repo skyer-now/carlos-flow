@@ -7,7 +7,8 @@
 //   · 读盘、行数、事件数与耗时有上限，超限如实标记 partial 并给出不含路径的警告码。
 import fs from 'node:fs'
 import path from 'node:path'
-import { createHash } from 'node:crypto'
+import os from 'node:os'
+import { createHash, randomBytes } from 'node:crypto'
 import { StringDecoder } from 'node:string_decoder'
 import { redact } from './redact.js'
 
@@ -1369,4 +1370,354 @@ export function aggregateReport({
   model.summary_lines = buildSummaryLines(model)
   return model
 }
-// W2 会加入 renderHtml/safeWriteReport/generateWorkflowReport。
+function escapeHtml(value) {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;')
+}
+
+function escapeSvgText(value) {
+  return escapeHtml(value).replace(/\r?\n/g, ' ')
+}
+
+function trendPeak(trend) {
+  let peak = null
+  for (const point of trend || []) {
+    if (!peak || point.new_tasks > peak.new_tasks) peak = point
+  }
+  return peak
+}
+
+function renderTrendSvg(trend) {
+  const points = Array.isArray(trend) ? trend : []
+  if (!points.length) return ''
+  const width = 920
+  const height = 220
+  const pad = { left: 44, right: 16, top: 18, bottom: 42 }
+  const plotW = width - pad.left - pad.right
+  const plotH = height - pad.top - pad.bottom
+  const maxValue = Math.max(1, ...points.map((p) => Math.max(p.new_tasks, p.approved, p.blocked)))
+  const step = plotW / points.length
+  const gap = Math.min(4, step * 0.12)
+  const inner = Math.max(1, step - gap * 2)
+  const barW = Math.max(1, inner / 3)
+  const y = (v) => pad.top + plotH - (v / maxValue) * plotH
+  const grid = [0, 0.25, 0.5, 0.75, 1].map((ratio) => {
+    const gy = pad.top + plotH - ratio * plotH
+    const label = Math.round(maxValue * ratio)
+    return `<line x1="${pad.left}" y1="${gy.toFixed(1)}" x2="${width - pad.right}" y2="${gy.toFixed(1)}" class="grid"/><text x="${pad.left - 8}" y="${(gy + 4).toFixed(1)}" class="axis" text-anchor="end">${label}</text>`
+  }).join('')
+  const labelStep = Math.max(1, Math.ceil(points.length / 10))
+  const bars = points.map((p, i) => {
+    const x0 = pad.left + i * step + gap
+    const parts = []
+    const vals = [
+      ['tasks', p.new_tasks],
+      ['approved', p.approved],
+      ['blocked', p.blocked],
+    ]
+    vals.forEach(([cls, value], j) => {
+      const bh = Math.max(0, (value / maxValue) * plotH)
+      const bx = x0 + j * barW
+      const by = pad.top + plotH - bh
+      parts.push(`<rect x="${bx.toFixed(1)}" y="${by.toFixed(1)}" width="${Math.max(0.8, barW - 0.6).toFixed(1)}" height="${bh.toFixed(1)}" class="bar ${cls}"><title>${escapeSvgText(p.date)} ${cls}: ${value}</title></rect>`)
+    })
+    if (i % labelStep === 0 || i === points.length - 1) {
+      parts.push(`<text x="${(pad.left + i * step + step / 2).toFixed(1)}" y="${height - 14}" class="axis" text-anchor="middle">${escapeSvgText(p.date.slice(5))}</text>`)
+    }
+    return parts.join('')
+  }).join('')
+  return `<svg class="trend" viewBox="0 0 ${width} ${height}" role="img" aria-label="每天的变化趋势"><g>${grid}</g>${bars}</svg>`
+}
+
+function renderTasksHtml(tasks) {
+  if (!Array.isArray(tasks) || !tasks.length) return '<p class="muted">本时段没有任务记录。</p>'
+  const rows = tasks.map((task) => {
+    const stage = task.stage && task.stage !== '已通过' ? `<span class="stage">(${escapeHtml(task.stage)})</span>` : ''
+    const cls = task.status === '审核通过' ? 'pass' : 'pending'
+    return `<tr>
+      <td data-label="时间">${escapeHtml(task.time)}</td>
+      <td data-label="对话">${escapeHtml(task.id_short)}</td>
+      <td data-label="目标摘要" class="goal">${escapeHtml(task.goal || '-')}</td>
+      <td data-label="状态"><span class="badge ${cls}">${escapeHtml(task.status)}</span>${stage}</td>
+      <td data-label="拦截/失败原因">${escapeHtml(task.reason || '-')}</td>
+    </tr>`
+  }).join('')
+  return `<div class="table-wrap"><table class="tasks"><thead><tr><th>时间</th><th>对话</th><th>目标摘要</th><th>状态</th><th>拦截/失败原因</th></tr></thead><tbody>${rows}</tbody></table></div>`
+}
+
+/** 渲染自包含 HTML 报告：内联 CSS/SVG、CSP、无外部资源、无 script/iframe/link，支持窄屏与深色模式。 */
+export function renderHtml(model) {
+  const m = model || {}
+  const label = m.range_label || REPORT_RANGES[m.range]?.label || '今天'
+  const title = `Carlos 工作流报告 · ${label}`
+  const style = `
+:root{color-scheme:light dark;--bg:#f6f7f9;--card:#fff;--fg:#18202a;--muted:#5d6876;--line:#dce2ea;--accent:#0f6b5c;--warn:#b14b16;--pass:#0c6b3f;--pending:#8a5a00}
+@media (prefers-color-scheme:dark){:root{--bg:#101418;--card:#171d24;--fg:#e8edf2;--muted:#a8b3bf;--line:#2b3540;--accent:#43c3ad;--warn:#ff9a62;--pass:#5fd296;--pending:#ffd166}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.65 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif}.wrap{max-width:1040px;margin:0 auto;padding:20px 16px 40px}h1{font-size:1.55rem;margin:0 0 8px;line-height:1.3}h2{font-size:1.12rem;margin:26px 0 12px;border-bottom:1px solid var(--line);padding-bottom:6px}.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px;margin:14px 0}.meta{color:var(--muted);font-size:.9rem}.muted{color:var(--muted)}.one{font-weight:600}.stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px}.stat{border:1px solid var(--line);border-radius:10px;padding:12px}.stat .k{color:var(--muted);font-size:.84rem}.stat .v{font-size:1.45rem;font-weight:700;margin:2px 0}.stat .d{color:var(--muted);font-size:.78rem;line-height:1.45}.note{color:var(--muted);font-size:.84rem}.badge{display:inline-block;border-radius:999px;padding:1px 8px;font-size:.82rem;border:1px solid currentColor}.badge.pass{color:var(--pass)}.badge.pending{color:var(--pending)}.stage{color:var(--muted);font-size:.82rem;margin-left:4px}.table-wrap{overflow:auto}.trend{width:100%;height:auto;display:block}.trend .grid{stroke:var(--line);stroke-width:1}.trend .axis{fill:var(--muted);font-size:11px}.trend .bar{opacity:.9}.trend .bar.tasks{fill:var(--accent)}.trend .bar.approved{fill:var(--pass)}.trend .bar.blocked{fill:var(--warn)}.legend{display:flex;gap:14px;flex-wrap:wrap;font-size:.84rem;color:var(--muted);margin:6px 0 10px}.dot{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:5px}.dot.t{background:var(--accent)}.dot.a{background:var(--pass)}.dot.b{background:var(--warn)}table{width:100%;border-collapse:collapse;font-size:.9rem}th,td{padding:8px 10px;border-bottom:1px solid var(--line);text-align:left;vertical-align:top;overflow-wrap:anywhere}th{color:var(--muted);font-weight:600}td.goal{max-width:340px}.foot{font-size:.82rem;color:var(--muted)}.foot li{margin:4px 0}ul.suggest{margin:6px 0 0;padding-left:20px}
+@media (max-width:640px){.wrap{padding:14px 12px 32px}.stats{grid-template-columns:repeat(2,minmax(0,1fr))}table.tasks thead{display:none}table.tasks,table.tasks tbody,table.tasks tr,table.tasks td{display:block;width:100%}table.tasks tr{border:1px solid var(--line);border-radius:10px;margin:0 0 10px;padding:6px 10px}table.tasks td{border:0;padding:5px 0}table.tasks td[data-label]::before{content:attr(data-label) "：";color:var(--muted);font-size:.82rem}}
+`
+  const head = `<meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escapeHtml(title)}</title><style>${style}</style>`
+  const meta = `<p class="meta">统计范围：${escapeHtml(label)}（${escapeHtml(m.period?.start_local || '')} 至 ${escapeHtml(m.period?.end_local || '')}）<br>生成时间：${escapeHtml(m.period?.end_local || '')}<br>数据范围：本机全部 Carlos 记录（按当前保留的任务状态与可用审计日志统计）</p>`
+  if (m.empty) {
+    return `<!doctype html><html lang="zh-CN"><head>${head}</head><body><div class="wrap"><h1>${escapeHtml(title)}</h1>${meta}<div class="card"><p>本时段没有记录。</p><p class="muted">依据本机当前保留的任务状态与可用审计日志只读统计；没有记录时不堆砌 0 指标与空图表。</p></div><ul class="foot"><li>报告正文不含用户原话、完整会话 ID、绝对路径、命令输出或凭据。</li><li>报告保留：reports 目录按总计保留最近 30 份；数据截至生成时刻。</li>${m.partial ? `<li>读取警告：${escapeHtml(warningSummary(m.warnings))}</li>` : ''}</ul></div></body></html>`
+  }
+  const metrics = m.metrics || {}
+  const suggestions = Array.isArray(m.next_suggestions) ? m.next_suggestions : buildNextSuggestions(m)
+  const oneLine = `这段时间共记录 ${metrics.conversations ?? 0} 个对话、${metrics.tasks ?? 0} 个任务；审核通过 ${metrics.approved ?? 0} 个，未审核通过 ${metrics.unapproved ?? 0} 个；拦下 ${metrics.blocked ?? 0} 次。`
+  const statDefs = [
+    ['对话数', metrics.conversations ?? 0, '有记录的不同对话数'],
+    ['任务记录', metrics.tasks ?? 0, '登记了目标与验收的任务数'],
+    ['安排执行', metrics.dispatched ?? 0, '实际安排执行的次数'],
+    ['检查通过', metrics.verify_passed === null ? '暂无历史检查记录' : (metrics.verify_passed ?? 0), '真实执行检查并通过的次数（旧记录暂无此事件）'],
+    ['反向验证有效', metrics.reverse_verified ?? 0, '故意改坏一次后，检查能发现问题的次数'],
+    ['审核通过', metrics.approved ?? 0, '按最终审核结果统计'],
+    ['未审核通过', metrics.unapproved ?? 0, '尚未审核通过、被拒或待跟进的记录'],
+    ['拦下操作', metrics.blocked ?? 0, '按规则被拦下的操作次数'],
+  ]
+  const statsHtml = statDefs.map(([k, v, d]) => `<div class="stat"><div class="k">${escapeHtml(k)}</div><div class="v">${escapeHtml(v)}</div><div class="d">${escapeHtml(d)}</div></div>`).join('')
+  const platformHtml = Array.isArray(m.platforms) && m.platforms.length
+    ? `<p class="meta">来自哪些工具：${m.platforms.map((p) => `${escapeHtml(p.name)} × ${p.count}`).join('、')}。</p>`
+    : ''
+  const peak = trendPeak(m.trend)
+  const trendNote = peak && peak.new_tasks > 0
+    ? `新增最多的一天是 ${escapeHtml(peak.date)}（${peak.new_tasks} 个新任务）。`
+    : '本时段没有新增任务。'
+  const trendHtml = Array.isArray(m.trend) && m.trend.length
+    ? `<div class="legend"><span><i class="dot t"></i>新任务</span><span><i class="dot a"></i>审核通过</span><span><i class="dot b"></i>拦下</span></div>${renderTrendSvg(m.trend)}<p class="note">${trendNote}${m.metrics?.verify_passed === null ? ' 检查通过：暂无历史检查记录。' : ''}${m.trend_truncated ? ' 图表仅展示最近 60 天，关键数字仍按整个统计范围统计。' : ''}</p>`
+    : '<p class="muted">本时段没有按天趋势可展示。</p>'
+  const blockedRows = Array.isArray(m.blocked_categories) ? m.blocked_categories.filter((x) => x.count > 0) : []
+  const blockedHtml = blockedRows.length
+    ? `<div class="table-wrap"><table><thead><tr><th>原因</th><th>次数</th></tr></thead><tbody>${blockedRows.map((x) => `<tr><td>${escapeHtml(x.category)}</td><td>${x.count}</td></tr>`).join('')}</tbody></table></div>`
+    : '<p class="muted">没有被拦下的修改。</p>'
+  const footLines = [
+    '依据本机当前保留的任务状态与可用审计日志只读统计；不联网、不新增遥测，不读取用户原话全文。',
+    '报告正文不含用户原话、完整会话 ID、绝对路径、命令输出或凭据；所有动态文本均已转义。',
+    '报告保留：reports 目录按总计保留最近 30 份；数据截至生成时刻。',
+  ]
+  if (m.partial) footLines.push(`读取警告：${warningSummary(m.warnings)}`)
+  return `<!doctype html><html lang="zh-CN"><head>${head}</head><body><div class="wrap"><h1>${escapeHtml(title)}</h1>${meta}${m.partial ? '<p class="note">部分记录读取受限，以下指标仅基于可用记录。</p>' : ''}<div class="card"><h2>一句话总结</h2><p class="one">${escapeHtml(oneLine)}</p></div><div class="card"><h2>关键数字</h2><div class="stats">${statsHtml}</div>${platformHtml}</div><div class="card"><h2>每天的变化</h2>${trendHtml}</div><div class="card"><h2>被拦下的原因</h2>${blockedHtml}</div><div class="card"><h2>任务明细</h2>${renderTasksHtml(m.tasks)}</div><div class="card"><h2>接下来可以问我</h2><ul class="suggest">${suggestions.map((s) => `<li>${escapeHtml(s)}</li>`).join('')}</ul></div><ul class="foot">${footLines.map((x) => `<li>${escapeHtml(x)}</li>`).join('')}</ul></div></body></html>`
+}
+
+function expandHomePath(p) {
+  if (typeof p !== 'string' || p === '') return p
+  if (p === '~') return os.homedir()
+  if (p.startsWith('~/') || p.startsWith('~\\')) return path.join(os.homedir(), p.slice(2))
+  return p
+}
+
+const REPORT_FILE_RE = /^workflow-report-(today|3d|week|month|all)-(\d{8})-(\d{6})-([0-9a-f]{4})\.(html|md)$/
+
+function insideDir(parent, child) {
+  const rel = path.relative(parent, child)
+  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel))
+}
+
+function formatStamp(now) {
+  const d = now instanceof Date ? now : new Date(now)
+  if (!Number.isFinite(d.getTime())) throw new ReportError('无效的报告时间', 'INVALID_REPORT_TIME')
+  return `${d.getFullYear()}${pad2(d.getMonth() + 1)}${pad2(d.getDate())}-${pad2(d.getHours())}${pad2(d.getMinutes())}${pad2(d.getSeconds())}`
+}
+
+function cleanupReports(dir, currentName, keep) {
+  const warnings = []
+  let cleaned = 0
+  const keepCount = Math.max(1, Number.isSafeInteger(keep) && keep > 0 ? keep : 30)
+  let names
+  try {
+    names = fs.readdirSync(dir)
+  } catch {
+    return { cleaned, warnings: ['report_cleanup_failed:1'] }
+  }
+  const candidates = []
+  for (const name of names) {
+    const m = REPORT_FILE_RE.exec(name)
+    if (!m) continue
+    const full = path.join(dir, name)
+    let st
+    try {
+      st = fs.lstatSync(full)
+    } catch {
+      continue
+    }
+    if (!st.isFile() || st.isSymbolicLink()) continue
+    candidates.push({ name, stamp: `${m[2]}${m[3]}`, full })
+  }
+  candidates.sort((a, b) => (a.stamp === b.stamp ? (a.name < b.name ? 1 : -1) : (a.stamp < b.stamp ? 1 : -1)))
+  const kept = candidates.slice(0, keepCount)
+  if (!kept.some((x) => x.name === currentName)) {
+    const cur = candidates.find((x) => x.name === currentName)
+    if (cur) {
+      if (kept.length >= keepCount) kept.pop()
+      kept.push(cur)
+    }
+  }
+  const keptNames = new Set(kept.map((x) => x.name))
+  let failed = 0
+  for (const item of candidates) {
+    if (keptNames.has(item.name)) continue
+    try {
+      fs.unlinkSync(item.full)
+      cleaned += 1
+    } catch (e) {
+      if (e && e.code === 'ENOENT') continue
+      failed += 1
+    }
+  }
+  if (failed > 0) warnings.push(`report_cleanup_failed:${failed}`)
+  return { cleaned, warnings }
+}
+
+/** 安全落盘：目录校验 + 同目录独占临时文件 + 原子改名；写失败不返回假路径、不清理旧报告。 */
+export function safeWriteReport({ content, html, md, flowHome, range, format, now = new Date(), keep = 30 } = {}) {
+  let rangeValue
+  let formatValue
+  try {
+    rangeValue = normalizeReportRange(range)
+    formatValue = normalizeReportFormat(format)
+  } catch (e) {
+    return { ok: false, reason: e.message }
+  }
+  const text = content !== undefined ? content : (formatValue === 'md' ? md : html)
+  if (typeof text !== 'string') return { ok: false, reason: '报告内容为空' }
+  const rawHome = flowHome || process.env.CARLOS_FLOW_HOME || path.join(os.homedir(), '.carlos-flow')
+  const homeAbs = path.resolve(expandHomePath(String(rawHome)))
+  let realHome
+  try {
+    fs.mkdirSync(homeAbs, { recursive: true, mode: 0o700 })
+    realHome = fs.realpathSync.native ? fs.realpathSync.native(homeAbs) : fs.realpathSync(homeAbs)
+  } catch {
+    return { ok: false, reason: '报告目录不可用' }
+  }
+  const reportsDir = path.join(realHome, 'reports')
+  let st = null
+  try { st = fs.lstatSync(reportsDir) } catch (e) { if (!e || e.code !== 'ENOENT') return { ok: false, reason: '报告目录不可用' } }
+  if (st) {
+    if (st.isSymbolicLink() || !st.isDirectory()) return { ok: false, reason: 'reports 目录不是安全的普通目录' }
+  } else {
+    try { fs.mkdirSync(reportsDir, { mode: 0o700 }) } catch { return { ok: false, reason: '报告目录创建失败' } }
+  }
+  let realReports
+  try {
+    const check = fs.lstatSync(reportsDir)
+    if (check.isSymbolicLink() || !check.isDirectory()) return { ok: false, reason: 'reports 目录不是安全的普通目录' }
+    realReports = fs.realpathSync.native ? fs.realpathSync.native(reportsDir) : fs.realpathSync(reportsDir)
+  } catch {
+    return { ok: false, reason: '报告目录不可用' }
+  }
+  if (!insideDir(realHome, realReports) || realReports !== path.join(realHome, 'reports')) {
+    return { ok: false, reason: 'reports 目录解析越界' }
+  }
+  const ext = formatValue === 'md' ? 'md' : 'html'
+  const stamp = formatStamp(now)
+  let finalPath = null
+  let tmpPath = null
+  let bytes = 0
+  let lastError = null
+  for (let attempt = 0; attempt < 6; attempt += 1) {
+    const rand = randomBytes(2).toString('hex')
+    const name = `workflow-report-${rangeValue}-${stamp}-${rand}.${ext}`
+    const candidate = path.join(realReports, name)
+    try {
+      fs.lstatSync(candidate)
+      continue
+    } catch (e) {
+      if (!e || e.code !== 'ENOENT') { lastError = e; break }
+    }
+    const tmpName = `.${name}.tmp-${randomBytes(3).toString('hex')}`
+    const tmp = path.join(realReports, tmpName)
+    let fd = null
+    try {
+      fd = fs.openSync(tmp, 'wx', 0o600)
+      const buf = Buffer.from(text, 'utf8')
+      bytes = buf.length
+      let offset = 0
+      while (offset < buf.length) {
+        const n = fs.writeSync(fd, buf, offset, buf.length - offset)
+        if (n <= 0) throw new Error('write stalled')
+        offset += n
+      }
+      fs.fsyncSync(fd)
+      fs.closeSync(fd)
+      fd = null
+      fs.renameSync(tmp, candidate)
+      finalPath = candidate
+      tmpPath = null
+      break
+    } catch (e) {
+      lastError = e
+      if (fd !== null) { try { fs.closeSync(fd) } catch {} }
+      if (tmpPath || fs.existsSync(tmp)) { try { fs.unlinkSync(tmp) } catch {} }
+    }
+  }
+  if (!finalPath) {
+    return { ok: false, reason: '报告写入失败' + (lastError && lastError.code ? `（${String(lastError.code).slice(0, 24)}）` : '') }
+  }
+  const cleanup = cleanupReports(realReports, path.basename(finalPath), keep)
+  return { ok: true, path: finalPath, file_name: path.basename(finalPath), bytes, cleaned: cleanup.cleaned, warnings: cleanup.warnings }
+}
+
+/** 唯一对外入口：只读采集 + 聚合 + 渲染 + 安全写入，返回短回执（不含明细数组/HTML 全文）。 */
+export function generateWorkflowReport({ range: rangeInput = 'today', format: formatInput = 'html', flowHome, now = new Date(), bounds = {}, keep = 30 } = {}) {
+  const range = normalizeReportRange(rangeInput)
+  const format = normalizeReportFormat(formatInput)
+  const generated = now instanceof Date ? new Date(now.getTime()) : new Date(now)
+  if (!Number.isFinite(generated.getTime())) throw new ReportError('无效的报告生成时间', 'INVALID_REPORT_TIME')
+  const rawHome = flowHome || process.env.CARLOS_FLOW_HOME || path.join(os.homedir(), '.carlos-flow')
+  const homeAbs = path.resolve(expandHomePath(String(rawHome)))
+  const auditDir = path.join(homeAbs, 'gate-audit')
+  const runsDir = path.join(homeAbs, 'gate-state', 'runs')
+  let period
+  let audit
+  if (range === 'all') {
+    audit = collectAuditEvents({ auditDir, start: null, end: generated.getTime(), bounds })
+    period = resolveReportPeriod('all', generated, audit.stats.earliest_ts)
+  } else {
+    period = resolveReportPeriod(range, generated)
+    audit = collectAuditEvents({ auditDir, start: period.start_ms, end: period.end_ms, bounds })
+  }
+  const snapshots = collectStateSnapshots({ runsDir, bounds })
+  const warnings = [...audit.warnings, ...snapshots.warnings]
+  const model = aggregateReport({
+    events: audit.events,
+    states: snapshots.states,
+    start: period.start_ms,
+    end: period.end_ms,
+    range,
+    format,
+    now: generated,
+    partial: audit.partial || snapshots.partial,
+    warnings,
+  })
+  model.period.start_local = period.start_local
+  model.period.end_local = period.end_local
+  const text = format === 'md' ? renderMarkdown(model) : renderHtml(model)
+  const written = safeWriteReport({ content: text, flowHome: homeAbs, range, format, now: generated, keep })
+  if (!written.ok) return { ok: false, action: 'report', reason: written.reason || '报告写入失败' }
+  const modelForReply = {
+    ...model,
+    file_path: written.path,
+    partial: model.partial || written.warnings.length > 0,
+    warnings: [...model.warnings, ...written.warnings],
+  }
+  modelForReply.summary_lines = buildSummaryLines(modelForReply)
+  modelForReply.next_suggestions = buildNextSuggestions(modelForReply)
+  return {
+    ok: true,
+    action: 'report',
+    range: modelForReply.range,
+    range_label: modelForReply.range_label,
+    format: modelForReply.format,
+    file_path: modelForReply.file_path,
+    period: { start: modelForReply.period.start_local, end: modelForReply.period.end_local },
+    metrics: modelForReply.metrics,
+    summary_lines: modelForReply.summary_lines,
+    next_suggestions: modelForReply.next_suggestions,
+    empty: modelForReply.empty,
+    partial: modelForReply.partial,
+    warnings: modelForReply.warnings,
+  }
+}

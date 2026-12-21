@@ -238,11 +238,12 @@ export function storageOverview({ limit = 10, inactiveDays = 7 } = {}) {
   const auditDays = auditDayStats()
   const auditBytes = auditDays.reduce((n, x) => n + x.bytes, 0)
   const triggerUsage = dirUsage(path.join(FLOW_HOME, 'trigger-state'))
+  const reportUsage = dirUsage(path.join(FLOW_HOME, 'reports'))
 
   return {
     sessions,
     summaries,
-    totalBytes,
+    totalBytes: totalBytes + reportUsage.bytes,
     backupBytes,
     top,
     backupTop,
@@ -251,6 +252,7 @@ export function storageOverview({ limit = 10, inactiveDays = 7 } = {}) {
     auditDays,
     auditBytes,
     triggerUsage,
+    reportUsage,
     dedup: backupDedup(sessions),
   }
 }
