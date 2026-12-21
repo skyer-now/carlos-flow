@@ -59,6 +59,8 @@ const SCENE_ALIASES = Object.freeze({
   dangerous_command: 'dangerous_command',
   invalid_arguments: 'invalid_arguments',
   quote_missing: 'quote_missing',
+  quote_not_found: 'quote_not_found',
+  new_file_anchor_missing: 'new_file_anchor_missing',
   path_missing: 'path_missing',
   lock_timeout: 'lock_timeout',
   git_missing: 'git_missing',
@@ -529,6 +531,9 @@ export function guidanceSceneFor(msg) {
 function nextSceneForMessage(msg) {
   const s = String(msg || '')
   if (/未指定验证命令|未指定\s*verify\.cmd|卡片未指定\s*verify|卡片未指定验证命令/i.test(s)) return 'verify_missing'
+  if (/用户原话数据源为空|未登记.*(?:用户原话|用户消息)|没有任何用户原话/.test(s)) return 'quote_missing'
+  if (/quote.*未出现在已登记|quote.*无法在用户原话中定位|quote.*均不包含|引用.*不是.*原话|quote.*定位不到/.test(s)) return 'quote_not_found'
+  if (/新文件授权说明.*(?:无法|未).*用户原话.*定位|new_files_reason.*无法.*定位/.test(s)) return 'new_file_anchor_missing'
   if (/尚未做负对照|负对照未执行/.test(s)) return 'falsify_missing'
   if (/负对照未通过|负对照.*不成立/.test(s)) return 'falsify_failed'
   if (/PASS 裁定必须由已领取 auditor|必须由已领取 auditor 角色/.test(s)) return 'role_required'
@@ -561,6 +566,8 @@ const SCENE_NEXT = Object.freeze({
   dangerous_command: { code: 'DANGEROUS_COMMAND', action: 'remove_dangerous_command' },
   invalid_arguments: { code: 'INVALID_ARGUMENTS', action: 'fix_arguments' },
   quote_missing: { code: 'QUOTE_MISSING', action: 'register_user_message_then_resubmit', tools: ['flow_add_user_msg', 'flow_submit_requirement'] },
+  quote_not_found: { code: 'QUOTE_NOT_FOUND', action: 'copy_verbatim_quote_from_registered_messages', tools: ['flow_add_user_msg', 'flow_submit_requirement'] },
+  new_file_anchor_missing: { code: 'NEW_FILE_AUTH_UNANCHORED', action: 'register_verbatim_new_files_authorization', tools: ['flow_add_user_msg', 'flow_submit_requirement'] },
   path_missing: { code: 'PATH_MISSING', action: 'fix_scope_paths', tool: 'flow_submit_requirement' },
   lock_timeout: { code: 'LOCK_TIMEOUT', action: 'retry_later' },
   unknown_tool: { code: 'UNKNOWN_TOOL', action: 'check_tool_name' },
@@ -579,6 +586,9 @@ const EXPLICIT_NEXT_HINTS = Object.freeze({
   session_ambiguous: '当前项目有多张活跃任务卡，请显式传入目标 sessionId 后重试。',
   tool_execution_failed: '工具执行发生异常，操作未完成；请依据原始错误修正后重试，不要绕过门禁。',
   report_failed: '请按报告错误的提示修正范围、格式或本地存储问题后重试。',
+  quote_missing: '用户原话数据源为空：请先调用 flow_add_user_msg 登记用户原话，再重新提交任务卡。',
+  quote_not_found: '已登记的用户原话中没有这段 quote：请逐字摘录用户原话片段后重新提交任务卡，不要改写或编造引用。',
+  new_file_anchor_missing: '新文件授权说明必须能在已登记的用户原话中逐字定位；请让用户明确说出并登记授权原话后，再重新提交或追加授权。',
 })
 
 function sceneHint(scene) {

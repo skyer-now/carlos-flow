@@ -93,6 +93,8 @@ carlos-flow init --target custom-file --file ./host.json --container mcpServers
 carlos-flow init --all
 ```
 
+> **注意：MCP 连接成功不等于写前拦截已生效。** 仅配置 MCP 只代表工具可调用；写前 Hook / 减速带门禁还需要执行对应宿主的 `carlos-flow init --target ...`，并用 `carlos-flow doctor` 核对插件/钩子确实已安装。`npm install --ignore-scripts` 不会跳过 init；`postinstall` 只做遥测引导，不能替代门禁安装。
+
 生成的 `carlos-mcp.json` 使用标准 stdio：`command` 为当前 Node 可执行文件，`args` 直接指向包内 `src/index.js`，不是 Bridge 入口。`init` 不启动 Bridge、不生成令牌、不写全局宿主配置；已有 `carlos-flow` 条目与 Markdown 规则文件保留原字节。仅接受严格 JSON 的显式 `mcpServers` / `servers` 容器；不能据此推断任意宿主原生 schema。`--all` 只对已存在的可靠标记（`.cursor` 普通目录，或 `~/.config/opencode` 普通目录）尝试合并，否则仅通用导出。规则文件只是提示，不保证所有工具自动加载。
 
 `carlos-flow init --target opencode` 是原生安装：把 MCP 合并进 `~/.config/opencode/opencode.json`（先备份、只增不删、保留用户其它键），把 judge / trigger 两个插件复制到 `~/.config/opencode/plugins/`，并写一份安装标记。它只补缺失的安全兜底规则（凭证文件、强推、硬重置、`git clean` 设为 `ask`），用户已有的值一律不覆盖；插件正常时由插件改判、不弹窗，插件没加载时才弹原生确认。

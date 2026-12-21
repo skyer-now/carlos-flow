@@ -91,6 +91,8 @@ carlos-flow init --target custom-file --file ./host.json --container mcpServers
 carlos-flow init --all
 ```
 
+> **Note: a working MCP connection does not mean pre-write interception is active.** MCP configuration only makes the tools callable; pre-write hooks / speed-bump gates require running `carlos-flow init --target ...` for your host and verifying the plugins/hooks are installed with `carlos-flow doctor`. `npm install --ignore-scripts` does not replace init; `postinstall` only bootstraps telemetry, not the gate.
+
 The generated `carlos-mcp.json` uses plain stdio: `command` is the current Node binary and `args` point straight at the packaged `src/index.js`, not the Bridge entry. `init` does not start the Bridge, mint tokens or write global host config; existing `carlos-flow` entries and Markdown rule files keep their original bytes. Only strict-JSON `mcpServers` / `servers` containers are accepted; that is not a claim about any host's native schema. `--all` only merges into hosts that already have a reliable marker (a real `.cursor` directory or a real `~/.config/opencode` directory), otherwise it only does the generic export.
 
 `carlos-flow init --target opencode` is a native install: it merges MCP into `~/.config/opencode/opencode.json` (backup first, append-only, your other keys preserved), copies the judge / trigger plugins into `~/.config/opencode/plugins/`, and writes an install marker. It only adds missing safety fallbacks (credential files, force push, hard reset, `git clean` as `ask`) and never overrides values you already set.

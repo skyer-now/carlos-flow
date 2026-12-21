@@ -92,6 +92,8 @@ carlos-flow init --target custom-file --file ./host.json --container mcpServers
 carlos-flow init --all
 ```
 
+> **注意：MCP に接続できても、書き込み前ブロックが有効になったとは限りません。** MCP 設定はツールを呼び出せるようにするだけです。書き込み前フック／速度制限ゲートには、ホストごとに `carlos-flow init --target ...` を実行し、`carlos-flow doctor` でプラグイン／フックが導入済みか確認する必要があります。`npm install --ignore-scripts` は init の代わりになりません。`postinstall` はテレメトリの初期化のみで、ゲートは導入しません。
+
 生成された `carlos-mcp.json` は標準 stdio を使います。`command` は現在の Node 実行ファイル、`args` はパッケージ内 `src/index.js` を直接指し、Bridge 入口ではありません。`init` は Bridge を起動せず、トークンを生成せず、グローバルなホスト設定を書きません。既存の `carlos-flow` エントリと Markdown ルールファイルは元のバイト列を保持します。厳密な JSON の `mcpServers` / `servers` コンテナのみを受け付け、任意のホスト固有スキーマを推測するものではありません。`--all` は既存の確実なマーカー（実際の `.cursor` ディレクトリ、または `~/.config/opencode` ディレクトリ）があるホストにのみ統合し、なければ汎用エクスポートだけを行います。
 
 `carlos-flow init --target opencode` はネイティブ導入です。MCP を `~/.config/opencode/opencode.json` に統合し（先にバックアップ、追加のみ、他のキーを保持）、judge / trigger プラグインを `~/.config/opencode/plugins/` にコピーし、導入マーカーを書き込みます。不足している安全フォールバック（資格情報ファイル、強制 push、ハードリセット、`git clean` を `ask` にする）だけを追加し、既存の設定値は上書きしません。

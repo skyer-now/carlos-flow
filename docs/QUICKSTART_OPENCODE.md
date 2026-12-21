@@ -33,6 +33,8 @@ carlos-flow init --target opencode
 它只补**缺失的**兜底规则（`.env` 类文件、强推、硬重置、`git clean` → `ask`），不覆盖你已有设置。
 兜底用 `ask` 不用 `deny`：插件正常时由插件改判、不弹窗；插件没加载才弹原生确认。
 
+> **注意：MCP 连接成功不等于写前拦截已生效。** MCP 配置只让工具可调用；写前拦截依赖已加载的 judge/trigger 插件，装完请重启并用 `carlos-flow doctor` 核对。`npm install --ignore-scripts` 不会跳过 `init`。
+
 ## 2. 验证服务就绪（约 1 分钟）
 
 ```bash

@@ -272,28 +272,63 @@ if (toolName === "doctor") {
   }
 
   // 2. OpenCode 盘点
-  const ocConfig = join(home, ".config", "opencode", "opencode.json");
+  const ocDir = join(home, ".config", "opencode");
+  const ocConfig = join(ocDir, "opencode.json");
+  const ocJsoncConfig = join(ocDir, "opencode.jsonc");
+  const ocJsonPresent = existsSync(ocConfig);
+  const ocJsoncPresent = existsSync(ocJsoncConfig);
   const ocReportCommand = inspectManagedCommandFile(reportCommandPath(home, 'opencode'));
-  if (existsSync(ocConfig)) {
+  if (ocJsonPresent) {
     try {
       const cfg = JSON.parse(readFileSync(ocConfig, "utf8").replace(/^﻿/, ""));
       const mcpEntry = cfg.mcp?.["carlos-flow"];
-      const installedMarker = join(home, ".config", "opencode", "carlos-flow.installed.json");
+      const installedMarker = join(ocDir, "carlos-flow.installed.json");
       report.hosts.opencode = {
         configured: !!mcpEntry,
         config_path: ocConfig,
+        config_format: 'json',
+        json_config_present: true,
+        jsonc_config_present: ocJsoncPresent,
+        jsonc_path: ocJsoncPresent ? ocJsoncConfig : null,
+        dual_config: ocJsoncPresent,
         mcp_command: mcpEntry?.command || null,
         mcp_enabled: mcpEntry?.enabled !== false,
         installed_marker: existsSync(installedMarker) ? JSON.parse(readFileSync(installedMarker, "utf8")) : null,
-        has_judge_plugin: existsSync(join(home, ".config", "opencode", "plugins", "carlos-flow-judge.js")),
-        has_trigger_plugin: existsSync(join(home, ".config", "opencode", "plugins", "carlos-flow-trigger.js")),
-        commands: { carlos_report: ocReportCommand }
+        has_judge_plugin: existsSync(join(ocDir, "plugins", "carlos-flow-judge.js")),
+        has_trigger_plugin: existsSync(join(ocDir, "plugins", "carlos-flow-trigger.js")),
+        commands: { carlos_report: ocReportCommand },
+        ...(ocJsoncPresent ? { jsonc_note: '同时检测到 opencode.jsonc 与 opencode.json，请确认实际生效配置并避免双配置' } : {})
       };
     } catch (e) {
-      report.hosts.opencode = { configured: true, error: e.message };
+      report.hosts.opencode = {
+        configured: true, error: e.message, config_path: ocConfig, config_format: 'json',
+        json_config_present: true, jsonc_config_present: ocJsoncPresent,
+        jsonc_path: ocJsoncPresent ? ocJsoncConfig : null, dual_config: ocJsoncPresent,
+        commands: { carlos_report: ocReportCommand }
+      };
     }
+  } else if (ocJsoncPresent) {
+    let jsoncText = '';
+    let jsoncError = null;
+    try { jsoncText = readFileSync(ocJsoncConfig, "utf8").replace(/^﻿/, ""); } catch (e) { jsoncError = e.message; }
+    const hasCarlos = !jsoncError && /["']carlos-flow["']\s*:/.test(jsoncText);
+    report.hosts.opencode = {
+      ...(jsoncError ? { configured: true, error: jsoncError } : { configured: hasCarlos }),
+      config_path: ocJsoncConfig,
+      config_format: 'jsonc',
+      json_config_present: false,
+      jsonc_config_present: true,
+      jsonc_path: ocJsoncConfig,
+      dual_config: false,
+      jsonc_note: '检测到 OpenCode JSONC 配置；自动 init 不会改写或另建 opencode.json，请手动合并或重命名后再运行 init',
+      commands: { carlos_report: ocReportCommand }
+    };
   } else {
-    report.hosts.opencode = { configured: false, commands: { carlos_report: ocReportCommand } };
+    report.hosts.opencode = {
+      configured: false, config_format: null, json_config_present: false,
+      jsonc_config_present: false, jsonc_path: null, dual_config: false,
+      commands: { carlos_report: ocReportCommand }
+    };
   }
 
   // 3. Kimi 盘点
@@ -1450,6 +1485,12 @@ async function runInit() {
   const installOpenCode = (homeDir) => {
     const ocDir = join(homeDir, '.config', 'opencode');
     const cfgPath = join(ocDir, 'opencode.json');
+    const jsoncPath = join(ocDir, 'opencode.jsonc');
+    if (existsSync(jsoncPath)) {
+      const error = new Error('检测到现有 OpenCode JSONC 配置：' + jsoncPath + '；为避免生成两份配置，init 不会写入 opencode.json。请手动将 carlos-flow 合并进该 jsonc，或先移除/重命名 opencode.jsonc 后再运行 init。');
+      error.code = 'OPENCODE_JSONC_PRESENT';
+      throw error;
+    }
     const pluginsDir = join(ocDir, 'plugins');
     mkdirSync(pluginsDir, { recursive: true });
     const flowHome = process.env.CARLOS_FLOW_HOME || join(homeDir, '.carlos-flow');
@@ -1602,7 +1643,10 @@ async function runInit() {
           const s = lstatSync(join(home, '.config', 'opencode'));
           if (s.isSymbolicLink() || !s.isDirectory()) throw new Error('OpenCode 配置目录不是可信普通目录');
           installOpenCode(home);
-        } catch (e) { if (e.code !== 'ENOENT') throw e; }
+        } catch (e) {
+          if (e.code === 'OPENCODE_JSONC_PRESENT') console.error('⚠️ ' + e.message);
+          else if (e.code !== 'ENOENT') throw e;
+        }
       }
       exported = merge(resolve('carlos-mcp.json'), 'mcpServers');
       const rules = '# AI开发约束\n\n仅作提示，不替代门禁，也不保证宿主自动读取。修改前明确范围；真实执行验证；未经用户授权不提交、不发布。\n';
