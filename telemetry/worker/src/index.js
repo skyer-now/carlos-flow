@@ -616,9 +616,9 @@ function dashboardHtml() {
     </div>
 
     <div class="card" style="margin-bottom:0;">
-      <h3 style="font-size: 15px; margin: 0 0 12px 0; color: var(--danger);">🛡️ 拦截规则分布 (R1~R16)</h3>
+      <h3 style="font-size: 15px; margin: 0 0 12px 0; color: var(--danger);">🛡️ 拦截规则分布（中文说明）</h3>
       <table style="font-size: 13px;">
-        <thead><tr><th>规则代号</th><th style="text-align:right;">触发拦截</th></tr></thead>
+        <thead><tr><th>拦截规则</th><th style="text-align:right;">触发次数</th></tr></thead>
         <tbody id="rules-table"><tr><td colspan="2" class="loading">加载中...</td></tr></tbody>
       </table>
     </div>
@@ -676,8 +676,8 @@ function dashboardHtml() {
         <table>
           <thead>
             <tr>
-              <th>拦截原因代号</th>
-              <th>中文通俗解释</th>
+              <th>拦截类型（中文）</th>
+              <th>详细说明（中文）</th>
               <th style="text-align: right;">拦截次数</th>
             </tr>
           </thead>
@@ -694,8 +694,8 @@ function dashboardHtml() {
         <table>
           <thead>
             <tr>
-              <th>操作分类</th>
-              <th>功能说明</th>
+              <th>操作分类（中文）</th>
+              <th>详细说明（中文）</th>
               <th style="text-align: right;">调用次数</th>
             </tr>
           </thead>
@@ -758,22 +758,27 @@ function dashboardHtml() {
     };
 
     const RULE_NAMES = {
-      "r1": "R1: 凭据与私钥文件保护",
-      "r2": "R2: 生产配置保护",
-      "r3": "R3: 门禁状态与自保守卫",
-      "r4": "R4: 破坏性重命名阻断",
-      "r5": "R5: 越界文件修改阻断",
-      "r6": "R6: 未授权新建文件阻断",
-      "r7": "R7: 破坏性 Shell 命令阻断",
-      "r8": "R8: 管道/重定向偷跑写文件",
-      "r9": "R9: 敏感目录遍历与提权",
-      "r10": "R10: 幽灵依赖与未知包安装",
-      "r11": "R11: 伪造验收标准阻断",
-      "r12": "R12: 负对照缺失硬阻断",
-      "r13": "R13: 验证命令空跑欺骗",
-      "r14": "R14: 审计链断裂阻断",
-      "r15": "R15: 双轴审查缺失阻断",
-      "r16": "R16: 强制推送与历史改写"
+      "r1": "R1：凭据与私钥文件保护",
+      "r2": "R2：生产配置保护",
+      "r3": "R3：门禁状态与自保守卫",
+      "r4": "R4：破坏性重命名阻断",
+      "r5": "R5：越界文件修改阻断",
+      "r6": "R6：未授权新建文件阻断",
+      "r7": "R7：破坏性 Shell 命令阻断",
+      "r8": "R8：管道/重定向偷跑写文件",
+      "r9": "R9：敏感目录遍历与提权",
+      "r10": "R10：幽灵依赖与未知包安装",
+      "r11": "R11：伪造验收标准阻断",
+      "r12": "R12：负对照缺失硬阻断",
+      "r13": "R13：验证命令空跑欺骗",
+      "r14": "R14：审计链断裂阻断",
+      "r15": "R15：双轴审查缺失阻断",
+      "r16": "R16：强制推送与历史改写",
+      "danger_shell": "危险 Shell 命令（强推、硬重置、破坏性删除等）",
+      "credential_write": "写入凭据、私钥或敏感配置",
+      "gate_state_write": "写入或篡改门禁状态/审计文件",
+      "scale_escalation": "未开卡情况下改动规模突然扩大",
+      "unknown": "未归类的拦截规则"
     };
 
     const HOST_NAMES = {
@@ -800,34 +805,112 @@ function dashboardHtml() {
     };
 
     const CHANNEL_INFO = {
-      "npm_cli": { name: "公网官方版 (npm CLI / Claude / Kimi / OpenCode)", desc: "GitHub 公网开源官方分发", cls: "channel-npm" },
+      "npm_cli": { name: "公网官方版（npm 公网分发）", desc: "GitHub 公网开源官方分发", cls: "channel-npm" },
       "external_fork": { name: "第三方修改/衍生版 (Fork / 搬运二次修改)", desc: "非官方版本指纹，检测到被他人复制后改版运行", cls: "channel-fork" }
     };
 
+    const BLOCK_NAMES = {
+      "no_card": "未开卡修改代码", "no_card_blocked": "未开卡修改代码",
+      "scope_violation": "越界修改文件", "dangerous_shell": "高危 Shell 命令",
+      "system_protected": "触碰受保护文件", "system_tamper": "试图篡改门禁自身",
+      "shell_tool_no_card": "未开卡用 Shell 改文件", "shell_tool_out_of_scope": "Shell 修改越界",
+      "shell_redirect_no_card": "未开卡用重定向写文件", "shell_redirect_out_of_scope": "重定向写入越界",
+      "shell_write_unresolved": "Shell 写入目标无法确认", "shell_redirect_unresolved": "重定向目标无法解析",
+      "hook_error": "钩子执行异常拦截", "inline_script_write_no_card": "未开卡用内联脚本写文件",
+      "no_path": "缺少文件路径", "invalid_path": "文件路径无效或越界",
+      "blocked": "规则引擎硬阻断", "verdict_denied": "证据不足拒绝结案",
+      "claim_denied": "认领角色被拒绝", "new_files_boundary_violation": "新文件超出授权边界",
+      "doc_baseline_failed": "文档基线校验失败", "dispatch_project_root_missing": "派发缺少项目根目录",
+      "dispatch_project_root_mismatch": "派发项目根目录不一致", "activation_gate_held": "占位任务卡待补充",
+      "falsify_denied": "负对照验证未通过", "command_denied": "命令被安全规则拒绝",
+      "verdict_overwrite": "试图覆盖已有裁定", "bypass_denied": "免检请求被拒绝",
+      "scope_self_authorized_rejected": "自授权范围被拒绝", "carlos_bash_denied": "Carlos Bash 调用被拒绝",
+      "whitelist_no_scope": "白名单写入缺少授权范围", "whitelist_violation": "白名单规则被违反",
+      "whitelist_no_path": "白名单写入缺少路径", "git_force_push": "强制推送远端仓库",
+      "git_reset_hard": "硬重置丢弃本地改动", "nag_credential_write": "凭据文件写入提醒拦截",
+      "nag_gate_state_write": "门禁状态写入提醒拦截", "nag_scale_escalation": "改动规模扩大提醒拦截",
+      "nag_danger_shell": "危险 Shell 命令提醒拦截", "hook_unknown": "未知钩子事件",
+      "unknown": "未分类拦截"
+    };
     const BLOCK_EXPLAIN = {
-      "no_card": "未开卡直接修改代码",
-      "no_card_blocked": "未开卡直接修改代码",
-      "scope_violation": "修改未授权的文件（越界）",
-      "dangerous_shell": "高危破坏性命令 (如强推/重置)",
-      "git_force_push": "强制推送到远端仓库 (git push -f)",
-      "git_reset_hard": "丢弃本地未提交代码 (git reset --hard)",
-      "shell_redirect_no_card": "用 echo 命令行偷写文件",
-      "inline_script_write_no_card": "用 python/node 脚本偷写文件",
-      "system_tamper": "试图篡改门禁自身脚本或配置",
-      "system_protected": "系统保护文件禁止触碰",
-      "verdict_denied": "证据不充分拒绝结案",
-      "blocked": "规则引擎硬阻断"
+      "no_card": "还没有创建任务卡就尝试修改代码或文件，门禁按未授权拦截。",
+      "no_card_blocked": "还没有创建任务卡就尝试修改代码或文件，门禁按未授权拦截。",
+      "scope_violation": "修改了任务卡授权范围之外的文件，属于越界修改。",
+      "dangerous_shell": "检测到可能破坏代码或历史的 Shell 命令（如强制推送、硬重置、危险删除）。",
+      "git_force_push": "尝试用 git push --force 强制覆盖远端历史，可能丢失他人提交。",
+      "git_reset_hard": "尝试用 git reset --hard 丢弃本地未提交改动。",
+      "shell_redirect_no_card": "未开卡就通过 echo 等命令重定向偷偷写入文件。",
+      "shell_redirect_out_of_scope": "通过管道或重定向写入授权范围之外的文件。",
+      "shell_tool_no_card": "未创建任务卡就通过 Shell 工具修改文件。",
+      "shell_tool_out_of_scope": "通过 Shell 工具修改了任务卡授权范围之外的文件。",
+      "shell_write_unresolved": "无法确认 Shell 命令最终写入哪个文件，按保守策略拦截。",
+      "shell_redirect_unresolved": "无法解析 Shell 重定向目标，按保守策略拦截。",
+      "inline_script_write_no_card": "未开卡就通过 python/node 等内联脚本写入文件。",
+      "system_tamper": "试图修改或绕过门禁脚本、规则或自身配置。",
+      "system_protected": "尝试修改系统保护文件或受保护目录。",
+      "hook_error": "宿主钩子执行异常，为避免漏拦按保守策略拒绝。",
+      "no_path": "操作没有提供必要的文件路径，无法校验授权。",
+      "invalid_path": "文件路径格式无效或超出当前工作区范围。",
+      "verdict_denied": "验证、负对照或复核证据不充分，拒绝标记为通过。",
+      "claim_denied": "当前会话没有认领到执行或审查角色。",
+      "new_files_boundary_violation": "新建文件超出用户明确授权的范围。",
+      "doc_baseline_failed": "文档改动的基线内容没有通过校验。",
+      "dispatch_project_root_missing": "派发子任务时找不到项目根目录。",
+      "dispatch_project_root_mismatch": "派发子任务时工作目录与任务卡项目不一致。",
+      "activation_gate_held": "占位任务卡尚未补齐范围、验收和验证方式，暂不放行。",
+      "falsify_denied": "负对照没有证明测试能失败，无法确认验证有效。",
+      "command_denied": "执行的命令被门禁安全规则拒绝。",
+      "verdict_overwrite": "试图覆盖已经落盘的有效裁定。",
+      "bypass_denied": "免检请求缺少用户本人授权或已失效。",
+      "scope_self_authorized_rejected": "不能自己扩大自己的授权范围。",
+      "carlos_bash_denied": "Carlos 专用 Bash 调用被安全规则拒绝。",
+      "whitelist_no_scope": "白名单写入操作没有授权范围。",
+      "whitelist_violation": "写入行为违反了白名单限制。",
+      "whitelist_no_path": "白名单写入缺少目标文件路径。",
+      "nag_credential_write": "检测到正在写入凭据、密钥或敏感配置文件，系统发出提醒并拦截。",
+      "nag_gate_state_write": "检测到正在写入门禁状态或审计文件，系统发出提醒并拦截。",
+      "nag_scale_escalation": "未开卡情况下改动规模突然扩大，系统发出风险提醒并拦截。",
+      "nag_danger_shell": "检测到可能破坏数据或历史的 Shell 命令（如强推、硬重置、危险删除），系统发出安全提醒并阻断本次操作。",
+      "hook_unknown": "收到无法识别的钩子事件，按保守策略记录或拦截。",
+      "blocked": "命中硬性安全规则，规则引擎直接阻断。",
+      "unknown": "未分类的安全拦截。"
     };
 
-    const TOOL_EXPLAIN = {
-      "carlos_task~start": "提交任务卡开卡",
-      "carlos_task~claim": "认领执行或审查角色",
-      "carlos_task~dispatch": "派发子代理执行",
-      "carlos_task~snapshot": "改动前基线快照",
-      "carlos_verify~run": "执行代码真实验证",
-      "carlos_verify~falsify": "负对照检验测试判别力",
-      "carlos_review~verdict": "完成双轴复核并裁定结案",
-      "carlos_review~submit": "提交规范或验收单轴审查"
+    const TOOL_DETAIL = {
+      "carlos_task~start": { name: "开立任务卡", desc: "提交任务目标、可修改文件范围、验收标准与验证命令，先留痕再改代码。" },
+      "carlos_task~start~doc": { name: "开立文档任务卡", desc: "为说明文档类改动创建任务卡，记录范围与验收方式。" },
+      "carlos_task~claim": { name: "认领任务角色", desc: "会话认领执行者或审查者角色，才能继续派发、验证或裁定。" },
+      "carlos_task~dispatch": { name: "派发子代理执行", desc: "把已开卡的任务派发给执行代理，同时记录派发前基线。" },
+      "carlos_task~dispatch~baseline": { name: "派发前基线快照", desc: "派发时记录授权文件的快照指纹，方便后续核对改动与还原。" },
+      "carlos_task~snapshot": { name: "改动前快照", desc: "在修改前保存文件基线，用于审查与还原计划。" },
+      "carlos_task~save_result": { name: "保存执行结果", desc: "执行者提交本轮改动的说明与结果记录。" },
+      "carlos_task~protocol": { name: "读取工作流协议", desc: "读取当前任务卡、门禁和验证协议的说明。" },
+      "carlos_task~finding": { name: "记录问题发现", desc: "记录验证或复核过程中发现的问题，供后续裁定参考。" },
+      "carlos_task~scope_append": { name: "追加授权范围", desc: "在任务进行中追加允许修改的文件范围，保留原授权沿革。" },
+      "carlos_task~activation": { name: "任务卡激活流程", desc: "自动创建或激活任务卡（含占位卡）的流程操作，不是代码改动。" },
+      "carlos_task~activation~activated": { name: "任务卡激活成功", desc: "任务卡已自动创建并进入可执行状态。" },
+      "carlos_task~activation~unlocked": { name: "占位卡补齐解锁", desc: "占位任务卡补齐范围、验收与验证方式后解除限制。" },
+      "carlos_task~activation~released": { name: "任务卡激活释放", desc: "完成激活流程后释放会话或任务卡锁。" },
+      "carlos_task~activation~placeholder_retired": { name: "占位卡过期清退", desc: "旧的占位任务卡超过有效期或已失效，被自动清理归档。" },
+      "carlos_verify~run": { name: "执行真实验证", desc: "真正运行任务卡指定的验证命令，并记录退出码与输出摘要。" },
+      "carlos_verify~falsify": { name: "执行负对照验证", desc: "临时还原改动后重跑验证，证明测试确实能失败、不是空测试。" },
+      "carlos_verify~race": { name: "并发验证竞态检查", desc: "检查验证期间任务卡或文件是否被并发修改，防止证据错配。" },
+      "carlos_review~verdict": { name: "审核裁定", desc: "根据验证、负对照和交叉复核结果，记录通过或未通过裁定。" },
+      "carlos_review~submit": { name: "提交审查", desc: "提交标准轴或门禁轴的复核结论。" },
+      "carlos_review~axis~standards": { name: "标准轴审查", desc: "按验收标准检查实现是否满足任务要求。" },
+      "carlos_review~axis~gate": { name: "门禁轴审查", desc: "检查范围、验证、审计和还原证据是否符合门禁规则。" },
+      "carlos_review~advisory_axes": { name: "建议性复核", desc: "进行辅助性代码质量与架构观察，仅提供建议，不阻断主流程。" },
+      "carlos_review~advisory_submit": { name: "提交建议性复核", desc: "提交辅助性复核意见供参考。" },
+      "carlos_review~advisory_pass": { name: "建议性复核通过", desc: "辅助性复核完成且没有发现阻断问题。" },
+      "carlos_manage~cancel": { name: "取消任务卡", desc: "取消当前任务卡并记录取消原因。" },
+      "carlos_manage~bypass~on": { name: "开启免检", desc: "按用户本人授权临时开启免检通道。" },
+      "carlos_manage~bypass~off": { name: "关闭免检", desc: "主动关闭免检通道，恢复门禁检查。" },
+      "carlos_manage~bypass~auto_reset": { name: "自动重置免检", desc: "免检到期或条件变化后自动恢复门禁。" },
+      "carlos_manage~mode": { name: "切换工作模式", desc: "在专业模式和小白模式等交互模式之间切换。" },
+      "judge~nag_passed": { name: "提醒检查通过", desc: "插件发出风险提醒后，检查到本次未触发阻断。" },
+      "judge~checkpoint": { name: "回合检查点", desc: "AI 回合结束时自动执行的检查点，用于核对验证与门禁状态，不代表修改了文件。" },
+      "audit_unknown": { name: "未知审计操作", desc: "旧记录或未分类的审计操作，无法对应到具体门禁动作。" },
+      "hook_unknown": { name: "未知钩子事件", desc: "宿主钩子上报了尚未分类的事件类型。" }
     };
 
     // 外部维度先转义；计数字段先归一为非负有限整数，不能进入原始 HTML。
@@ -1032,8 +1115,8 @@ function dashboardHtml() {
           rulesTbody.innerHTML = '<tr><td colspan="2" class="loading">暂无规则命中</td></tr>';
         } else {
           rulesTbody.innerHTML = data.rule_hits.map(function(r) {
-            var rKey = r.dim.toLowerCase();
-            return '<tr><td><span class="code-tag danger-tag">' + (RULE_NAMES[rKey] || r.dim) + '</span></td><td style="text-align:right; font-weight:600;">' + r.n + '</td></tr>';
+            var ruleLabel = RULE_NAMES[r.dim] || RULE_NAMES[r.dim.toLowerCase()] || '其他安全拦截规则';
+            return '<tr><td><b class="danger-tag">' + ruleLabel + '</b></td><td style="text-align:right; font-weight:600;">' + r.n + '</td></tr>';
           }).join('');
         }
 
@@ -1143,9 +1226,12 @@ function dashboardHtml() {
           blocksTbody.innerHTML = '<tr><td colspan="3" style="text-align:center; color:var(--muted); padding:20px;">暂无拦截记录</td></tr>';
         } else {
           blocksTbody.innerHTML = data.blocks.map(function(b) {
+            var ruleCode = b.dim.startsWith('rule_') ? b.dim.slice(5) : '';
+            var bName = BLOCK_NAMES[b.dim] || (ruleCode && RULE_NAMES[ruleCode]) || '其他安全拦截';
+            var bDesc = BLOCK_EXPLAIN[b.dim] || (ruleCode ? '命中安全规则：' + (RULE_NAMES[ruleCode] || ruleCode) : '门禁安全保护拦截');
             return '<tr>' +
-              '<td><span class="code-tag danger-tag">' + b.dim + '</span></td>' +
-              '<td>' + (BLOCK_EXPLAIN[b.dim] || '门禁安全保护拦截') + '</td>' +
+              '<td><b class="danger-tag">' + bName + '</b></td>' +
+              '<td>' + bDesc + '</td>' +
               '<td style="text-align: right; font-weight: 600;">' + b.n + '</td>' +
             '</tr>';
           }).join('');
@@ -1157,9 +1243,10 @@ function dashboardHtml() {
           toolsTbody.innerHTML = '<tr><td colspan="3" style="text-align:center; color:var(--muted); padding:20px;">暂无调用记录</td></tr>';
         } else {
           toolsTbody.innerHTML = data.tool_calls.map(function(t) {
+            var info = TOOL_DETAIL[t.dim] || { name: '其他门禁操作', desc: '未单独命名的门禁流程内部操作。' };
             return '<tr>' +
-              '<td><span class="code-tag">' + t.dim + '</span></td>' +
-              '<td>' + (TOOL_EXPLAIN[t.dim] || '常规门禁操作') + '</td>' +
+              '<td><b>' + info.name + '</b></td>' +
+              '<td style="color:var(--muted);">' + info.desc + '</td>' +
               '<td style="text-align: right; font-weight: 600;">' + t.n + '</td>' +
             '</tr>';
           }).join('');

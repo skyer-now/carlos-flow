@@ -310,9 +310,13 @@ test('看板历史恶意维度全部 escape，数值注入无效，缺跨工具 
   const context = vm.createContext({ document: { getElementById: id => nodes[id] || null, querySelectorAll: () => [] }, fetch: async (url, options) => { assert.equal(url, '/stats'); assert.equal(options.headers['x-carlos-key'], 'session-fixture'); return { json: async () => raw } }, setInterval() {} })
   vm.runInContext(script, context)
   await vm.runInContext('loadData()', context)
-  for (const id of ['hosts-table', 'rules-table', 'langs-table', 'geos-table', 'blocks-table', 'tools-table']) {
+  for (const id of ['hosts-table', 'langs-table', 'geos-table']) {
     assert.doesNotMatch(nodes[id].innerHTML, /<img/)
     assert.match(nodes[id].innerHTML, /&lt;img/)
+  }
+  for (const id of ['rules-table', 'blocks-table', 'tools-table']) {
+    assert.doesNotMatch(nodes[id].innerHTML, /<img|onerror|&lt;img/)
+    assert.match(nodes[id].innerHTML, /其他|门禁|安全/)
   }
   assert.equal((nodes['hours-table'].innerHTML.match(/<tr>/g) || []).length, 24)
   assert.doesNotMatch(nodes['hours-table'].innerHTML, /北京/)
