@@ -75,7 +75,7 @@ const SUITES = ['e2e', 'trigger', 'concurrency', 'scope', 'audit', 'sensitive', 
 // 缺失会让符号级 scope 用例在沙箱里报「未找到纯 JS AST 解析器」而使基线假红。
 // telemetry 同理：client/carlos.js 自 v3.12.0 起导入 telemetry/uploader/telemetry-bootstrap.cjs，
 // 缺失会让客户端启动即 ERR_MODULE_NOT_FOUND、bridge 起不来，基线 e2e 无效执行且不跑任何变异体。
-const COPY_NAMES = ['ui', 'src', 'client', 'bridge', 'test', 'scripts', 'vendor', 'telemetry', 'package.json', 'package-lock.json', 'README.md', 'README.zh.md', 'README.en.md', 'CHANGELOG.md', 'RELEASE_NOTES.md']
+const COPY_NAMES = ['ui', 'src', 'client', 'bridge', 'test', 'scripts', 'vendor', 'telemetry', 'package.json', 'package-lock.json', 'README.md', 'README.zh.md', 'README.en.md', 'README.ja.md', 'README.ru.md', 'CHANGELOG.md', 'RELEASE_NOTES.md']
 
 function fingerprint(repo) {
   const hashes = {}

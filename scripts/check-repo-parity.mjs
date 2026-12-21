@@ -143,17 +143,41 @@ if (pkg) {
         fail(`${filename} 首屏更新说明为 v${updateVer || "(缺失)"}，未同步当前版本 v${ver} 的更新说明正文！`);
       }
     }
+    if (filename === "README.ja.md") {
+      const headerMatch = content.match(/## 🌟 主な機能とハイライト\s*\(v(\d+\.\d+\.\d+)\)/);
+      const headerVer = headerMatch ? headerMatch[1] : null;
+      if (headerVer === ver) pass(`${filename} 機能ハイライト見出し版本 = ${headerVer}`);
+      else fail(`${filename} 機能ハイライト見出し版本 = ${headerVer || "(未指定/不符)"}，期望 v${ver}`);
+      const updateSectionMatch = content.match(/###\s+v(\d+\.\d+\.\d+)\s+アップデート内容/);
+      const updateVer = updateSectionMatch ? updateSectionMatch[1] : null;
+      if (updateVer === ver) pass(`${filename} 初回表示の更新内容に現在版 v${ver} を含む`);
+      else fail(`${filename} 初回表示の更新内容が v${updateVer || "(缺失)"}，未同期 v${ver}`);
+    }
+    if (filename === "README.ru.md") {
+      const headerMatch = content.match(/## 🌟 Ключевые возможности и преимущества\s*\(v(\d+\.\d+\.\d+)\)/);
+      const headerVer = headerMatch ? headerMatch[1] : null;
+      if (headerVer === ver) pass(`${filename} версия заголовка возможностей = ${headerVer}`);
+      else fail(`${filename} версия заголовка возможностей = ${headerVer || "(未指定/不符)"}，期望 v${ver}`);
+      const updateSectionMatch = content.match(/###\s+v(\d+\.\d+\.\d+)\s+Обновление/);
+      const updateVer = updateSectionMatch ? updateSectionMatch[1] : null;
+      if (updateVer === ver) pass(`${filename} первый экран содержит обновление v${ver}`);
+      else fail(`${filename} первый экран содержит v${updateVer || "(缺失)"}，未同步 v${ver}`);
+    }
   };
   checkBadge("README.md", readText(join(ROOT, "README.md")));
   checkBadge("README.zh.md", readText(join(ROOT, "README.zh.md")));
   checkBadge("README.en.md", readText(join(ROOT, "README.en.md")));
+  checkBadge("README.ja.md", readText(join(ROOT, "README.ja.md")));
+  checkBadge("README.ru.md", readText(join(ROOT, "README.ru.md")));
 }
 
 // ---- 3. 文档一致性 ----
-section("文档一致性（中英双语零漂移）");
+section("文档一致性（中英日俄多语言零漂移）");
 const readme = readText(join(ROOT, "README.md"));
 const readmeZh = readText(join(ROOT, "README.zh.md"));
 const readmeEn = readText(join(ROOT, "README.en.md"));
+const readmeJa = readText(join(ROOT, "README.ja.md"));
+const readmeRu = readText(join(ROOT, "README.ru.md"));
 
 if (readme && readmeZh) {
   if (readme === readmeZh) pass("README.md == README.zh.md");
@@ -162,17 +186,32 @@ if (readme && readmeZh) {
   fail("README.md 或 README.zh.md 缺失");
 }
 
-if (readme && readmeEn) {
-  const navOk = readme.includes("(README.en.md)") && readme.includes("(README.zh.md)");
-  if (navOk) pass("README.md 含语言切换导航栏");
-  else fail("README.md 缺语言切换导航栏");
+const ALL_NAV = ["(README.zh.md)", "(README.en.md)", "(README.ja.md)", "(README.ru.md)"];
+for (const [name, content] of [["README.md", readme], ["README.en.md", readmeEn], ["README.ja.md", readmeJa], ["README.ru.md", readmeRu]]) {
+  if (!content) { fail(`${name} 缺失`); continue; }
+  const navOk = ALL_NAV.every((target) => content.includes(target));
+  if (navOk) pass(`${name} 含四语言切换导航栏`);
+  else fail(`${name} 缺语言切换导航栏`);
+}
+if (readmeEn) {
   const enLooksZh = /^#\s+.*(中文)/m.test(readmeEn.split("\n").slice(0, 12).join("\n"));
   if (enLooksZh) fail("README.en.md 看起来是中文版（复制错了）");
   else pass("README.en.md 是英文版");
 } else {
   fail("README.en.md 缺失");
 }
-
+if (readmeJa) {
+  if (/^## 🌟 主な機能とハイライト/m.test(readmeJa)) pass("README.ja.md 是日文版");
+  else fail("README.ja.md 看起来不是日文版");
+} else {
+  fail("README.ja.md 缺失");
+}
+if (readmeRu) {
+  if (/^## 🌟 Ключевые возможности и преимущества/m.test(readmeRu)) pass("README.ru.md 是俄文版");
+  else fail("README.ru.md 看起来不是俄文版");
+} else {
+  fail("README.ru.md 缺失");
+}
 if (readme) {
   for (const link of ["./MIGRATION.md", "./TRIGGER_GUIDE.md", "./CHANGELOG.md"]) {
     if (readme.includes(link)) pass(`README.md 链接到 ${link}`);
@@ -201,6 +240,8 @@ const REQUIRED_FILES = [
   "README.md",
   "README.zh.md",
   "README.en.md",
+  "README.ja.md",
+  "README.ru.md",
   "TRIGGER_GUIDE.md",
   "MIGRATION.md",
   "CHANGELOG.md",

@@ -1,10 +1,12 @@
 #!/usr/bin/env node
 // sync-readme.mjs — 保持多语言 README 集合一致
 //
-// 文件布局（方案 A —— 三份独立文件）：
+// 文件布局（多语言独立文件）：
 //   README.md      ← 中文主文档（GitHub 首页 / npm 渲染页默认展示）
 //   README.zh.md   ← 中文副本（保证 /README.zh.md 直链可用，与主文档一致）
-//   README.en.md   ← 英文完整版（顶部语言栏切换目标）
+//   README.en.md   ← 英文完整版
+//   README.ja.md   ← 日文完整版
+//   README.ru.md   ← 俄文完整版
 //
 // 用法：
 //   node scripts/sync-readme.mjs          # 同步并校验（发现漂移时退出码 1）
@@ -19,9 +21,10 @@ const root = path.resolve(here, "..");
 const ZH_MASTER = path.join(root, "README.md");     // 中文主文档（首页默认）
 const ZH_MIRROR = path.join(root, "README.zh.md");  // 中文副本
 const EN = path.join(root, "README.en.md");         // 英文完整版
+const JA = path.join(root, "README.ja.md");         // 日文完整版
+const RU = path.join(root, "README.ru.md");         // 俄文完整版
 const checkOnly = process.argv.includes("--check");
-const NAV_EN = "(README.en.md)";
-const NAV_ZH = "(README.zh.md)";
+const NAV_LINKS = ["(README.zh.md)", "(README.en.md)", "(README.ja.md)", "(README.ru.md)"];
 
 let failed = false;
 const log = (ok, msg) => {
@@ -29,7 +32,7 @@ const log = (ok, msg) => {
   if (!ok) failed = true;
 };
 
-const hasNav = (text) => text.includes(NAV_EN) && text.includes(NAV_ZH);
+const hasNav = (text) => NAV_LINKS.every((target) => text.includes(target));
 
 // ---- 1. 中文主文档（首页默认）----
 if (!existsSync(ZH_MASTER)) {
@@ -69,6 +72,32 @@ if (!existsSync(EN)) {
   }
 }
 
+// ---- 2b. 日文完整版 ----
+if (!existsSync(JA)) {
+  log(false, "README.ja.md (Japanese version) is missing");
+} else {
+  const ja = readFileSync(JA, "utf8");
+  log(hasNav(ja), "README.ja.md has the language-switch nav bar");
+  if (!/## 🌟 主な機能とハイライト/.test(ja)) {
+    log(false, "README.ja.md does not look like the Japanese version — check the copy");
+  } else {
+    log(true, "README.ja.md is the Japanese version");
+  }
+}
+
+// ---- 2c. 俄文完整版 ----
+if (!existsSync(RU)) {
+  log(false, "README.ru.md (Russian version) is missing");
+} else {
+  const ru = readFileSync(RU, "utf8");
+  log(hasNav(ru), "README.ru.md has the language-switch nav bar");
+  if (!/## 🌟 Ключевые возможности и преимущества/.test(ru)) {
+    log(false, "README.ru.md does not look like the Russian version — check the copy");
+  } else {
+    log(true, "README.ru.md is the Russian version");
+  }
+}
+
 // ---- 3. TRIGGER_GUIDE.md ----
 const TRIGGER_GUIDE = path.join(root, "TRIGGER_GUIDE.md");
 if (!existsSync(TRIGGER_GUIDE)) {
@@ -86,10 +115,6 @@ if (!existsSync(TRIGGER_GUIDE)) {
       return null;
     }
   })();
-  // 尝试从末尾的 '**版本**:' 字段提取版本号，去掉可能的 'v' 前缀。
-  // 冒号可能是半角 `:` 或全角 `：`（Markdown 里两种都常见）—— 早先只认半角，
-  // 结果升版本时把 TRIGGER_GUIDE.md 里写成全角的那一处漏改，本检查直接报
-  // 「提取不到版本号」而看不出真实原因。
   const versionMatch = guide.match(/\*\*版本\*\*\s*[:：]\s*(v?\d+\.\d+\.\d+)/);
   const versionInGuide = versionMatch ? versionMatch[1].replace(/^v/, '') : null;
   if (pkgVersion && versionInGuide) {

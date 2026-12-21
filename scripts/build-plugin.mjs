@@ -33,7 +33,7 @@ const OUT = path.resolve(outArg || path.join(ROOT, '.plugin-build', 'carlos-flow
 const DIRS = ['src', 'ui', 'templates', 'vendor', 'assets', 'skills']
 const FILES = [
   'main.js', 'settings.html', 'settings.js', 'ghost.json', 'package.json',
-  'README.md', 'README.zh.md', 'README.en.md', 'LICENSE',
+  'README.md', 'README.zh.md', 'README.en.md', 'README.ja.md', 'README.ru.md', 'LICENSE',
   'opencode.json', 'opencode.json.template', 'trigger-config.usable.json', 'trigger-config.example.json',
 ]
 const FORBIDDEN_TOP = ['test', 'scripts', 'docs', 'bridge', 'client', 'adapters', 'telemetry']
@@ -79,7 +79,7 @@ for (const f of FILES) {
 }
 // README 里指向未进包文件（docs/、TRIGGER_GUIDE.md 等）的相对链接，在插件包里是死链：改成仓库绝对链接。
 const REPO_BLOB = 'https://github.com/skyer-now/carlos-flow/blob/main/'
-for (const f of ['README.md', 'README.zh.md', 'README.en.md']) {
+for (const f of ['README.md', 'README.zh.md', 'README.en.md', 'README.ja.md', 'README.ru.md']) {
   const p = path.join(OUT, f)
   const before = fs.readFileSync(p, 'utf8')
   const after = before.replace(/\]\((?!https?:|#|mailto:)(?:\.\/)?([^)\s#]+)(#[^)\s]*)?\)/g, (m, target, hash) =>

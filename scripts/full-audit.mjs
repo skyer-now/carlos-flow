@@ -74,7 +74,7 @@ const PERSONAL_PATTERNS = personalPathRefs();
 // ---- 旧包名：迁移文档里提及是正当的 ----
 const LEGACY_NAMES = ["carlos-flow-" + "cindy", "carlos-flow-" + "opencode"];
 // 这些文件里出现旧包名是**正当的**（迁移指引 / 版本历史 / 弃用说明）
-const LEGACY_ALLOWED_FILES = /^(MIGRATION\.md|CHANGELOG\.md|README(\.zh|\.en)?\.md|RELEASE_NOTES\.md)$/;
+const LEGACY_ALLOWED_FILES = /^(MIGRATION\.md|CHANGELOG\.md|README(\.zh|\.en|\.ja|\.ru)?\.md|RELEASE_NOTES\.md)$/;
 // 这些文件里出现旧包名是**正当的**（脚本在讲「旧包名已废弃」这件事本身）
 const LEGACY_ALLOWED_SCRIPTS = /^(scripts\/check-repo-parity\.mjs|scripts\/full-audit\.mjs|scripts\/mutation-check\.mjs|plugins\/carlos-flow-trigger\.js)$/;
 
@@ -160,7 +160,7 @@ if (new Set(guideVs).size > 1) {
 }
 const changelogV = ((read("CHANGELOG.md") || "").match(/^## \[(\d+\.\d+\.\d+)\]/m) || [])[1];
 if (changelogV !== VERSION) P("版本", `CHANGELOG.md 顶部 = ${changelogV}，package.json = ${VERSION}`);
-for (const f of ["README.md", "README.zh.md", "README.en.md", "MIGRATION.md", "RELEASE_NOTES.md"]) {
+for (const f of ["README.md", "README.zh.md", "README.en.md", "README.ja.md", "README.ru.md", "MIGRATION.md", "RELEASE_NOTES.md"]) {
   const t = read(f);
   if (!t) { P("版本", `${f} 缺失`); continue; }
   const vers = [...new Set(t.match(/\b2\.\d+\.\d+\b/g) || [])];
@@ -170,7 +170,7 @@ for (const f of ["README.md", "README.zh.md", "README.en.md", "MIGRATION.md", "R
 
 // ========== 4. 文档死链 ==========
 console.log("▶ 3. 文档内部死链");
-for (const f of ["README.md", "README.zh.md", "README.en.md", "MIGRATION.md", "TRIGGER_GUIDE.md", "CHANGELOG.md", "CONTRIBUTING.md", "SECURITY.md", "CODE_OF_CONDUCT.md"]) {
+for (const f of ["README.md", "README.zh.md", "README.en.md", "README.ja.md", "README.ru.md", "MIGRATION.md", "TRIGGER_GUIDE.md", "CHANGELOG.md", "CONTRIBUTING.md", "SECURITY.md", "CODE_OF_CONDUCT.md"]) {
   const t = read(f);
   if (!t) continue;
   const links = [...t.matchAll(/\]\((\.[^)#]+)(#[^)]*)?\)/g)].map((m) => m[1]);
@@ -197,7 +197,7 @@ const MUST_IN_PKG = [
   "opencode.json.template", ".mcprc.template", "trigger-config.usable.json",
   "templates/cursor/mcp.json", "templates/cline/mcp.json", "templates/vscode/mcp.json",
   "templates/claude/claude_desktop_config.json",
-  "README.md", "README.zh.md", "README.en.md", "TRIGGER_GUIDE.md", "MIGRATION.md",
+  "README.md", "README.zh.md", "README.en.md", "README.ja.md", "README.ru.md", "TRIGGER_GUIDE.md", "MIGRATION.md",
   "CHANGELOG.md", "LICENSE",
 ];
 for (const f of MUST_IN_PKG) if (!published.includes(f)) P("包内容", `发布集合缺 ${f}`);

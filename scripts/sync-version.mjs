@@ -177,6 +177,16 @@ const syncReadmeVersion = (rel) => {
     content = content.replace(/## 🌟 Highlights & New Features in v\d+\.\d+\.\d+/g, `## 🌟 Highlights & New Features in v${ver}`);
   }
 
+  // 4) 日文 README 核心特性見出し: ## 🌟 主な機能とハイライト (vX.Y.Z)
+  if (rel === "README.ja.md") {
+    content = content.replace(/## 🌟 主な機能とハイライト(?:\s*\(v\d+\.\d+\.\d+\))?/g, `## 🌟 主な機能とハイライト (v${ver})`);
+  }
+
+  // 5) 俄文 README 核心特性标题: ## 🌟 Ключевые возможности и преимущества (vX.Y.Z)
+  if (rel === "README.ru.md") {
+    content = content.replace(/## 🌟 Ключевые возможности и преимущества(?:\s*\(v\d+\.\d+\.\d+\))?/g, `## 🌟 Ключевые возможности и преимущества (v${ver})`);
+  }
+
   if (content !== before) {
     writeText(rel, content);
   } else {
@@ -187,6 +197,8 @@ const syncReadmeVersion = (rel) => {
 syncReadmeVersion("README.md");
 syncReadmeVersion("README.zh.md");
 syncReadmeVersion("README.en.md");
+syncReadmeVersion("README.ja.md");
+syncReadmeVersion("README.ru.md");
 
 if (CHECK_ONLY) {
   if (changedFiles.length) {

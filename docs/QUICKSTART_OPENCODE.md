@@ -1,5 +1,7 @@
 # OpenCode 5 分钟上手（一页版）
 
+> 语言: [中文](./QUICKSTART_OPENCODE.md) | [日本語](./ja/QUICKSTART_OPENCODE.md) | [Русский](./ru/QUICKSTART_OPENCODE.md)
+
 > 目标：从零装好、跑通一次带门禁的真任务、看到检查与证据。OpenCode 依赖已加载插件的执行前检查和减速带，不是 OS 沙箱；插件未加载时不能宣称硬拦截。
 > Node 必须 ≥ 22.12.0（OpenCode 2.2.2 / 2.4.2 实测可加载插件）。
 

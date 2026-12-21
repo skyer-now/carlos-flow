@@ -1,5 +1,7 @@
 # 推送与发布前隐私过滤（Privacy Release Guard）
 
+> 语言: [中文](./PRIVACY_RELEASE_GUARD.md) | [日本語](./ja/PRIVACY_RELEASE_GUARD.md) | [Русский](./ru/PRIVACY_RELEASE_GUARD.md)
+
 ## 为什么必须存在
 
 2026-12-11 的安全修复记录（提交 `5491f96`）显示：此前版本曾把监控看板管理密钥以明文写进 `telemetry/worker/wrangler.toml` / `RELEASE_NOTES.md`，并让含 Cloudflare 账户信息的 `.wrangler/cache/wrangler-account.json`、Worker 线上入口和内部部署资料进入公开仓库。随后虽已从当前文件移除并轮换要求，但 Git 历史不会因此自动消失，**被公开过的密钥必须视为已泄露并轮换**。

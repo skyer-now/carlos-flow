@@ -6,7 +6,7 @@
 [![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](./LICENSE)
 [![Glama](https://img.shields.io/badge/glama-mcp-green)](https://glama.ai/mcp/servers/skyer-now/carlos-flow)
 
-**Languages:** [English Documentation](README.en.md) | [中文说明](README.zh.md)
+**Languages:** [English Documentation](README.en.md) | [中文说明](README.zh.md) | [日本語ドキュメント](README.ja.md) | [Русская документация](README.ru.md)
 
 ---
 

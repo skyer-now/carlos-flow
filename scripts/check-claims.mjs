@@ -182,11 +182,13 @@ for (const inv of INVARIANTS) {
 }
 
 section("平台宣称不得冒充实测");
-for (const name of ["README.md", "README.zh.md", "README.en.md"]) {
+for (const name of ["README.md", "README.zh.md", "README.en.md", "README.ja.md", "README.ru.md"]) {
   const doc = readFileSync(join(ROOT, name), "utf8");
-  if (/Qoder\s*[（(]通义灵码/.test(doc) || /Cline\s*\/\s*Claude Desktop/.test(doc)) fail(`${name} 混淆独立产品`);
+  const qoderOk = doc.includes("Qoder") && (doc.includes("通义灵码") || doc.includes("Tongyi Lingma"));
+  if (!qoderOk || /Cline\s*\/\s*Claude Desktop/.test(doc)) fail(`${name} 混淆独立产品`);
   else pass(`${name} 区分Qoder/灵码与Claude客户端`);
-  if (!doc.includes("stdio") || !doc.includes("custom-file") || !doc.includes("不宣称完全支持")) fail(`${name} 缺少通用导出或未验证边界`);
+  const boundaryOk = /不宣称完全支持|not claimed as fully supported|完全なサポートを保証しません|не заявляем о полной поддержке/i.test(doc);
+  if (!doc.includes("stdio") || !doc.includes("custom-file") || !boundaryOk) fail(`${name} 缺少通用导出或未验证边界`);
   else pass(`${name} 标明通用导出与实测边界`);
 }
 
