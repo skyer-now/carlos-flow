@@ -17,6 +17,7 @@ import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join, resolve, dirname } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { recordVerifiedTurn } from "../src/user-grants.js";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(HERE, "..");
@@ -31,6 +32,7 @@ const check = (n, ok, d = "") => {
 // ---- 建一个真实 git 仓库 ----
 const repo = mkdtempSync(join(tmpdir(), "carlos-scope-"));
 const git = (...args) => spawnSync("git", args, { cwd: repo, encoding: "utf8" });
+const recordTurn = (sid, text) => recordVerifiedTurn(sid, text, { ...process.env, CARLOS_FLOW_HOME: join(repo, ".flowhome") });
 git("init", "-q");
 git("config", "user.email", "t@t");
 git("config", "user.name", "t");
@@ -396,6 +398,7 @@ try { rmSync(join(repo, "sneaky-new-file.txt"), { force: true }); } catch {}
     empty.__isError === false && empty.ok === false && (empty.violations || []).length > 0,
     JSON.stringify(empty).slice(0, 160));
   // 纯新项目：空 scope + newFiles 可落卡（但只授权列出的新文件）
+  recordTurn(sid8, "用户同意新建");
   const sub8b = await tool("flow_submit_requirement", {
     sessionId: sid8, goal: "空 scope 卡加新文件", quote: QUOTE,
     scope: [], acceptance: ["新文件可创建"], cwd: repo, confirmed: true,

@@ -565,12 +565,24 @@ export function validateNewFiles(raw, scope, root, options) {
     files.push(rel);
   }
 
-  // 授权说明必须非空（不再要求在用户原话中定位）。
+  // 授权说明必须非空。
   if (!ctx.reason || typeof ctx.reason !== 'string' || !ctx.reason.trim()) {
     findings.push('新文件授权说明为空');
     return {
       ok: false,
       reason: '新文件授权必须提供非空说明（newFilesReason），拒绝派发',
+      findings: findings,
+      files: [],
+    };
+  }
+
+  // CF-05：授权说明必须能在真实用户原话中定位（与 quote 同级锚定）；
+  // 自述 confirmed 或自报 userMessages 不能替代宿主登记的已验证原话。
+  if (opts.anchor !== false && !anchoredInUserWords(ctx.reason, opts.userMessages)) {
+    findings.push('新文件授权说明未在用户原话中定位');
+    return {
+      ok: false,
+      reason: '新文件授权说明无法在用户原话中定位（与 quote 同级锚定），拒绝派发',
       findings: findings,
       files: [],
     };
@@ -1224,14 +1236,37 @@ export function validateCard(card, options) {
   const qNorm = norm(quote);
   if (qNorm) {
     const msgs = Array.isArray(opts.userMessages) ? opts.userMessages : [];
+    const nonEmptyMsgs = msgs.filter((m) => norm(m) !== '');
     let anchored = false;
     for (const m of msgs) {
       if (norm(m).indexOf(qNorm) !== -1) { anchored = true; break; }
     }
     if (!anchored) {
-      // 永不降级：数据源不可用时直接拒绝
-      findings.push('quote 无法在用户原话中定位（防替用户编需求）');
-      return { ok: false, reason: 'quote 锚点校验失败：数据源不可用或 quote 不是用户原话的子串，拒绝派发', findings, tier };
+      // 永不降级：数据源不可用时直接拒绝；区分「数据源为空/读取失败」与「quote 不在已有原话中」便于自纠。
+      const sourceEmpty = nonEmptyMsgs.length === 0;
+      const diagnostic = {
+        source: sourceEmpty ? 'empty' : 'not_found',
+        message_count: nonEmptyMsgs.length,
+        quote_chars: qNorm.length,
+      };
+      if (sourceEmpty) {
+        findings.push('quote 无法定位：用户原话数据源为空（未登记任何用户消息或读取失败）');
+        return {
+          ok: false,
+          reason: 'quote 锚点校验失败：用户原话数据源为空（未登记用户消息或读取失败），无法定位 quote；请先登记用户原话或由宿主注入后重新提交',
+          findings,
+          tier,
+          quote_diagnostic: diagnostic,
+        };
+      }
+      findings.push(`quote 无法在用户原话中定位（已登记 ${nonEmptyMsgs.length} 条用户原话，均不包含该片段）`);
+      return {
+        ok: false,
+        reason: `quote 锚点校验失败：quote 未出现在已登记的 ${nonEmptyMsgs.length} 条用户原话中；请逐字摘录用户原话片段后重新提交`,
+        findings,
+        tier,
+        quote_diagnostic: diagnostic,
+      };
     }
   }
 

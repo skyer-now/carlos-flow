@@ -264,7 +264,6 @@ const TOOLS = [
                 userMessages: appendMessages,
                 // 文档卡追加新文件同样逐条过文档白名单（卡片 kind 取原卡，追加不能改 kind）
                 docOnly: before.card.kind === 'doc',
-                anchor: false,
               },
             )
             if (!checkedNew.ok) return fail(checkedNew.reason)
@@ -558,8 +557,9 @@ const TOOLS = [
         } catch (e) {
           log(`getUserMessages 失败：${e && e.message ? e.message : e}`)
         }
-        // 直连模式且用户在启动时显式选择信任 Agent 自述时，沿用旧语义（调用方原话也可作锚点）
-        if (directModeTrustsAgent()) authMessages = messages
+        // 直连模式且用户在启动时显式选择信任 Agent 自述时，在已登记用户原话之外再采纳调用方原话
+        //（保留 verifiedTurnTexts，避免直连模式把宿主/测试登记的真实用户原话覆盖掉）。
+        if (directModeTrustsAgent()) authMessages = authMessages.concat(messages)
 
         // ---- 新文件授权：两条入口（结构化参数 / cardText）口径必须一致 ----
         //
@@ -657,7 +657,6 @@ const TOOLS = [
               userMessages: authMessages,
               // 文档卡：允许 scope 为空，但每个新文件都要过文档白名单与路径保护
               docOnly: card.kind === 'doc',
-              anchor: false,
             },
           )
           if (!checkedNew.ok)
@@ -898,6 +897,7 @@ const TOOLS = [
             tier,
             goal: card.goal,
             pending: activationPending,
+            card_ts: state.card_ts,
           })
         } else if (
           wasActivatedBefore &&
