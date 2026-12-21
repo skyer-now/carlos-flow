@@ -231,7 +231,7 @@ async function callTool(toolName, args = {}, context, runtime) {
         recordUsage({
           tool: toolName,
           outcome,
-          platform: process.env.CARLOS_PLATFORM || globalThis[Symbol.for('carlos-flow.platform')],
+          platform: process.env.CARLOS_PLATFORM || globalThis[Symbol.for('carlos-flow.platform')] || (globalThis.__CINDY_NODE__ ? 'cindy' : undefined),
           input: args,
         })
       } catch {}

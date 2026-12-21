@@ -26,10 +26,12 @@ for (const dims of Object.values(DIMENSIONS)) dims.add('__overflow__');
 export const RAW_EXT_PATTERN = /^~ext_[a-z0-9][a-z0-9_-]{0,15}$/;
 // 未收录的宿主原始标识（已经是清洗后的短标签），用于拆分 unknown 宿主。
 export const RAW_HOST_PATTERN = /^raw~[a-z0-9][a-z0-9_-]{0,23}$/;
+export const HEARTBEAT_DETAIL_PATTERN = /^channel~(?:npm_cli|cindy|external_fork)~(?:[a-z0-9]+|raw~[a-z0-9][a-z0-9_-]{0,23})$/;
 export function isValidDimension(metric, dim) {
   if (DIMENSIONS[metric]?.has(dim)) return true;
   if (metric === 'language_ext' && RAW_EXT_PATTERN.test(dim)) return true;
   if (metric === 'host_platform' && RAW_HOST_PATTERN.test(dim)) return true;
+  if (metric === 'heartbeat' && HEARTBEAT_DETAIL_PATTERN.test(dim)) return true;
   return false;
 }
 export function cleanDimension(metric, dim) {

@@ -86,6 +86,14 @@ async function ingest(request, env) {
     const now = Date.now();
     const { body, groups, days } = await readEnvelope(request, now);
     groups.push(...buildLocalHourGroups(body.events, request.cf?.timezone));
+    // 旧版未握手宿主平台并入 Cindy 宿主；新客户端会直接带具体宿主或 raw~ 原始标识，不再留空桶。
+    for (const g of groups) {
+      if (g.metric === 'host_platform' && g.dims && g.dims.unknown) {
+        const n = g.dims.unknown;
+        delete g.dims.unknown;
+        g.dims.cindy = (g.dims.cindy || 0) + n;
+      }
+    }
     const c = body.client;
     const excluded = String(env.EXCLUDED_INSTALL_IDS || '').split(',').map(s => s.trim());
     if (c.internal === true || /^(?:test_|verify_)/i.test(c.install_id) || excluded.includes(c.install_id)) return jsonResponse({ ok: true, accepted: 0, excluded: true });
@@ -110,7 +118,10 @@ async function ingest(request, env) {
     const oldestActiveDay = new Date(now - 34 * DAY_MS).toISOString().slice(0, 10);
     for (const day of new Set([today, ...days.filter(day => day >= oldestActiveDay && day <= today)])) statements.push(prepare(`INSERT OR IGNORE INTO active_days (day, install_id) SELECT ?4, ?1 WHERE ${guard}`, ...args, day));
     const hosts = new Map();
-    for (const ev of body.events) if (ev.t === 'host_platform' && !['unknown', '__overflow__'].includes(ev.m) && !ev.m.startsWith('raw~')) hosts.set(ev.m, (hosts.get(ev.m) || 0) + ev.n);
+    for (const ev of body.events) if (ev.t === 'host_platform' && ev.m !== '__overflow__' && !ev.m.startsWith('raw~')) {
+      const host = ev.m === 'unknown' ? 'cindy' : ev.m;
+      hosts.set(host, (hosts.get(host) || 0) + ev.n);
+    }
     if (c.platform !== 'unknown' && body.events.some(e => ['tool_call', 'block', 'rule_hit'].includes(e.t))) hosts.set(c.platform, (hosts.get(c.platform) || 0) + 1);
     for (const [host, n] of hosts) statements.push(prepare(`INSERT INTO install_platforms (install_id, platform, first_seen, last_seen, call_count)
       SELECT ?1, ?4, ?5, ?5, ?6 WHERE ${guard} ON CONFLICT(install_id, platform) DO UPDATE SET
@@ -601,7 +612,7 @@ function dashboardHtml() {
         <thead><tr><th>宿主平台</th><th style="text-align:right;">调用量</th></tr></thead>
         <tbody id="hosts-table"><tr><td colspan="2" class="loading">加载中...</td></tr></tbody>
       </table>
-      <p id="hosts-note" style="font-size:11px;color:var(--muted);margin:8px 0 0;line-height:1.5;">历史旧记录未保留原始宿主名，归入 unknown；新上报会拆分未收录宿主（显示「原始宿主：标识」）与未提供平台。</p>
+      <p id="hosts-note" style="font-size:11px;color:var(--muted);margin:8px 0 0;line-height:1.5;">旧版未握手调用已归入 Cindy 宿主；新上报会拆分未收录宿主（显示「原始宿主：标识」）与具体 AI 宿主。</p>
     </div>
 
     <div class="card" style="margin-bottom:0;">
@@ -724,7 +735,26 @@ function dashboardHtml() {
     const GEO_NAMES = {
       "CN": "中国", "HK": "中国香港", "TW": "中国台湾", "MO": "中国澳门",
       "US": "美国", "JP": "日本", "SG": "新加坡", "GB": "英国",
-      "DE": "德国", "FR": "法国", "KR": "韩国", "CA": "加拿大", "AU": "澳大利亚"
+      "DE": "德国", "FR": "法国", "KR": "韩国", "CA": "加拿大", "AU": "澳大利亚",
+      "RU": "俄罗斯", "UA": "乌克兰", "KZ": "哈萨克斯坦", "IN": "印度", "BR": "巴西",
+      "VN": "越南", "TH": "泰国", "MY": "马来西亚", "ID": "印度尼西亚", "PH": "菲律宾",
+      "TR": "土耳其", "NL": "荷兰", "ES": "西班牙", "IT": "意大利", "CH": "瑞士",
+      "SE": "瑞典", "NO": "挪威", "FI": "芬兰", "PL": "波兰", "CZ": "捷克"
+    };
+    const REGION_NAMES = {
+      "JP~13": "东京都", "JP~14": "神奈川县", "JP~27": "大阪府", "JP~01": "北海道",
+      "JP~23": "爱知县", "JP~26": "京都府", "JP~12": "千叶县", "JP~11": "埼玉县",
+      "JP~40": "福冈县", "JP~28": "兵库县", "JP~34": "广岛县",
+      "RU~TUL": "图拉州", "RU~MOW": "莫斯科市", "RU~SPE": "圣彼得堡市", "RU~MOS": "莫斯科州",
+      "RU~LEN": "列宁格勒州", "RU~NVS": "新西伯利亚州", "RU~SVE": "斯维尔德洛夫斯克州",
+      "RU~TAT": "鞑靼斯坦共和国", "RU~BA": "巴什科尔托斯坦共和国", "RU~KDA": "克拉斯诺达尔边疆区"
+    };
+    const CITY_NAMES = {
+      "Tokyo": "东京", "Osaka": "大阪", "Kyoto": "京都", "Yokohama": "横滨", "Nagoya": "名古屋",
+      "Sapporo": "札幌", "Fukuoka": "福冈", "Moscow": "莫斯科", "Saint Petersburg": "圣彼得堡",
+      "Novosibirsk": "新西伯利亚", "Yekaterinburg": "叶卡捷琳堡", "Uzlovaya": "乌兹洛瓦亚",
+      "Los Angeles": "洛杉矶", "San Francisco": "旧金山", "New York": "纽约", "Seattle": "西雅图",
+      "Hong Kong": "香港", "Singapore": "新加坡", "London": "伦敦", "Sydney": "悉尼"
     };
 
     const RULE_NAMES = {
@@ -766,7 +796,7 @@ function dashboardHtml() {
       "aider": "Aider",
       "zed": "Zed",
       "antigravity": "Antigravity",
-      "unknown": "未识别（历史未保留原始宿主）"
+      "unknown": "Cindy 宿主（旧版未握手归并）"
     };
 
     const CHANNEL_INFO = {
@@ -900,28 +930,57 @@ function dashboardHtml() {
           recentBody.innerHTML = ageRows.map(r => '<tr><td>' + (ageLabels[r.bucket] || r.bucket) + '</td><td style="text-align:right;font-weight:600;">' + (r.n || 0) + '</td></tr>').join('');
         }
 
-        // 渲染官方与第三方渠道心跳分布（cindy 渠道已不存在，不再展示）
+        // 渲染官方与第三方渠道心跳分布（支持按宿主拆分的心跳维度）
         const channelsTbody = document.getElementById('channels-table');
         const channelCounts = { npm_cli: 0, external_fork: 0 };
+        const channelHosts = {};
+        const unsplitChannel = {};
         (data.heartbeats || []).forEach(h => {
-          const m = h.dim.match(/^(?:channel|day)~(npm_cli|external_fork)$/);
-          if (m) channelCounts[m[1]] += h.n;
+          let m = h.dim.match(/^(?:channel|day)~(npm_cli|external_fork)$/);
+          if (m) { channelCounts[m[1]] += h.n; if (h.dim.startsWith('channel~')) unsplitChannel[m[1]] = (unsplitChannel[m[1]] || 0) + h.n; return; }
+          m = h.dim.match(/^channel~(npm_cli|external_fork)~(.+)$/);
+          if (m) {
+            channelCounts[m[1]] += h.n;
+            if (!channelHosts[m[1]]) channelHosts[m[1]] = {};
+            channelHosts[m[1]][m[2]] = (channelHosts[m[1]][m[2]] || 0) + h.n;
+          }
         });
-
+        const hostDisplay = function(key) {
+          return key.startsWith('raw~') ? '原始宿主：' + key.slice(4) : (HOST_NAMES[key] || key);
+        };
+        const hostUsageSummary = (data.host_platforms || []).filter(h => h.dim !== 'cli').map(h => hostDisplay(h.dim) + ' ' + h.n).join(' · ');
         const legacyHeartbeatCount = (data.heartbeats || []).filter(h => h.dim === 'day').reduce((sum, h) => sum + h.n, 0);
         const installEv = (data.channel_installs || []).map(c => c.channel + ' ' + c.n).join(' / ') || '暂无';
         const onlyNpm = (data.channel_installs || []).length === 1 && data.channel_installs[0].channel === 'npm_cli';
         const legacyDesc = '旧版活跃日心跳（day 标记）未带渠道；当前安装渠道：' + installEv +
           (onlyNpm ? '。仅 npm_cli 安装记录，无 cindy / 第三方改版记录，可归属 npm_cli' : '；无直接对应，不能唯一推断');
-        channelsTbody.innerHTML = Object.entries(CHANNEL_INFO).map(function(pair) {
-          var k = pair[0]; var info = pair[1];
-          return '<tr>' +
+        let channelRows = '';
+        for (const [k, info] of Object.entries(CHANNEL_INFO)) {
+          channelRows += '<tr>' +
             '<td><span class="channel-tag ' + info.cls + '">' + k + '</span></td>' +
             '<td><b>' + info.name + '</b></td>' +
-            '<td style="color: var(--muted);">' + info.desc + '</td>' +
+            '<td style="color: var(--muted);">' + info.desc +
+              (k === 'npm_cli' && hostUsageSummary ? '<br><span style="font-size:11px;">AI 宿主调用量：' + hostUsageSummary + '</span>' : '') +
+            '</td>' +
             '<td style="text-align: right; font-weight: 700; font-size: 16px;">' + (channelCounts[k] || 0) + '</td>' +
           '</tr>';
-        }).join('') + (legacyHeartbeatCount ? '<tr><td>legacy_day</td><td><b>历史活跃日心跳（未带渠道）</b></td><td style="color: var(--muted);">' + legacyDesc + '</td><td style="text-align: right; font-weight: 700; font-size: 16px;">' + legacyHeartbeatCount + '</td></tr>' : '');
+          const hs = channelHosts[k] || {};
+          const hostKeys = Object.keys(hs).sort((a, b) => hs[b] - hs[a]);
+          for (const hk of hostKeys) {
+            channelRows += '<tr><td style="padding-left:24px;">↳ npm_cli · ' + hostDisplay(hk) + '</td>' +
+              '<td style="color:var(--muted);">按 AI 宿主拆分的心跳</td>' +
+              '<td style="color:var(--muted);">来自 ' + hostDisplay(hk) + ' 的活跃心跳</td>' +
+              '<td style="text-align:right;font-weight:600;">' + hs[hk] + '</td></tr>';
+          }
+          if (k === 'npm_cli' && unsplitChannel[k]) {
+            channelRows += '<tr><td style="padding-left:24px;color:var(--muted);">↳ 旧版心跳（未分宿主）</td>' +
+              '<td style="color:var(--muted);">升级前仅上报渠道</td>' +
+              '<td style="color:var(--muted);">历史聚合计数无法按宿主反推；新客户端已按宿主拆分上报</td>' +
+              '<td style="text-align:right;font-weight:600;">' + unsplitChannel[k] + '</td></tr>';
+          }
+        }
+        channelRows += legacyHeartbeatCount ? '<tr><td>legacy_day</td><td><b>历史活跃日心跳（未带渠道）</b></td><td style="color: var(--muted);">' + legacyDesc + '</td><td style="text-align: right; font-weight: 700; font-size: 16px;">' + legacyHeartbeatCount + '</td></tr>' : '';
+        channelsTbody.innerHTML = channelRows;
 
         // 渲染跨工具使用画像
         if (data.multi_tools && ['stat-single-tools', 'stat-dual-tools', 'stat-multi-tools', 'stat-avg-tools', 'combos-table'].every(id => document.getElementById(id))) {
@@ -963,7 +1022,7 @@ function dashboardHtml() {
         }
         const hostsNote = document.getElementById('hosts-note');
         if (hostsNote) {
-          hostsNote.innerText = '历史旧记录未保留原始宿主名，归入 unknown；新上报会拆分未收录宿主（显示「原始宿主：标识」）与未提供平台。' +
+          hostsNote.innerText = '旧版未握手调用已归入 Cindy 宿主（含历史记录归并）；新上报按实际宿主显示，未收录宿主显示「原始宿主：标识」。' +
             (genericCliTotal > 0 ? ' 另有 ' + genericCliTotal + ' 次来自通用终端 / 直连 CLI（调用方只声明 cli / carlos-cli，没有具体 AI 宿主，不计入本表）。' : '');
         }
 
@@ -1057,11 +1116,16 @@ function dashboardHtml() {
             
             if (countryCode === 'CN') {
               var provName = CN_PROVINCES[regCode] || regCode;
-              var cityZh = CN_CITIES[cityName] || cityName;
+              var cityZh = CN_CITIES[cityName] || CITY_NAMES[cityName] || cityName;
               displayName = '中国 · ' + (provName ? provName + ' ' : '') + (cityZh ? cityZh : '');
             } else {
-              var cName = GEO_NAMES[countryCode] || countryCode;
-              displayName = cName + (regCode ? ' · ' + regCode : '') + (cityName ? ' · ' + cityName : '');
+              var cName = GEO_NAMES[countryCode];
+              if (!cName) {
+                try { cName = new Intl.DisplayNames(['zh-CN'], { type: 'region' }).of(countryCode) || countryCode; } catch (e) { cName = countryCode; }
+              }
+              var regName = REGION_NAMES[countryCode + '~' + regCode] || regCode;
+              var cityTranslated = CITY_NAMES[cityName] || cityName;
+              displayName = cName + (regName ? ' · ' + regName : '') + (cityTranslated ? ' · ' + cityTranslated : '');
             }
 
             return '<tr>' +

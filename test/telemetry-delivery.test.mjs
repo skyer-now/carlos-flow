@@ -103,7 +103,8 @@ test('Claude/Kimi 真实 before-hook：允许、拒绝、宿主、全部语言�
     assert.ok(events.some(e => e.t === 'host_platform' && e.m === 'kimi'))
     for (const ext of ['~js', '~ts', '~py']) assert.ok(events.some(e => e.t === 'language_ext' && e.m === ext), ext)
     assert.ok(events.some(e => e.t === 'block'))
-    assert.ok(events.some(e => e.t === 'heartbeat' && e.m === 'channel~npm_cli'))
+    assert.ok(events.some(e => e.t === 'heartbeat' && e.m === 'channel~npm_cli~claude'))
+    assert.ok(events.some(e => e.t === 'heartbeat' && e.m === 'channel~npm_cli~kimi'))
   } finally { db?.sqlite.close(); f.cleanup() }
 })
 

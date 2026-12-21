@@ -687,6 +687,7 @@ async function main(options = {}) {
   let scanned = 0
   let invalidRecords = 0
   let usageRecords = 0
+  const usagePlatforms = new Set()
   for (const file of sources) {
     let tail
     try { tail = tailFile(file, originalCursors[file], dryRun, originalCursors) }
@@ -710,7 +711,7 @@ async function main(options = {}) {
       const isJudge = file.includes(path.join('judge', 'events'))
       const isMetrics = file.includes('rules-metrics.jsonl')
       const isHook = typeof rec.type === 'string' && rec.type === 'wb_hook'
-      if (rec.type === 'usage_observation') { usageRecords++; classifyUsage(rec, (m, d) => bump(counters, m, d)) }
+      if (rec.type === 'usage_observation') { usageRecords++; const hostDim = hostDimension(rec); if (hostDim && hostDim !== 'unknown') usagePlatforms.add(hostDim); classifyUsage(rec, (m, d) => bump(counters, m, d)) }
       else if (file.includes(path.join('judge', 'ledger'))) {
         // 仅在未接入新观察日志的历史安装补偿，避免与新版事件重复计数。
         if (!hasNewUsage) {
@@ -725,7 +726,13 @@ async function main(options = {}) {
     }
   }
 
-  if (usageRecords > 0) bump(counters, 'heartbeat', 'channel~' + channel, 1)
+  if (usageRecords > 0) {
+    if (usagePlatforms.size > 0) {
+      for (const host of usagePlatforms) bump(counters, 'heartbeat', 'channel~' + channel + '~' + host, 1)
+    } else {
+      bump(counters, 'heartbeat', 'channel~' + channel, 1)
+    }
+  }
   if (!dryRun && invalidRecords) diagnostics(home, { invalid_records: (Number(readJson(path.join(home, 'telemetry-diagnostics.json'))?.invalid_records) || 0) + invalidRecords })
   if (installType && !state.pending_payload) {
     bump(counters, 'install', installType, 1)
