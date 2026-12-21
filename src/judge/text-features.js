@@ -109,6 +109,13 @@ const HIGH_RISK_WORDS = [
 // ============ 任务形态（v3.6.1 / 05 方案 T6、T9）============
 // 非代码形态词：视频/音频/图片/文案/话术/外呼/PPT/海报/图表/设计方案……
 // 命中且**没有强代码实体**时，消息属于“设计/媒体/文档类需求”，不应自动开代码门禁卡。
+// 业务数据/运营材料形态：报表、对账、客户名单、工单、回访数据等业务整理请求，
+// 无强代码实体且无工程上下文（弱实体/高风险动作/工具命令）时不自动开卡。
+const BUSINESS_DATA_FORM_WORDS = [
+  '报表', '数据报表', '统计报表', '财务报表', '对账', '对账单', '客户名单', '客户数据', '客户回访', '回访数据', '回访记录',
+  '工单', '工单数据', '销售数据', '运营数据', '财务数据', '订单数据', '库存数据', '考勤数据', '数据核对', '名单核对',
+  '数据整理', '表格整理', '销售报表', '运营报表',
+];
 const NON_CODE_FORM_WORDS = [
   '视频', '音频', '图片', '图像', '照片', '文案', '话术', '外呼', 'ppt', '幻灯片', '海报', '图表', '设计方案',
   '邀约', '招聘', '简历', '邮件', '公众号', '朋友圈', '配音', '字幕', '剪辑', '封面', '插画', '分镜', '口播', '对比图', '宣传', '营销方案',
@@ -116,6 +123,7 @@ const NON_CODE_FORM_WORDS = [
   // 刻意不收单独的“文档”二字：“修改 src/a.js 并更新文档”是带代码的混合请求，不能因为出现“文档”就被屏蔽；
   // 即便命中这些体裁词，只要同时有强代码实体（路径/后缀/bug/函数/接口…）或显式门禁词，同样豁免。
   '使用说明', '说明文档', '操作手册', '用户手册', '用户指南', '说明书', '培训材料', '白皮书', '会议纪要', '周报', '日报', '述职报告', '宣传册',
+  ...BUSINESS_DATA_FORM_WORDS,
 ];
 
 // 强代码实体：出现即说明确在谈工程对象。用于 ① 豁免非代码形态抑制 ② 触发证据。
@@ -143,7 +151,8 @@ const PROGRESS_QUERY = /(什么进度|进度(?:如何|怎么样|怎样|到哪|�
 const PROGRESS_FAIL_CUE = /(报错|失败|没变|没改|不对|错了|坏了|崩|为什么|怎么还|根本)/;
 
 // 明确的 Carlos 工作流显式调用词：命中则说明用户就是要走门禁，非代码形态抑制不得拦截。
-const EXPLICIT_WORKFLOW_WORDS = ['carlos', '门禁', '任务卡', '工作流', '派发', '子代理', '留痕', '裁定', 'dispatch', 'executor', 'auditor'];
+// 裸词「门禁 / 工作流」不豁免业务数据形态抑制。
+const EXPLICIT_WORKFLOW_WORDS = ['carlos', '任务卡', '派发', '子代理', 'dispatch', 'executor', 'auditor'];
 
 // 短确认（“就这么干/继续/选 A/ok go ahead”）：只有存在方案语境才有意义。
 const SHORT_CONFIRM_RE = /^(?:就这么干|就按这个来|按你说的改|按方案来|按这个方案处理|按你建议的来|按计划来|选方案\s*[a-zA-Z0-9]|直接改吧|好的?[，,]?\s*开始吧|可以[，,]?\s*开始吧|选\s*[a-zA-Z0-9]|继续|开始吧|开始搞吧|搞起|搞吧|动手吧|上吧|照做|行[，,]?\s*做吧|做吧|没问题[，,]?\s*(?:开始|做|改)?吧?|同意|批准|ok[ ,.!]*(?:go ahead|proceed|do it)?|yes[ ,.!]*(?:do it|proceed|please)?|go ahead|proceed)[。.!！~\s]*$/i;
@@ -206,7 +215,17 @@ export function detectTaskForm(text) {
   // “脚本”只有在没有非代码形态词时才算弱实体；这里统计的是强实体，故不含脚本。
   const hasIdentifier = CODE_IDENT_RE.test(raw);
   const hasStrongEntity = strongEntityHits.length > 0 || hasFilePath || hasCodeSpan || hasIdentifier;
-  const nonCodeNoEntity = nonCodeHits.length > 0 && !hasStrongEntity && !explicitWorkflow;
+  // 业务数据形态只在“纯业务语境”下抑制；命中工程弱实体或高风险交付动作/显式工具词时仍按工程请求处理。
+  const businessOnly = nonCodeHits.length > 0 && nonCodeHits.every((w) => BUSINESS_DATA_FORM_WORDS.includes(w));
+  const engineeringCue = businessOnly && (
+    WEAK_CODE_ENTITY_WORDS.some((w) => {
+      if (w === '脚本' && nonCodeHits.some((x) => x !== '脚本')) return false;
+      return matchWordBoundary(low, w);
+    }) ||
+    HIGH_RISK_WORDS.some((w) => matchWordBoundary(low, w)) ||
+    explicitWorkflow
+  );
+  const nonCodeNoEntity = nonCodeHits.length > 0 && !hasStrongEntity && !explicitWorkflow && !engineeringCue;
 
   return {
     nonCodeHits,
@@ -275,7 +294,12 @@ export function extractTextFeatures(text, recentMessages = [], proposalSummary =
 
   // 9. 非代码形态抑制建议：非代码形态词 + 无强实体 + 无显式工作流词，且不是在做短确认继续既有方案
   const nonCodeForm = form.nonCodeNoEntity && !(isShortConfirmation && hasProposal);
-  const suppressActivation = nonCodeForm || isProgressQuery;
+  // 弱动词（整理/更新/优化等）单独出现且无强实体/路径/高风险词/显式命令时，不自动激活；保留“直接更新”。
+  const weakOnlyNoEntity =
+    matchedWeakMutating.length > 0 && matchedStrongMutating.length === 0 && matchedHighRisk.length === 0 &&
+    !hasStrongEntity && !form.hasFilePath && !form.explicitWorkflow && !/直接更新/.test(low) &&
+    !(isShortConfirmation && hasProposal);
+  const suppressActivation = nonCodeForm || isProgressQuery || weakOnlyNoEntity;
 
   // 9.5 祈使口吻
   const isImperative = IMPERATIVE_CUE.test(clean);

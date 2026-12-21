@@ -7,8 +7,71 @@ import { fileURLToPath } from 'node:url';
 import os from 'node:os';
 // v3.6.1：文本特征与线性意图模型真实接入评分主链路（零依赖，纯离线）
 import { extractTextFeatures, scoreIntentLinear, detectTaskForm } from './judge/text-features.js';
+import { redact } from './redact.js';
 
 // 触发器状态/配置目录：与 state.js 的 FLOW_HOME 保持同一约定，避免污染仓库目录
+// CF-11：触发历史证据最小化——只存脱敏摘要与字段名，限制条数并按 24 小时过期，
+// 不把原始 prompt、recentMessages 或工具参数整对象落盘。
+const TRIGGER_HISTORY_MAX = 50;
+const TRIGGER_HISTORY_TTL_MS = 24 * 60 * 60 * 1000;
+const TRIGGER_SNIPPET_MAX = 160;
+
+function sanitizeTriggerEntry(entry) {
+  if (!entry || typeof entry !== 'object') return null;
+  const ts = Number(entry.timestamp);
+  if (!Number.isFinite(ts)) return null;
+  const ctx = entry.context && typeof entry.context === 'object' && !Array.isArray(entry.context) ? entry.context : null;
+  const rawMessage = typeof entry.user_msg === 'string'
+    ? entry.user_msg
+    : (typeof entry.message === 'string'
+      ? entry.message
+      : (typeof entry.message_summary === 'string'
+        ? entry.message_summary
+        : (ctx && typeof ctx.message === 'string' ? ctx.message : '')));
+  const summary = rawMessage ? redact(rawMessage).replace(/\s+/g, ' ').trim().slice(0, TRIGGER_SNIPPET_MAX) : null;
+  const paths = new Set();
+  const scanTexts = [
+    rawMessage,
+    ctx && typeof ctx.message === 'string' ? ctx.message : '',
+    ...(ctx && Array.isArray(ctx.recentMessages) ? ctx.recentMessages.filter((x) => typeof x === 'string').slice(-5) : []),
+  ];
+  for (const text of scanTexts) {
+    if (!text) continue;
+    for (const m of String(text).matchAll(/(?:[a-zA-Z0-9_.-]+\/)+[a-zA-Z0-9_.-]+\.[a-zA-Z0-9]+/g)) {
+      const p = redact(m[0]).slice(0, 200);
+      if (p && !p.startsWith('http://') && !p.startsWith('https://')) paths.add(p);
+    }
+  }
+  if (Array.isArray(entry.paths)) {
+    for (const p of entry.paths.slice(0, 10)) {
+      if (typeof p === 'string' && p.trim()) paths.add(redact(p.trim()).slice(0, 200));
+    }
+  }
+  const out = {
+    timestamp: ts,
+    impulseScore: Number.isFinite(Number(entry.impulseScore)) ? Number(entry.impulseScore) : 0,
+    userResponse: typeof entry.userResponse === 'string' ? entry.userResponse.slice(0, 40) : 'pending',
+  };
+  if (summary) out.message_summary = summary;
+  if (paths.size) out.paths = Array.from(paths).slice(0, 10);
+  if (ctx) {
+    out.context_fields = Object.keys(ctx).slice(0, 12);
+    out.recent_count = Array.isArray(ctx.recentMessages) ? Math.min(ctx.recentMessages.length, 10) : 0;
+  } else if (Array.isArray(entry.context_fields)) {
+    out.context_fields = entry.context_fields.filter((x) => typeof x === 'string').slice(0, 12);
+    if (Number.isFinite(Number(entry.recent_count))) out.recent_count = Math.min(Math.max(0, Number(entry.recent_count)), 10);
+  }
+  return out;
+}
+
+function sanitizeTriggerHistory(list, now = Date.now()) {
+  const arr = Array.isArray(list) ? list : [];
+  return arr
+    .map(sanitizeTriggerEntry)
+    .filter((e) => e && now - e.timestamp <= TRIGGER_HISTORY_TTL_MS)
+    .slice(-TRIGGER_HISTORY_MAX);
+}
+
 const TRIGGER_HOME = (() => {
   // 与 state.js 同一套 `~` 展开：否则 CARLOS_FLOW_HOME=~/.carlos-flow 不会被展开，
   // 触发器状态/配置会写到「当前目录下的一个名叫 ~ 的目录」里。
@@ -745,6 +808,7 @@ class TriggerState {
     try {
       mkdirSync(dirname(target), { recursive: true });
     } catch { /* 目录已存在或不可写 */ }
+    this.triggerHistory = sanitizeTriggerHistory(this.triggerHistory);
     try {
       writeFileSync(target, JSON.stringify(this, null, 2));
     } catch (e) {
@@ -766,6 +830,8 @@ class TriggerState {
         Object.assign(state, loaded);
         // sessionId 由调用方决定，不允许被持久化文件覆盖
         state.sessionId = sessionId;
+        // 读取边界再次脱敏/裁剪：兼容旧版本落盘的 context / recentMessages 原文。
+        state.triggerHistory = sanitizeTriggerHistory(state.triggerHistory);
         return state;
       } catch (e) {
         // 可吞：状态文件损坏时降级为新状态（不阻断主流程），但必须留痕——
@@ -826,14 +892,18 @@ class DynamicTriggerManager {
    * 记录触发事件
    */
   recordTrigger(triggerData = {}) {
-    this.state.triggerHistory.push({
+    const entry = sanitizeTriggerEntry({
       timestamp: Date.now(),
       impulseScore: triggerData.impulseScore || 0,
-      context: triggerData.context || 'unknown',
       userResponse: triggerData.userResponse || 'pending',
       user_msg: triggerData.user_msg || (triggerData.context && triggerData.context.message) || null,
-      ...triggerData,
+      paths: triggerData.paths,
+      context: triggerData.context && typeof triggerData.context === 'object' ? triggerData.context : null,
     });
+    if (entry) {
+      this.state.triggerHistory.push(entry);
+      this.state.triggerHistory = sanitizeTriggerHistory(this.state.triggerHistory);
+    }
 
     this.state.lastTriggerTime = Date.now();
     this.state.impressionCount++;
@@ -847,9 +917,9 @@ class DynamicTriggerManager {
    * 清理过期历史数据
    */
   cleanupHistory() {
-    const cutoff = Date.now() - (24 * 60 * 60 * 1000); // 24小时
-    this.state.triggerHistory = this.state.triggerHistory.filter(
-      t => t.timestamp > cutoff
+    const cutoff = Date.now() - TRIGGER_HISTORY_TTL_MS;
+    this.state.triggerHistory = sanitizeTriggerHistory(
+      this.state.triggerHistory.filter((t) => t && t.timestamp > cutoff),
     );
     this.state.save();
   }
@@ -1287,6 +1357,7 @@ class TriggerDecisionEngine {
       this.triggerManager.recordTrigger({
         impulseScore: score,
         context,
+        user_msg: message,
         userResponse: 'pending'
       });
     }
@@ -1543,7 +1614,7 @@ class TriggerDecisionEngine {
 }
 
 // ============ 导出接口 ============
-export { TriggerScorer, TriggerDecisionEngine, DynamicTriggerManager };
+export { TriggerState, TriggerScorer, TriggerDecisionEngine, DynamicTriggerManager };
 
 /**
  * 能否安全清退一张过期占位卡或已结案已归档卡。
