@@ -629,7 +629,7 @@ function dashboardHtml() {
         <thead><tr><th>语言后缀</th><th style="text-align:right;">涉及次数</th></tr></thead>
         <tbody id="langs-table"><tr><td colspan="2" class="loading">加载中...</td></tr></tbody>
       </table>
-      <p style="font-size:11px;color:var(--muted);margin:8px 0 0;line-height:1.5;">白名单外后缀会显示具体后缀；历史未细分的旧记录无法追溯原始后缀。</p>
+      <p style="font-size:11px;color:var(--muted);margin:8px 0 0;line-height:1.5;">已按实际文件后缀展示；旧版“未细分”记录已还原为具体后缀，新上报会自动保留真实后缀。</p>
     </div>
   </div>
 
@@ -1126,8 +1126,8 @@ function dashboardHtml() {
           langsTbody.innerHTML = '<tr><td colspan="2" class="loading">暂无语言数据</td></tr>';
         } else {
           langsTbody.innerHTML = data.language_exts.map(function(l) {
-            const typeNames = { '~other': '历史未分类（旧分类规则）', '~unknown_extension': '其他后缀（历史未细分）', '~extensionless': '无后缀文件', '~dotfile': '隐藏配置文件', '~dockerfile': '容器构建文件', '~makefile': '构建规则', '~env': '环境配置（仅计类型）' };
-            var extTag = typeNames[l.dim] || (l.dim.startsWith('~ext_') ? '.' + l.dim.slice(5) + ' <span style="color:var(--muted);">（白名单外）</span>' : l.dim.replace(/^~/, "."));
+            const typeNames = { '~other': '历史未分类（旧分类规则）', '~unknown_extension': '其他后缀（旧版未细分）', '~extensionless': '无后缀文件', '~dotfile': '隐藏配置文件', '~dockerfile': '容器构建文件', '~makefile': '构建规则', '~env': '环境配置（仅计类型）' };
+            var extTag = typeNames[l.dim] || (l.dim.startsWith('~ext_') ? '.' + l.dim.slice(5) : l.dim.replace(/^~/, "."));
             return '<tr><td><span class="code-tag">' + extTag + '</span></td><td style="text-align:right; font-weight:600;">' + l.n + '</td></tr>';
           }).join('');
         }
