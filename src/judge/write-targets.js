@@ -4,7 +4,107 @@ import path from 'node:path'
 import { normalizePath, realKey } from './paths.js'
 
 const DEVICES = new Set(['/dev/null', 'nul', '/dev/stdout', '/dev/stderr', '/dev/tty'])
-const READ_HEADS = new Set(['cat', 'type', 'head', 'tail', 'less', 'more', 'wc', 'diff', 'file', 'ls', 'dir', 'pwd', 'echo', 'printf', 'grep', 'egrep', 'fgrep', 'rg', 'stat', 'readlink', 'which', 'where', 'whoami', 'uname', 'date', 'true', 'false', 'test', 'get-content', 'get-childitem', 'get-location'])
+const READ_HEADS = new Set(['cat', 'type', 'head', 'tail', 'less', 'more', 'wc', 'diff', 'file', 'ls', 'dir', 'pwd', 'echo', 'printf', 'grep', 'egrep', 'fgrep', 'rg', 'stat', 'readlink', 'which', 'where', 'whoami', 'uname', 'date', 'true', 'false', 'test', 'get-content', 'get-childitem', 'get-location',
+  // 只把结果写到标准输出的查看/统计命令；可写文件的选项在 readHeadWrites 里逐个拒绝。
+  'du', 'df', 'cut', 'tr', 'basename', 'dirname', 'realpath', 'nl', 'sort', 'uniq', 'tree', 'sha256sum', 'sha1sum', 'md5sum',
+])
+
+// git 格式串里的 %G 系列（含 %+G、%-G、% G 修饰写法）会调用签名校验程序。
+const SIGNATURE_FORMAT = /%[-+ ]*G/
+const signatureFormat = (a) => /^--(?:format|pretty)=/.test(a) && SIGNATURE_FORMAT.test(a)
+// 不含 % 的格式值只认 git 内置格式名：其余名字可能是仓库配置 pretty.<别名>，内容无法在执行前看到。
+const BUILTIN_PRETTY = new Set(['oneline', 'short', 'medium', 'full', 'fuller', 'reference', 'email', 'raw', 'mboxrd'])
+const knownFormatValue = (a) => {
+  const value = a.slice(a.indexOf('=') + 1).replace(/^t?format:/, '')
+  return value.includes('%') || BUILTIN_PRETTY.has(value)
+}
+
+// git log 只带这些选项时不产生差异输出，因而不会触发外部 diff / textconv。
+const SAFE_LOG_FLAGS = new Set(['--oneline', '--graph', '--all', '--reverse', '--decorate', '--no-decorate', '--abbrev-commit', '--no-abbrev-commit',
+  '--no-merges', '--merges', '--first-parent', '--name-only', '--name-status', '--no-ext-diff', '--no-textconv', '--no-color', '--no-show-signature',
+  '--date-order', '--topo-order', '--author-date-order', '--branches', '--tags', '--remotes', '--relative-date', '--left-right', '--boundary',
+  '--max-count', '--skip', '--since', '--after', '--until', '--before', '--author', '--committer', '--grep', '-n',
+])
+function safeLogOption(a) {
+  if (SAFE_LOG_FLAGS.has(a) || /^-\d+$/.test(a) || /^-n\d+$/.test(a)) return true
+  if (/^--(?:max-count|skip|since|after|until|before|author|committer|grep|date|decorate|abbrev)=/.test(a)) return true
+  return /^--(?:format|pretty)=/.test(a) && !signatureFormat(a) && knownFormatValue(a)
+}
+const GIT_BRANCH_LIST = new Set(['-v', '-vv', '--verbose', '-a', '--all', '-r', '--remotes', '--list', '-l', '--show-current', '--no-color', '--color=never'])
+
+// git tag 只允许无参数列出，或带 -l/--list 时附加匹配模式。
+function readOnlyTag(rest) {
+  if (!rest.length) return true
+  const listFlag = (a) => a === '-l' || a === '--list'
+  return rest.some(listFlag) && rest.every((a) => listFlag(a) || !a.startsWith('-'))
+}
+
+// git 只读子命令：全局选项只剥离 -C <字面路径> 与 --no-pager/-P；-c 等可注入配置执行程序的选项一律未知。
+function readOnlyGit(args) {
+  if (args.length === 1 && /^(?:--version|--help)$/.test(args[0])) return true
+  let g = args
+  while (g.length && g[0].startsWith('-')) {
+    if (g[0] === '-C' && literalTarget(g[1] || '')) { g = g.slice(2); continue }
+    if (g[0] === '--no-pager' || g[0] === '-P') { g = g.slice(1); continue }
+    return false
+  }
+  if (!g.length) return false
+  const sub = g[0], rest = g.slice(1)
+  const end = rest.indexOf('--')
+  const options = (end < 0 ? rest : rest.slice(0, end)).filter(a => a.startsWith('-'))
+  if (options.some(a => /^(?:--ext-diff|--textconv|--output(?:=|$)|--show-signature)/.test(a) || signatureFormat(a) || (/^--(?:format|pretty)=/.test(a) && !knownFormatValue(a)))) return false
+  // 差异输出可能隐式执行外部 diff/textconv：show/diff 必须在路径分隔符前明确禁用两者。
+  const noExternal = options.includes('--no-ext-diff') && options.includes('--no-textconv')
+  if (['status', 'ls-files', 'rev-parse', 'merge-base'].includes(sub)) return true
+  if (sub === 'show' || sub === 'diff') return noExternal
+  if (sub === 'log') return noExternal || options.every(safeLogOption)
+  if (sub === 'branch') return rest.every(a => GIT_BRANCH_LIST.has(a))
+  if (sub === 'tag') return readOnlyTag(rest)
+  if (sub === 'remote') return rest.every(a => a === '-v' || a === '--verbose')
+  if (sub === 'worktree' || sub === 'stash') return rest.length === 1 && rest[0] === 'list'
+  return false
+}
+
+// sort 的长选项按完整名放行：GNU 接受唯一前缀缩写（--out、--temp、--compress-prog），只认全名才能证明不写文件、不执行程序。
+const SORT_LONG_SAFE = new Set(['--reverse', '--numeric-sort', '--general-numeric-sort', '--human-numeric-sort', '--month-sort', '--version-sort',
+  '--ignore-case', '--ignore-leading-blanks', '--dictionary-order', '--ignore-nonprinting', '--unique', '--stable', '--zero-terminated',
+  '--check', '--merge', '--random-sort',
+])
+const SORT_LONG_VALUE = /^--(?:key|field-separator|buffer-size|parallel)=/
+// Windows 的 sort.exe 用 /O[UTPUT]、/T[EMPORARY] 写输出文件与临时目录，接受任意前缀缩写，也可能把路径紧贴在开关后。
+// 以 /o、/t 开头的参数一律视为开关（含紧贴的带斜杠路径，如 /oC:/x/out.txt）；只放过常见的 /tmp/ 读路径，
+// /opt/... 等其他以 o、t 开头的根目录路径按保守口径拒绝。
+const WINDOWS_SORT_WRITE_SWITCH = /^\/[ot]/i
+const POSIX_TMP_PATH = /^\/tmp\//
+
+// 选项结束标记之后的参数都按操作数计；单独的 - 代表标准输入，也是操作数。
+function operandCount(args) {
+  let count = 0, end = false
+  for (const a of args) {
+    if (!end && a === '--') { end = true; continue }
+    if (end || a === '-' || !a.startsWith('-')) count++
+  }
+  return count
+}
+
+// 查看/统计命令中会写文件或执行程序的形式：sort -o/-T/长选项缩写/Windows 开关、uniq 第二个操作数（输出文件）、tree -o/-R。
+function readHeadWrites(head, args) {
+  if (head === 'sort') {
+    let end = false
+    for (const a of args) {
+      // sort.exe 不认 --，Windows 开关在任何位置都要拒绝。
+      if (WINDOWS_SORT_WRITE_SWITCH.test(a) && !POSIX_TMP_PATH.test(a)) return true
+      if (!end && a === '--') { end = true; continue }
+      if (end) continue
+      if (a.startsWith('--')) { if (!SORT_LONG_SAFE.has(a) && !SORT_LONG_VALUE.test(a)) return true; continue }
+      if (a.startsWith('-') && a !== '-' && /[oOT]/.test(a.slice(1))) return true
+    }
+    return false
+  }
+  if (head === 'uniq') return operandCount(args) > 1
+  if (head === 'tree') return args.some(a => /^-[^-]*[oR]/.test(a))
+  return false
+}
 
 // 相邻引号段属于同一个词；保留 Windows 反斜杠，不猜测未知 shell 的展开结果。
 function lex(command) {
@@ -158,17 +258,13 @@ export function collectShellWriteTargets(command, cwd, depth = 0) {
       continue
     }
     if (READ_HEADS.has(head)) {
-      if ((head === 'rg' && args.some(a => /^--pre(?:=|$)/.test(a))) || args.some(a => /^--(?:output|files-from)=?/.test(a)) || (head === 'file' && args.some(a => /^--compile(?:=|$)/.test(a) || /^-[^-]*C/.test(a))) || (head === 'date' && args.some(a => /^(?:-s|--set)(?:=|$)/.test(a)))) unknown = true
+      if ((head === 'rg' && args.some(a => /^--pre(?:=|$)/.test(a))) || args.some(a => /^--(?:output|files-from)(?:=|$)/.test(a)) || (head === 'file' && args.some(a => /^--compile(?:=|$)/.test(a) || /^-[^-]*C/.test(a))) || (head === 'date' && args.some(a => /^(?:-s|--set)(?:=|$)/.test(a))) || readHeadWrites(head, args)) unknown = true
       continue
     }
     if (head === 'find') { if (args.some(a => /^(?:-exec|-execdir|-ok|-okdir|-delete|-fprint|-fprint0|-fprintf|-fls)$/.test(a))) unknown = true; continue }
     if (head === 'git') {
-      // 输出差异可能隐式执行外部 diff/textconv；必须在路径分隔符前明确禁用两者。
-      const options = args.slice(1, args.indexOf('--') < 0 ? args.length : args.indexOf('--'))
-      const safeOutput = !['show', 'log', 'diff'].includes(args[0]) || options.includes('--no-ext-diff') && options.includes('--no-textconv')
-      if (['status', 'show', 'log', 'diff', 'ls-files', 'rev-parse'].includes(args[0]) && safeOutput && !options.some(a => /^(?:--ext-diff|--textconv|--output(?:=|$))/.test(a))) continue
-      if (args.length === 1 && /^(?:--version|--help)$/.test(args[0])) continue
-      unknown = true; continue
+      if (!readOnlyGit(args)) unknown = true
+      continue
     }
     if (['npm', 'pnpm', 'yarn', 'node', 'bun', 'python', 'python3', 'cmd', 'exec'].includes(head) && (args.length === 1 && /^(?:--version|-v|--help)$/.test(args[0]) || !args.length && (head === 'cmd' || head === 'exec'))) continue
     if (['node', 'bun'].includes(head) || /^python(?:3(?:\.\d+)?)?$/.test(head)) {

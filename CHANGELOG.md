@@ -1,3 +1,15 @@
+## [3.19.0] - 2026-12-22 — 只读命令不再误拦、报告补计钩子拒绝、测试隔离与隐私守卫补漏
+
+- **只读命令误拦修正**：本机日志显示 12-20~21 Claude Code 里 Bash 拒绝率 74%，其中多数是只读排查命令。写前判定新增可证明只读的形式：`git -C <字面路径>`、`git --no-pager`；`git log` 只带不产生差异输出的选项（`--oneline`、`-n`、`--format`/`--pretty`（不含 `%G` 签名占位符）、`--since`、`--author`、`--name-status` 等）时无需再加 `--no-ext-diff --no-textconv`；`git branch`/`tag`/`remote`/`worktree list`/`stash list`/`merge-base` 的纯列表形式；`du`、`df`、`cut`、`tr`、`basename`、`dirname`、`realpath`、`nl`、`sort`、`uniq`、`tree`、`sha256sum` 等查看命令。仍拒绝：`git log -p`/`--stat`/`--show-signature`、`git show`/`diff` 未禁用外部 diff、`git -c ...`、`git -C ../...`、建删分支/标签、`sort -o`/`-T`、`uniq` 第二个操作数、`tree -o`/`-R`。`cut --output-delimiter` 不再被误判为输出文件。
+- **交叉复核补的绕过**：签名占位符的修饰写法（`%+G`、`%-G`、`% G`）一律拒绝，并修正了 `show`/`diff`/`log` 带 `--no-ext-diff --no-textconv` 后跳过签名格式检查的问题；`sort` 的长选项只认完整名（GNU 接受 `--out=`、`--temp=`、`--compress-prog=` 这类缩写），并拒绝 Windows `sort.exe` 的 `/O`、`/T` 开关；`uniq` 把单独的 `-`（标准输入）算作操作数，`uniq - out.txt` 不再漏判；Windows `sort.exe` 以 `/o`、`/t` 开头的开关（含任意缩写与紧贴路径，且不受 `--` 影响）都拒绝，只放过 `/tmp/` 读路径，`/opt/...` 等按保守口径拒绝；`--pretty`/`--format` 不含 `%` 时只认 git 内置格式名，仓库配置里的自定义格式别名（可能含签名占位符）不再放行。
+- **拒绝文案可操作**：无法证明只读时，提示改用 Read/Grep/Glob 或拆成单条简单命令（并说明 `git diff/show` 需加的参数、避免 for 循环与 `$变量`），不再只把人引向受控验证入口；拒绝类别 `shell_write_unresolved` 不变，遥测口径不受影响。
+- **工作流报告补计钩子拒绝**：Claude Code / Kimi / OpenCode 等宿主钩子的拒绝只写本地 `gate-usage`（不含命令原文），此前报告只读 `gate-audit`，导致"今天拦下 0 次"与实际不符。报告现在只读补计 `gate-usage` 中宿主工具的拒绝；MCP 门面（`carlos_*`/`flow_*`）的拒绝已在审计链留痕，跳过避免重复；未知类别按通用拦截计入。
+- **测试不再写真实目录**：`test-plan` 为每个套件分配独立临时 `CARLOS_FLOW_HOME` 并在套件结束后清理（调用方已显式隔离时沿用调用方目录）；`task-handbook` 测试补隔离 import；家目录零写入检查新增 `rules-gray-eval`、`task-handbook`；`test:handlers` 纳入总测试计划。
+- **隐私守卫补漏**：识别 Git Bash `/<盘>/Users/<名>` 与 WSL `/mnt/<盘>/Users/<名>` 写法（不分大小写）的具体用户目录，运行时推导的本机目录同时生成这两种写法；运行时推导本机主机名并按完整词匹配（通用或过短主机名不参与）。清理 `docs/HOST_SUPPORT_MATRIX.md`、`docs/CLAIMS_EVIDENCE.md` 中残留的本机主机名与 Codex 会话标识，以及测试夹具中的真实用户目录。
+- **文档对实**：MCP 注册表指南改为"公开源码仓库（MITNC-1.0，非 OSI 开源许可）"；失败记忆的驳回/删除 CLI `scripts/failure-memory.mjs` 随 npm 包发布，说明使用入口；补回 RELEASE_NOTES 中缺失的 v3.17.0 标题。
+- **同时包含的看板修复**：遥测看板文案、暗色对比与宿主归并修复（`2ba34d9`、`c74fc9d`、`ec736a2`、`f14e9ff`）。
+- **边界**：放宽只针对"可证明不写文件"的命令；`git status` 等仍可能被仓库配置（如 `core.fsmonitor`、`log.showSignature`、`format.pretty`）触发外部程序，属于与既有 `git status` 同级的已知残余风险。已有任务卡的会话里，宿主钩子按宿主真实会话 ID 查卡，自定义会话名开的卡不会被钩子识别。仓库内（不进 npm 包）的 `docs/CARLOS_2026-11-27_AUDIT_REPORT.html` 仍含 Codex 会话日志标识，留待下一版清理。Windows `sort.exe` 开关的收紧与 `pretty.<别名>` 拒绝按静态推演实现，暂无 Windows 实机复现与专门用例，下一版补测。
+
 ## [3.18.0] - 2026-12-21 — 报告三态、失败 next、/carlos-report 命令、OpenCode JSONC 检测与多语言文档
 
 - **工作流报告**：审核结果拆分为审核通过 / 待审核 / 审核不通过；待审核再拆分为需要你处理 / 暂不用管并显示占比；任务明细按普通用户问题分组（需要你处理 / 处理中暂不用管 / 测试占位 / 审核不通过 / 审核通过），保留脱敏卡住原因；明细最多展示最近 300 条并注明总数，分组标题按全量指标计数；旧卡按会话时间就近匹配、旧裁定按时间归属，兼容说明与读取异常分离，不误标 partial；报告入口绕过 `loadState`/`bindAuditVersion`，状态文件损坏时仍可生成。

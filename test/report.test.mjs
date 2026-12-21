@@ -13,6 +13,7 @@ import {
   buildSummaryLines,
   collectAuditEvents,
   collectStateSnapshots,
+  collectUsageDenials,
   generateWorkflowReport,
   localDateKey,
   renderHtml,
@@ -654,6 +655,36 @@ test('HTML 渲染：自包含/CSP/内联 SVG/深色与窄屏/无脚本外链，�
   assert.equal(html.includes('dave'), false)
   assert.equal(html.includes('sk-' + 'd'.repeat(10)), false)
   assert.equal(html.includes('quote-canary'), false)
+})
+
+test('v3.19：宿主钩子拒绝只在 gate-usage 时也计入拦截，MCP 门面拒绝与放行不重复计数', () => {
+  const flowHome = makeDir('usage-home')
+  const usageDir = path.join(flowHome, 'gate-usage')
+  const at = (h, m) => localIso(2026, 12, 21, h, m)
+  writeJsonl(path.join(usageDir, '2026-12-21.jsonl'), [
+    { ts: at(8, 1), type: 'usage_observation', tool: 'Bash', outcome: 'deny', platform: 'claude', block_kind: 'shell_write_unresolved' },
+    { ts: at(8, 2), type: 'usage_observation', tool: 'Edit', outcome: 'deny', platform: 'kimi', block_kind: 'scope_violation' },
+    { ts: at(8, 3), type: 'usage_observation', tool: 'Write', outcome: 'deny', platform: 'opencode', block_kind: 'not-a-known-kind' },
+    { ts: at(8, 4), type: 'usage_observation', tool: 'Bash', outcome: 'allow', platform: 'claude' },
+    { ts: at(8, 5), type: 'usage_observation', tool: 'carlos_task', outcome: 'deny', platform: 'claude', block_kind: 'blocked' },
+    { ts: localIso(2026, 12, 19, 8, 0), type: 'usage_observation', tool: 'Bash', outcome: 'deny', platform: 'claude', block_kind: 'dangerous_shell' },
+    '{坏行',
+  ])
+  const start = new Date(2026, 11, 21, 0, 0).getTime()
+  const end = new Date(2026, 11, 21, 23, 59).getTime()
+  const got = collectUsageDenials({ usageDir, start, end })
+  assert.equal(got.events.length, 3, JSON.stringify(got.events))
+  assert.deepEqual(got.events.map((e) => [e.type, e.kind, e.platform]), [
+    ['finding', 'shell_write_unresolved', 'claude'],
+    ['decision', 'scope_violation', 'kimi'],
+    ['decision', 'blocked', 'opencode'],
+  ])
+  assert.ok(got.warnings.some((w) => w.startsWith('usage_invalid_lines')))
+  assert.deepEqual(collectUsageDenials({ usageDir: path.join(flowHome, 'missing') }).events, [])
+
+  const res = generateWorkflowReport({ range: 'today', format: 'md', flowHome, now: new Date(2026, 11, 21, 9, 0) })
+  assert.equal(res.ok, true, res.reason)
+  assert.equal(res.metrics.blocked, 3, JSON.stringify(res.metrics))
 })
 
 test('安全落盘：生成 HTML/Markdown、保留 30 份且不误删其他文件、只读不改门禁审计', async () => {

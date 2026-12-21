@@ -83,7 +83,7 @@ startCommand:
 ### 表单申报材料清单（已为您组织好，直接复制粘贴即可）
 
 * **Server Name（服务名称）**：`Carlos Flow`
-* **Repository URL（开源仓库）**：`https://github.com/skyer-now/carlos-flow`
+* **Repository URL（公开源码仓库；许可为 MITNC-1.0，非 OSI 开源许可，部分注册表若要求 OSI 许可需先确认收录条件）**：`https://github.com/skyer-now/carlos-flow`
 * **Package Name（npm 包）**：`carlos-flow`
 * **Category / Tags（分类标签）**：`Developer Tools`, `AI Safety & Guardrails`, `Testing & Verification`, `Workflow`
 * **One-line Slogan（一句话简介）**：

@@ -408,8 +408,9 @@ test('file 编译和 Git 隐式执行无卡有卡均拒绝，明确禁用外部�
   for (const sessionId of [f.sid, '无卡会话']) {
     for (const command of [
       'file --compile inside.txt', 'file -C -m inside.txt', 'file -bC -m inside.txt',
-      'git show HEAD:inside.txt', 'git log --format="%h -> %s"', 'git diff -- inside.txt',
-      'git show --no-ext-diff HEAD:inside.txt', 'git log --no-textconv',
+      'git show HEAD:inside.txt', 'git log -p', 'git diff -- inside.txt',
+      'git show --no-ext-diff HEAD:inside.txt', 'git log --no-textconv -p',
+      'git -c core.pager=touch.sh log --oneline', 'git log --format="%G? %h"',
       'git diff --no-ext-diff --no-textconv --ext-diff -- inside.txt',
       'git show --no-ext-diff --no-textconv --textconv HEAD:inside.txt',
       'git diff -- --no-ext-diff --no-textconv',
@@ -423,6 +424,7 @@ test('file 编译和 Git 隐式执行无卡有卡均拒绝，明确禁用外部�
       'file inside.txt', 'git status --short',
       'git show --no-ext-diff --no-textconv HEAD:inside.txt',
       'git log --no-ext-diff --no-textconv --format="%h -> %s"',
+      'git log --format="%h -> %s"', 'git log --no-textconv --oneline -5',
       'git diff --no-ext-diff --no-textconv -- inside.txt',
     ]) assert.equal(f.gate('Bash', { command }, sessionId).allow, true, command)
   }

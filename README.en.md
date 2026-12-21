@@ -182,7 +182,13 @@ CI and publication run the same full test plan, checks, real package installatio
 
 ---
 
-## 🌟 Highlights & New Features in v3.18.0
+## 🌟 Highlights & New Features in v3.19.0
+
+### v3.19.0 Changelog: read-only commands no longer blocked, reports count hook denials, test isolation and privacy guard fixes
+
+- The pre-write hook now allows provably read-only inspection commands: `git log --oneline`, `git -C <dir> log`, `git --no-pager`, `git branch -vv`, `git tag -l`, `git remote -v`, plus `du`, `cut`, `sort`, `uniq`, `tree` and similar; `git log -p`, `git -c`, `sort -o`, `tree -o` etc. are still blocked. When a command cannot be proven read-only, the message suggests Read/Grep/Glob or splitting it into simple commands.
+- Workflow reports now read hook denials recorded locally in `gate-usage`, so they no longer show "0 blocked today"; the test plan gives each suite its own temporary state directory instead of the real one.
+- The privacy guard detects `/c/Users/<name>` and `/mnt/c/Users/<name>` style user directories (case-insensitive) and the local hostname; leftover hostnames and session IDs were removed from the host support matrix and claims evidence docs; cross-review closed read-only bypasses (signature format placeholders, abbreviated `sort` long options and Windows switches, `uniq -`); the failure-memory reject/delete tool now ships in the package.
 
 ### v3.18.0 Changelog: report three-state metrics and next guidance, /carlos-report command, telemetry raw dimensions
 

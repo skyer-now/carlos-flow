@@ -1,7 +1,7 @@
 # 🛡️ Carlos 工作流 (carlos-flow)
 
 [![Build Status](https://github.com/skyer-now/carlos-flow/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/skyer-now/carlos-flow/actions/workflows/ci.yml)
-[![Version](https://img.shields.io/badge/version-3.18.0-blue)](https://www.npmjs.com/package/carlos-flow)
+[![Version](https://img.shields.io/badge/version-3.19.0-blue)](https://www.npmjs.com/package/carlos-flow)
 [![npm downloads](https://img.shields.io/npm/dm/carlos-flow.svg)](https://www.npmjs.com/package/carlos-flow)
 [![Node.js](https://img.shields.io/badge/node-%3E%3D22.12.0-brightgreen.svg)](https://nodejs.org)
 [![MCP](https://img.shields.io/badge/MCP-1.29%2B-blue.svg)](https://modelcontextprotocol.io)
@@ -246,7 +246,13 @@ CI 与发布在 `windows-latest`、`ubuntu-latest`、`macos-15-intel` 上执行�
 
 ---
 
-## 🌟 核心特性与亮点 (v3.18.0)
+## 🌟 核心特性与亮点 (v3.19.0)
+
+### v3.19.0 更新说明：只读命令不再误拦、报告补计钩子拒绝、测试隔离与隐私守卫补漏
+
+- 写前钩子放行可证明只读的排查命令：`git log --oneline`、`git -C <目录> log`、`git --no-pager`、`git branch -vv`、`git tag -l`、`git remote -v`，以及 `du`、`cut`、`sort`、`uniq`、`tree` 等；`git log -p`、`git -c`、`sort -o`、`tree -o` 等仍拦截；无法证明时提示改用 Read/Grep/Glob 或拆成简单命令。
+- 工作流报告只读补计宿主钩子在本地 `gate-usage` 留下的拒绝，避免"今天拦下 0 次"；测试计划为每个套件分配临时状态目录，不再写进真实目录。
+- 隐私守卫识别 `/c/Users/<名>`、`/mnt/c/Users/<名>` 写法（不分大小写）与本机主机名，清理宿主支持矩阵与声明证据文档里的本机主机名与会话标识；只读放行经交叉复核补上签名格式、`sort` 长选项缩写与 Windows 开关、`uniq -` 等绕过；失败记忆驳回/删除工具随包提供。
 
 ### v3.18.0 更新说明：报告三态与 next 细化、/carlos-report 命令、遥测原始维度
 

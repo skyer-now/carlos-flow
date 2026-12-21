@@ -29,7 +29,7 @@
 
 | 规则代号 | 覆盖内容 / 判定对象 |
 |---|---|
-| `personal_path` / `document_path` / `private_path` / `unc_path` | 运行时推导的本机家目录、工具链目录、仓库及上级目录与证据目录；`Documents` / `Desktop` / `Downloads` / `OneDrive` / `iCloud Drive` / 中文文档目录；Windows 用户目录、WSL `/mnt/<盘>/Users/...`、UNC 网络共享路径；本地 `privacy-guard.json` 的 `deny_paths` |
+| `personal_path` / `document_path` / `private_path` / `unc_path` | 运行时推导的本机家目录、工具链目录、仓库及上级目录与证据目录（同时识别 Git Bash/MSYS `/c/...` 与 WSL `/mnt/c/...` 两种换写法）；本机主机名（运行时推导、按完整词匹配，通用或过短主机名不参与）；`Documents` / `Desktop` / `Downloads` / `OneDrive` / `iCloud Drive` / 中文文档目录；Windows 用户目录、Git Bash `/<盘>/Users/...`、WSL `/mnt/<盘>/Users/...`、UNC 网络共享路径；本地 `privacy-guard.json` 的 `deny_paths` |
 | `openai_key` / `anthropic_key` | `sk-...`、`sk-ant-...` 等模型 API key 字面量 |
 | `github_token` / `gitlab_token` / `npm_token` / `pypi_token` / `huggingface_token` | GitHub PAT、GitLab PAT、npm、PyPI、Hugging Face 等平台令牌 |
 | `aws_access_key` / `aliyun_access_key` / `tencent_secret_id` / `google_api_key` / `twilio_key` / `stripe_key` / `sendgrid_key` | AWS `AKIA...`、阿里云 `LTAI...`、腾讯云 `AKID...`、Google API key、Twilio、Stripe、SendGrid 等云/支付/邮件服务凭据 |

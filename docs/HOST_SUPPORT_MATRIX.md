@@ -72,7 +72,7 @@ CI 与发布仍对 Windows、Linux、macOS 执行同一完整验证，macOS 固�
 
 ## 二之三、Codex CLI 真实日志卡点与修复闭环（v3.10.6）
 
-依据 BANTIA 机器主账号调用 Carlos 的真实 Codex CLI 会话历史（`01a27401-9331`、`01a27524-9609`、`01a27533-1070` 等）进行实证复原与针对性加固：
+依据维护者本机真实 Codex CLI 会话历史（多段会话日志，标识不公开）进行实证复原与针对性加固：
 
 1. **PowerShell `2>$null` 伪重定向误判根治**：
    - 现象：Codex 执行环境探测（`npm ls -g --depth=0 2>$null`）触发 `shell_redirect_no_card` 硬拦截；

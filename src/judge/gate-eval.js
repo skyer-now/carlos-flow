@@ -303,7 +303,7 @@ export function evaluateToolCall(req) {
     if (parsed.unknown) {
       return {
         allow: false,
-        reason: '无法在执行前证明命令的全部写入目标属于任务卡范围，按保守口径拒绝。请改用明确路径的 Write/Edit，验证脚本（含 npm test、node script.js）请通过 Carlos 受控验证入口 carlos_verify(action="run") 执行；开卡不等于任意程序可写。',
+        reason: '无法在执行前证明这条命令只读、或它的全部写入目标都在任务卡范围内，按保守口径拒绝。只读排查请改用 Read/Grep/Glob 工具，或拆成单条简单命令再试（git diff/show 需加 --no-ext-diff --no-textconv；不要用 for 循环、$变量或 -c 配置）；写文件请用明确路径的 Write/Edit；验证脚本（含 npm test、node script.js）请通过 Carlos 受控验证入口 carlos_verify(action="run") 执行。开卡不等于任意程序可写。',
         kind: 'shell_write_unresolved'
       };
     }

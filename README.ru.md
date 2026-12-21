@@ -1,7 +1,7 @@
 # 🛡️ Carlos Flow
 
 [![Build Status](https://github.com/skyer-now/carlos-flow/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/skyer-now/carlos-flow/actions/workflows/ci.yml)
-[![Version](https://img.shields.io/badge/version-3.18.0-blue)](https://www.npmjs.com/package/carlos-flow)
+[![Version](https://img.shields.io/badge/version-3.19.0-blue)](https://www.npmjs.com/package/carlos-flow)
 [![npm downloads](https://img.shields.io/npm/dm/carlos-flow.svg)](https://www.npmjs.com/package/carlos-flow)
 [![Node.js](https://img.shields.io/badge/node-%3E%3D22.12.0-brightgreen.svg)](https://nodejs.org)
 [![MCP](https://img.shields.io/badge/MCP-1.29%2B-blue.svg)](https://modelcontextprotocol.io)
@@ -177,7 +177,13 @@ CI и релиз выполняют одинаковый полный план �
 
 ---
 
-## 🌟 Ключевые возможности и преимущества (v3.18.0)
+## 🌟 Ключевые возможности и преимущества (v3.19.0)
+
+### v3.19.0 Обновление: команды только для чтения больше не блокируются, отчёты учитывают отказы хуков, изоляция тестов и доработка фильтра приватности
+
+- Хук перед записью пропускает команды, доказуемо только читающие данные: `git log --oneline`, `git -C <каталог> log`, `git --no-pager`, `git branch -vv`, `git tag -l`, `git remote -v`, а также `du`, `cut`, `sort`, `uniq`, `tree` и подобные; `git log -p`, `git -c`, `sort -o`, `tree -o` и т. п. по-прежнему блокируются. Если доказать «только чтение» нельзя, сообщение предлагает Read/Grep/Glob или разбить команду на простые.
+- Отчёт о рабочем процессе учитывает отказы хуков из локального `gate-usage` и больше не показывает «0 блокировок за сегодня»; план тестов выдаёт каждому набору временный каталог состояния вместо настоящего.
+- Фильтр приватности распознаёт каталоги пользователей вида `/c/Users/<имя>` и `/mnt/c/Users/<имя>`, а также локальное имя хоста; из матрицы поддержки хостов и документа с доказательствами заявлений удалены оставшиеся имя хоста и идентификаторы сессий; инструмент отклонения/удаления записей памяти о сбоях теперь входит в пакет.
 
 ### v3.18.0 Обновление: три состояния отчётов и уточнение next, команда /carlos-report, исходные измерения телеметрии
 

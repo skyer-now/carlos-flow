@@ -111,7 +111,7 @@
 - **doctor 盘点属实**：`client/carlos.js` 新增 `doctor` 命令，无文件修改和网络请求，本机运行 `node client/carlos.js doctor` 正确检测到 Claude Code / OpenCode / Kimi / WorkBuddy / Codex 五大宿主；
 - **Python 隐藏启动器保留属实**：`opencode.json` 中的 `hidden-mcp-launcher.pyw` 在 `init --target opencode` 时被完整保留，仅更新了末尾 `index.js` 路径，测试已通过；
 - **WorkBuddy 同目录原子替换属实**：`build-workbuddy.mjs` 改为同目录下 staging 临时目录原子重命名与异常回滚，杜绝跨卷与覆盖损坏；
-- **Codex CLI 日志卡点复原与适配属实**：依据 `~/.codex/sessions` 中 `01a27401-9331`、`01a27524-9609` 与 `01a27533-1070` 真实历史日志，排查并修复了 `2>$null` 伪重定向被误拦截的问题，在 `carlos-flow-claude-hook.cjs` 中增强了 Codex 环境识别与 exit(0) 结构化阻断协议，并补齐了 `init --target codex` 原生安装器与单元测试。
+- **Codex CLI 日志卡点复原与适配属实**：依据维护者本机 Codex 会话目录中的多段真实历史日志（会话标识不公开），排查并修复了 `2>$null` 伪重定向被误拦截的问题，在 `carlos-flow-claude-hook.cjs` 中增强了 Codex 环境识别与 exit(0) 结构化阻断协议，并补齐了 `init --target codex` 原生安装器与单元测试。
 
 ---
 

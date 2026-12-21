@@ -1,7 +1,7 @@
 # 🛡️ Carlos Flow
 
 [![Build Status](https://github.com/skyer-now/carlos-flow/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/skyer-now/carlos-flow/actions/workflows/ci.yml)
-[![Version](https://img.shields.io/badge/version-3.18.0-blue)](https://www.npmjs.com/package/carlos-flow)
+[![Version](https://img.shields.io/badge/version-3.19.0-blue)](https://www.npmjs.com/package/carlos-flow)
 [![npm downloads](https://img.shields.io/npm/dm/carlos-flow.svg)](https://www.npmjs.com/package/carlos-flow)
 [![Node.js](https://img.shields.io/badge/node-%3E%3D22.12.0-brightgreen.svg)](https://nodejs.org)
 [![MCP](https://img.shields.io/badge/MCP-1.29%2B-blue.svg)](https://modelcontextprotocol.io)
@@ -177,7 +177,13 @@ CI とリリースは `windows-latest`、`ubuntu-latest`、`macos-15-intel` で�
 
 ---
 
-## 🌟 主な機能とハイライト (v3.18.0)
+## 🌟 主な機能とハイライト (v3.19.0)
+
+### v3.19.0 アップデート内容：読み取り専用コマンドの誤ブロック解消、レポートでフック拒否を集計、テスト隔離とプライバシーガード補強
+
+- 書き込み前フックが、読み取り専用と証明できる調査コマンド（`git log --oneline`、`git -C <ディレクトリ> log`、`git --no-pager`、`git branch -vv`、`git tag -l`、`git remote -v`、`du`、`cut`、`sort`、`uniq`、`tree` など）を許可します。`git log -p`、`git -c`、`sort -o`、`tree -o` などは引き続きブロックし、証明できない場合は Read/Grep/Glob の利用や単純なコマンドへの分割を案内します。
+- ワークフローレポートがローカルの `gate-usage` に記録されたフック拒否も集計し、「本日のブロック 0 件」と誤表示しなくなりました。テスト計画はスイートごとに一時的な状態ディレクトリを使い、実ディレクトリに書き込みません。
+- プライバシーガードが `/c/Users/<名前>`、`/mnt/c/Users/<名前>` 形式のユーザーディレクトリとローカルホスト名を検出します。文書に残っていたホスト名とセッション ID（ホスト対応表と主張エビデンス文書）を削除し、失敗記憶の却下/削除ツールをパッケージに同梱しました。
 
 ### v3.18.0 アップデート内容：レポート三態と next 細分化、/carlos-report コマンド、テレメトリの元次元
 

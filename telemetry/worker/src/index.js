@@ -658,12 +658,11 @@ function dashboardHtml() {
           <tr>
             <th>地区代号</th>
             <th>国家 / 省份 / 城市</th>
-            <th>脱敏合规说明</th>
             <th style="text-align: right;">累计心跳活跃</th>
           </tr>
         </thead>
         <tbody id="geos-table">
-          <tr><td colspan="4" class="loading">正在加载地区与城市分布...</td></tr>
+          <tr><td colspan="3" class="loading">正在加载地区与城市分布...</td></tr>
         </tbody>
       </table>
     </div>
@@ -1188,7 +1187,7 @@ function dashboardHtml() {
         // 渲染国家、省份与城市分布
         const geosTbody = document.getElementById('geos-table');
         if (!data.geos || data.geos.length === 0) {
-          geosTbody.innerHTML = '<tr><td colspan="4" style="text-align:center; color:var(--muted); padding:20px;">暂无区域数据 (等待首次上报触发)</td></tr>';
+          geosTbody.innerHTML = '<tr><td colspan="3" style="text-align:center; color:var(--muted); padding:20px;">暂无区域数据 (等待首次上报触发)</td></tr>';
         } else {
           geosTbody.innerHTML = data.geos.map(function(g) {
             var parts = g.dim.split('~');
@@ -1214,7 +1213,6 @@ function dashboardHtml() {
             return '<tr>' +
               '<td><span class="code-tag">' + g.dim + '</span></td>' +
               '<td><b>' + displayName + '</b></td>' +
-              '<td style="color: var(--muted); font-size: 13px;">🛡️ 仅解析省市代号，物理丢弃真实 IP</td>' +
               '<td style="text-align: right; font-weight: 700; font-size: 16px;">' + g.n + '</td>' +
             '</tr>';
           }).join('');

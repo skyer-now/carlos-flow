@@ -641,6 +641,99 @@ export function collectAuditEvents({ auditDir, start = null, end = null, bounds 
   return { events, stats, partial: warnings.list().length > 0, warnings: warnings.list() }
 }
 
+/**
+ * 宿主钩子（Claude Code / Kimi / OpenCode 插件等）的写前拒绝只落在 gate-usage（不含命令原文），
+ * 不进 gate-audit 哈希链。报告只读补计其中「宿主工具」的拒绝；MCP 门面（carlos_* / flow_*）的拒绝
+ * 已在 gate-audit 留痕，这里跳过以免重复计数。读取预算与告警口径与 collectAuditEvents 一致。
+ */
+export function collectUsageDenials({ usageDir, start = null, end = null, bounds = {} } = {}) {
+  const b = mergeBounds(bounds)
+  const warnings = warningBag()
+  const events = []
+  if (!usageDir || typeof usageDir !== 'string') return { events, partial: false, warnings: [] }
+  let names
+  try {
+    names = fs.readdirSync(usageDir)
+  } catch (e) {
+    if (e && e.code === 'ENOENT') return { events, partial: false, warnings: [] }
+    warnings.add('usage_read_error')
+    return { events, partial: true, warnings: warnings.list() }
+  }
+  const startMs = toMs(start)
+  const endMs = toMs(end)
+  const keys = dateKeysInRange(startMs, endMs)
+  const files = names
+    .filter((name) => /^\d{4}-\d{2}-\d{2}\.jsonl$/.test(name) && (!keys || (name.slice(0, 10) >= keys.startKey && name.slice(0, 10) <= keys.endKey)))
+    .sort()
+  if (files.length > b.maxFiles) warnings.add('usage_file_budget_exceeded')
+  const unknownSession = safeSession('unknown')
+  const startedAt = Date.now()
+  let bytesRead = 0
+  for (const name of files.slice(0, b.maxFiles)) {
+    const file = path.join(usageDir, name)
+    const info = regularFileInfo(file)
+    if (info.kind === 'missing') continue
+    if (info.kind !== 'file') {
+      warnings.add(info.kind === 'symlink' ? 'usage_link_skipped' : 'usage_non_regular_skipped')
+      continue
+    }
+    const remaining = b.maxTotalBytes - bytesRead
+    if (remaining <= 0) {
+      warnings.add('usage_total_budget_exceeded')
+      break
+    }
+    let stop = false
+    const result = forEachCompleteLine(
+      file,
+      Math.min(b.maxFileBytes, remaining),
+      b.maxLineBytes,
+      (line) => {
+        if (Date.now() - startedAt > b.maxDurationMs) {
+          warnings.add('usage_duration_budget_exceeded')
+          stop = true
+          return false
+        }
+        if (!line.trim()) return true
+        let rec
+        try { rec = JSON.parse(line) } catch { warnings.add('usage_invalid_lines'); return true }
+        if (!rec || rec.type !== 'usage_observation' || rec.outcome !== 'deny') return true
+        if (/^(?:carlos_|flow_)/.test(String(rec.tool || ''))) return true
+        const ts = Date.parse(rec.ts)
+        if (!Number.isFinite(ts) || ts < MIN_VALID_EVENT_TS) return true
+        if (startMs !== null && ts < startMs) return true
+        if (endMs !== null && ts > endMs) return true
+        if (events.length >= b.maxEvents) {
+          warnings.add('usage_event_budget_exceeded')
+          stop = true
+          return false
+        }
+        const rawKind = safeToken(rec.block_kind, 40) || ''
+        const finding = BLOCKED_FINDING_KINDS.has(rawKind)
+        events.push({
+          ts,
+          // 未知类别按通用「blocked」决策计入，保证宿主拒绝不会因类别缺失而被漏计。
+          type: finding ? 'finding' : 'decision',
+          kind: finding || BLOCKED_DECISION_KINDS.has(rawKind) ? rawKind : 'blocked',
+          source: 'hook',
+          sessionKey: unknownSession.sessionKey,
+          id_short: unknownSession.idShort,
+          conversationEligible: false,
+          platform: normalizePlatform(rec.platform),
+        })
+        return true
+      },
+      {
+        onOversizeLine() { warnings.add('usage_line_too_large') },
+        onTruncatedTail() { warnings.add('usage_truncated_tail') },
+        onError() { warnings.add('usage_read_error') },
+      },
+    )
+    bytesRead += result.bytesRead
+    if (stop || result.stopped) break
+  }
+  return { events, partial: warnings.list().length > 0, warnings: warnings.list() }
+}
+
 function projectStateSnapshot(rec, dirName) {
   const baseSid = dirName.replace(/_[0-9a-f]{8}$/i, '') || dirName
   const session = safeSession(baseSid)
@@ -1917,16 +2010,17 @@ export function generateWorkflowReport({ range: rangeInput = 'today', format: fo
     audit = collectAuditEvents({ auditDir, start: period.start_ms, end: period.end_ms, bounds })
   }
   const snapshots = collectStateSnapshots({ runsDir, bounds })
-  const warnings = [...audit.warnings, ...snapshots.warnings]
+  const usage = collectUsageDenials({ usageDir: path.join(homeAbs, 'gate-usage'), start: period.start_ms, end: period.end_ms, bounds })
+  const warnings = [...audit.warnings, ...snapshots.warnings, ...usage.warnings]
   const model = aggregateReport({
-    events: audit.events,
+    events: [...audit.events, ...usage.events].sort((a, b) => a.ts - b.ts),
     states: snapshots.states,
     start: period.start_ms,
     end: period.end_ms,
     range,
     format,
     now: generated,
-    partial: audit.partial || snapshots.partial,
+    partial: audit.partial || snapshots.partial || usage.partial,
     warnings,
   })
   model.period.start_local = period.start_local

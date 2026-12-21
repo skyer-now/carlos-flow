@@ -28,6 +28,8 @@ const FILES = [
   'storage-cas.test.mjs',
   'auto-prune.test.mjs',
   'rules-engine.test.mjs',
+  'rules-gray-eval.test.mjs',
+  'task-handbook.test.mjs',
   'facade.test.mjs',
   'activation-eval.test.mjs',
 ].filter((f) => fs.existsSync(path.join(ROOT, 'test', f)))

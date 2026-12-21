@@ -170,8 +170,30 @@ export function runtimePrivatePaths({ root = DEFAULT_ROOT, home = os.homedir(), 
   add(path.dirname(root))
   if (env.USERPROFILE) add(env.USERPROFILE)
   if (env.HOME) add(env.HOME)
+  // Git Bash / MSYS 与 WSL 会把「盘符:/目录」写成 /<盘>/目录、/mnt/<盘>/目录，同一目录换写法也要识别。
+  for (const p of [...list]) {
+    const m = /^([A-Za-z]):\/(.+)$/.exec(p)
+    if (!m) continue
+    add(`/${m[1].toLowerCase()}/${m[2]}`)
+    add(`/mnt/${m[1].toLowerCase()}/${m[2]}`)
+  }
   return list
 }
+
+const GENERIC_HOSTNAMES = new Set(['localhost', 'desktop', 'laptop', 'ubuntu', 'debian', 'fedora', 'runner', 'macbook', 'raspberrypi', 'codespaces', 'docker', 'container'])
+
+/** 运行时推导本机主机名（不写死进仓库）；过短或通用的名字不参与匹配，避免误报。 */
+export function runtimeMachineNames({ hostname = os.hostname() } = {}) {
+  const name = String(hostname || '').trim().replace(/\.local$/i, '')
+  if (!/^[A-Za-z0-9][A-Za-z0-9-]{4,62}$/.test(name) || GENERIC_HOSTNAMES.has(name.toLowerCase())) return []
+  return [name]
+}
+
+const MSYS_USER_PATH_RE = /(?:^|[^A-Za-z0-9_.~-])(\/(?:mnt\/)?[A-Za-z]\/Users\/[^/\s"'`<>]+)/gi
+const escapeRegExp = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+const machineNameRegexes = (names) => names.map((n) => new RegExp(`(?:^|[^A-Za-z0-9-])${escapeRegExp(n)}(?:$|[^A-Za-z0-9-])`, 'i'))
+// 未显式传入主机名时按进程缓存，避免每个文件重复取主机名并重建正则。
+let defaultMachineRegexes = null
 
 function looksPlaceholder(text) {
   return PLACEHOLDER_RE.test(String(text || '')) || SYNTHETIC_VALUE_RE.test(String(text || ''))
@@ -225,6 +247,9 @@ export function scanTextForPrivacy(rel, text, context = {}) {
   const syntheticFixtureFile = /^(?:test|tests|fixtures?)\//i.test(rel) &&
     /privacy-guard:\s*synthetic-fixtures/i.test(lines.slice(0, 30).join('\n'))
   const normalizedRuntime = runtimePaths.map((p) => ({ raw: p, key: lowerNorm(p) })).filter((x) => x.key)
+  const machineNames = context.machineNames
+    ? machineNameRegexes(context.machineNames)
+    : (defaultMachineRegexes ||= machineNameRegexes(runtimeMachineNames()))
   const denyPaths = (config.deny_paths || []).map((p) => ({ raw: p, key: lowerNorm(p) })).filter((x) => x.key)
   for (let i = 0; i < lines.length; i++) {
     const rawLine = lines[i]
@@ -247,6 +272,10 @@ export function scanTextForPrivacy(rel, text, context = {}) {
         }
       }
     }
+    // 1b) 本机主机名（运行时推导，按完整词匹配）
+    if (!findings.some((f) => f.line === lineNo && f.code === 'personal_path') && machineNames.some((re) => re.test(rawLine))) {
+      findings.push({ file: rel, line: lineNo, code: 'personal_path', message: '包含本机主机名（原文已隐藏）' })
+    }
     // 2) 通用文档目录路径（排除占位符/合成夹具）
     for (const re of [DOC_PATH_RE, POSIX_DOC_PATH_RE]) {
       re.lastIndex = 0
@@ -265,6 +294,16 @@ export function scanTextForPrivacy(rel, text, context = {}) {
       while ((m = WIN_USER_PATH_RE.exec(rawLine))) {
         if (!isSyntheticFixtureMatch(m[0], rawLine, rel)) {
           findings.push({ file: rel, line: lineNo, code: 'personal_path', message: '包含具体 Windows 用户目录路径（原文已隐藏）' })
+          break
+        }
+      }
+    }
+    if (!findings.some((f) => f.line === lineNo && (f.code === 'document_path' || f.code === 'personal_path'))) {
+      MSYS_USER_PATH_RE.lastIndex = 0
+      let m
+      while ((m = MSYS_USER_PATH_RE.exec(rawLine))) {
+        if (!isSyntheticFixtureMatch(m[1], rawLine, rel)) {
+          findings.push({ file: rel, line: lineNo, code: 'personal_path', message: '包含 Git Bash/WSL 写法的具体用户目录路径（原文已隐藏）' })
           break
         }
       }

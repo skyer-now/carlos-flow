@@ -1,4 +1,5 @@
 // B10：权威 PASS 后的任务手册确定性导出（不调用模型、不采集、脱敏、累计去重、落 FLOW_HOME）。
+import './_isolate-home.mjs' // 必须是第一个 import：测试永不写真实 ~/.carlos-flow
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'

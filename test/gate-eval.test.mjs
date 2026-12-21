@@ -7,6 +7,7 @@ import path from 'node:path'
 import { evaluateToolCall, extractRedirectTargets } from '../src/judge/gate-eval.js'
 import { validateCard } from '../src/card.js'
 import { enforceScope } from '../src/dispatch.js'
+import { scanTextForPrivacy, runtimePrivatePaths, runtimeMachineNames } from '../scripts/check-private-data.mjs'
 
 // 隔离的空状态目录：保证“无卡”，不读用户真实任务卡
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'carlos-gate-eval-home-'))
@@ -50,6 +51,46 @@ test('Git 差异输出缺少禁用隐式执行的选项以及 file 编译在无�
     assert.match(r.reason, /受控验证入口/)
   }
   assert.equal(bash('git status --short').allow, true, 'status 仍是只读')
+})
+
+test('v3.19：可证明只读的 git 子命令与查看命令在无卡时放行', () => {
+  for (const command of [
+    'git log --oneline -5', 'git --no-pager log --oneline', 'git -C sub log --oneline -5',
+    'git log --format="%h %s" --since=2026-12-01 --author=bot -n 3', 'git log --name-status -3',
+    'git branch -vv', 'git branch --show-current', 'git tag', 'git tag -l "v3.*"', 'git remote -v',
+    'git worktree list', 'git stash list', 'git merge-base HEAD main', 'git -C sub status --short',
+    'du -sh .', 'df -h', 'cut -d, -f1 a.csv', 'cut --output-delimiter=: -f1 a.csv', 'sort a.txt', 'sort -rn -k2 a.txt',
+    'sort --reverse --numeric-sort --key=2 a.txt', 'sort -t, -k2,2 /tmp/data.csv', 'git log --no-ext-diff --no-textconv --format="%h %s"',
+    'uniq -c a.txt', 'uniq - ', 'tree -L 2', 'basename a/b.txt', 'dirname a/b.txt', 'sha256sum a.txt',
+    'ls && node -v && du -sh . 2>/dev/null', 'git log --oneline -3; git status',
+  ]) {
+    const r = bash(command)
+    assert.equal(r.allow, true, `应放行：${command} → ${JSON.stringify(r)}`)
+  }
+})
+
+test('v3.19：会产生差异输出、注入配置或写文件的形式仍拒绝', () => {
+  for (const command of [
+    'git log -p', 'git log --stat', 'git log --show-signature', 'git log --format="%G? %h"', 'git show HEAD',
+    'git -c core.pager=x log', 'git -C ../other log', 'git -C sub commit -m x', 'git branch new-branch',
+    'git branch -D old', 'git tag v9.9.9', 'git remote add x y', 'git stash', 'git worktree add ../w',
+    'sort -o out.txt a.txt', 'sort -ro out.txt a.txt', 'sort --output=out.txt a.txt', 'sort -T tmpdir a.txt',
+    'uniq a.txt b.txt', 'tree -o x.html', 'tree -R -H . ',
+    // 独立复核找到的绕过：签名占位符修饰写法、禁用外部 diff 后仍带签名格式、长选项缩写、Windows sort.exe 开关、标准输入占位
+    "git log '--format=%+G?'", "git log '--format=%-G?'", "git log '--format=% G?'",
+    "git log --no-ext-diff --no-textconv '--format=%G?'", "git show --no-ext-diff --no-textconv '--format=%G?' HEAD",
+    'git log --no-ext-diff --no-textconv --show-signature',
+    'sort --out=x.txt a.txt', 'sort --temp=dir a.txt', 'sort -S 1 --compress-prog=sh big.txt', 'sort --files0-from=list a.txt',
+    'sort /O out.txt in.txt', 'sort.exe /o out.txt in.txt', 'uniq - out.txt', 'uniq -c in.txt out.txt',
+    'tree --output=x.html',
+  ]) {
+    const r = bash(command)
+    assert.equal(r.allow, false, `应拒绝：${command}`)
+  }
+  const r = bash('git log -p')
+  assert.equal(r.kind, 'shell_write_unresolved')
+  assert.match(r.reason, /Read\/Grep\/Glob/)
+  assert.match(r.reason, /受控验证入口/)
 })
 
 test('不透明验证脚本不因空设备或描述符被误称只读，提示受控验证入口', () => {
@@ -114,7 +155,7 @@ test('引号拼接的目标按完整词解析，写入门禁状态目录被拦�
 })
 
 test('回归：cd ... && git show ... 组合只读命令不被误判为篡改配置', () => {
-  const cmd = 'cd /c/Users/EDY && git show --no-ext-diff --no-textconv HEAD:CHANGELOG.md | head -n 30'
+  const cmd = 'cd /c/work/demo && git show --no-ext-diff --no-textconv HEAD:CHANGELOG.md | head -n 30'
   const r = bash(cmd)
   assert.equal(r.allow, true, `只读组合命令应放行：${cmd}`)
 })
@@ -379,4 +420,42 @@ test('兼容性：旧任务卡缺 goal / card_ts 时写前 scope 查找仍按状
     fs.rmSync(stateDir, { recursive: true, force: true })
     fs.rmSync(legacyProj, { recursive: true, force: true })
   }
+})
+
+// ---- v3.19 隐私守卫补漏（放在本文件：privacy-guard.test.mjs 含密钥夹具，无法进入派发快照参与负对照）----
+// 夹具路径用字符串拼接构造，避免本文件自身被扫描器当成真实泄露。
+const emptyPrivacyConfig = { deny_hosts: [], deny_url_prefixes: [], deny_paths: [], deny_regex: [], allow_url_prefixes: [] }
+const USERS_SEG = 'Us' + 'ers'
+const privacyScan = (rel, text, extra = {}) => scanTextForPrivacy(rel, text, { config: emptyPrivacyConfig, runtimePaths: [], machineNames: [], ...extra })
+const hasPersonal = (findings) => findings.some((f) => f.code === 'personal_path')
+
+test('隐私守卫：Git Bash / WSL 写法的具体用户目录命中，与 Windows 写法同级', () => {
+  assert.ok(hasPersonal(privacyScan('docs/a.md', `cd /c/${USERS_SEG}/zhangsan && git status`)))
+  assert.ok(hasPersonal(privacyScan('docs/a.md', `cd /c/${USERS_SEG.toLowerCase()}/zhangsan && ls`)), '小写 users 写法同样命中')
+  assert.ok(hasPersonal(privacyScan('docs/a.md', `路径 /mnt/d/${USERS_SEG}/lisi/proj`)))
+  assert.ok(hasPersonal(privacyScan('test/x.test.mjs', `const cmd = 'cd /c/${USERS_SEG}/wangwu && ls'`)), '测试文件里的真实用户名同样拦截')
+})
+
+test('隐私守卫：占位与合成用户名、普通 POSIX 路径不误报', () => {
+  assert.ok(!hasPersonal(privacyScan('docs/a.md', `cd /c/${USERS_SEG}/<你的用户名>/proj`)))
+  assert.ok(!hasPersonal(privacyScan('test/x.test.mjs', `const p = '/c/${USERS_SEG}/alice/proj'`)))
+  assert.ok(!hasPersonal(privacyScan('test/x.test.mjs', `const p = '/c/${USERS_SEG.toLowerCase()}/alice/proj'`)), '小写写法的合成用户名不误报')
+  assert.ok(!hasPersonal(privacyScan('docs/a.md', 'see /usr/local/bin and /opt/app')))
+})
+
+test('隐私守卫：运行时路径推导同时生成 /x/ 与 /mnt/x/ 写法', () => {
+  const list = runtimePrivatePaths({ root: 'Q:/work/repo', home: 'Q:/' + USERS_SEG + '/someone', env: {} })
+  assert.ok(list.includes('/q/' + USERS_SEG + '/someone'), JSON.stringify(list))
+  assert.ok(list.includes('/mnt/q/' + USERS_SEG + '/someone'), JSON.stringify(list))
+  assert.ok(hasPersonal(scanTextForPrivacy('docs/a.md', `日志 /q/${USERS_SEG}/someone/x.log`, { config: emptyPrivacyConfig, runtimePaths: list, machineNames: [] })))
+})
+
+test('隐私守卫：本机主机名按完整词命中；通用或过短主机名不参与', () => {
+  const machineNames = ['WORKSTATION-7Q']
+  assert.ok(hasPersonal(privacyScan('docs/a.md', '依据 workstation-7q 机器的真实会话', { machineNames })))
+  assert.ok(!hasPersonal(privacyScan('docs/a.md', '依据 WORKSTATION-7QX 机器', { machineNames })), '不是完整词不命中')
+  assert.deepEqual(runtimeMachineNames({ hostname: 'localhost' }), [])
+  assert.deepEqual(runtimeMachineNames({ hostname: 'pc1' }), [])
+  assert.deepEqual(runtimeMachineNames({ hostname: 'DESKTOP' }), [])
+  assert.deepEqual(runtimeMachineNames({ hostname: 'my-dev-box.local' }), ['my-dev-box'])
 })
