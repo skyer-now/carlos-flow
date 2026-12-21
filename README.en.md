@@ -190,6 +190,8 @@ CI and publication run the same full test plan, checks, real package installatio
 - Workflow reports now read hook denials recorded locally in `gate-usage`, so they no longer show "0 blocked today"; the test plan gives each suite its own temporary state directory instead of the real one.
 - The privacy guard detects `/c/Users/<name>` and `/mnt/c/Users/<name>` style user directories (case-insensitive) and the local hostname; leftover hostnames and session IDs were removed from the host support matrix and claims evidence docs; cross-review closed read-only bypasses (signature format placeholders, abbreviated `sort` long options and Windows switches, `uniq -`); the failure-memory reject/delete tool now ships in the package.
 
+- Release result (2026-12-21): `main` and tag `v3.19.0` pushed (release commit `dab019b`); npm `carlos-flow@3.19.0` (`latest=3.19.0`); GitHub Release `v3.19.0` published; Release workflow run `50924579582` passed identity, all three platform verification (including privacy filter), registry/real-install verification and publication jobs.
+
 ### v3.18.0 Changelog: report three-state metrics and next guidance, /carlos-report command, telemetry raw dimensions
 
 - Work reports use approved / pending review / not approved with a separate "pending items you need to handle" vs "no action needed" split and ratios; legacy cards merge by session and nearest time without false partial flags; reports work even when session state is corrupted.

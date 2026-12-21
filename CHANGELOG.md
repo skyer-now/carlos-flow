@@ -9,6 +9,7 @@
 - **文档对实**：MCP 注册表指南改为"公开源码仓库（MITNC-1.0，非 OSI 开源许可）"；失败记忆的驳回/删除 CLI `scripts/failure-memory.mjs` 随 npm 包发布，说明使用入口；补回 RELEASE_NOTES 中缺失的 v3.17.0 标题。
 - **同时包含的看板修复**：遥测看板文案、暗色对比与宿主归并修复（`2ba34d9`、`c74fc9d`、`ec736a2`、`f14e9ff`）。
 - **边界**：放宽只针对"可证明不写文件"的命令；`git status` 等仍可能被仓库配置（如 `core.fsmonitor`、`log.showSignature`、`format.pretty`）触发外部程序，属于与既有 `git status` 同级的已知残余风险。已有任务卡的会话里，宿主钩子按宿主真实会话 ID 查卡，自定义会话名开的卡不会被钩子识别。仓库内（不进 npm 包）的 `docs/CARLOS_2026-11-27_AUDIT_REPORT.html` 仍含 Codex 会话日志标识，留待下一版清理。Windows `sort.exe` 开关的收紧与 `pretty.<别名>` 拒绝按静态推演实现，暂无 Windows 实机复现与专门用例，下一版补测。
+- **发布结果（2026-12-21）**：`main` 与 tag `v3.19.0` 已推送（发布提交 `dab019b`）；npm `carlos-flow@3.19.0`（`latest=3.19.0`）；GitHub Release `v3.19.0` 已发布；Release 工作流运行 `50924579582` 身份校验、三平台验证（含隐私过滤）、registry/真实安装核验与发布全部成功。
 
 ## [3.18.0] - 2026-12-21 — 报告三态、失败 next、/carlos-report 命令、OpenCode JSONC 检测与多语言文档
 
