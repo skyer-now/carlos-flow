@@ -5,6 +5,7 @@ import { cleanExpiredRuns } from './state.js'
 import { listActiveCardsForCwd } from './judge/card-scope.js'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { recordUsage } from './usage-events.cjs'
+import { validateToolArguments } from './schema-validation.js'
 
 // 门面递归分发共用观察上下文，每个外层调用只追加一次本地记录。
 const usageCalls = new AsyncLocalStorage()
@@ -155,114 +156,13 @@ const TOOL_SCHEMAS = TOOLS.map((t) => ({
 // 口径：只有 `callTool` 一条通路，且它**必须先过 validateToolArgs**。
 // check:no-dead-handler 门禁守着「按 name 分发 + 真的调用了参数校验」这两点。
 
-// ---- Phase 1-1: 工具参数校验器（required 字段 / 类型 / enum）----
+// ---- Phase 1-1: 工具参数校验器（统一由 schema-validation 实现）----
 function validateToolArgs(toolName, args) {
   // 校验也查完整目录：门面动作的目标工具不在对外可见面里，但必须被校验。
   const tool = ALL_TOOLS.find((t) => t.name === toolName)
   if (!tool || !tool.inputSchema) return { ok: true }
-  const schema = tool.inputSchema
-  function validate(schema, value, field = 'arguments') {
-    if (schema.type === 'object') {
-      if (!value || typeof value !== 'object' || Array.isArray(value)) return `${field} 类型错误，期望 object`
-      for (const key of schema.required || []) {
-        if (value[key] === undefined || value[key] === null || value[key] === '') return '缺少必填字段：' + key
-      }
-      if (schema.additionalProperties === false && Object.keys(value).some(key => !Object.hasOwn(schema.properties || {}, key)))
-        return `${field} 包含未知字段`
-      for (const [key, child] of Object.entries(schema.properties || {})) {
-        if (value[key] === undefined) continue
-        const error = validate(child, value[key], `${field}.${key}`)
-        if (error) return error
-      }
-    } else if (schema.type === 'array') {
-      if (!Array.isArray(value)) return `${field} 类型错误，期望 array`
-      for (let i = 0; i < value.length; i++) {
-        const error = validate(schema.items || {}, value[i], `${field}[${i}]`)
-        if (error) return error
-      }
-    } else if (schema.type === 'number' || schema.type === 'integer') {
-      if (typeof value !== 'number' || !Number.isFinite(value) || (schema.type === 'integer' && !Number.isInteger(value)))
-        return `${field} 类型错误，期望 ${schema.type}`
-      if ((schema.minimum !== undefined && value < schema.minimum) || (schema.maximum !== undefined && value > schema.maximum))
-        return `${field} 超出允许范围`
-    } else if (schema.type && typeof value !== schema.type) return `${field} 类型错误，期望 ${schema.type}`
-    if (schema.enum && !schema.enum.includes(value)) return `${field} 值非法，可选：${schema.enum.join(', ')}`
-    return null
-  }
-  const recursiveError = validate(schema, args)
-  if (recursiveError) return { ok: false, error: recursiveError }
-
-  if (Array.isArray(schema.required)) {
-    for (const field of schema.required) {
-      const v = args[field]
-      if (v === undefined || v === null || v === '') {
-        return { ok: false, error: '缺少必填字段：' + field }
-      }
-    }
-  }
-
-  if (schema.properties) {
-    for (const [key, prop] of Object.entries(schema.properties)) {
-      const v = args[key]
-      if (v === undefined || v === null) continue
-      if (prop.type) {
-        const expected = prop.type === 'integer' ? 'number' : prop.type
-        if (expected === 'number' && typeof v !== 'number') {
-          return { ok: false, error: '字段 ' + key + ' 类型错误，期望 number' }
-        }
-        if (expected === 'array' && !Array.isArray(v)) {
-          return { ok: false, error: '字段 ' + key + ' 类型错误，期望 array' }
-        }
-        if (expected === 'string' && typeof v !== 'string') {
-          return { ok: false, error: '字段 ' + key + ' 类型错误，期望 string' }
-        }
-        if (expected === 'boolean' && typeof v !== 'boolean') {
-          return { ok: false, error: '字段 ' + key + ' 类型错误，期望 boolean' }
-        }
-      }
-      // 数组**元素**类型校验：schema 已声明 items:{type:"string"} 时，
-      // 只校验顶层 array 类型是不够的 —— 元素类型不符会一路传到 Node 内部
-      // 才报错（例：flow_check_scope 的 paths:["README.md",123] 会抛
-      // "The \"path\" argument must be of type string" 这种底层错误），
-      // 调用方拿到的是不可读的堆栈信息。改为在入口就给出明确提示。
-      // 注意：**null 也要拦**（typeof null !== "string"）—— 否则 unknowns=[null]
-      // 这类值会静默落盘（虽然不参与档位必填、不进 executor 合同文本，
-      // 但会在 flow_status 回显整卡时露出 null 元素）。
-      if (
-        prop.type === 'array' &&
-        Array.isArray(v) &&
-        prop.items &&
-        prop.items.type
-      ) {
-        const want = prop.items.type === 'integer' ? 'number' : prop.items.type
-        for (let i = 0; i < v.length; i++) {
-          const el = v[i]
-          if (el === undefined) continue
-          const bad =
-            (want === 'number' && typeof el !== 'number') ||
-            (want === 'string' && typeof el !== 'string') ||
-            (want === 'boolean' && typeof el !== 'boolean') ||
-            (want === 'object' &&
-              (typeof el !== 'object' || el === null || Array.isArray(el)))
-          if (bad) {
-            return {
-              ok: false,
-              error: '字段 ' + key + '[' + i + '] 类型错误，期望 ' + want,
-            }
-          }
-        }
-      }
-      if (prop.enum && !prop.enum.includes(v)) {
-        return {
-          ok: false,
-          error: '字段 ' + key + ' 值非法，可选：' + prop.enum.join(', '),
-        }
-      }
-    }
-  }
-  return { ok: true }
+  return validateToolArguments(tool.inputSchema, args)
 }
-
 
 
 // ---- CallTool：先校验参数，再分发到工具 handler ----
