@@ -23,6 +23,43 @@ const BRIDGE_PORT = parseInt(process.env.BRIDGE_PORT || "19099", 10);
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
 const ROOT = process.env.CARLOS_FLOW_MCP_ROOT || resolve(SCRIPT_DIR, "..");
 const ROOT_ABS = resolve(ROOT);
+const REPORT_COMMAND_MARKER = '<!-- carlos-flow-managed:carlos-report -->';
+const REPORT_COMMAND_FILE = 'carlos-report.md';
+const REPORT_COMMAND_CONTENT = [
+  '---',
+  'description: 生成 Carlos 工作流报告（只读本机任务状态与审计日志）',
+  'argument-hint: "[今天|最近三天|最近一周|最近一月|安装以来] [html|md]"',
+  '---',
+  REPORT_COMMAND_MARKER,
+  '请调用 `carlos_manage` 生成工作流报告：',
+  '- action: "report"',
+  '- range: 根据参数选择今天/最近三天/最近一周/最近一月/安装以来（缺省 "today"；可用 today/3d/week/month/all）',
+  '- format: 根据参数选择 html 或 md/markdown（缺省 "html"）',
+  '',
+  '用户参数：$ARGUMENTS',
+  '',
+  '生成后把回执中的 `summary_lines` 逐行原样展示给用户，不要重算数字、不要编造建议；需要详情时给出 `file_path`。若工具返回错误，按错误提示说明。',
+].join('\n') + '\n';
+
+function reportCommandPath(homeDir, host) {
+  return host === 'claude-code'
+    ? join(homeDir, '.claude', 'commands', REPORT_COMMAND_FILE)
+    : join(homeDir, '.config', 'opencode', 'command', REPORT_COMMAND_FILE);
+}
+
+function inspectManagedCommandFile(file) {
+  try {
+    const stat = lstatSync(file);
+    if (stat.isSymbolicLink() || !stat.isFile()) {
+      return { path: file, present: true, managed: false, safe: false };
+    }
+    const text = readFileSync(file, 'utf8');
+    return { path: file, present: true, managed: text.includes(REPORT_COMMAND_MARKER), safe: true };
+  } catch (error) {
+    if (error && error.code === 'ENOENT') return { path: file, present: false, managed: false, safe: true };
+    return { path: file, present: false, managed: false, safe: false };
+  }
+}
 // Bridge 脚本位置：优先 bridge/mcp-bridge.js（发布版布局），回退到根目录 mcp-bridge.js（扁平布局）
 const BRIDGE_SCRIPT = [
   ROOT_ABS + "/bridge/mcp-bridge.js",
@@ -79,13 +116,14 @@ function resolveBridgeToken() {
   return token;
 }
 
-const BRIDGE_TOKEN = (process.argv[2] === "init" || process.argv[2] === "doctor") ? undefined : resolveBridgeToken();
+const SKIP_BRIDGE_TOKEN = ['init', 'doctor', 'uninstall'].includes(process.argv[2]);
+const BRIDGE_TOKEN = SKIP_BRIDGE_TOKEN ? undefined : resolveBridgeToken();
 
 // 智能触发引擎（本文件是 ESM，必须用动态 import；require 在 ESM 中不存在）
 // 加载失败时降级为「不触发」，不影响主流程
 let TriggerEngine = null;
 try {
-  if (process.argv[2] !== "init" && process.argv[2] !== "doctor") {
+  if (!SKIP_BRIDGE_TOKEN) {
     const triggerMod = await import(pathToFileURL(join(ROOT_ABS, "src", "trigger.js")).href);
     TriggerEngine = triggerMod.TriggerEngine || null;
   }
@@ -206,6 +244,7 @@ if (toolName === "doctor") {
 
   // 1. Claude Code 盘点
   const claudeSettings = join(home, ".claude", "settings.json");
+  const claudeReportCommand = inspectManagedCommandFile(reportCommandPath(home, 'claude-code'));
   if (existsSync(claudeSettings)) {
     try {
       const cfg = JSON.parse(readFileSync(claudeSettings, "utf8").replace(/^﻿/, ""));
@@ -219,6 +258,7 @@ if (toolName === "doctor") {
         config_path: claudeSettings,
         hook_count: carlosHooks.length,
         has_legacy_script: existsSync(join(home, ".claude", "lib", "flow-gate.py")),
+        commands: { carlos_report: claudeReportCommand },
         details: carlosHooks.map(h => ({
           matcher: h.matcher,
           commands: (h.hooks || []).map(x => x.command + " " + (x.args || []).join(" "))
@@ -228,11 +268,12 @@ if (toolName === "doctor") {
       report.hosts.claude_code = { configured: true, error: e.message };
     }
   } else {
-    report.hosts.claude_code = { configured: false };
+    report.hosts.claude_code = { configured: false, commands: { carlos_report: claudeReportCommand } };
   }
 
   // 2. OpenCode 盘点
   const ocConfig = join(home, ".config", "opencode", "opencode.json");
+  const ocReportCommand = inspectManagedCommandFile(reportCommandPath(home, 'opencode'));
   if (existsSync(ocConfig)) {
     try {
       const cfg = JSON.parse(readFileSync(ocConfig, "utf8").replace(/^﻿/, ""));
@@ -245,13 +286,14 @@ if (toolName === "doctor") {
         mcp_enabled: mcpEntry?.enabled !== false,
         installed_marker: existsSync(installedMarker) ? JSON.parse(readFileSync(installedMarker, "utf8")) : null,
         has_judge_plugin: existsSync(join(home, ".config", "opencode", "plugins", "carlos-flow-judge.js")),
-        has_trigger_plugin: existsSync(join(home, ".config", "opencode", "plugins", "carlos-flow-trigger.js"))
+        has_trigger_plugin: existsSync(join(home, ".config", "opencode", "plugins", "carlos-flow-trigger.js")),
+        commands: { carlos_report: ocReportCommand }
       };
     } catch (e) {
       report.hosts.opencode = { configured: true, error: e.message };
     }
   } else {
-    report.hosts.opencode = { configured: false };
+    report.hosts.opencode = { configured: false, commands: { carlos_report: ocReportCommand } };
   }
 
   // 3. Kimi 盘点
@@ -420,6 +462,67 @@ if (toolName === "doctor") {
   process.exit(0);
 }
 
+// ===== uninstall 命令：仅卸载 Carlos 管理的宿主命令文件，不删除宿主配置 =====
+if (toolName === "uninstall") {
+  try {
+    const args = process.argv.slice(3);
+    if (!args.includes("--commands")) {
+      throw new Error("当前仅支持卸载 Carlos 管理的命令文件：uninstall --commands [--target claude-code|opencode|all]");
+    }
+    let target = "all";
+    for (let i = 0; i < args.length; i++) {
+      const arg = args[i];
+      if (arg === "--commands") continue;
+      if (arg === "--target") {
+        target = args[++i] || "";
+        if (!target) throw new Error("--target 缺少值");
+        continue;
+      }
+      if (arg.startsWith("--target=")) {
+        target = arg.slice("--target=".length);
+        continue;
+      }
+      throw new Error("未知参数：" + arg);
+    }
+    if (target === "claude") target = "claude-code";
+    if (!["all", "claude-code", "opencode"].includes(target)) {
+      throw new Error("--target 只支持 claude-code、opencode 或 all");
+    }
+    const home = resolve(os.homedir());
+    const hosts = target === "all" ? ["claude-code", "opencode"] : [target];
+    const removed = [];
+    const skipped = [];
+    for (const host of hosts) {
+      const file = reportCommandPath(home, host);
+      let stat;
+      try { stat = lstatSync(file); } catch (error) {
+        if (error && error.code === "ENOENT") { skipped.push({ host, path: file, reason: "not_found" }); continue; }
+        throw error;
+      }
+      if (stat.isSymbolicLink() || !stat.isFile()) {
+        skipped.push({ host, path: file, reason: "not_regular_file" });
+        continue;
+      }
+      let text = "";
+      try { text = readFileSync(file, "utf8"); } catch {
+        skipped.push({ host, path: file, reason: "unreadable" });
+        continue;
+      }
+      if (!text.includes(REPORT_COMMAND_MARKER)) {
+        skipped.push({ host, path: file, reason: "user_owned" });
+        continue;
+      }
+      unlinkSync(file);
+      removed.push({ host, path: file });
+    }
+    console.log(JSON.stringify({ ok: true, target, removed, skipped }, null, 2));
+    process.exit(0);
+  } catch (error) {
+    console.error("卸载失败：" + error.message);
+    process.exit(1);
+  }
+}
+
 // ===== receipt 命令：开源交付 Merkle 收据生成与验证 =====
 if (toolName === "receipt") {
   const sid = process.argv[3] || "default";
@@ -487,6 +590,7 @@ const USAGE = `用法: carlos-flow <工具名> [json参数] | --key=value 扁平
 常用命令：
   carlos-flow init --target opencode|claude-code|kimi|cursor|cline|vscode|claude|generic|...
   carlos-flow doctor [--json]          盘点宿主配置与多份安装副本
+  carlos-flow uninstall --commands [--target claude-code|opencode|all]  卸载 Carlos 托管的 /carlos-report 命令文件
   carlos-flow clean --older-than 7     清理测试残留会话（默认只列不删，--apply 才删）
   carlos-flow receipt <sessionId>      打印证据收据（Merkle 根 + 三段叶子）
   carlos-flow --version                打印版本号
@@ -1093,6 +1197,27 @@ async function runInit() {
     }
     if (primaryError) throw primaryError;
   };
+  // 宿主原生 /carlos-report 命令文件：只写 Carlos 托管标记的文件，遇到同名用户自有文件不覆盖。
+  const installManagedReportCommand = (homeDir, host) => {
+    const file = reportCommandPath(homeDir, host);
+    const existing = inspect(file);
+    if (existing.leaf) {
+      const fd = openSync(file, constants.O_RDONLY | (constants.O_NOFOLLOW || 0));
+      let bytes;
+      try { bytes = readFileSync(fd); } finally { closeSync(fd); }
+      const text = bytes.toString('utf8');
+      if (!text.includes(REPORT_COMMAND_MARKER)) {
+        return { path: file, status: 'skipped_existing', changed: false };
+      }
+      if (text === REPORT_COMMAND_CONTENT) {
+        return { path: file, status: 'unchanged', changed: false };
+      }
+      publish(file, REPORT_COMMAND_CONTENT, existing.leaf, bytes, existing.parents);
+      return { path: file, status: 'updated', changed: true };
+    }
+    publish(file, REPORT_COMMAND_CONTENT);
+    return { path: file, status: 'created', changed: true };
+  };
   const merge = (file, container) => {
     if (!['mcpServers', 'servers'].includes(container)) throw new Error('必须显式指定容器mcpServers或servers');
     if (!file.endsWith('.json')) throw new Error('仅接受严格JSON，不处理JSONC/TOML/YAML');
@@ -1211,7 +1336,10 @@ async function runInit() {
       if (bytes) publish(cfgPath + '.bak-carlos-' + new Date().toISOString().replace(/[:.]/g, '-'), bytes, null);
       publish(cfgPath, nextText, oldCfg, bytes || undefined);
     }
-    return { ok: true, target: 'claude-code', config: cfgPath, hook: hookPath, config_changed: changed, migrated_legacy: migrated };
+    return { ok: true, target: 'claude-code', config: cfgPath, hook: hookPath, config_changed: changed, migrated_legacy: migrated, ...(() => {
+      const command = installManagedReportCommand(homeDir, 'claude-code');
+      return { command: command.path, command_status: command.status, command_changed: command.changed };
+    })() };
   };
 
   const installKimi = (homeDir) => {
@@ -1421,8 +1549,14 @@ async function runInit() {
       plugins: ['carlos-flow-judge.js', 'carlos-flow-trigger.js'],
     }, null, 2) + '\n';
     publishIfChanged(join(ocDir, 'carlos-flow.installed.json'), Buffer.from(marker, 'utf8'));
+    const command = installManagedReportCommand(homeDir, 'opencode');
 
-    return { ok: true, target: 'opencode', config: cfgPath, plugins: ['carlos-flow-judge.js', 'carlos-flow-trigger.js'], permission_added: added, config_changed: changed };
+    return {
+      ok: true, target: 'opencode', config: cfgPath,
+      plugins: ['carlos-flow-judge.js', 'carlos-flow-trigger.js'],
+      permission_added: added, config_changed: changed,
+      command: command.path, command_status: command.status, command_changed: command.changed,
+    };
   };
 
   const home = resolve(os.homedir());
