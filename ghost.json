@@ -5,7 +5,7 @@
   "name": "Carlos 工作流",
   "description": "给 AI 编程 Agent 加一层可追溯、可核对还原的中立护栏：用任务卡明确改动范围，记录派发、真实验证、负对照、审查和还原证据。约束写在代码里而非提示词里；支持有界文档任务与完成后的明确新需求换卡，保留敏感操作确认，不替代人工判断。",
   "whenToUse": "需要为 AI 编码任务明确文件范围、追踪改动、验证测试判别力、交叉复核、查询审计、生成还原计划或排查质量问题时使用。写前硬拦截仅适用于已加载对应原生钩子的宿主；其它渠道提供流程门面、减速带或事后审计。",
-  "version": "3.17.0",
+  "version": "3.18.0",
   "kind": "chip",
   "entry": "main.js",
   "card": {},
@@ -26,7 +26,7 @@
     "en": "README.en.md",
     "zh-CN": "README.zh.md"
   },
-  "releaseNotes": "新增工作流报告（flow_report，carlos_manage action=report）：只读本机任务状态与审计日志，生成自包含 HTML（内联 CSS/SVG、深色与窄屏适配、CSP、无外部资源）或 Markdown 报告，返回固定摘要与动态下一步引导；报告保存到 CARLOS_FLOW_HOME/reports/，按总计保留最近 30 份，原子写入且拒绝不安全的目录/链接，生成过程不改门禁状态/审计/遥测。固定口径统计对话、任务、安排执行、检查通过、反向验证、审核通过/未审核通过与被拦下原因，任务明细经白名单脱敏；历史缺失 verify_result 时如实显示不可用。审计事件补齐 card_ts，验证成功/失败追加轻量 verify_result；flow_stats 计入 reports 占用。未新增宿主原生斜杠命令，固定口令由后续宿主/SKILL/解析器约定。",
+  "releaseNotes": "工作流报告三态口径与待审核拆分、旧卡兼容归并；全入口失败回执统一 next，细化原话/路径/新文件锚定提示；安装宿主原生 /carlos-report 命令并支持 doctor 与卸载；OpenCode JSONC 配置检测与安全中止；遥测保留白名单外真实后缀与未收录宿主标识，看板按设备本地时区展示时段并细化渠道/宿主分布；新增日语和俄语 README 与核心文档。",
   "node": {
     "entry": "src/index.js",
     "entries": [

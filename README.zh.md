@@ -1,7 +1,7 @@
 # 🛡️ Carlos 工作流 (carlos-flow)
 
 [![Build Status](https://github.com/skyer-now/carlos-flow/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/skyer-now/carlos-flow/actions/workflows/ci.yml)
-[![Version](https://img.shields.io/badge/version-3.17.0-blue)](https://www.npmjs.com/package/carlos-flow)
+[![Version](https://img.shields.io/badge/version-3.18.0-blue)](https://www.npmjs.com/package/carlos-flow)
 [![npm downloads](https://img.shields.io/npm/dm/carlos-flow.svg)](https://www.npmjs.com/package/carlos-flow)
 [![Node.js](https://img.shields.io/badge/node-%3E%3D22.12.0-brightgreen.svg)](https://nodejs.org)
 [![MCP](https://img.shields.io/badge/MCP-1.29%2B-blue.svg)](https://modelcontextprotocol.io)
@@ -246,7 +246,14 @@ CI 与发布在 `windows-latest`、`ubuntu-latest`、`macos-15-intel` 上执行�
 
 ---
 
-## 🌟 核心特性与亮点 (v3.17.0)
+## 🌟 核心特性与亮点 (v3.18.0)
+
+### v3.18.0 更新说明：报告三态与 next 细化、/carlos-report 命令、遥测原始维度
+
+- 工作流报告按审核通过 / 待审核 / 审核不通过三态统计，拆分待审核中需要你处理与暂不用管及占比；旧卡按会话与时间兼容归并，不误标 partial；会话状态损坏时仍可生成报告。
+- 全部入口失败回执统一带 `next`，开卡错误区分原话缺失、引用不匹配、新文件授权未锚定与路径不存在；Claude Code / OpenCode 的 `init` 安装由 Carlos 托管的 `/carlos-report` 命令，`doctor` 盘点、`uninstall --commands` 仅删托管文件。
+- 检测到 OpenCode `opencode.jsonc` 时 init 拒绝另建或改写 `opencode.json`，doctor 只读识别 JSONC 与双配置；README 与快速开始补充 MCP 连接成功不等于写前拦截生效的说明。
+- 遥测保留白名单外真实后缀与未收录宿主的清洗标识；看板 24 小时时段按设备本地时区统计（历史数据按浏览器时区兜底），移除不存在的 Cindy 渠道行，补充旧活跃日心跳归属依据，通用终端/CLI 直连不再混入 AI 宿主分布；新增日语、俄语 README 与核心文档。
 
 ### v3.17.0 更新说明：工作流报告（HTML / Markdown）
 

@@ -182,7 +182,14 @@ CI and publication run the same full test plan, checks, real package installatio
 
 ---
 
-## 🌟 Highlights & New Features in v3.17.0
+## 🌟 Highlights & New Features in v3.18.0
+
+### v3.18.0 Changelog: report three-state metrics and next guidance, /carlos-report command, telemetry raw dimensions
+
+- Work reports use approved / pending review / not approved with a separate "pending items you need to handle" vs "no action needed" split and ratios; legacy cards merge by session and nearest time without false partial flags; reports work even when session state is corrupted.
+- All failure paths return a consistent machine-readable `next`; card creation errors distinguish missing quote source, unmatched quote, unanchored new-file authorization and missing path. `init` for Claude Code / OpenCode installs the Carlos-managed `/carlos-report` command; `doctor` reports it read-only and `uninstall --commands` removes only managed command files.
+- OpenCode `opencode.jsonc` is detected: init refuses to create or rewrite `opencode.json`, and doctor reports JSONC/dual-config read-only. READMEs and quickstarts clarify that an MCP connection does not mean pre-write hooks are active.
+- Telemetry preserves real out-of-whitelist file suffixes and sanitized raw identifiers for unlisted hosts; the dashboard reports local-hour usage by device timezone (browser-timezone fallback for legacy data), removes the non-existent Cindy channel row, explains legacy active-day heartbeats, and keeps generic terminal/CLI direct usage out of AI host distribution. Japanese and Russian READMEs plus core docs are added.
 
 ### v3.17.0 Changelog: workflow reports (HTML / Markdown)
 

@@ -1,7 +1,7 @@
 # 🛡️ Carlos Flow
 
 [![Build Status](https://github.com/skyer-now/carlos-flow/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/skyer-now/carlos-flow/actions/workflows/ci.yml)
-[![Version](https://img.shields.io/badge/version-3.17.0-blue)](https://www.npmjs.com/package/carlos-flow)
+[![Version](https://img.shields.io/badge/version-3.18.0-blue)](https://www.npmjs.com/package/carlos-flow)
 [![npm downloads](https://img.shields.io/npm/dm/carlos-flow.svg)](https://www.npmjs.com/package/carlos-flow)
 [![Node.js](https://img.shields.io/badge/node-%3E%3D22.12.0-brightgreen.svg)](https://nodejs.org)
 [![MCP](https://img.shields.io/badge/MCP-1.29%2B-blue.svg)](https://modelcontextprotocol.io)
@@ -177,7 +177,14 @@ CI とリリースは `windows-latest`、`ubuntu-latest`、`macos-15-intel` で�
 
 ---
 
-## 🌟 主な機能とハイライト (v3.17.0)
+## 🌟 主な機能とハイライト (v3.18.0)
+
+### v3.18.0 アップデート内容：レポート三態と next 細分化、/carlos-report コマンド、テレメトリの元次元
+
+- ワークフローレポートを承認済み / 確認待ち / 未承認の三態で集計し、「確認待ちのうち対応が必要 / 対応不要」と比率を分離。旧カードはセッションと近い時刻で互換統合し、partial を誤表示せず、セッション状態が壊れていてもレポートを生成できます。
+- すべての入口の失敗応答に機械可読な `next` を統一。カード作成エラーは原話なし・引用不一致・新規ファイル許可の未アンカー・パス不存在を区別します。Claude Code / OpenCode の `init` は Carlos 管理の `/carlos-report` コマンドを導入し、`doctor` は読み取り専用で確認、`uninstall --commands` は管理ファイルだけを削除します。
+- OpenCode の `opencode.jsonc` を検出した場合、init は `opencode.json` を新規作成・書き換えせず、doctor は JSONC / 二重設定を読み取り専用で認識します。README とクイックスタートに MCP 接続成功だけで書き込み前フックが有効にならない点を追記しました。
+- テレメトリはホワイトリスト外の実ファイル拡張子と未登録ホストの洗浄済み元識別子を保持。ダッシュボードの 24 時間帯は端末のネットワークタイムゾーンで集計し（履歴データはブラウザタイムゾーンで補完）、存在しない Cindy チャネル行を削除、旧アクティブ日ハートビートの根拠を表示し、汎用ターミナル / CLI 直結を AI ホスト分布から外しました。日本語・ロシア語 README と主要ドキュメントを追加しています。
 
 ### v3.17.0 アップデート内容：ワークフローレポート（HTML / Markdown）
 

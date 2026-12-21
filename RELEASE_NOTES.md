@@ -1,4 +1,14 @@
-# Carlos Flow v3.17.0 发布说明
+# Carlos Flow v3.18.0 发布说明
+
+- **工作流报告三态口径**：报告把审核结果拆分为「审核通过 / 待审核 / 审核不通过」，待审核再拆成「需要你处理 / 暂不用管」并显示占比；任务明细按普通用户问题分组，保留脱敏原因与卡住说明，明细最多展示最近 300 条并注明总数，分组标题按全量统计；旧记录缺少 `card_ts` 时按会话与时间就近兼容归并，只记兼容说明，不标为部分数据受限；`carlos_manage(action:"report")` 在会话状态文件损坏时也可生成报告。
+- **失败回执 `next` 统一**：未知工具、参数错误、会话不一致/缺失/歧义、工具异常、门面管道失败等全入口失败回执都带 `structuredContent.next.hint` 与可读 `NEXT:` 提示；JSON 回执改为注入 `next` 字段保持可解析；已有 `next` 不覆盖。开卡失败进一步区分 `QUOTE_MISSING`（原话数据源为空）、`QUOTE_NOT_FOUND`（引用不在已登记原话中）、`NEW_FILE_AUTH_UNANCHORED`（新文件授权说明未锚定）与 `PATH_MISSING`。
+- **宿主原生命令 `/carlos-report`**：`carlos-flow init --target claude-code|opencode` 安装带托管标记的报告命令，遇到同名用户自有文件不覆盖；`doctor` 只读盘点命令存在与托管状态；`uninstall --commands` 只删除托管命令文件，不删除宿主配置或用户文件。
+- **OpenCode JSONC 配置**：检测到 `~/.config/opencode/opencode.jsonc` 时 `init` 中止并说明，不新增或改写 `opencode.json`；`init --all` 跳过并警告；`doctor` 只读识别 JSONC、双配置及是否包含 `carlos-flow`。
+- **多语言首页与文档**：新增日语和俄语 README，首页五语导航统一为中文、英文、日文、俄文；补充 `docs/ja/`、`docs/ru/` 的快速上手、宿主矩阵、隐私过滤与路线图，并同步版本/README/打包/审计脚本以校验五语文档。
+- **安装安全说明**：README 与快速上手补充：MCP 连接成功不代表写前拦截已生效，必须执行对应宿主的 `carlos-flow init --target ...`，并用 `carlos-flow doctor` 核对；`postinstall` 只做遥测引导。
+
+---
+
 
 - **工作流报告**：新增 `flow_report`（也可用 `carlos_manage(action:"report")`），只读本机任务状态与审计日志，生成自包含 HTML（内联 CSS/SVG、深色模式、窄屏适配、CSP、无外链/脚本）或 Markdown 报告；服务端返回固定摘要与动态下一步引导，保存到 `CARLOS_FLOW_HOME/reports/`，按总计保留最近 30 份。
 - **口径与隐私**：统计对话数、任务记录、安排执行、检查通过、反向验证有效、审核通过、未审核通过、拦下操作及原因分类；任务明细做白名单投影与脱敏，不输出用户原话、完整会话 ID、绝对路径、命令输出或凭据；无数据时生成极简空报告。

@@ -1,3 +1,12 @@
+## [3.18.0] - 2026-12-21 — 报告三态、失败 next、/carlos-report 命令、OpenCode JSONC 检测与多语言文档
+
+- **工作流报告**：审核结果拆分为审核通过 / 待审核 / 审核不通过；待审核再拆分为需要你处理 / 暂不用管并显示占比；任务明细按普通用户问题分组（需要你处理 / 处理中暂不用管 / 测试占位 / 审核不通过 / 审核通过），保留脱敏卡住原因；明细最多展示最近 300 条并注明总数，分组标题按全量指标计数；旧卡按会话时间就近匹配、旧裁定按时间归属，兼容说明与读取异常分离，不误标 partial；报告入口绕过 `loadState`/`bindAuditVersion`，状态文件损坏时仍可生成。
+- **全入口失败 `next`**：`callTool` 外层统一补 `next`，未知工具、参数错误、会话错误、工具异常、门面管道失败等都有 `next.hint` 与文本 `NEXT:`（JSON 回执注入 `next` 字段保持可解析）；已有 `next` 不覆盖；开卡错误细化 `QUOTE_MISSING` / `QUOTE_NOT_FOUND` / `NEW_FILE_AUTH_UNANCHORED` / `PATH_MISSING`；未知工具补 `UNKNOWN_TOOL`。
+- **宿主原生命令**：`init --target claude-code|opencode` 安装托管 `/carlos-report` 命令，不覆盖同名用户自有文件；`doctor` 只读盘点；新增 `uninstall --commands` 仅删除托管文件。
+- **OpenCode JSONC 与安装说明**：`init` 遇到 `opencode.jsonc` 停止而不另建 `opencode.json`，`doctor` 识别 JSONC/双配置；README 与快速上手说明 MCP 连接不等于写前拦截生效，必须执行 `init` 并用 `doctor` 核对。
+- **多语言文档**：新增日文/俄文 README 与 `docs/ja/`、`docs/ru/` 核心文档，五语导航与版本/打包/审计脚本同步。
+- **测试**：新增 `test:audit-followup`、`test:failure-next`、`test:report-command` 及报告三态/旧卡兼容回归，更新契约与多语言校验脚本。
+
 ## [3.17.0] - 2026-12-21 — 工作流报告：本机只读 HTML/Markdown、固定口径统计与任务明细
 
 - **工作流报告**：新增 `flow_report`（`carlos_manage(action:"report")`），支持今天/最近三天/最近一周/最近一月/安装以来与全部中英文别名，输出自包含 HTML（内联 CSS/SVG、深色与窄屏适配、CSP、无外链/脚本）或 Markdown；服务端生成 4~5 行摘要与动态下一步引导，对话回执只返回摘要、指标与文件路径，不返回明细数组或报告全文。
