@@ -1060,7 +1060,7 @@ async function main() {
   // guide 模式已经由 guideError() 翻译成人话，若再叠一层，用户会看到两段解释。
   // 断言：guide 输出必须不含机制说明标题；pro 输出必须含（两层各司其职）。
   {
-    const MECH_TITLE = "为什么被拦";
+    const MECH_TITLE = "技术信息：";
     const GUIDE_SID3 = "guide-e2e3-" + Date.now();
     await call("flow_mode", { sessionId: GUIDE_SID3, mode: "guide", reason: "e2e-guide-test-3" });
     const gClaim3 = await call("flow_claim", { sessionId: GUIDE_SID3, role: "executor" });

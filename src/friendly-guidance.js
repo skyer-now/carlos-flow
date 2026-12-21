@@ -44,6 +44,250 @@ const SCENE_ALIASES = Object.freeze({
   scope_violation: 'scope_violation',
   sensitive_file: 'sensitive_file',
   activation_pending: 'activation_pending',
+  claim_required: 'claim_required',
+  claim: 'claim_required',
+  role_required: 'role_required',
+  verdict_role_required: 'role_required',
+  verify_missing: 'verify_missing',
+  verify_required: 'verify_required',
+  dispatch_required: 'dispatch_required',
+  verify_loop: 'verify_loop',
+  falsify_missing: 'falsify_missing',
+  falsify_failed: 'falsify_failed',
+  dispatch_limit: 'dispatch_limit',
+  stale_card: 'stale_card',
+  dangerous_command: 'dangerous_command',
+  invalid_arguments: 'invalid_arguments',
+  quote_missing: 'quote_missing',
+  path_missing: 'path_missing',
+  lock_timeout: 'lock_timeout',
+  git_missing: 'git_missing',
+  general_error: 'general_error',
+})
+
+// 报错层收敛（B11）：所有人类文案集中在这里，各层只负责识别场景。
+const EXTRA_SCENE_TEXT = Object.freeze({
+  claim_required: {
+    ai: '请先调用 flow_claim(role:"executor") 或 flow_claim(role:"auditor") 领取角色名额，再继续操作。',
+    guide: [
+      '你还没有领取这次工作的「入场券」。',
+      '派发前需要先调用 flow_claim 领取 executor 或 auditor 角色名额，让门禁知道是谁在执行。',
+      '请先调用 flow_claim 领取角色，领取成功后再继续派发或执行。',
+    ],
+    pro: [
+      '未 claim：当前会话尚未领取派发名额，不能执行受门禁保护的操作。',
+      '派发前需先领取 executor 或 auditor 角色名额，确保审计能追溯执行者与审查者。',
+      '先调用 flow_claim 领取角色名额，再重新执行当前操作。',
+    ],
+  },
+  role_required: {
+    ai: '请由已领取 auditor 角色的独立会话完成交叉复核并调用 flow_verdict(PASS)；executor 不得自批。',
+    guide: [
+      '写代码的角色不能自己给自己批作业。',
+      'PASS 必须由已领取 auditor 角色的独立审查会话给出，executor 不能自批。',
+      '请让已领取 auditor 角色的会话完成交叉复核并记录裁定；executor 只提交改动与证据。',
+    ],
+    pro: [
+      'PASS 裁定必须由已领取 auditor 角色的会话落下，当前角色无权记录 PASS。',
+      'executor 自批会绕过独立交叉复核，门禁要求审查与执行角色分离。',
+      '切换或重新领取 auditor 角色并完成交叉复核后再调用 flow_verdict。',
+    ],
+  },
+  verify_missing: {
+    ai: '请重新调用 flow_submit_requirement 补齐 verify.cmd（例如 npm test），然后再继续验证与裁定。',
+    guide: [
+      '任务卡里还没有写验证命令，Carlos 没法确认改动是否真的正确。',
+      '没有 verify.cmd 就没有可核验的证据，无法判断测试是否通过。',
+      '请告诉我用什么命令验证（例如 npm test），补齐任务卡后再继续；不要先改代码。',
+    ],
+    pro: [
+      '任务卡未指定 verify.cmd，缺少可执行验证命令。',
+      '没有验证命令就没有可核验证据，PASS 无法成立。',
+      '调用 flow_submit_requirement 补齐 verify.cmd 后重新提交任务卡。',
+    ],
+  },
+  verify_required: {
+    ai: '请先调用 flow_run_verify 真实执行任务卡里的 verify.cmd，通过后再继续。',
+    guide: [
+      '还没有运行验证命令来确认改动是否正确。',
+      '没有真实验证结果，Carlos 不能把任务算作完成或记录 PASS。',
+      '请先调用 flow_run_verify 跑通任务卡里的验证命令，通过后再记录裁定。',
+    ],
+    pro: [
+      '尚未执行验证：当前任务卡没有可用的真实验证证据。',
+      '未执行 verify.cmd 就没有可核验的通过凭据，PASS 不能成立。',
+      '调用 flow_run_verify 真实执行 verify.cmd 并取得通过证据。',
+    ],
+  },
+  dispatch_required: {
+    ai: '请先调用 flow_dispatch 派发任务并取得快照，再继续验证或记录裁定。',
+    guide: [
+      '这个任务还没有安排执行，不能直接进入验证或审核通过。',
+      '门禁要求改动经过派发窗口并留下快照与基线，跳过派发无法核对改动。',
+      '请先领取名额并调用 flow_dispatch 派发执行，完成后再跑验证。',
+    ],
+    pro: [
+      '尚未派发任何执行（dispatch_count=0），不能继续受门禁保护的后续操作。',
+      '派发窗口负责记录执行角色、快照和基线；跳过派发会丢失可核验证据。',
+      '先调用 flow_claim 领取名额，再调用 flow_dispatch 派发执行。',
+    ],
+  },
+  verify_loop: {
+    ai: '请先修改代码或调整实现，再用 force:true 重新调用 flow_run_verify；不要重复空跑同一失败命令。',
+    guide: [
+      '同一验证命令已经连续失败多次，Carlos 先帮你停止空转。',
+      '工作区代码没有变化却反复跑同一条失败命令，通常需要先改代码或检查失败原因。',
+      '请先根据第一条错误修改代码（或告诉我需要人工排查），改完后再重新运行验证。',
+    ],
+    pro: [
+      '验证命令连续失败达到熔断阈值，已被拦截。',
+      '工作区与验证命令未变化，重复执行同一失败命令不会产生新证据。',
+      '修改实现或排查失败原因后，再调用 flow_run_verify（必要时 force:true）。',
+    ],
+  },
+  falsify_missing: {
+    ai: '请先调用 flow_falsify 做反向验证，证明测试有判别力后再记录 PASS。',
+    guide: [
+      '还没有做反向验证，Carlos 暂时不能确认测试真的能发现问题。',
+      '反向验证（负对照）通过故意还原改动前状态，确认测试在改动前会失败、改动后会通过。',
+      '请先调用 flow_falsify 做一次反向验证，通过后再记录裁定。',
+    ],
+    pro: [
+      '尚未做负对照：缺少证明测试判别力的证据。',
+      'PASS 需要负对照证明改动前失败、改动后通过，避免空测试或恒真测试。',
+      '先调用 flow_falsify 完成负对照并取得 meaningful 结论。',
+    ],
+  },
+  falsify_failed: {
+    ai: '请检查 verify.cmd 与实现，确认改动前测试会失败、改动后通过，再重新调用 flow_falsify。',
+    guide: [
+      '反向验证没有通过，测试可能无法区分改坏前和改好后的代码。',
+      '如果改动前测试也通过，说明这条测试没有真正检验到这次修改。',
+      '请检查验证命令或实现（确保改动前失败、改动后通过），再重新做反向验证。',
+    ],
+    pro: [
+      '负对照未通过：验证命令缺少判别力或工作区还原异常。',
+      '测试在改动前没有失败，不能证明它检验了本次修改。',
+      '修正 verify.cmd 或实现后，重新调用 flow_falsify 取证。',
+    ],
+  },
+  dispatch_limit: {
+    ai: '请向用户汇报当前进度，由用户决定是否重新提交新任务卡；不要继续循环派发。',
+    guide: [
+      '这张任务卡的派发次数已经用完，不能再继续派发了。',
+      '同一张任务卡有派发次数上限，防止无限重试把同一张卡磨到通过。',
+      '请向用户汇报当前进度和失败原因，由用户决定下一步；不要绕过上限继续派发。',
+    ],
+    pro: [
+      '派发次数已达上限，拒绝继续派发。',
+      '同一张任务卡的 dispatch_count 有上限，避免无界重试消耗资源。',
+      '向用户汇报进度与阻塞原因，由用户确认是否开启新任务卡。',
+    ],
+  },
+  stale_card: {
+    ai: '请重新调用 flow_submit_requirement 提交新的任务卡（写清目标、范围和验收标准）后再继续。',
+    guide: [
+      '这张任务卡已经过期或失效了。',
+      '任务卡有有效期限，太久没有操作、被新卡替换或已过期后就不能继续沿用。',
+      '请重新说明目标并开一张新的任务卡（或告诉我新需求），办理完成后再继续操作。',
+    ],
+    pro: [
+      '当前任务卡已过期（STALE），不能继续沿用。',
+      '任务卡超过有效期限或状态已失效，旧卡范围与证据不再适用。',
+      '重新调用 flow_submit_requirement 提交新卡并补齐范围与验收标准。',
+    ],
+  },
+  dangerous_command: {
+    ai: '请移除命令中的不可逆或高危操作（如删除系统路径、管道执行脚本等）后再重试。',
+    guide: [
+      '这条命令包含不可逆或高风险操作，Carlos 已拦下。',
+      '删除系统路径、管道执行脚本、写块设备等操作可能造成无法恢复的损失。',
+      '请改成安全、可回退的命令；如确有需要，先说明目的并取得用户确认。',
+    ],
+    pro: [
+      '命令包含高危模式，已被中断或拒绝执行。',
+      '不可逆删除、管道执行脚本、写块设备等模式触发安全规则。',
+      '移除高危片段后重试；不要绕过命令规则。',
+    ],
+  },
+  invalid_arguments: {
+    ai: '请对照工具 schema 修正参数类型、必填字段与枚举值后重试。',
+    guide: [
+      '这次传给工具的格式不太对，Carlos 没有执行。',
+      '参数缺少必填项、类型不符或使用了不允许的枚举值。',
+      '请按照提示修正参数后重试；不确定字段时先查询对应 schema。',
+    ],
+    pro: [
+      '参数校验未通过（缺少必填字段、类型错误或值非法）。',
+      '参数与工具 inputSchema 不一致，不能进入业务执行。',
+      '按校验提示修正参数后重试，不要传未知字段或错误枚举值。',
+    ],
+  },
+  quote_missing: {
+    ai: '请先调用 flow_add_user_msg 登记用户原话，再调用 flow_submit_requirement 提交任务卡。',
+    guide: [
+      '任务卡里的用户原话没有对上记录，Carlos 没法确认这是你的真实需求。',
+      'quote 必须能在真实用户消息里定位到，避免 AI 替你编需求。',
+      '请先登记你的原话（flow_add_user_msg），再用原话提交任务卡。',
+    ],
+    pro: [
+      'quote 锚点无法匹配真实用户消息。',
+      '任务卡 quote 必须来自已登记的原话，防止伪造用户授权。',
+      '先调用 flow_add_user_msg 登记原话，再用可匹配的 quote 提交任务卡。',
+    ],
+  },
+  path_missing: {
+    ai: '请核对 scope 路径并传入正确 cwd 后重新提交任务卡。',
+    guide: [
+      '任务卡里写的文件路径找不到。',
+      '常见原因是文件路径写错、没有传工作目录，或文件已经不存在。',
+      '请检查文件路径和工作目录后重新提交任务卡；只填写仓库里真实存在的文件。',
+    ],
+    pro: [
+      'scope 中的路径在磁盘上不存在。',
+      '常见原因是未传 cwd（按进程目录解析）或路径写错。',
+      '核对路径与 cwd 后重新提交任务卡。',
+    ],
+  },
+  lock_timeout: {
+    ai: '请稍等片刻后重试同一操作；不要绕过锁直接改状态文件。',
+    guide: [
+      '同一会话正有另一个操作在保存状态，Carlos 暂时没拿到锁。',
+      '多个进程同时写同一个任务状态时需要排队，超时就会被拒绝。',
+      '请稍等几秒后重试当前操作；不要手动删除或改写锁文件。',
+    ],
+    pro: [
+      '获取状态锁超时，未执行写入。',
+      '同一会话有并发写入正在占用状态锁，等待超时后拒绝。',
+      '等待其他操作结束后重试；不要绕过锁直接写状态。',
+    ],
+  },
+  git_missing: {
+    ai: '请安装 Git 并确保 git 可执行文件在 PATH 中，然后重新运行验证；不要绕过门禁。',
+    guide: [
+      '当前电脑没有找到 Git，Carlos 无法核对工作区改动。',
+      '工作区指纹需要 Git 来记录代码状态；缺少 Git 时门禁会保持保守拦截，不会跳过验证。',
+      '请先安装 Git 并加入 PATH，然后重新运行验证或当前操作。',
+    ],
+    pro: [
+      '工作区指纹读取失败：未找到 Git 可执行文件（GIT_NOT_FOUND）。',
+      '当前 PATH 中没有 git，无法计算工作区指纹；本门禁保留 fail-closed，不会跳过验证或范围核验。',
+      '安装 Git 并加入 PATH 后重新验证。',
+    ],
+  },
+  general_error: {
+    ai: '请根据上面的原始提示处理；信息不足时先向用户确认，不要猜测或绕过门禁。',
+    guide: [
+      'Carlos 拦截或中断了这次操作。',
+      '当前操作没有通过门禁检查，需要先处理提示中的问题。',
+      '把原始提示发给我或告诉我你正在做什么，我会按提示帮你继续。',
+    ],
+    pro: [
+      '操作被门禁拦截或未通过检查。',
+      '当前请求未满足门禁前置条件或安全约束。',
+      '依据原始提示修正后再重试；不要绕过门禁。',
+    ],
+  },
 })
 
 function normalizeScene(scene) {
@@ -52,6 +296,7 @@ function normalizeScene(scene) {
 
 function aiFixPrompt(scene, options = {}) {
   const missing = shortList(options.missing)
+  if (EXTRA_SCENE_TEXT[scene]?.ai) return EXTRA_SCENE_TEXT[scene].ai
   if (scene === 'verify_failed') {
     return '请按失败信息修复代码，然后重新调用 flow_run_verify 验证；不要修改测试或伪造通过结果。'
   }
@@ -223,8 +468,15 @@ export function friendlyGuidance(sceneInput, options = {}) {
         '重新调用 flow_run_verify(force:true) 取得当前代码的验证证据后再 flow_verdict。',
       )
     }
+  } else if (EXTRA_SCENE_TEXT[scene]) {
+    const spec = EXTRA_SCENE_TEXT[scene][guide ? 'guide' : 'pro']
+    text = section(spec[0], spec[1], spec[2])
   } else {
-    text = technical || '遇到一个问题，请先查看原始提示并确认下一步。'
+    text = section(
+      '操作被门禁拦截或未通过检查。',
+      '当前请求未满足门禁前置条件或安全约束。',
+      '依据原始提示修正后再重试；不要绕过门禁。',
+    )
   }
 
   if (guide) {
@@ -247,13 +499,29 @@ export function friendlyGuidance(sceneInput, options = {}) {
  */
 export function guidanceSceneFor(msg) {
   const s = String(msg || '')
-  if (/验证结果已过期|验证.*?(?:过期|STALE)|STALE.*验证|验证通过后代码又有改动/i.test(s)) return 'verify_stale'
+  if (/验证结果已过期|验证.*?(?:过期|STALE)|STALE.*验证|验证通过后代码又有改动|验证命令与当前卡片不一致/i.test(s)) return 'verify_stale'
   if (/占位卡尚未补齐|激活占位卡/.test(s)) return 'activation_pending'
   if (/审查者（auditor）处于只读审查模式|auditor.*只读/i.test(s)) return 'auditor_readonly'
-  if (/两轴审查未齐|双轴|交叉复核未齐|审查轴未齐|两轴审计未齐|两轴.*未齐/.test(s)) return 'cross_review_pending'
+  if (/两轴审查未齐|双轴|交叉复核未齐|审查轴未齐|两轴审计未齐|两轴.*未齐|至少一轴/i.test(s)) return 'cross_review_pending'
+  if (/未\s*claim|领取派发名额|领取.*入场券|入场券/i.test(s)) return 'claim_required'
+  if (/executor.*无权.*PASS|无权记录\s*PASS|写代码的角色不能自己|自己.*批.*作业|PASS.*auditor|auditor.*PASS/i.test(s)) return 'role_required'
+  if (/卡片未指定\s*verify|未指定验证|验证命令为空|没有可核验的验证/i.test(s)) return 'verify_missing'
+  if (/尚未执行验证|还没有运行验证|验证结果尚未生成/.test(s)) return 'verify_required'
+  if (/尚未派发任何执行|dispatch_count\s*=\s*0|dispatch_count=0/i.test(s)) return 'dispatch_required'
+  if (/连续.*次.*验证失败|验证.*熔断|verify_loop/i.test(s)) return 'verify_loop'
+  if (/负对照未通过|负对照.*不成立|无判别力/.test(s)) return 'falsify_failed'
+  if (/负对照未执行|尚未做负对照|没有派发快照/.test(s)) return 'falsify_missing'
+  if (/派发次数已达上限/.test(s)) return 'dispatch_limit'
+  if (/包含高危模式|危险命令|高危模式/.test(s)) return 'dangerous_command'
+  if (/缺少必填字段|类型错误|值非法|参数类型/.test(s)) return 'invalid_arguments'
+  if (/quote\s*锚点|引用锚点/.test(s)) return 'quote_missing'
+  if (/路径在磁盘上不存在/.test(s)) return 'path_missing'
+  if (/获取状态锁超时|状态锁超时/.test(s)) return 'lock_timeout'
+  if (/GIT_NOT_FOUND|git_not_found|未找到 Git 可执行文件/.test(s)) return 'git_missing'
+  if (/留痕已过期|卡片.*过期|stale/i.test(s)) return 'stale_card'
   if (/没有留痕|record/i.test(s)) return 'no_card'
-  if (/越界改动|超出.*scope|scope 授权范围|越界写入/.test(s)) return 'scope_violation'
-  if (/敏感密钥凭据|受保护的宿主配置|项目自声明敏感名单|凭据类文件|敏感文件|密钥文件/.test(s)) return 'sensitive_file'
+  if (/越界改动|超出.*scope|scope.*越界|越界.*scope|scope 授权范围|越界写入|路径越界|卡片\s*scope\s*为空/.test(s)) return 'scope_violation'
+  if (/敏感密钥凭据|受保护的宿主配置|项目自声明敏感名单|凭据类文件|敏感文件|密钥文件|敏感路径/.test(s)) return 'sensitive_file'
   if (/验证未通过|验证.*失败|验证.*不能记录\s*PASS/.test(s)) return 'verify_failed'
   return null
 }
@@ -288,6 +556,13 @@ const SCENE_NEXT = Object.freeze({
   verify_missing: { code: 'VERIFY_CMD_MISSING', action: 'resubmit_card', tool: 'flow_submit_requirement', fields: ['verify.cmd'], requires_user: true },
   falsify_missing: { code: 'FALSIFY_REQUIRED', action: 'run_falsify', tool: 'flow_falsify' },
   falsify_failed: { code: 'FALSIFY_FAILED', action: 'fix_verify_command_or_code_then_falsify', tool: 'flow_falsify' },
+  dispatch_limit: { code: 'DISPATCH_LIMIT', action: 'ask_user_new_card', requires_user: true },
+  stale_card: { code: 'STALE_CARD', action: 'resubmit_card', tool: 'flow_submit_requirement', requires_user: true },
+  dangerous_command: { code: 'DANGEROUS_COMMAND', action: 'remove_dangerous_command' },
+  invalid_arguments: { code: 'INVALID_ARGUMENTS', action: 'fix_arguments' },
+  quote_missing: { code: 'QUOTE_MISSING', action: 'register_user_message_then_resubmit', tools: ['flow_add_user_msg', 'flow_submit_requirement'] },
+  path_missing: { code: 'PATH_MISSING', action: 'fix_scope_paths', tool: 'flow_submit_requirement' },
+  lock_timeout: { code: 'LOCK_TIMEOUT', action: 'retry_later' },
 })
 
 function sceneMissing(options = {}) {

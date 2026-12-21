@@ -301,7 +301,9 @@ const fingerprintKind = (fp) => {
 }
 const fingerprintFailed = (fp) => fingerprintKind(fp) === 'unknown'
 const fingerprintError = (fp) =>
-  `工作区指纹读取失败（${fp?.phase || 'unknown'} / ${fp?.errorCode || fp?.reason || 'unavailable'}），不能确认验证有效；请排除 Git 故障后重新验证。`
+  fp?.reason === 'git_not_found' || fp?.errorCode === 'ENOENT'
+    ? '工作区指纹读取失败（GIT_NOT_FOUND：未找到 Git 可执行文件，PATH 中没有 git），不能确认验证有效；本门禁保留 fail-closed，不会跳过验证或范围核验，请安装 Git 并加入 PATH 后重新验证。'
+    : `工作区指纹读取失败（${fp?.phase || 'unknown'} / ${fp?.errorCode || fp?.reason || 'unavailable'}），不能确认验证有效；请排除 Git 故障后重新验证。`
 
 const verifyState = async (state, runtime) => {
   const lv = state && state.last_verify

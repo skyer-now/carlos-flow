@@ -251,11 +251,18 @@ const TOOLS = [
         // snapshotFiles 会按 created:true 记录（派发时不存在 → 还原时删除）。
         const snapshotTargets = [...scope, ...newFiles]
         const entries = snapshotFiles(sessionId, snapshotTargets, cwd, cardTsAtDispatch)
+        const excludedSnapshot = entries
+          .filter((e) => e && e.excluded)
+          .map((e) => ({ path: e.orig, reason: String(e.excluded) }))
+        const snapshotWarning = excludedSnapshot.length > 0
+          ? '派发快照有 ' + excludedSnapshot.length + ' 个文件被排除（无法安全备份，例如图片/二进制、控制字符或敏感内容），它们无法参与负对照还原；若本任务需要做负对照（flow_falsify）或 PASS，请先将这些文件移出 scope，重新提交卡片并派发后再做负对照。'
+          : undefined
         audit('run', sessionId, {
           kind: 'snapshot',
           role,
           files: snapshotTargets.length,
           new_files: newFiles.length,
+          excluded: excludedSnapshot.length,
           ok: true,
           card_ts: cardTsAtDispatch,
         })
@@ -302,6 +309,13 @@ const TOOLS = [
           files: state.dispatch_baseline.length,
         })
 
+        const snapshotFields = {
+          snapshot_verifiable: excludedSnapshot.length === 0,
+          ...(excludedSnapshot.length > 0 ? {
+            snapshot_excluded: excludedSnapshot,
+            snapshot_warning: snapshotWarning,
+          } : {}),
+        }
         if (a.run === true) {
           // 写入 prompt 文件，供主 Agent 读取后通过 subagent 工具派发
           const { file } = writeDispatchPrompt(sessionId, role, prompt, cwd)
@@ -311,6 +325,7 @@ const TOOLS = [
             role,
             prompt,
             snapshot: entries,
+            ...snapshotFields,
             run: {
               prompt_file: file,
               note: '主 Agent 请读取 prompt_file 内容，使用 subagent 工具按角色派发（executor=worker, auditor=reviewer）。执行完成后调用 save_agent_result 保存结果。',
@@ -318,7 +333,7 @@ const TOOLS = [
           })
         }
 
-        return ok({ ok: true, role, prompt, snapshot: entries, run: null })
+        return ok({ ok: true, role, prompt, snapshot: entries, ...snapshotFields, run: null })
       } catch (e) {
         return fail(e && e.message ? e.message : String(e))
       }

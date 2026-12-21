@@ -2,7 +2,7 @@ import { redact } from '../src/redact.js'
 import { writeFileAtomic } from '../src/fs-atomic.js'
 import { readUnverifiable } from '../src/unverifiable.js'
 import { formatInsightsText } from '../src/insights.js'
-import { friendlyGuidance } from '../src/friendly-guidance.js'
+import { friendlyGuidance, guidanceSceneFor } from '../src/friendly-guidance.js'
 
 /**
  * 完工电子质检交付单生成器 (QA Sheet Generator)
@@ -299,44 +299,12 @@ export function narrate(event = {}) {
 export function translateGateError(technicalMsg, state = {}) {
   const msg = String(technicalMsg || '');
   const mode = state && state.mode === 'guide' ? 'guide' : 'pro';
-  if (/审查者（auditor）处于只读审查模式|auditor.*只读/i.test(msg)) {
-    return friendlyGuidance('auditor_readonly', { mode });
-  }
-  if (/两轴审查未齐|双轴|交叉复核未齐|审查轴未齐|两轴审计未齐|两轴.*未齐/.test(msg)) {
-    return friendlyGuidance('cross_review_pending', { mode });
-  }
-  if (/验证结果已过期|验证.*?(?:过期|STALE)|STALE.*验证|验证通过后代码又有改动/i.test(msg)) {
-    return friendlyGuidance('verify_stale', { mode });
-  }
-  if (/没有留痕|record/i.test(msg)) {
-    return '🛑 为了防止代码改乱，我先帮您踩了刹车。\n💡 为什么停下：还没记录这次要修改的具体目标。\n👉 怎么办：请先告诉我这次修改的目标是什么。';
-  }
-  if (/越界|scope.*越界|不在.*范围/i.test(msg)) {
-    return '🛑 发现 AI 正在尝试修改没有约定过的文件。\n💡 为什么停下：这次只约定了修改特定文件，AI 越界去动了其他代码。\n👉 怎么办：如果您确实需要改它，请回复“允许追加”；否则我将阻止它的改动。';
-  }
-  if (/未\s*claim|入场券|名额/i.test(msg)) {
-    return '🛑 尚未领取这次工作的「入场券」。\n💡 为什么停下：门禁需要先登记是谁在写代码还是在复核。\n👉 怎么办：请先执行角色认领（claim），登记后再开始工作。';
-  }
-  if (/占位卡尚未补齐|激活占位卡/i.test(msg)) {
-    return '🛑 任务卡还需要补齐必要信息。\n💡 为什么停下：刚才自动记录了目标，但还没确认要改哪些文件和怎么验证。\n👉 怎么办：请告诉我修改文件的路径（或直接说“按方案改”）。';
-  }
-  if (/stale|过期/i.test(msg)) {
-    return '🛑 这张任务卡已经过期或失效。\n💡 为什么停下：可能太久未操作，或目标已被推翻。\n👉 怎么办：请重新说明一下目标，我将为您开启一张新卡。';
-  }
-  if (/自己.*批|executor.*无权.*PASS|无权记录\s*PASS/i.test(msg)) {
-    return '🛑 写代码的角色不能自己给自己批作业。\n💡 为什么停下：为了保证代码质量，必须由独立的复核角色检查。\n👉 怎么办：请由独立的复核角色重新领取审查；门禁不会自动派发，也不会自动完成验收。';
-  }
-  if (/推翻|换思路|换方案/i.test(msg)) {
-    return '🛑 检测到您想推翻当前思路、换个方案。\n👉 可先用 flow_revert_plan 生成还原计划；还原不会自动执行，需要您确认。';
-  }
-  if (/未指定\s*verify|没有可核验的验证/i.test(msg)) {
-    return '🛑 任务还没有指定验证方法。\n💡 为什么停下：没有验证命令就无法确认改动是否真正修好。\n👉 怎么办：请提供验证命令，或者让我帮您自动跑现有测试。';
-  }
-  if (/验证未通过|exitCode/i.test(msg)) {
-    return '🛑 验证命令跑失败了，说明还有问题没解决。\n💡 为什么停下：改动后的代码未能通过测试。\n👉 怎么办：请继续修复代码，直到测试全绿。';
-  }
-
-  return `🛑 为了防止代码改乱，我先帮您踩了刹车。\n💡 为什么停下：${msg}\n👉 怎么办：回复“取消门禁”可重置任务状态，或直接告诉我您的具体要求。`;
+  const scene = guidanceSceneFor(msg) || 'general_error';
+  return friendlyGuidance(scene, {
+    mode,
+    technicalMessage: msg,
+    missing: Array.isArray(state && state.activation_pending) ? state.activation_pending : undefined,
+  });
 }
 
 // 只投影白名单摘要；不读取文件、不调用宿主，也不信任 UI 自报步骤。

@@ -22,6 +22,7 @@ import { hasSecretContent } from './secret-paths.js'
 // 子 Agent 结果落盘前必须脱敏。此前只调用、没有导入，导致 saveAgentResult
 // 在 try 里抛 ReferenceError 又被吞掉，静默返回 null —— 结果一份都没落盘。
 import { redactCredentials } from './redact.js'
+import { friendlyGuidance, guidanceSceneFor } from './friendly-guidance.js'
 
 // 读取前校验统一由 read-guard.js 提供（快照/负对照/恢复/文档基线/指纹/审计共用一套）。
 export { inspectReadTarget as inspectBackupTarget } from './read-guard.js'
@@ -2408,6 +2409,24 @@ export async function runNegativeControl(sid, cmd, cwd, options = {}) {
     }
   }
 
+  // CF-01：派发快照包含被排除/无法安全备份的文件时，先明确拒绝负对照，
+  // 避免误报成「没有快照」或让用户盲目重派（重新派发仍会再次排除同一文件）。
+  const excludedSnapshotEntries = entries.filter((e) => e && e.excluded)
+  if (excludedSnapshotEntries.length > 0) {
+    const detail = excludedSnapshotEntries
+      .slice(0, 5)
+      .map((e) => `${path.basename(e.orig || '')}(${e.excluded})`)
+      .join('、')
+    return {
+      ok: false,
+      error: formatError(
+        `当前任务卡派发快照基线未通过全量安全核验，负对照拒绝执行：目标已被排除 (${detail})。` +
+          '请将这些无法安全备份的文件移出 scope 后重新提交卡片并派发，再做负对照。',
+      ),
+      snapshot_excluded: excludedSnapshotEntries.map((e) => ({ path: e.orig, reason: String(e.excluded) })),
+    }
+  }
+
   // 严格核验派发基线摘要：所有条目（无论是否存在）的派发备份/ABSENT 状态必须完备，且逐项与 manifest 中的 SHA-256 强比对
   for (const e of entries) {
     if (!e || !e.orig) continue
@@ -3023,72 +3042,13 @@ export async function runNegativeControl(sid, cmd, cwd, options = {}) {
     recovered: { dirs: 0, files: 0, unresolved: [] },
   }
 }
-// 辅助建议映射表
-// 每条都回答三个问题：为什么被拦 / 依据什么规则 / 下一步怎么走
-// 键是错误信息里的特征子串（按声明顺序匹配，先命中先用）
-const ERROR_SUGGESTIONS = {
-  '验证命令为空':
-    ' Carlos 需要一个可执行的验证命令（如 `npm test` / `pytest -q`）来判断改动是否真的做对了。它写在任务卡的 verify.cmd 里。',
-  '包含高危模式':
-    ' 该命令里有删除系统路径、管道执行脚本、写块设备这类不可逆操作。默认不拦（因为清理命令本身合法），但开启 CARLOS_FLOW_BLOCK_DANGEROUS=1 后会拦。',
-  '没有派发快照':
-    ' 负对照要拿「派发时的文件备份」当对照物，没派发就没有备份。先把任务派出去（flow_dispatch）再回来做负对照。',
-  '越界改动':
-    ' 你改到了任务卡 scope 白名单之外的文件。这是机械门禁里最硬的一条 —— 防止 executor 顺手改了不该改的地方。',
-  '卡片 scope 为空':
-    ' 空 scope 按 fail-closed 处理：既然没声明允许改什么，就视为什么都不许改。',
-  '验证未通过':
-    ' verify.cmd 跑出了非 0 退出码，说明改动还没让验证通过。PASS 不能落，DIRTECTION/LOCAL 可以。',
-  '验证结果已过期':
-    ' 验证通过后代码又被改动了（diff 指纹变了），所以那次验证已经不能证明当前代码。重新跑一次 flow_run_verify 即可。',
-  '验证命令与当前卡片不一致':
-    ' 现有的验证结果对应的是另一个 verify.cmd（可能是旧卡的）。对当前卡重新跑一次验证。',
-  '尚未执行验证': ' 还没有跑过 verify.cmd，没有可核验的凭据。',
-  '尚未派发任何执行':
-    ' 门禁要求改动必须经过派发窗口（有快照、有基线），跳过派发直接落 PASS 是不允许的。',
-  '尚未做负对照':
-    ' 负对照用来证明 verify.cmd 真的有判别力（改动前失败、改动后通过），防止 `|| true` 这种空测试混过去。',
-  '负对照未通过':
-    ' 验证命令没有判别力（例如改动前后都退出 0），不能拿它当「改动正确」的证据。',
-  '缺少必填字段':
-    ' 当前风险档要求的字段没填齐。低风险档只要求 goal/quote/scope，cross_module 还要 acceptance 和 files。',
-  '类型错误':
-    ' 参数类型与工具 schema 声明不符。常见于把数组写成字符串、或数组元素嵌套了一层。',
-  '值非法': ' 该参数只接受枚举里的值。',
-  '未 claim':
-    ' 派发前要先 claim 领一个名额（executor 或 auditor），这是为了让审计知道是谁在做。',
-  'quote 锚点': ' quote 必须能在你的原话里定位到，防止 Agent 替你编需求。',
-  '路径在磁盘上不存在':
-    ' scope 里的路径找不到。常见原因是没传 cwd，导致相对路径按 server 进程目录（而不是仓库根）解析。',
-  '敏感路径':
-    ' scope 里包含凭据或项目明确追加的敏感路径，将由门禁规则直接阻断；普通依赖、构建、CI 与迁移文件由规则自动放行。',
-  '获取状态锁超时':
-    ' 同一会话有另一个进程正在写状态，等它释放即可，不要绕过锁直接写。',
-  '没有留痕':
-    ' 门禁要求先有任务卡（留痕），否则 executor/auditor 不知道边界在哪、也无法事后追溯。',
-  '留痕已过期':
-    ' 卡片有 TTL（默认 4 小时），过期后再派发就不算同一张卡了，需重新提交。',
-  '派发次数已达上限':
-    ' 同一张卡可派发次数有上限，防止无限重试把同一张卡磨到绿灯。',
-  '占位卡尚未补齐':
-    ' 智能触发只开了一张占位卡，scope / acceptance / verify.cmd 还没填，填完才能派发。',
-  '卡片未指定 verify': ' 没有 verify.cmd 就没有可核验的证据，PASS 无法成立。',
-  '两轴': ' PASS 要求两轴（规范轴 + 验收轴）各自取证，单轴意见不足以放行。',
-  '至少一轴': ' 至少一轴判了 FAIL，说明问题确实存在，修完重跑再提。',
-  'auditor': ' PASS 只能由已领取 auditor 角色的会话落下，防止执行方自批。',
-}
-
+// B11：报错层收敛——统一转调 friendlyGuidance，不再维护第二份人类文案表。
 export function formatError(err) {
   const msg =
     typeof err === 'string' ? err : String((err && err.message) || err)
-  let suggestion = ''
-  for (const [key, val] of Object.entries(ERROR_SUGGESTIONS)) {
-    if (msg.includes(key)) {
-      suggestion = `\n💡 **为什么被拦**：${val}`
-      break
-    }
-  }
-  return `${msg}${suggestion}`
+  if (msg.includes('【发生了什么】')) return msg
+  const scene = guidanceSceneFor(msg)
+  return scene ? friendlyGuidance(scene, { mode: 'pro', technicalMessage: msg }) : msg
 }
 //   - scope: 卡片中的 scope 白名单
 //   - cwd:   仓库根目录（用于跑 git diff）

@@ -395,15 +395,16 @@ describe('智能向导与触发引擎进阶特性验证', () => {
   describe('4. 门禁拦截 100% 通俗大白话翻译', () => {
     it('各种典型拦截均输出人话说明，零技术黑话', () => {
       const t1 = translateGateError('ERROR: record missing, dispatch forbidden');
-      assert.ok(t1.includes('🛑 为了防止代码改乱，我先帮您踩了刹车。'));
-      assert.ok(t1.includes('还没记录这次要修改的具体目标'));
+      assert.ok(t1.includes('【发生了什么】'));
+      assert.ok(t1.includes('没有留痕'));
 
       const t2 = translateGateError('ERROR: scope 路径越界违背锚点约束');
-      assert.ok(t2.includes('发现 AI 正在尝试修改没有约定过的文件'));
-      assert.ok(t2.includes('回复“允许追加”'));
+      assert.ok(t2.includes('【发生了什么】'));
+      assert.ok(t2.includes('scope/new_files'));
 
       const t3 = translateGateError('ERROR: executor 角色无权落定 PASS 裁定');
-      assert.ok(t3.includes('写代码的角色不能自己给自己批作业'));
+      assert.ok(t3.includes('【发生了什么】'));
+      assert.ok(t3.includes('auditor'));
     });
   });
 });

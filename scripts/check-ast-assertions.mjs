@@ -39,6 +39,8 @@ export const REVIEWED_MIGRATIONS = Object.freeze({
   // v3.16.0：新增 flow_task_handbook（B10）并扩展门面到 28 个底层能力/32 个工具，测试计数同步更新。
   'test/guardrail-extensions.test.mjs': { before: 'e1e9d1dd93723a40114f866fb9c780de3c3f5f3eb733bc9ebf926b2b11d1eb4b', after: 'd4a65b01de730a9b2b0ea758210f8e90eeca1cae0de560284c64f5e710340909' },
   'test/facade-surface.test.mjs': { before: '139c82ee7853640261748557d57616dbdc41e3739ae77e846844c006e7ccac72', after: '85a710b79808dc39809c1727dcf4e4ee419d4d2fe485550aefef464a538f5e6f' },
+  // v3.17.0（B11）：translateGateError 统一改走 friendlyGuidance 三段式提示，旧文案断言迁移为场景化断言。
+  'test/trigger-semantic.test.mjs': { before: 'fc7f0ce764d0f07d7de6bbc1b307c23339d54439844848493e9d86a17dc1f7f7', after: 'fad5e0c34d1c4a80b857ff27f696cf38dc6ad7b6204d2dfb463a73721241b800' },
 })
 export function matchesReviewedMigration(rule, before, after, result) {
   const sha = (text) => createHash('sha256').update(String(text).replace(/\r\n/g, '\n')).digest('hex')
