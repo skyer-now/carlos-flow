@@ -41,6 +41,8 @@ export const REVIEWED_MIGRATIONS = Object.freeze({
   'test/facade-surface.test.mjs': { before: '139c82ee7853640261748557d57616dbdc41e3739ae77e846844c006e7ccac72', after: '85a710b79808dc39809c1727dcf4e4ee419d4d2fe485550aefef464a538f5e6f' },
   // v3.17.0（B11）：translateGateError 统一改走 friendlyGuidance 三段式提示，旧文案断言迁移为场景化断言。
   'test/trigger-semantic.test.mjs': { before: 'fc7f0ce764d0f07d7de6bbc1b307c23339d54439844848493e9d86a17dc1f7f7', after: 'fad5e0c34d1c4a80b857ff27f696cf38dc6ad7b6204d2dfb463a73721241b800' },
+  // 工作流报告三态口径、待审核拆分、旧卡就近匹配、300 条明细与兼容说明回归。
+  'test/report.test.mjs': { before: 'c509eb475def367a74769dc2bddd88aaf8581666f81800d8bf53c954adfb33da', after: '0bb1502e70b6be0ea374173bb10d9a66d6df13026d3d686b3ae3e45c6ecd8260' },
 })
 export function matchesReviewedMigration(rule, before, after, result) {
   const sha = (text) => createHash('sha256').update(String(text).replace(/\r\n/g, '\n')).digest('hex')

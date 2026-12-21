@@ -30,6 +30,10 @@ export const REPORT_RANGES = Object.freeze({
 
 export const REPORT_FORMATS = Object.freeze({ html: 'HTML', md: 'Markdown' })
 
+export const REPORT_DETAIL_LIMIT = 300
+const LEGACY_STATE_MATCH_WINDOW_MS = 5000
+const MIN_VALID_EVENT_TS = Date.UTC(2000, 0, 1)
+
 const RANGE_ALIASES = Object.freeze({
   today: ['今天', '当天', '今日', 'today'],
   '3d': ['最近三天', '三天', '3天', '近三天', '最近3天', '近3天', '3d'],
@@ -600,7 +604,7 @@ export function collectAuditEvents({ auditDir, start = null, end = null, bounds 
           return true
         }
         const ts = Date.parse(rec.ts)
-        if (!Number.isFinite(ts)) {
+        if (!Number.isFinite(ts) || ts < MIN_VALID_EVENT_TS) {
           stats.invalid_timestamps += 1
           warnings.add('audit_invalid_timestamp')
           return true
@@ -864,39 +868,145 @@ function findStateForTask(task, stateMap, statesBySession) {
   if (task.card_ts) {
     const exact = stateMap.get(`${task.sessionKey}|c:${task.card_ts}`)
     if (exact) return exact
+    return null
   }
   const list = statesBySession.get(task.sessionKey) || []
   if (!list.length) return null
-  // 记录缺少 card_ts 的旧任务：只按会话匹配且不猜测跨卡；取最接近当前任务的快照。
-  if (!task.card_ts) return list[0]
-  return null
+  // 旧记录缺 card_ts 时按时间就近匹配当前快照，不取读取顺序的第一个，也不能跨到远处卡片。
+  let best = null
+  let bestDiff = Infinity
+  for (const state of list) {
+    if (!Number.isFinite(state.card_ts) || state.card_ts <= 0) continue
+    const diff = Math.abs(state.card_ts - task.accepted_ts)
+    if (diff < bestDiff) {
+      best = state
+      bestDiff = diff
+    }
+  }
+  return best && bestDiff <= LEGACY_STATE_MATCH_WINDOW_MS ? best : null
 }
 
-function pickStage(task, approved) {
+const TASK_STATUS_LABELS = Object.freeze({
+  approved: '审核通过',
+  pending: '待审核',
+  rejected: '审核不通过',
+})
+
+/** 统一任务状态判定：每个任务只在这里判定一次，指标、趋势、摘要与明细共用。 */
+function classifyTask(task) {
+  const resolution = task.resolutionVerdict || null
+  const stateVerdict = task.state && task.state.verdict ? task.state.verdict : null
+  if (resolution === 'PASS') return { statusCode: 'approved', verdict: 'PASS' }
+  if (!resolution && stateVerdict === 'PASS' && task.state && !task.state.stale) {
+    return { statusCode: 'approved', verdict: 'PASS' }
+  }
+  if (resolution && resolution !== 'PASS') return { statusCode: 'rejected', verdict: resolution }
+  // 仅状态里保留旧 PASS 但已过期时不算最终通过，按待审核/过期处理。
+  if (!resolution && stateVerdict && stateVerdict !== 'PASS') return { statusCode: 'rejected', verdict: stateVerdict }
+  return { statusCode: 'pending', verdict: resolution || stateVerdict || null }
+}
+
+function pickStage(task, classification) {
   const state = task.state
   if (state) {
     if (state.stale) return '已过期'
     if (state.activation_pending_count > 0) return '占位卡待补'
-    if (approved) return '已通过'
+    if (classification.statusCode === 'approved') return '已通过'
+    if (classification.statusCode === 'rejected') return `已裁定 ${classification.verdict}`
     if (state.verdict) return `已裁定 ${state.verdict}`
     if (state.last_verify_ok === false) return '检查未通过'
     if (state.last_falsify_verdict && state.last_falsify_verdict !== 'meaningful') return '反向验证未通过'
     return '待审'
   }
+  if (classification.statusCode === 'rejected' && classification.verdict) {
+    return `已裁定 ${classification.verdict}`
+  }
   return '仅日志记录'
 }
 
-function taskFailureReason(task) {
+function isTestOrPlaceholderGoal(goal) {
+  return /^(?:测试|试一下|试运行|占位|示例|demo(?:$|[\s:：])|test(?:$|[\s:：]))/i.test(String(goal || '').trim())
+}
+
+/** 面向普通用户的进度说明；needsAction 只用于待审核任务的“需要你处理”拆分。 */
+function taskProgress(task, statusCode, verdict) {
+  if (statusCode === 'approved') return { note: '', short: '', needsAction: false }
+  if (statusCode === 'rejected') {
+    const v = verdict || 'DIRECTION'
+    if (v === 'DIRECTION') return { note: '审核不通过：需要按审核意见调整后重新审核', short: '需按审核意见调整', needsAction: true }
+    if (v === 'LOCAL') return { note: '审核不通过：局部问题修正后重新审核', short: '局部问题需修正', needsAction: true }
+    return { note: `审核不通过：已裁定 ${v}`, short: '审核不通过', needsAction: true }
+  }
+  const state = task.state
+  if (state) {
+    if (state.activation_pending_count > 0) {
+      return { note: '还没开始：任务信息待补齐', short: '任务信息没补齐', needsAction: true }
+    }
+    if (state.stale) {
+      return { note: '卡住了：任务已过期，需要重新检查', short: '任务已过期', needsAction: true }
+    }
+    if (state.last_verify_ok === false) {
+      return { note: '已安排执行，但检查没通过，需要修复后重新检查', short: '检查没通过', needsAction: true }
+    }
+    if (state.last_falsify_verdict && state.last_falsify_verdict !== 'meaningful') {
+      return { note: '已安排执行，反向验证没通过，需要调整', short: '反向验证没通过', needsAction: true }
+    }
+    if (state.dispatch_count === 0) {
+      return { note: '还没开始：还没有人认领或安排执行', short: '还没认领或安排执行', needsAction: true }
+    }
+    return { note: '已安排执行，正在等待交叉复核和最终审核', short: '等待复核与审核', needsAction: false }
+  }
+  if (verdict === 'PASS') return { note: '等待最终确认', short: '等待最终确认', needsAction: false }
+  return { note: '只有提交记录，当前状态文件不在：可能还没开始或已归档', short: '缺少当前状态', needsAction: true }
+}
+
+function taskFailureReason(task, statusCode) {
+  if (statusCode === 'approved') return '-'
   if (task.lastBlockedCategory) return task.lastBlockedCategory
   const state = task.state
   if (state) {
     if (state.activation_pending_count > 0) return '任务信息没填齐'
     if (state.stale) return '已过期'
-    if (state.dispatch_count === 0) return '还没安排执行'
     if (state.last_verify_ok === false) return '检查或反向验证未通过'
     if (state.last_falsify_verdict && state.last_falsify_verdict !== 'meaningful') return '检查或反向验证未通过'
+    if (state.dispatch_count === 0) return '还没安排执行'
   }
+  if (statusCode === 'rejected') return '审核条件未满足'
   return '-'
+}
+
+function pendingSplitPercents(metrics = {}) {
+  const total = Number(metrics.pending_review) || 0
+  if (total <= 0) return { needsPct: '0%', idlePct: '0%' }
+  const needs = Math.max(0, Math.min(total, Number(metrics.pending_needs_action) || 0))
+  const needsRaw = Math.round((needs / total) * 1000) / 10
+  const idleRaw = Math.round((100 - needsRaw) * 10) / 10
+  return { needsPct: `${needsRaw}%`, idlePct: `${idleRaw}%` }
+}
+
+const COMPAT_LABELS = Object.freeze({
+  legacy_card_ts_fallback: '部分旧记录缺少任务卡号，已按会话时间就近兼容归并',
+})
+
+function compatibilitySummary(notes) {
+  if (!Array.isArray(notes) || !notes.length) return ''
+  const parts = notes
+    .filter((n) => n && n.code)
+    .map((n) => `${COMPAT_LABELS[n.code] || '部分旧记录已用兼容方式处理'}（${n.count} 条）`)
+  return parts.length ? `兼容说明：${parts.join('；')}。` : ''
+}
+
+function summaryStateLine(metrics = {}) {
+  const tasks = Number(metrics.tasks) || 0
+  if (tasks === 0) return '⏳ 没有任务记录'
+  const approved = Number(metrics.approved) || 0
+  const pending = Number(metrics.pending_review) || 0
+  const needs = Number(metrics.pending_needs_action) || 0
+  const idle = Number(metrics.pending_no_action) || 0
+  const rejected = Number(metrics.review_rejected) || 0
+  const pendingPart = `待审核 ${pending} 个（需要你处理 ${needs} 个、暂不用管 ${idle} 个）`
+  if (approved > 0) return `✅ 审核通过 ${approved} 个 · ${pendingPart} · ❌ 审核不通过 ${rejected} 个`
+  return `⏳ ${pendingPart} · 审核通过没有 · ❌ 审核不通过 ${rejected} 个`
 }
 
 function escapeMarkdownCell(value) {
@@ -932,7 +1042,7 @@ export function buildSummaryLines(model) {
     lines.push('🌙 这段时间还没有工作记录')
   } else {
     const metrics = m.metrics || {}
-    lines.push(`✅ 审核通过 ${metrics.approved ?? 0} 个 · ⏳ 未审核通过 ${metrics.unapproved ?? 0} 个`)
+    lines.push(summaryStateLine(metrics))
     const blocked = metrics.blocked ?? 0
     if (blocked > 0) {
       const top = (m.blocked_categories || []).find((x) => x.count > 0)
@@ -983,6 +1093,57 @@ function warningSummary(warnings) {
   return warnings.slice(0, 6).join('、')
 }
 
+function taskGroupDefs(model = {}) {
+  const metrics = model.metrics || {}
+  const groups = model.taskGroups || {}
+  const count = (key, fallback) => Number.isFinite(Number(groups[key])) ? Number(groups[key]) : Number(fallback ?? 0)
+  return [
+    { bucket: 'action', title: '需要你处理（待审核）', count: count('action', metrics.pending_needs_action) },
+    { bucket: 'progress', title: '处理中，暂不用管（待审核）', count: count('progress', 0) },
+    { bucket: 'test', title: '测试/占位记录（待审核，暂不用管）', count: count('test', 0) },
+    { bucket: 'rejected', title: '审核不通过', count: count('rejected', metrics.review_rejected) },
+    { bucket: 'approved', title: '审核通过（生效）', count: count('approved', metrics.approved) },
+  ]
+}
+
+function taskProgressText(task) {
+  return String(task.progress_note || task.progress_short || task.stage || '-').trim() || '-'
+}
+
+function renderTaskGroupsMarkdown(model) {
+  const tasks = Array.isArray(model.tasks) ? model.tasks : []
+  if (!model.detailTotal) return '本时段没有任务记录。\n'
+  const lines = []
+  if (model.detailTruncated) {
+    lines.push(`> 明细仅列出最近 ${tasks.length} 条任务，共 ${model.detailTotal} 条；以下分组标题按全量统计，行内容为最近样本，完整明细见报告文件。`, '')
+  }
+  const visibleByBucket = new Map()
+  for (const task of tasks) {
+    const key = task.bucket || (task.status_code === 'approved' ? 'approved' : task.status_code === 'rejected' ? 'rejected' : 'action')
+    if (!visibleByBucket.has(key)) visibleByBucket.set(key, [])
+    visibleByBucket.get(key).push(task)
+  }
+  for (const group of taskGroupDefs(model)) {
+    if (!group.count) continue
+    lines.push(`### ${group.title}（${group.count} 条）`, '')
+    const rows = visibleByBucket.get(group.bucket) || []
+    if (!rows.length) {
+      lines.push('最近明细样本中未包含此类任务，完整明细见报告文件。', '')
+      continue
+    }
+    lines.push('| 时间 | 对话 | 目标摘要 | 状态 | 进度/卡住原因 | 拦截/失败原因 |', '|---|---|---|---|---|---|')
+    for (const task of rows) {
+      const stage = task.stage && task.stage !== '已通过' && task.stage !== '待审' ? `（${task.stage}）` : ''
+      lines.push(
+        `| ${escapeMarkdownCell(task.time)} | ${escapeMarkdownCell(task.id_short)} | ${escapeMarkdownCell(task.goal || '-')} | ` +
+          `${escapeMarkdownCell(task.status + stage)} | ${escapeMarkdownCell(taskProgressText(task))} | ${escapeMarkdownCell(task.reason || '-')} |`,
+      )
+    }
+    lines.push('')
+  }
+  return lines.join('\n')
+}
+
 /** 渲染 Markdown 报告（HTML 与 Markdown 共用同一模型；本函数在 W1 先落地）。 */
 export function renderMarkdown(model) {
   const m = model || {}
@@ -1002,15 +1163,19 @@ export function renderMarkdown(model) {
     lines.push('- 报告正文不含用户原话、完整会话 ID、绝对路径、命令输出或凭据。')
     lines.push('- 报告保留：reports 目录按总计保留最近 30 份；数据截至生成时刻。')
     if (m.partial) lines.push(`- 读取警告：${warningSummary(m.warnings)}`)
+    const compat = compatibilitySummary(m.compatibilityNotes)
+    if (compat) lines.push(`- ${compat}`)
     return lines.join('\n') + '\n'
   }
 
   const metrics = m.metrics || {}
   const suggestions = Array.isArray(m.next_suggestions) ? m.next_suggestions : buildNextSuggestions(m)
+  const { needsPct, idlePct } = pendingSplitPercents(metrics)
   const oneLine =
     `这段时间共记录 ${metrics.conversations ?? 0} 个对话、${metrics.tasks ?? 0} 个任务；` +
-    `审核通过 ${metrics.approved ?? 0} 个，未审核通过 ${metrics.unapproved ?? 0} 个；` +
-    `拦下 ${metrics.blocked ?? 0} 次。`
+    `审核通过 ${metrics.approved ?? 0} 个，待审核 ${metrics.pending_review ?? 0} 个` +
+    `（需要你处理 ${metrics.pending_needs_action ?? 0} 个（${needsPct}）、暂不用管 ${metrics.pending_no_action ?? 0} 个（${idlePct}）），` +
+    `审核不通过 ${metrics.review_rejected ?? 0} 个；拦下 ${metrics.blocked ?? 0} 次。`
   lines.push('## 一句话总结', '', oneLine, '')
 
   lines.push('## 关键数字', '')
@@ -1022,7 +1187,8 @@ export function renderMarkdown(model) {
     ['检查通过', metrics.verify_passed === null ? '暂无历史检查记录' : (metrics.verify_passed ?? 0), '真实执行检查并通过的次数（旧记录暂无此事件）'],
     ['反向验证有效', metrics.reverse_verified ?? 0, '故意改坏一次后，检查能发现问题的次数'],
     ['审核通过', metrics.approved ?? 0, '按最终审核结果统计'],
-    ['未审核通过', metrics.unapproved ?? 0, '尚未审核通过、被拒或待跟进的记录'],
+    ['待审核', metrics.pending_review ?? 0, `其中需要你处理 ${metrics.pending_needs_action ?? 0} 条（${needsPct}）、暂不用管 ${metrics.pending_no_action ?? 0} 条（${idlePct}）`],
+    ['审核不通过', metrics.review_rejected ?? 0, '已有审核结论为不通过，需要调整后重新审核'],
     ['拦下操作', metrics.blocked ?? 0, '按规则被拦下的操作次数'],
   ]
   for (const [name, value, desc] of keys) {
@@ -1059,19 +1225,7 @@ export function renderMarkdown(model) {
   }
 
   lines.push('## 任务明细', '')
-  if (Array.isArray(m.tasks) && m.tasks.length) {
-    lines.push('| 时间 | 对话 | 目标摘要 | 状态 | 拦截/失败原因 |', '|---|---|---|---|---|')
-    for (const task of m.tasks) {
-      const stage = task.stage && task.stage !== '已通过' ? `（${task.stage}）` : ''
-      lines.push(
-        `| ${escapeMarkdownCell(task.time)} | ${escapeMarkdownCell(task.id_short)} | ${escapeMarkdownCell(task.goal || '-')} | ` +
-          `${escapeMarkdownCell(task.status + stage)} | ${escapeMarkdownCell(task.reason || '-')} |`,
-      )
-    }
-    lines.push('')
-  } else {
-    lines.push('本时段没有任务记录。', '')
-  }
+  lines.push(renderTaskGroupsMarkdown(m))
 
   lines.push('## 接下来可以问我', '')
   for (const item of suggestions) lines.push(`- ${item}`)
@@ -1082,6 +1236,8 @@ export function renderMarkdown(model) {
   lines.push('- 报告正文不含用户原话、完整会话 ID、绝对路径、命令输出或凭据；所有动态文本均已转义。')
   lines.push('- 报告保留：reports 目录按总计保留最近 30 份；数据截至生成时刻。')
   if (m.partial) lines.push(`- 读取警告：${warningSummary(m.warnings)}`)
+  const compat = compatibilitySummary(m.compatibilityNotes)
+  if (compat) lines.push(`- ${compat}`)
   return lines.join('\n') + '\n'
 }
 
@@ -1105,12 +1261,14 @@ export function aggregateReport({
   const rangeLabel = REPORT_RANGES[range].label
   const endMs = toMs(end) ?? toMs(now) ?? Date.now()
   const endDate = new Date(endMs)
+  const compatCounts = new Map()
+  const addCompat = (code) => compatCounts.set(code, (compatCounts.get(code) || 0) + 1)
 
   const rawEvents = []
   for (const raw of Array.isArray(events) ? events : []) {
     if (!raw || typeof raw !== 'object') continue
     const ts = toMs(raw.ts)
-    if (ts === null || ts > endMs) continue
+    if (ts === null || ts > endMs || ts < MIN_VALID_EVENT_TS) continue
     rawEvents.push({ ...raw, ts })
   }
   rawEvents.sort((a, b) => a.ts - b.ts)
@@ -1137,12 +1295,6 @@ export function aggregateReport({
     if (typeof w === 'string' && w && !seenWarnings.has(w)) {
       seenWarnings.add(w)
       warningList.push(w)
-    }
-  }
-  const addWarning = (code) => {
-    if (!seenWarnings.has(code)) {
-      seenWarnings.add(code)
-      warningList.push(code)
     }
   }
 
@@ -1188,7 +1340,7 @@ export function aggregateReport({
   const taskByKey = new Map()
   const tasksBySession = new Map()
   for (const event of taskEvents) {
-    // 专版口径：accepted 与 activation 都算任务记录；同会话同 card_ts 只算一条。
+    // accepted 与 activation 都算任务记录；同会话同 card_ts 只算一条。
     let key = taskKeyForAccepted(event)
     if (event.kind === 'activation' && !event.card_ts) {
       const list = tasksBySession.get(event.sessionKey) || []
@@ -1201,7 +1353,11 @@ export function aggregateReport({
       existing.last_activity_ts = Math.max(existing.last_activity_ts, event.ts)
       continue
     }
-    const state = findStateForTask({ sessionKey: event.sessionKey, card_ts: event.card_ts || null }, stateMap, statesBySession)
+    const state = findStateForTask(
+      { sessionKey: event.sessionKey, card_ts: event.card_ts || null, accepted_ts: event.ts },
+      stateMap,
+      statesBySession,
+    )
     const task = {
       key,
       sessionKey: event.sessionKey,
@@ -1212,10 +1368,11 @@ export function aggregateReport({
       goal: state?.goal || event.goal || '',
       state: state || null,
       resolutionVerdict: null,
+      resolutionTs: null,
       lastBlockedCategory: null,
       legacyNoCardTs: !event.card_ts,
     }
-    if (task.legacyNoCardTs) addWarning('legacy_card_ts_fallback')
+    if (task.legacyNoCardTs) addCompat('legacy_card_ts_fallback')
     tasks.push(task)
     taskByKey.set(key, task)
     if (event.conversationEligible !== false) taskSessions.add(event.sessionKey)
@@ -1233,12 +1390,13 @@ export function aggregateReport({
       // 有 card_ts 的旧事件不跨卡猜测；直接传入的夹具可能缺 accepted 对应卡。
       return null
     }
+    // 旧事件缺少 card_ts：按同会话时间就近归属，不套到尚未接受的卡。
     let picked = null
     for (const t of list) {
       if (t.accepted_ts <= event.ts) picked = t
       else break
     }
-    if (picked && event.type === 'resolution') addWarning('legacy_card_ts_fallback')
+    if (picked && event.type === 'resolution') addCompat('legacy_card_ts_fallback')
     return picked
   }
 
@@ -1246,6 +1404,7 @@ export function aggregateReport({
     const task = findTaskForEvent(event)
     if (!task) continue
     task.resolutionVerdict = event.verdict
+    task.resolutionTs = event.ts
     task.last_activity_ts = Math.max(task.last_activity_ts, event.ts)
   }
   for (const event of blockedEvents) {
@@ -1277,11 +1436,43 @@ export function aggregateReport({
     verifyPassed = verifyEvents.filter((e) => e.ok === true).length
   }
 
-  const approvedCount = tasks.filter((task) => {
-    if (task.resolutionVerdict === 'PASS') return true
-    if (task.resolutionVerdict === null && task.state && task.state.verdict === 'PASS' && !task.state.stale) return true
-    return false
-  }).length
+  // 状态只计算一次：指标、待审核拆分、趋势 daily approved 与任务明细都读这一份结果。
+  const classified = tasks.map((task) => {
+    const classification = classifyTask(task)
+    const progress = taskProgress(task, classification.statusCode, classification.verdict)
+    const goal = task.goal || ''
+    const bucket = classification.statusCode === 'approved'
+      ? 'approved'
+      : classification.statusCode === 'rejected'
+        ? 'rejected'
+        : isTestOrPlaceholderGoal(goal)
+          ? 'test'
+          : progress.needsAction ? 'action' : 'progress'
+    const state = task.state
+    const row = {
+      id_short: task.id_short,
+      goal: sanitizeGoal(goal || ''),
+      status: TASK_STATUS_LABELS[classification.statusCode],
+      status_code: classification.statusCode,
+      bucket,
+      stage: pickStage(task, classification),
+      reason: taskFailureReason(task, classification.statusCode),
+      progress_note: progress.note,
+      progress_short: progress.short,
+      time: formatLocalMinute(new Date(task.last_activity_ts)),
+      source: state ? 'state' : 'log',
+    }
+    return { task, classification, progress, bucket, row }
+  })
+
+  const approvedCount = classified.filter((x) => x.classification.statusCode === 'approved').length
+  const pendingRows = classified.filter((x) => x.classification.statusCode === 'pending')
+  const pendingReview = pendingRows.length
+  const pendingNeedsAction = pendingRows.filter((x) => x.bucket === 'action').length
+  const pendingNoAction = Math.max(0, pendingReview - pendingNeedsAction)
+  const reviewRejected = classified.filter((x) => x.classification.statusCode === 'rejected').length
+  const taskGroups = { action: 0, progress: 0, test: 0, rejected: 0, approved: 0 }
+  for (const item of classified) taskGroups[item.bucket] = (taskGroups[item.bucket] || 0) + 1
 
   const metrics = {
     conversations: taskSessions.size,
@@ -1290,7 +1481,11 @@ export function aggregateReport({
     verify_passed: verifyPassed,
     reverse_verified: reverseVerified,
     approved: approvedCount,
-    unapproved: Math.max(0, tasks.length - approvedCount),
+    pending_review: pendingReview,
+    pending_needs_action: pendingNeedsAction,
+    pending_no_action: pendingNoAction,
+    review_rejected: reviewRejected,
+    unapproved: pendingReview + reviewRejected,
     blocked: blockedEvents.length,
   }
   const empty =
@@ -1323,8 +1518,10 @@ export function aggregateReport({
       if (point && point[field] !== null) point[field] += amount
     }
     for (const task of tasks) bump(task.accepted_ts, 'new_tasks')
-    for (const event of resolutionEvents) {
-      if (event.verdict === 'PASS') bump(event.ts, 'approved')
+    for (const item of classified) {
+      if (item.classification.statusCode !== 'approved') continue
+      const ts = item.task.resolutionTs || item.task.accepted_ts
+      bump(ts, 'approved')
     }
     for (const event of blockedEvents) bump(event.ts, 'blocked')
     if (verifyAvailable) {
@@ -1333,30 +1530,21 @@ export function aggregateReport({
     trend = days.map((key) => dayMap.get(key))
   }
 
-  const orderedTasks = [...tasks].sort((a, b) => {
-    if (b.last_activity_ts !== a.last_activity_ts) return b.last_activity_ts - a.last_activity_ts
-    return a.key < b.key ? -1 : a.key > b.key ? 1 : 0
+  const ordered = [...classified].sort((a, b) => {
+    if (b.task.last_activity_ts !== a.task.last_activity_ts) return b.task.last_activity_ts - a.task.last_activity_ts
+    return a.task.key < b.task.key ? -1 : a.task.key > b.task.key ? 1 : 0
   })
-  const taskRows = orderedTasks.map((task) => {
-    const approved = task.resolutionVerdict === 'PASS' ||
-      (task.resolutionVerdict === null && task.state && task.state.verdict === 'PASS' && !task.state.stale)
-    const state = task.state
-    const source = state ? 'state' : 'log'
-    const goal = task.goal || ''
-    return {
-      id_short: task.id_short,
-      goal: sanitizeGoal(goal || ''),
-      status: approved ? '审核通过' : '未审核通过',
-      stage: pickStage(task, approved),
-      reason: taskFailureReason(task),
-      time: formatLocalMinute(new Date(task.last_activity_ts)),
-      source,
-    }
-  })
+  const detailTotal = ordered.length
+  const detailTruncated = detailTotal > REPORT_DETAIL_LIMIT
+  const taskRows = ordered.slice(0, REPORT_DETAIL_LIMIT).map((item) => item.row)
 
   const platforms = [...platformCounts.entries()]
     .map(([key, count]) => ({ name: platformDisplay(key), count }))
     .sort((a, b) => b.count - a.count || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
+
+  const compatibilityNotes = [...compatCounts.entries()]
+    .sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0))
+    .map(([code, count]) => ({ code, count }))
 
   const model = {
     ok: true,
@@ -1374,14 +1562,19 @@ export function aggregateReport({
     trend,
     trend_truncated: trendTruncated,
     tasks: taskRows,
+    detailTotal,
+    detailTruncated,
+    taskGroups,
     empty,
     partial: Boolean(partial) || warningList.length > 0,
     warnings: warningList,
+    compatibilityNotes,
   }
   model.next_suggestions = buildNextSuggestions(model)
   model.summary_lines = buildSummaryLines(model)
   return model
 }
+
 function escapeHtml(value) {
   return String(value ?? '')
     .replace(/&/g, '&amp;')
@@ -1445,20 +1638,43 @@ function renderTrendSvg(trend) {
   return `<svg class="trend" viewBox="0 0 ${width} ${height}" role="img" aria-label="每天的变化趋势"><g>${grid}</g>${bars}</svg>`
 }
 
-function renderTasksHtml(tasks) {
-  if (!Array.isArray(tasks) || !tasks.length) return '<p class="muted">本时段没有任务记录。</p>'
+function renderTaskTableHtml(tasks) {
   const rows = tasks.map((task) => {
-    const stage = task.stage && task.stage !== '已通过' ? `<span class="stage">(${escapeHtml(task.stage)})</span>` : ''
-    const cls = task.status === '审核通过' ? 'pass' : 'pending'
+    const stage = task.stage && task.stage !== '已通过' && task.stage !== '待审' ? `<span class="stage">(${escapeHtml(task.stage)})</span>` : ''
+    const cls = task.status_code === 'approved' ? 'pass' : task.status_code === 'rejected' ? 'reject' : 'pending'
     return `<tr>
       <td data-label="时间">${escapeHtml(task.time)}</td>
       <td data-label="对话">${escapeHtml(task.id_short)}</td>
       <td data-label="目标摘要" class="goal">${escapeHtml(task.goal || '-')}</td>
       <td data-label="状态"><span class="badge ${cls}">${escapeHtml(task.status)}</span>${stage}</td>
+      <td data-label="进度/卡住原因">${escapeHtml(taskProgressText(task))}</td>
       <td data-label="拦截/失败原因">${escapeHtml(task.reason || '-')}</td>
     </tr>`
   }).join('')
-  return `<div class="table-wrap"><table class="tasks"><thead><tr><th>时间</th><th>对话</th><th>目标摘要</th><th>状态</th><th>拦截/失败原因</th></tr></thead><tbody>${rows}</tbody></table></div>`
+  return `<div class="table-wrap"><table class="tasks"><thead><tr><th>时间</th><th>对话</th><th>目标摘要</th><th>状态</th><th>进度/卡住原因</th><th>拦截/失败原因</th></tr></thead><tbody>${rows}</tbody></table></div>`
+}
+
+function renderTasksHtml(model) {
+  const tasks = Array.isArray(model.tasks) ? model.tasks : []
+  if (!model.detailTotal) return '<p class="muted">本时段没有任务记录。</p>'
+  const byBucket = new Map()
+  for (const task of tasks) {
+    const key = task.bucket || (task.status_code === 'approved' ? 'approved' : task.status_code === 'rejected' ? 'rejected' : 'action')
+    if (!byBucket.has(key)) byBucket.set(key, [])
+    byBucket.get(key).push(task)
+  }
+  const parts = []
+  if (model.detailTruncated) {
+    parts.push(`<p class="note">明细仅列出最近 ${tasks.length} 条任务，共 ${model.detailTotal} 条；以下分组标题按全量统计，行内容为最近样本，完整明细见报告文件。</p>`)
+  }
+  for (const group of taskGroupDefs(model)) {
+    if (!group.count) continue
+    const rows = byBucket.get(group.bucket) || []
+    parts.push(`<div class="task-group"><h3>${escapeHtml(group.title)}（${group.count} 条）</h3>`)
+    parts.push(rows.length ? renderTaskTableHtml(rows) : '<p class="muted">最近明细样本中未包含此类任务，完整明细见报告文件。</p>')
+    parts.push('</div>')
+  }
+  return parts.join('')
 }
 
 /** 渲染自包含 HTML 报告：内联 CSS/SVG、CSP、无外部资源、无 script/iframe/link，支持窄屏与深色模式。 */
@@ -1469,17 +1685,23 @@ export function renderHtml(model) {
   const style = `
 :root{color-scheme:light dark;--bg:#f6f7f9;--card:#fff;--fg:#18202a;--muted:#5d6876;--line:#dce2ea;--accent:#0f6b5c;--warn:#b14b16;--pass:#0c6b3f;--pending:#8a5a00}
 @media (prefers-color-scheme:dark){:root{--bg:#101418;--card:#171d24;--fg:#e8edf2;--muted:#a8b3bf;--line:#2b3540;--accent:#43c3ad;--warn:#ff9a62;--pass:#5fd296;--pending:#ffd166}}
-*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.65 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif}.wrap{max-width:1040px;margin:0 auto;padding:20px 16px 40px}h1{font-size:1.55rem;margin:0 0 8px;line-height:1.3}h2{font-size:1.12rem;margin:26px 0 12px;border-bottom:1px solid var(--line);padding-bottom:6px}.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px;margin:14px 0}.meta{color:var(--muted);font-size:.9rem}.muted{color:var(--muted)}.one{font-weight:600}.stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px}.stat{border:1px solid var(--line);border-radius:10px;padding:12px}.stat .k{color:var(--muted);font-size:.84rem}.stat .v{font-size:1.45rem;font-weight:700;margin:2px 0}.stat .d{color:var(--muted);font-size:.78rem;line-height:1.45}.note{color:var(--muted);font-size:.84rem}.badge{display:inline-block;border-radius:999px;padding:1px 8px;font-size:.82rem;border:1px solid currentColor}.badge.pass{color:var(--pass)}.badge.pending{color:var(--pending)}.stage{color:var(--muted);font-size:.82rem;margin-left:4px}.table-wrap{overflow:auto}.trend{width:100%;height:auto;display:block}.trend .grid{stroke:var(--line);stroke-width:1}.trend .axis{fill:var(--muted);font-size:11px}.trend .bar{opacity:.9}.trend .bar.tasks{fill:var(--accent)}.trend .bar.approved{fill:var(--pass)}.trend .bar.blocked{fill:var(--warn)}.legend{display:flex;gap:14px;flex-wrap:wrap;font-size:.84rem;color:var(--muted);margin:6px 0 10px}.dot{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:5px}.dot.t{background:var(--accent)}.dot.a{background:var(--pass)}.dot.b{background:var(--warn)}table{width:100%;border-collapse:collapse;font-size:.9rem}th,td{padding:8px 10px;border-bottom:1px solid var(--line);text-align:left;vertical-align:top;overflow-wrap:anywhere}th{color:var(--muted);font-weight:600}td.goal{max-width:340px}.foot{font-size:.82rem;color:var(--muted)}.foot li{margin:4px 0}ul.suggest{margin:6px 0 0;padding-left:20px}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.65 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif}.wrap{max-width:1040px;margin:0 auto;padding:20px 16px 40px}h1{font-size:1.55rem;margin:0 0 8px;line-height:1.3}h2{font-size:1.12rem;margin:26px 0 12px;border-bottom:1px solid var(--line);padding-bottom:6px}.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px;margin:14px 0}.meta{color:var(--muted);font-size:.9rem}.muted{color:var(--muted)}.one{font-weight:600}.stats{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}.stat{border:1px solid var(--line);border-radius:10px;padding:12px}.stat .k{color:var(--muted);font-size:.84rem}.stat .v{font-size:1.45rem;font-weight:700;margin:2px 0}.stat .d{color:var(--muted);font-size:.78rem;line-height:1.45}.note{color:var(--muted);font-size:.84rem}.badge{display:inline-block;border-radius:999px;padding:1px 8px;font-size:.82rem;border:1px solid currentColor}.badge.pass{color:var(--pass)}.badge.pending{color:var(--pending)}.badge.reject{color:var(--warn)}.stage{color:var(--muted);font-size:.82rem;margin-left:4px}.task-group{margin-top:14px}.task-group h3{font-size:.98rem;margin:14px 0 6px}.table-wrap{overflow:auto}.trend{width:100%;height:auto;display:block}.trend .grid{stroke:var(--line);stroke-width:1}.trend .axis{fill:var(--muted);font-size:11px}.trend .bar{opacity:.9}.trend .bar.tasks{fill:var(--accent)}.trend .bar.approved{fill:var(--pass)}.trend .bar.blocked{fill:var(--warn)}.legend{display:flex;gap:14px;flex-wrap:wrap;font-size:.84rem;color:var(--muted);margin:6px 0 10px}.dot{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:5px}.dot.t{background:var(--accent)}.dot.a{background:var(--pass)}.dot.b{background:var(--warn)}table{width:100%;border-collapse:collapse;font-size:.9rem}th,td{padding:8px 10px;border-bottom:1px solid var(--line);text-align:left;vertical-align:top;overflow-wrap:anywhere}th{color:var(--muted);font-weight:600}td.goal{max-width:340px}.foot{font-size:.82rem;color:var(--muted)}.foot li{margin:4px 0}ul.suggest{margin:6px 0 0;padding-left:20px}
 @media (max-width:640px){.wrap{padding:14px 12px 32px}.stats{grid-template-columns:repeat(2,minmax(0,1fr))}table.tasks thead{display:none}table.tasks,table.tasks tbody,table.tasks tr,table.tasks td{display:block;width:100%}table.tasks tr{border:1px solid var(--line);border-radius:10px;margin:0 0 10px;padding:6px 10px}table.tasks td{border:0;padding:5px 0}table.tasks td[data-label]::before{content:attr(data-label) "：";color:var(--muted);font-size:.82rem}}
 `
   const head = `<meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escapeHtml(title)}</title><style>${style}</style>`
   const meta = `<p class="meta">统计范围：${escapeHtml(label)}（${escapeHtml(m.period?.start_local || '')} 至 ${escapeHtml(m.period?.end_local || '')}）<br>生成时间：${escapeHtml(m.period?.end_local || '')}<br>数据范围：本机全部 Carlos 记录（按当前保留的任务状态与可用审计日志统计）</p>`
   if (m.empty) {
-    return `<!doctype html><html lang="zh-CN"><head>${head}</head><body><div class="wrap"><h1>${escapeHtml(title)}</h1>${meta}<div class="card"><p>本时段没有记录。</p><p class="muted">依据本机当前保留的任务状态与可用审计日志只读统计；没有记录时不堆砌 0 指标与空图表。</p></div><ul class="foot"><li>报告正文不含用户原话、完整会话 ID、绝对路径、命令输出或凭据。</li><li>报告保留：reports 目录按总计保留最近 30 份；数据截至生成时刻。</li>${m.partial ? `<li>读取警告：${escapeHtml(warningSummary(m.warnings))}</li>` : ''}</ul></div></body></html>`
+    const compatEmpty = compatibilitySummary(m.compatibilityNotes)
+    return `<!doctype html><html lang="zh-CN"><head>${head}</head><body><div class="wrap"><h1>${escapeHtml(title)}</h1>${meta}<div class="card"><p>本时段没有记录。</p><p class="muted">依据本机当前保留的任务状态与可用审计日志只读统计；没有记录时不堆砌 0 指标与空图表。</p></div><ul class="foot"><li>报告正文不含用户原话、完整会话 ID、绝对路径、命令输出或凭据。</li><li>报告保留：reports 目录按总计保留最近 30 份；数据截至生成时刻。</li>${m.partial ? `<li>读取警告：${escapeHtml(warningSummary(m.warnings))}</li>` : ''}${compatEmpty ? `<li>${escapeHtml(compatEmpty)}</li>` : ''}</ul></div></body></html>`
   }
   const metrics = m.metrics || {}
   const suggestions = Array.isArray(m.next_suggestions) ? m.next_suggestions : buildNextSuggestions(m)
-  const oneLine = `这段时间共记录 ${metrics.conversations ?? 0} 个对话、${metrics.tasks ?? 0} 个任务；审核通过 ${metrics.approved ?? 0} 个，未审核通过 ${metrics.unapproved ?? 0} 个；拦下 ${metrics.blocked ?? 0} 次。`
+  const { needsPct, idlePct } = pendingSplitPercents(metrics)
+  const oneLine =
+    `这段时间共记录 ${metrics.conversations ?? 0} 个对话、${metrics.tasks ?? 0} 个任务；` +
+    `审核通过 ${metrics.approved ?? 0} 个，待审核 ${metrics.pending_review ?? 0} 个` +
+    `（需要你处理 ${metrics.pending_needs_action ?? 0} 个（${needsPct}）、暂不用管 ${metrics.pending_no_action ?? 0} 个（${idlePct}）），` +
+    `审核不通过 ${metrics.review_rejected ?? 0} 个；拦下 ${metrics.blocked ?? 0} 次。`
   const statDefs = [
     ['对话数', metrics.conversations ?? 0, '有记录的不同对话数'],
     ['任务记录', metrics.tasks ?? 0, '登记了目标与验收的任务数'],
@@ -1487,7 +1709,8 @@ export function renderHtml(model) {
     ['检查通过', metrics.verify_passed === null ? '暂无历史检查记录' : (metrics.verify_passed ?? 0), '真实执行检查并通过的次数（旧记录暂无此事件）'],
     ['反向验证有效', metrics.reverse_verified ?? 0, '故意改坏一次后，检查能发现问题的次数'],
     ['审核通过', metrics.approved ?? 0, '按最终审核结果统计'],
-    ['未审核通过', metrics.unapproved ?? 0, '尚未审核通过、被拒或待跟进的记录'],
+    ['待审核', metrics.pending_review ?? 0, `其中需要你处理 ${metrics.pending_needs_action ?? 0} 条（${needsPct}）、暂不用管 ${metrics.pending_no_action ?? 0} 条（${idlePct}）`],
+    ['审核不通过', metrics.review_rejected ?? 0, '已有审核结论为不通过，需要调整后重新审核'],
     ['拦下操作', metrics.blocked ?? 0, '按规则被拦下的操作次数'],
   ]
   const statsHtml = statDefs.map(([k, v, d]) => `<div class="stat"><div class="k">${escapeHtml(k)}</div><div class="v">${escapeHtml(v)}</div><div class="d">${escapeHtml(d)}</div></div>`).join('')
@@ -1511,7 +1734,9 @@ export function renderHtml(model) {
     '报告保留：reports 目录按总计保留最近 30 份；数据截至生成时刻。',
   ]
   if (m.partial) footLines.push(`读取警告：${warningSummary(m.warnings)}`)
-  return `<!doctype html><html lang="zh-CN"><head>${head}</head><body><div class="wrap"><h1>${escapeHtml(title)}</h1>${meta}${m.partial ? '<p class="note">部分记录读取受限，以下指标仅基于可用记录。</p>' : ''}<div class="card"><h2>一句话总结</h2><p class="one">${escapeHtml(oneLine)}</p></div><div class="card"><h2>关键数字</h2><div class="stats">${statsHtml}</div>${platformHtml}</div><div class="card"><h2>每天的变化</h2>${trendHtml}</div><div class="card"><h2>被拦下的原因</h2>${blockedHtml}</div><div class="card"><h2>任务明细</h2>${renderTasksHtml(m.tasks)}</div><div class="card"><h2>接下来可以问我</h2><ul class="suggest">${suggestions.map((s) => `<li>${escapeHtml(s)}</li>`).join('')}</ul></div><ul class="foot">${footLines.map((x) => `<li>${escapeHtml(x)}</li>`).join('')}</ul></div></body></html>`
+  const compat = compatibilitySummary(m.compatibilityNotes)
+  if (compat) footLines.push(compat)
+  return `<!doctype html><html lang="zh-CN"><head>${head}</head><body><div class="wrap"><h1>${escapeHtml(title)}</h1>${meta}${m.partial ? '<p class="note">部分记录读取受限，以下指标仅基于可用记录。</p>' : ''}<div class="card"><h2>一句话总结</h2><p class="one">${escapeHtml(oneLine)}</p></div><div class="card"><h2>关键数字</h2><div class="stats">${statsHtml}</div>${platformHtml}</div><div class="card"><h2>每天的变化</h2>${trendHtml}</div><div class="card"><h2>被拦下的原因</h2>${blockedHtml}</div><div class="card"><h2>任务明细（共 ${m.detailTotal ?? (Array.isArray(m.tasks) ? m.tasks.length : 0)} 条）</h2>${renderTasksHtml(m)}</div><div class="card"><h2>接下来可以问我</h2><ul class="suggest">${suggestions.map((s) => `<li>${escapeHtml(s)}</li>`).join('')}</ul></div><ul class="foot">${footLines.map((x) => `<li>${escapeHtml(x)}</li>`).join('')}</ul></div></body></html>`
 }
 
 function expandHomePath(p) {
@@ -1728,8 +1953,11 @@ export function generateWorkflowReport({ range: rangeInput = 'today', format: fo
     metrics: modelForReply.metrics,
     summary_lines: modelForReply.summary_lines,
     next_suggestions: modelForReply.next_suggestions,
+    detail_total: modelForReply.detailTotal,
+    detail_truncated: modelForReply.detailTruncated,
     empty: modelForReply.empty,
     partial: modelForReply.partial,
     warnings: modelForReply.warnings,
+    compatibility_notes: modelForReply.compatibilityNotes || [],
   }
 }

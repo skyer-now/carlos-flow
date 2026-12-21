@@ -315,16 +315,23 @@ test('聚合指标、拦截分类、任务明细与 Markdown 共用模型', () =
   assert.equal(s1Task.source, 'state')
   const s2Task = model.tasks.find((t) => t.goal.startsWith('更新文档'))
   assert.ok(s2Task)
-  assert.equal(s2Task.status, '未审核通过')
+  assert.equal(s2Task.status, '审核不通过')
+  assert.equal(s2Task.status_code, 'rejected')
+  assert.equal(s2Task.bucket, 'rejected')
   assert.equal(s2Task.stage, '已裁定 DIRECTION')
   const s3Task = model.tasks.find((t) => t.goal.startsWith('仅日志任务'))
   assert.ok(s3Task)
   assert.equal(s3Task.stage, '仅日志记录')
   assert.equal(s3Task.source, 'log')
+  assert.equal(model.metrics.pending_review, 0)
+  assert.equal(model.metrics.pending_needs_action, 0)
+  assert.equal(model.metrics.pending_no_action, 0)
+  assert.equal(model.metrics.review_rejected, 1)
+  assert.equal(model.metrics.unapproved, 1)
 
   // 摘要：固定信息块顺序，不出现内部字段，不包含敏感内容
   assert.match(model.summary_lines[0], /^📊 今天的工作流报告 · 截至 12-21 09:30$/)
-  assert.match(model.summary_lines[1], /^✅ 审核通过 2 个 · ⏳ 未审核通过 1 个$/)
+  assert.match(model.summary_lines[1], /^✅ 审核通过 2 个 · 待审核 0 个（需要你处理 0 个、暂不用管 0 个） · ❌ 审核不通过 1 个$/)
   assert.match(model.summary_lines[2], /^🛡️ 拦下 7 次：改了允许范围外的文件$/)
   assert.match(model.summary_lines[3], /^💡 还可以问我：看最近三天、看最近一周，或换成 Markdown$/)
   assert.equal(model.summary_lines.join('\n').includes('completed_ok'), false)
@@ -405,7 +412,7 @@ test('动态引导：范围/格式/空数据变化且不超过 3 条', () => {
   }
 })
 
-test('历史缺 card_ts：按会话+时间兼容归并并标记 partial', () => {
+test('历史缺 card_ts：按会话+时间兼容归并并记兼容说明，不标 partial', () => {
   const rows = [
     // 旧事件没有 card_ts
     baseEvent('decision', 'accepted', 'legacy-sid', localIso(2026, 12, 21, 8, 0), { goal: '旧任务' }),
@@ -419,10 +426,14 @@ test('历史缺 card_ts：按会话+时间兼容归并并标记 partial', () => 
   })
   assert.equal(model.metrics.tasks, 1)
   assert.equal(model.metrics.approved, 1)
-  assert.equal(model.partial, true)
-  assert.ok(model.warnings.some((w) => w.startsWith('legacy_card_ts_fallback')))
+  assert.equal(model.partial, false)
+  assert.equal(model.warnings.some((w) => w.startsWith('legacy_card_ts_fallback')), false)
+  assert.ok(model.compatibilityNotes.some((n) => n.code === 'legacy_card_ts_fallback' && n.count >= 1))
   assert.equal(model.tasks[0].status, '审核通过')
   assert.equal(model.tasks[0].stage, '仅日志记录')
+  const md = renderMarkdown(model)
+  assert.match(md, /兼容说明：部分旧记录缺少任务卡号/)
+  assert.equal(md.includes('部分记录读取受限'), false)
 })
 
 test('超过 300 个会话仍全量统计；无 verify_result 时检查通过为 null', () => {
@@ -441,11 +452,123 @@ test('超过 300 个会话仍全量统计；无 verify_result 时检查通过为
   assert.equal(model.metrics.conversations, 305)
   assert.equal(model.metrics.tasks, 305)
   assert.equal(model.metrics.approved, 0)
+  assert.equal(model.metrics.pending_review, 305)
+  assert.equal(model.metrics.review_rejected, 0)
   assert.equal(model.metrics.unapproved, 305)
   assert.equal(model.metrics.verify_passed, null)
   assert.equal(model.trend[0].verify_passed, null)
+  assert.equal(model.detailTotal, 305)
+  assert.equal(model.detailTruncated, true)
+  assert.equal(model.tasks.length, 300, '明细文件只保留最近 300 条')
   const md = renderMarkdown(model)
   assert.ok(md.includes('暂无历史检查记录'))
+  assert.ok(md.includes('明细仅列出最近 300 条任务，共 305 条'))
+  assert.ok(md.includes('需要你处理（待审核）（305 条）'))
+})
+
+test('三态口径与待审核拆分：待审核/审核通过/审核不通过、需要你处理与暂不用管及占比', () => {
+  const tsBase = new Date(2026, 11, 21, 8, 0, 0).getTime()
+  const mk = (i) => new Date(tsBase + i * 1000).toISOString()
+  const rows = [
+    baseEvent('decision', 'accepted', 'tri-a', mk(1), { goal: '待补任务', card_ts: 5001 }),
+    baseEvent('decision', 'accepted', 'tri-p', mk(2), { goal: '等待复核任务', card_ts: 5002 }),
+    baseEvent('decision', 'accepted', 'tri-t', mk(3), { goal: '测试占位任务', card_ts: 5003 }),
+    baseEvent('decision', 'accepted', 'tri-ok', mk(4), { goal: '通过任务', card_ts: 5004 }),
+    baseEvent('decision', 'accepted', 'tri-rej', mk(5), { goal: '驳回任务', card_ts: 5005 }),
+    baseEvent('resolution', 'verdict', 'tri-rej', mk(6), { verdict: 'DIRECTION', card_ts: 5005 }),
+  ]
+  const auditDir = makeDir('tri-audit')
+  writeJsonl(path.join(auditDir, '2026-12-21.jsonl'), rows)
+  const runsDir = makeDir('tri-runs')
+  const put = (dir, state) => {
+    fs.mkdirSync(path.join(runsDir, dir), { recursive: true })
+    fs.writeFileSync(path.join(runsDir, dir, 'state.json'), JSON.stringify(state))
+  }
+  put('tri-a', { card_ts: 5001, card: { goal: '待补任务' }, activation_pending: ['scope'], dispatch_count: 0 })
+  put('tri-p', { card_ts: 5002, card: { goal: '等待复核任务' }, activation_pending: [], dispatch_count: 1, last_verify: { ok: true } })
+  put('tri-t', { card_ts: 5003, card: { goal: '测试占位任务' }, activation_pending: [], dispatch_count: 0 })
+  put('tri-ok', { card_ts: 5004, card: { goal: '通过任务' }, activation_pending: [], dispatch_count: 1, verdict: 'PASS' })
+  put('tri-rej', { card_ts: 5005, card: { goal: '驳回任务' }, activation_pending: [], dispatch_count: 1, verdict: 'DIRECTION' })
+  const period = resolveReportPeriod('today', new Date(2026, 11, 21, 9, 30))
+  const audit = collectAuditEvents({ auditDir, start: period.start_ms, end: period.end_ms })
+  const snapshots = collectStateSnapshots({ runsDir })
+  const model = aggregateReport({
+    events: audit.events, states: snapshots.states, start: period.start_ms, end: period.end_ms,
+    range: 'today', now: period.end, partial: audit.partial || snapshots.partial,
+    warnings: [...audit.warnings, ...snapshots.warnings],
+  })
+  assert.equal(model.metrics.tasks, 5)
+  assert.equal(model.metrics.approved, 1)
+  assert.equal(model.metrics.pending_review, 3)
+  assert.equal(model.metrics.pending_needs_action, 1)
+  assert.equal(model.metrics.pending_no_action, 2)
+  assert.equal(model.metrics.review_rejected, 1)
+  assert.equal(model.metrics.unapproved, 4)
+  assert.equal(model.metrics.pending_needs_action + model.metrics.pending_no_action, model.metrics.pending_review)
+  const byGoal = Object.fromEntries(model.tasks.map((t) => [t.goal, t]))
+  assert.equal(byGoal['待补任务'].status, '待审核')
+  assert.equal(byGoal['待补任务'].bucket, 'action')
+  assert.equal(byGoal['待补任务'].reason, '任务信息没填齐')
+  assert.match(byGoal['待补任务'].progress_note, /任务信息待补齐/)
+  assert.equal(byGoal['等待复核任务'].bucket, 'progress')
+  assert.equal(byGoal['等待复核任务'].status_code, 'pending')
+  assert.equal(byGoal['测试占位任务'].bucket, 'test')
+  assert.equal(byGoal['通过任务'].status, '审核通过')
+  assert.equal(byGoal['驳回任务'].status, '审核不通过')
+  assert.equal(byGoal['驳回任务'].bucket, 'rejected')
+  assert.equal(model.summary_lines[1], '✅ 审核通过 1 个 · 待审核 3 个（需要你处理 1 个、暂不用管 2 个） · ❌ 审核不通过 1 个')
+  const md = renderMarkdown(model)
+  assert.match(md, /需要你处理 1 条（33\.3%）/)
+  assert.match(md, /暂不用管 2 条（66\.7%）/)
+  assert.match(md, /### 需要你处理（待审核）（1 条）/)
+  assert.match(md, /### 测试\/占位记录（待审核，暂不用管）（1 条）/)
+  assert.match(md, /### 审核不通过（1 条）/)
+  assert.match(md, /### 审核通过（生效）（1 条）/)
+  const html = renderHtml(model)
+  assert.ok(html.includes('其中需要你处理 1 条（33.3%）、暂不用管 2 条（66.7%）'))
+  assert.ok(html.includes('需要你处理（待审核）'))
+  assert.ok(html.includes('测试/占位记录（待审核，暂不用管）'))
+})
+
+test('旧卡按时间就近匹配：同会话多张旧卡不串状态，旧裁定按时间归属', () => {
+  const now = new Date(2026, 11, 21, 9, 30)
+  const period = resolveReportPeriod('today', now)
+  const t1 = now.getTime() - 60_000
+  const t2 = now.getTime() - 30_000
+  const rows = [
+    baseEvent('decision', 'accepted', 'multi-old', new Date(t1 + 100).toISOString(), { goal: '旧卡一' }),
+    baseEvent('decision', 'accepted', 'multi-old', new Date(t2 + 100).toISOString(), { goal: '旧卡二' }),
+    baseEvent('resolution', 'verdict', 'multi-old', new Date(t2 + 2000).toISOString(), { verdict: 'PASS' }),
+  ]
+  const auditDir = makeDir('multi-old-audit')
+  writeJsonl(path.join(auditDir, '2026-12-21.jsonl'), rows)
+  const runsDir = makeDir('multi-old-runs')
+  const put = (dir, state) => {
+    fs.mkdirSync(path.join(runsDir, dir), { recursive: true })
+    fs.writeFileSync(path.join(runsDir, dir, 'state.json'), JSON.stringify(state))
+  }
+  put('multi-old', { card_ts: t1 + 100, card: { goal: '旧卡一' }, activation_pending: ['scope'], dispatch_count: 0 })
+  put('multi-old_ab12cd34', { card_ts: t2 + 100, card: { goal: '旧卡二' }, activation_pending: [], dispatch_count: 1, verdict: null })
+  const audit = collectAuditEvents({ auditDir, start: period.start_ms, end: period.end_ms })
+  const snapshots = collectStateSnapshots({ runsDir })
+  const model = aggregateReport({
+    events: audit.events, states: snapshots.states, start: period.start_ms, end: period.end_ms,
+    range: 'today', now: period.end, partial: audit.partial || snapshots.partial,
+    warnings: [...audit.warnings, ...snapshots.warnings],
+  })
+  assert.equal(model.metrics.tasks, 2)
+  const one = model.tasks.find((t) => t.goal === '旧卡一')
+  const two = model.tasks.find((t) => t.goal === '旧卡二')
+  assert.ok(one && two)
+  assert.equal(one.status, '待审核', '第一张旧卡绑定自己的待补状态')
+  assert.equal(one.bucket, 'action')
+  assert.equal(one.reason, '任务信息没填齐')
+  assert.equal(two.status, '审核通过', '旧裁定按时间归属到第二张旧卡')
+  assert.equal(two.stage, '已通过')
+  assert.equal(two.reason, '-')
+  assert.equal(model.metrics.approved, 1)
+  assert.equal(model.metrics.pending_review, 1)
+  assert.equal(model.partial, false)
 })
 
 test('读取预算与部分损坏：仍保留有效数据并标 partial/warning，不把 0 当完整', () => {
@@ -658,6 +781,34 @@ test('真实 MCP：carlos_manage(report) 与 flow_report 无 sessionId 可调用
     assert.match(bad.result?.content?.[0]?.text || '', /未知时间范围/)
   } finally {
     client.close()
+  }
+})
+
+test('状态文件损坏不影响工作流报告：报告绕过 loadState/bindAuditVersion', async () => {
+  const home = makeDir('corrupt-state-report-home')
+  const sid = 'corrupt-report-sid'
+  const runDir = path.join(home, 'gate-state', 'runs', sid)
+  fs.mkdirSync(runDir, { recursive: true })
+  fs.writeFileSync(path.join(runDir, 'state.json'), '{坏状态 JSON')
+  const client = startMcpClient({
+    entry: path.join(process.cwd(), 'src', 'index.js'),
+    cwd: process.cwd(),
+    surface: 'default',
+    env: { CARLOS_FLOW_HOME: home },
+  })
+  try {
+    await client.initialize()
+    const res = await client.request('tools/call', { name: 'carlos_manage', arguments: { action: 'report', sessionId: sid, format: 'md' } })
+    assert.equal(res.result?.isError, undefined, res.result?.content?.[0]?.text)
+    const payload = JSON.parse(res.result.content[0].text)
+    assert.equal(payload.ok, true)
+    assert.equal(payload.action, 'report')
+    assert.ok(fs.existsSync(payload.file_path))
+    assert.equal(payload.partial, true, '损坏的状态文件作为读取警告如实标记')
+    assert.ok(payload.warnings.some((w) => w.startsWith('state_invalid')))
+    assert.equal(fs.readFileSync(path.join(runDir, 'state.json'), 'utf8'), '{坏状态 JSON', '报告只读，不改损坏状态')
+  } finally {
+    await client.close()
   }
 })
 
