@@ -289,6 +289,9 @@ describe('新文件授权：confirmed / userMessages 自述不能代替用户确
   it('宿主托管：confirmed=true + 自报 userMessages 被拒；用户点击允许后原样重试才落卡', async () => {
     const sid = 'nf-hosted'
     await call(hosted, 'flow_add_user_msg', { sessionId: sid, text: '新建一个测试文件' }, sid)
+    // 真实用户原话由宿主钩子登记（carlos/user-turn）；参数里的自报 userMessages 不作数。
+    const turn = await hosted.request('carlos/user-turn', { sessionId: sid, text: '用户同意新建 new-one.txt' }, sid)
+    assert.equal(turn.result?.ok, true, JSON.stringify(turn))
     const req = base(sid, { confirmed: true, newFiles: ['new-one.txt'], newFilesReason: '用户同意新建 new-one.txt',
       userMessages: ['用户同意新建 new-one.txt'] })
     const r1 = await call(hosted, 'flow_submit_requirement', req, sid)
