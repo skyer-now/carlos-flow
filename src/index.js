@@ -6,6 +6,7 @@ import { listActiveCardsForCwd } from './judge/card-scope.js'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { recordUsage } from './usage-events.cjs'
 import { validateToolArguments } from './schema-validation.js'
+import { attachNext, nextForMessage, nextForScene } from './friendly-guidance.js'
 
 // 门面递归分发共用观察上下文，每个外层调用只追加一次本地记录。
 const usageCalls = new AsyncLocalStorage()
@@ -23,6 +24,56 @@ function usageOutcome(result) {
   // 成功的协议文档也会提到拒绝，只有失败回执才用固定措辞辅助判别。
   if (failed && texts.some(text => /已拒绝|拒绝执行|不允许|\bdenied\b|\bdeny\b/i.test(text))) return 'deny'
   return failed ? 'error' : 'allow'
+}
+
+const FAILURE_CODE_SCENES = Object.freeze({
+  UNKNOWN_TOOL: 'unknown_tool',
+  INVALID_TOOL_ARGUMENTS: 'invalid_arguments',
+  SESSION_MISMATCH: 'session_mismatch',
+  SESSION_REQUIRED: 'session_required',
+  SESSION_AMBIGUOUS: 'session_ambiguous',
+  TOOL_EXECUTION_FAILED: 'tool_execution_failed',
+  REPORT_FAILED: 'report_failed',
+})
+
+function textOfResult(result) {
+  if (!result || !Array.isArray(result.content)) return ''
+  return result.content
+    .filter((part) => part && part.type === 'text' && typeof part.text === 'string')
+    .map((part) => part.text)
+    .join('\n')
+}
+
+/** 所有失败回执统一补齐 next：优先保留已有 next，只补缺失字段与文本通道。 */
+function ensureFailureNext(result) {
+  if (!result || typeof result !== 'object') return result
+  const structured = result.structuredContent && typeof result.structuredContent === 'object' ? result.structuredContent : null
+  const text = textOfResult(result)
+  let parsedJson = null
+  if (!structured && text.trim().startsWith('{')) {
+    try {
+      const parsed = JSON.parse(text.trim())
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) parsedJson = parsed
+    } catch { /* 非 JSON 错误文本 */ }
+  }
+  const failed = result.isError === true || (structured && structured.ok === false) || (parsedJson && parsedJson.ok === false)
+  if (!failed) return result
+  const existingNext = structured?.next ?? parsedJson?.next
+  if (existingNext && typeof existingNext === 'object' && typeof existingNext.hint === 'string' && existingNext.hint.trim()) {
+    return attachNext(result, existingNext)
+  }
+  const code = String(structured?.code || parsedJson?.code || '').trim()
+  let derived = code && FAILURE_CODE_SCENES[code] ? nextForScene(FAILURE_CODE_SCENES[code]) : null
+  if (!derived) derived = nextForMessage(text)
+  if (!derived) derived = nextForScene('general_error')
+  let next = existingNext && typeof existingNext === 'object' ? { ...existingNext } : null
+  if (typeof existingNext === 'string' && existingNext.trim()) next = { hint: existingNext.trim() }
+  const hint = next && typeof next.hint === 'string' && next.hint.trim() ? next.hint : derived?.hint
+  const fallbackHint = '请按原始错误提示修正后重试；不要绕过门禁。'
+  next = next
+    ? { ...next, hint: hint || fallbackHint }
+    : { ...(derived || { code: code || 'TOOL_ERROR', action: 'follow_error_guidance' }), hint: (derived && derived.hint) || fallbackHint }
+  return attachNext(result, next)
 }
 
 // 启动只观察冷会话，不再根据锁外旧观察硬删幽灵目录。
@@ -167,11 +218,11 @@ function validateToolArgs(toolName, args) {
 
 // ---- CallTool：先校验参数，再分发到工具 handler ----
 async function callTool(toolName, args = {}, context, runtime) {
-  if (usageCalls.getStore()) return callToolInner(toolName, args, context, runtime)
+  if (usageCalls.getStore()) return ensureFailureNext(await callToolInner(toolName, args, context, runtime))
   return usageCalls.run(true, async () => {
     let outcome = 'error'
     try {
-      const result = await callToolInner(toolName, args, context, runtime)
+      const result = ensureFailureNext(await callToolInner(toolName, args, context, runtime))
       // 观察失败不覆盖原始返回值，也不改变门禁结论。
       try { outcome = usageOutcome(result) } catch {}
       return result
@@ -195,6 +246,7 @@ async function callToolInner(toolName, args = {}, context, runtime) {
     return {
       content: [{ type: 'text', text: 'Unknown tool: ' + toolName }],
       isError: true,
+      structuredContent: { ok: false, code: 'UNKNOWN_TOOL', category: 'ARGUMENT' },
     }
   }
 
@@ -329,6 +381,21 @@ async function callToolInner(toolName, args = {}, context, runtime) {
     }
   }
 
+  // 报告只读投影不依赖当前会话状态：绕过 loadState/bindAuditVersion/审计恢复，
+  // 当前会话状态损坏或不可读时仍可生成报告，也不写门禁状态。
+  const isReportCall = toolName === 'flow_report' || (toolName === 'carlos_manage' && args && args.action === 'report')
+  if (isReportCall) {
+    try {
+      return await t.handler(args, context, runtime)
+    } catch (e) {
+      return {
+        content: [{ type: 'text', text: 'ERROR: ' + formatError(e && e.message ? e.message : String(e)) }],
+        isError: true,
+        structuredContent: { ok: false, code: 'REPORT_FAILED', category: 'BUSINESS' },
+      }
+    }
+  }
+
   // 项目级敏感路径扩展：从 cwd 逐级向上找 `.carlos.json`（只追加，不能缩减）。
   // 放在这里统一加载，保证同一请求里所有路径判定用同一份规则；
   // 配置缺失 / 损坏时自动退回内置基线，不影响门禁。
@@ -417,6 +484,7 @@ async function callToolInner(toolName, args = {}, context, runtime) {
       ? {
           content: [{ type: 'text', text: 'ERROR: ' + formatError(error) }],
           isError: true,
+          structuredContent: { ok: false, code: 'TOOL_EXECUTION_FAILED', category: 'INTERNAL' },
         }
       : result
   })

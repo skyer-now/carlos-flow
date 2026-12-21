@@ -563,7 +563,35 @@ const SCENE_NEXT = Object.freeze({
   quote_missing: { code: 'QUOTE_MISSING', action: 'register_user_message_then_resubmit', tools: ['flow_add_user_msg', 'flow_submit_requirement'] },
   path_missing: { code: 'PATH_MISSING', action: 'fix_scope_paths', tool: 'flow_submit_requirement' },
   lock_timeout: { code: 'LOCK_TIMEOUT', action: 'retry_later' },
+  unknown_tool: { code: 'UNKNOWN_TOOL', action: 'check_tool_name' },
+  session_mismatch: { code: 'SESSION_MISMATCH', action: 'use_current_session_id', requires_user: false },
+  session_required: { code: 'SESSION_REQUIRED', action: 'provide_session_id', fields: ['sessionId'], requires_user: true },
+  session_ambiguous: { code: 'SESSION_AMBIGUOUS', action: 'specify_session_id', fields: ['sessionId'], requires_user: true },
+  tool_execution_failed: { code: 'TOOL_EXECUTION_FAILED', action: 'fix_error_and_retry' },
+  report_failed: { code: 'REPORT_FAILED', action: 'fix_report_request_and_retry' },
+  general_error: { code: 'GENERAL_ERROR', action: 'follow_error_guidance' },
 })
+
+const EXPLICIT_NEXT_HINTS = Object.freeze({
+  unknown_tool: '工具名不存在；请检查工具名，或改用 carlos_task / carlos_verify / carlos_review / carlos_manage 四门面。',
+  session_mismatch: '只能操作当前宿主会话；请去掉或改正与宿主不一致的 sessionId 后重试。',
+  session_required: '请传入当前对话的 sessionId 后重试；不要让写操作落到 unknown 共享会话。',
+  session_ambiguous: '当前项目有多张活跃任务卡，请显式传入目标 sessionId 后重试。',
+  tool_execution_failed: '工具执行发生异常，操作未完成；请依据原始错误修正后重试，不要绕过门禁。',
+  report_failed: '请按报告错误的提示修正范围、格式或本地存储问题后重试。',
+})
+
+function sceneHint(scene) {
+  if (EXPLICIT_NEXT_HINTS[scene]) return EXPLICIT_NEXT_HINTS[scene]
+  try {
+    const text = friendlyGuidance(scene, { mode: 'pro' })
+    const match = /【你现在该怎么做】([\s\S]*)$/.exec(text)
+    const how = match ? match[1].split('\n技术信息：')[0].trim() : ''
+    return (how || '请按原始错误提示修正后重试；不要绕过门禁。').slice(0, 320)
+  } catch {
+    return '请按原始错误提示修正后重试；不要绕过门禁。'
+  }
+}
 
 function sceneMissing(options = {}) {
   const src = options && options.missing
@@ -590,6 +618,7 @@ export function nextForScene(sceneInput, options = {}) {
   if (options.command && (scene === 'verify_failed' || scene === 'falsify_failed')) {
     out.args = { ...(out.args || {}), command: String(options.command).slice(0, 200) }
   }
+  if (typeof out.hint !== 'string' || !out.hint.trim()) out.hint = sceneHint(scene)
   return out
 }
 
@@ -605,20 +634,45 @@ export function nextForMessage(message, options = {}) {
   return nextForScene(scene, merged)
 }
 
-/** 给任意失败回执补 next：不覆盖已有 structuredContent，文本头保留原提示。 */
+/** 给任意失败回执补 next：不覆盖已有 next；纯文本追加一行 NEXT，JSON 文本则注入 next 字段。 */
 export function attachNext(result, nextSpec, options = {}) {
   if (!result || typeof result !== 'object') return result
-  const next = typeof nextSpec === 'string' ? nextForScene(nextSpec, options) : nextSpec
-  if (!next) return result
   const existing = result.structuredContent && typeof result.structuredContent === 'object'
     ? result.structuredContent
     : null
-  result.structuredContent = { ...(existing || { ok: false }), next }
-  if (Array.isArray(result.content)) {
-    for (const part of result.content) {
-      if (!part || part.type !== 'text' || typeof part.text !== 'string') continue
-      if (!part.text.includes('\nNEXT: ')) part.text += '\nNEXT: ' + JSON.stringify(next)
+  const existingNext = existing ? existing.next : undefined
+  let next = existingNext
+  if (typeof next === 'string' && next.trim()) next = { hint: next.trim() }
+  if (!next || (typeof next === 'object' && Object.keys(next).length === 0)) {
+    next = typeof nextSpec === 'string' ? nextForScene(nextSpec, options) : nextSpec
+    if (!next) return result
+    result.structuredContent = { ...(existing || { ok: false }), next }
+  }
+  if (next && typeof next === 'object' && (typeof next.hint !== 'string' || !next.hint.trim())) {
+    const derived = typeof nextSpec === 'string' ? nextForScene(nextSpec, options) : nextSpec
+    if (derived && typeof derived.hint === 'string' && derived.hint.trim()) {
+      next = { ...next, hint: derived.hint }
+      result.structuredContent = { ...(existing || { ok: false }), next }
     }
+  } else if (existing && existing.next !== next) {
+    result.structuredContent = { ...existing, next }
+  }
+  if (Array.isArray(result.content)) {
+    result.content = result.content.map((part) => {
+      if (!part || part.type !== 'text' || typeof part.text !== 'string') return part
+      const trimmed = part.text.trim()
+      if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
+        try {
+          const parsed = JSON.parse(trimmed)
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+            if (parsed.next) return part
+            return { ...part, text: JSON.stringify({ ...parsed, next }) }
+          }
+        } catch { /* 非 JSON 文本按普通错误行处理 */ }
+      }
+      if (part.text.includes('\nNEXT: ')) return part
+      return { ...part, text: part.text + '\nNEXT: ' + JSON.stringify(next) }
+    })
   }
   return result
 }
