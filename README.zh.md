@@ -251,6 +251,7 @@ CI 与发布在 `windows-latest`、`ubuntu-latest`、`macos-15-intel` 上执行�
 - 新增 `flow_report`（也可通过 `carlos_manage(action:"report")` 调用）：只读本机任务状态与审计日志，生成自包含 HTML（内联 CSS/SVG、深色模式、窄屏适配、CSP、无外链/脚本）或 Markdown 报告；可选今天/最近三天/最近一周/最近一月/安装以来。
 - 返回固定摘要（审核通过 / 未审核通过 / 拦下情况）与动态下一步引导；报告保存到 `CARLOS_FLOW_HOME/reports/`，按总计保留最近 30 份；生成过程不改门禁状态、审计链或遥测，不输出用户原话、完整会话 ID、绝对路径、命令或凭据。
 - 审计事件 accepted/snapshot/falsify 补 `card_ts`，真实验证后追加轻量 `verify_result`；历史缺失时“检查通过”显示暂无历史检查记录；`flow_stats` 计入 reports 占用；本轮未新增宿主原生斜杠命令。
+- 发布结果（2026-12-21）：`main` 与 tag `v3.17.0` 已推送（发布提交 `e6ae79c`）；npm `carlos-flow@3.17.0`（`latest=3.17.0`）；GitHub Release `v3.17.0` 已发布；Release 工作流运行 `50764108122` 三平台验证（含隐私过滤）与发布全部成功。
 
 ### v3.16.1 更新说明：最小权限 npm 令牌发布链路验证
 
