@@ -904,7 +904,7 @@ node client/carlos.js flow_status '{"sessionId":"my-task"}'
 
 ## 📄 许可证
 
-MIT License
+MIT + NO CLAUDE License (MITNC-1.0)
 
 ---
 

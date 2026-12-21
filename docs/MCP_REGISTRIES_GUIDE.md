@@ -22,7 +22,7 @@ description: |
   communication optimizations (4KB output folding, MCP progress heartbeats), and plain-language guidance.
 homepage: https://github.com/skyer-now/carlos-flow#readme
 repository: https://github.com/skyer-now/carlos-flow
-license: MIT
+license: LicenseRef-MITNC-1.0
 
 runtime: node
 startCommand:
@@ -57,7 +57,7 @@ startCommand:
   "maintainers": [
     "skyer-now"
   ],
-  "license": "MIT",
+  "license": "LicenseRef-MITNC-1.0",
   "runtime": "node",
   "transport": "stdio",
   "tags": [
