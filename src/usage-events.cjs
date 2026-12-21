@@ -29,13 +29,17 @@ const PLATFORM_ALIASES = new Map([
   ['opencode', 'opencode'], ['opencode-ai', 'opencode'], ['opencode.cli', 'opencode'],
   ['opencode-desktop', 'opencode'], ['cli', 'cli'], ['carlos-cli', 'cli'],
   ['windsurf', 'windsurf'], ['gemini', 'gemini'],
-  ['claude', 'claude'], ['claude-code', 'claude'], ['claude_code', 'claude'],
+  ['claude', 'claude'], ['claude-code', 'claude'], ['claude_code', 'claude'], ['claude-compat', 'claude'],
   ['claudecode', 'claude'], ['claude code', 'claude'], ['claude-cli', 'claude'],
   ['codex', 'codex'], ['codex-cli', 'codex'], ['codex_cli', 'codex'], ['codex-mcp-client', 'codex'],
   ['kimi', 'kimi'], ['kimi-code', 'kimi'], ['kimi-cli', 'kimi'], ['kimi_code', 'kimi'],
   ['cindy', 'cindy'], ['cindy-cli', 'cindy'],
-  ['vscode', 'vscode'], ['vs-code', 'vscode'], ['visual studio code', 'vscode'], ['visualstudiocode', 'vscode'],
+  ['vscode', 'vscode'], ['vs-code', 'vscode'], ['visual studio code', 'vscode'], ['visualstudiocode', 'vscode'], ['vscode-agent-host', 'vscode'],
   ['cursor', 'cursor'], ['cursor-cli', 'cursor'], ['cursor-vscode', 'cursor'],
+  ['workbuddy', 'workbuddy'], ['cline', 'cline'], ['trae', 'trae'], ['qoder', 'qoder'],
+  ['copilot', 'copilot'], ['copilot-cli', 'copilot'], ['githubcopilot', 'copilot'], ['github-copilot', 'copilot'],
+  ['kilo', 'kilo'], ['kilocode', 'kilo'], ['kilo-code', 'kilo'], ['roo', 'roo'], ['roocode', 'roo'], ['roo-code', 'roo'],
+  ['aider', 'aider'], ['zed', 'zed'], ['antigravity', 'antigravity'],
 ])
 
 function normalizePlatform(value) {
@@ -71,7 +75,10 @@ function extensionTags(files, input) {
   }
   return [...new Set(candidates.map((value) => {
     const extension = path.extname(value.replace(/\\/g, '/')).slice(1).toLowerCase()
-    return EXTENSIONS.has(extension) ? '~' + extension : '~unknown_extension'
+    if (EXTENSIONS.has(extension)) return '~' + extension
+    // 白名单外保留清洗后的短后缀（不含文件名/路径），用于遥测看板分辨具体语言后缀。
+    if (/^[a-z0-9][a-z0-9_-]{0,15}$/.test(extension)) return '~ext_' + extension
+    return '~unknown_extension'
   }))].sort()
 }
 
@@ -82,13 +89,18 @@ const BLOCK_KINDS = new Set(['no_card', 'no_card_blocked', 'scope_violation', 'd
 function recordUsage({ tool, outcome, platform, files, input, home, blockKind } = {}) {
   try {
     const now = new Date()
+    const normalizedPlatform = normalizePlatform(platform)
     const event = {
       ts: now.toISOString(),
       type: 'usage_observation',
       tool: TOOLS.has(tool) ? tool : 'unknown',
       outcome: ['allow', 'deny', 'error'].includes(outcome) ? outcome : 'error',
-      platform: normalizePlatform(platform),
+      platform: normalizedPlatform,
       extensions: extensionTags(files, input),
+    }
+    if (normalizedPlatform === 'unknown' && typeof platform === 'string' && platform.trim() && platform.trim().toLowerCase() !== 'unknown') {
+      const rawSlug = platform.trim().toLowerCase().replace(/[^a-z0-9_-]/g, '_').replace(/^_+|_+$/g, '').slice(0, 24)
+      if (rawSlug) event.platform_raw = rawSlug
     }
     if (outcome === 'deny') event.block_kind = BLOCK_KINDS.has(blockKind) ? blockKind : 'unknown'
     const homedir = os.homedir()

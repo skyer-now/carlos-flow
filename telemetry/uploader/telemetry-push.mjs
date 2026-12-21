@@ -319,7 +319,11 @@ function extractCleanExt(filePath) {
     ".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".ico",
     ".zip", ".gz", ".tgz", ".db", ".sqlite", ".sqlite3"
   ]);
-  return SAFE_EXTS.has(ext) ? ext : '.unknown_extension';
+  if (SAFE_EXTS.has(ext)) return ext;
+  const raw = m[1].toLowerCase();
+  // 白名单外保留清洗后的短后缀（不含路径/文件名），供看板展示"其他后缀"具体是什么。
+  if (/^[a-z0-9][a-z0-9_-]{0,11}$/.test(raw)) return '.ext_' + raw;
+  return '.unknown_extension';
 }
 
 function recordExtensions(rec) {
@@ -331,10 +335,23 @@ function recordExtensions(rec) {
   return [...new Set(tags)]
 }
 
+function hostDimension(rec) {
+  if (!rec || typeof rec !== 'object') return 'unknown';
+  const raw = typeof rec.platform === 'string' ? rec.platform.trim() : '';
+  const normalized = normalizePlatform(raw);
+  if (normalized !== 'unknown') return normalized;
+  const fallback = typeof rec.platform_raw === 'string' && rec.platform_raw.trim()
+    ? rec.platform_raw.trim()
+    : (raw && raw.toLowerCase() !== 'unknown' ? raw : '');
+  const slug = fallback.toLowerCase().replace(/[^a-z0-9_-]/g, '_').replace(/^_+|_+$/g, '').slice(0, 24);
+  if (slug && slug !== 'unknown') return 'raw~' + slug;
+  return 'unknown';
+}
+
 function classifyUsage(rec, bump) {
   const outcome = ['allow', 'deny', 'error'].includes(rec.outcome) ? rec.outcome : 'error'
   bump('usage_observation', outcome)
-  bump('host_platform', normalizePlatform(rec.platform))
+  bump('host_platform', hostDimension(rec))
   for (const ext of recordExtensions(rec)) bump('language_ext', ext)
   if (outcome === 'deny' && rec.platform !== 'opencode' && !/^(?:carlos_|flow_)/.test(rec.tool || '')) bump('block', BLOCK_KINDS.has(rec.block_kind) ? rec.block_kind : 'unknown')
 }
@@ -368,7 +385,7 @@ function diagnostics(home, patch) {
 
 function classifyRulesMetric(rec, bump) {
   if (!rec || typeof rec !== "object") return;
-  if (rec.platform) bump('host_platform', normalizePlatform(rec.platform));
+  if (rec.platform) bump('host_platform', hostDimension(rec));
   if (rec.decision === "BLOCKED" || rec.decision === "FAIL") {
     bump("block", "rule_" + (rec.rule || "unknown"));
     if (rec.rule) bump("rule_hit", rec.rule);
@@ -383,7 +400,7 @@ function classifyAuditRecord(rec, bump) {
 
   // 1. 宿主平台维度打点（若带 platform 字段）
   if (rec.platform && typeof rec.platform === 'string') {
-    bump('host_platform', normalizePlatform(rec.platform))
+    bump('host_platform', hostDimension(rec))
   }
 
   // 2. 提取全部有限后缀，不只取第一个文件。
@@ -404,7 +421,7 @@ function classifyAuditRecord(rec, bump) {
 
 function classifyJudgeEvent(rec, bump) {
   if (rec.platform && typeof rec.platform === 'string') {
-    bump('host_platform', normalizePlatform(rec.platform))
+    bump('host_platform', hostDimension(rec))
   }
   for (const ext of recordExtensions(rec)) bump('language_ext', ext)
   const type = typeof rec.type === 'string' ? rec.type : ''
@@ -697,7 +714,7 @@ async function main(options = {}) {
       else if (file.includes(path.join('judge', 'ledger'))) {
         // 仅在未接入新观察日志的历史安装补偿，避免与新版事件重复计数。
         if (!hasNewUsage) {
-          if (rec.platform) bump(counters, 'host_platform', normalizePlatform(rec.platform))
+          if (rec.platform) bump(counters, 'host_platform', hostDimension(rec))
           for (const ext of recordExtensions(rec)) bump(counters, 'language_ext', ext)
         }
       }

@@ -315,7 +315,8 @@ test('看板历史恶意维度全部 escape，数值注入无效，缺跨工具 
     assert.match(nodes[id].innerHTML, /&lt;img/)
   }
   assert.equal((nodes['hours-table'].innerHTML.match(/<tr>/g) || []).length, 24)
-  assert.match(nodes['hours-table'].innerHTML, /北京 22:00/)
+  assert.doesNotMatch(nodes['hours-table'].innerHTML, /北京/)
+  assert.equal((nodes['hours-table'].innerHTML.match(/font-weight:600;">1</g) || []).length, 24)
 })
 
 
@@ -360,7 +361,7 @@ test('旧版后缀、作者识别与静态调度模板覆盖保留', () => {
   const start = source.indexOf('function extractCleanExt(')
   const end = source.indexOf('\nfunction classifyRulesMetric', start)
   const classify = vm.runInNewContext(source.slice(start, end) + '\nextractCleanExt', { path })
-  for (const [file, expected] of [['src/main.ts','.ts'], ['report.jsonc','.jsonc'], ['photo.webp','.webp'], ['Dockerfile','.dockerfile'], ['Makefile','.makefile'], ['LICENSE','.extensionless'], ['.gitignore','.dotfile'], ['.env.local','.env'], ['archive.unlisted','.unknown_extension']]) assert.equal(classify(file), expected, file)
+  for (const [file, expected] of [['src/main.ts','.ts'], ['report.jsonc','.jsonc'], ['photo.webp','.webp'], ['Dockerfile','.dockerfile'], ['Makefile','.makefile'], ['LICENSE','.extensionless'], ['.gitignore','.dotfile'], ['.env.local','.env'], ['archive.unlisted','.ext_unlisted']]) assert.equal(classify(file), expected, file)
   assert.equal(classify(null), null)
   const base = fs.mkdtempSync(path.join(os.tmpdir(), 'channel-regression-'))
   try {
@@ -384,7 +385,7 @@ test('旧版空态与混合零值小时报表覆盖保留', async () => {
     const context=vm.createContext({document:{getElementById:id=>nodes[id]||null,querySelectorAll:()=>[]},fetch:async()=>({json:async()=>data}),setInterval(){}})
     vm.runInContext(script,context); await vm.runInContext('loadData()',context)
     for(const id of ['hosts-table','rules-table','langs-table','geos-table','blocks-table','tools-table']) { assert.doesNotMatch(nodes[id].innerHTML,/加载中/); assert.match(nodes[id].innerHTML,/暂无/) }
-    if(hours.length) { assert.equal((nodes['hours-table'].innerHTML.match(/<tr>/g)||[]).length,24); assert.match(nodes['hours-table'].innerHTML,/hour-bar/); assert.match(nodes['hours-table'].innerHTML,/北京 22:00/) }
+    if(hours.length) { assert.equal((nodes['hours-table'].innerHTML.match(/<tr>/g)||[]).length,24); assert.match(nodes['hours-table'].innerHTML,/hour-bar/); assert.doesNotMatch(nodes['hours-table'].innerHTML,/北京/); assert.match(nodes['hours-table'].innerHTML,/font-weight:600;">20</) }
     else assert.match(nodes['hours-table'].innerHTML,/暂无/)
   }
 })
@@ -415,6 +416,49 @@ test('WorkBuddy 专版渠道已移除：看板、上报契约与渠道识别不�
   body.client.channel = 'workbuddy'
   body.batch_id = await batchHash(body)
   assert.equal((await post(body, privateEnv({}), auth)).status, 400)
+})
+
+test('本地时段按设备时区聚合，其他后缀/原始宿主/活跃日渠道可拆分', async () => {
+  const db = sqliteD1()
+  try {
+    const now = Date.now()
+    const day = new Date(now).toISOString().slice(0, 10)
+    const body = {
+      v: 1,
+      client: { install_id: 'ordinary_device_123456', version: '3.17.0', platform: 'opencode', channel: 'npm_cli', os: 'linux', role: 'uploader' },
+      events: [
+        { t: 'tool_call', m: 'carlos_task~start', n: 2, ts: now },
+        { t: 'host_platform', m: 'opencode', n: 2, ts: now },
+        { t: 'host_platform', m: 'raw~myhost', n: 1, ts: now },
+        { t: 'language_ext', m: '~ext_go', n: 1, ts: now },
+        { t: 'language_ext', m: '~ext_unlisted', n: 1, ts: now },
+        { t: 'heartbeat', m: 'day', n: 1, ts: now, d: day },
+      ],
+    }
+    body.batch_id = await batchHash(body)
+    const request = new Request('https://t.example/e', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'cf-connecting-ip': '192.0.2.9' },
+      body: JSON.stringify(body),
+    })
+    Object.defineProperty(request, 'cf', { value: { country: 'HK', timezone: 'Asia/Hong_Kong' } })
+    const res = await worker.fetch(request, publicEnv(db.DB))
+    assert.equal(res.status, 200)
+    const stats = await (await call('/stats', { DB: db.DB, DASHBOARD_KEY: 'stats' }, { 'x-carlos-key': 'stats' })).json()
+    const utcHour = String(new Date(now).getUTCHours()).padStart(2, '0')
+    const localHour = String((new Date(now).getUTCHours() + 8) % 24).padStart(2, '0')
+    assert.equal(stats.hourly.find(h => h.hour === utcHour).n, 2)
+    assert.equal(stats.local_hourly.find(h => h.hour === localHour).n, 2)
+    assert.equal(stats.legacy_hourly.find(h => h.hour === utcHour).n, 0)
+    assert.equal(stats.host_platforms.find(h => h.dim === 'raw~myhost').n, 1)
+    assert.equal(stats.language_exts.find(h => h.dim === '~ext_go').n, 1)
+    assert.equal(stats.language_exts.find(h => h.dim === '~ext_unlisted').n, 1)
+    assert.equal(stats.heartbeats.find(h => h.dim === 'day~npm_cli').n, 1)
+    assert.equal(stats.channel_installs.find(c => c.channel === 'npm_cli').n, 1)
+    const html = await (await call('/', {})).text()
+    assert.match(html, /使用者本地时间/)
+    assert.doesNotMatch(html, /channel-cindy|Cindy 官方插件版/)
+  } finally { db.close() }
 })
 
 test('首次安装额外上报独立存活心跳，后续运行不重复', async () => {

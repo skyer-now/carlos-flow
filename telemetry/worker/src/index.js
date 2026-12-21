@@ -1,5 +1,32 @@
 import { readEnvelope, IngestError, DAY_MS } from './ingest-contract.js';
 
+// 使用者本地上报时段：服务端用 Cloudflare 边缘提供的设备网络时区解析事件本地小时。
+// 只新增本地小时维度的计数，不保存时区名、IP 或任何位置字段。
+function localHourAt(timeZone, ms) {
+  try {
+    if (typeof timeZone === 'string' && /^[A-Za-z0-9_+\/-]{1,64}$/.test(timeZone)) {
+      const parts = new Intl.DateTimeFormat('en-GB', { timeZone, hour: '2-digit', hourCycle: 'h23' }).formatToParts(new Date(ms));
+      const hour = Number(parts.find(part => part.type === 'hour')?.value);
+      if (Number.isInteger(hour) && hour >= 0 && hour < 24) return hour;
+    }
+  } catch {}
+  return new Date(ms).getUTCHours();
+}
+
+function buildLocalHourGroups(events, timeZone) {
+  const buckets = new Map();
+  for (const ev of events) {
+    if (ev.t !== 'tool_call' && ev.t !== 'block') continue;
+    const bucket = new Date(ev.ts).toISOString().slice(0, 13);
+    const dim = 'h' + String(localHourAt(timeZone, ev.ts)).padStart(2, '0');
+    let group = buckets.get(bucket);
+    if (!group) { group = { bucket, metric: 'local_hour', dims: {}, total: 0 }; buckets.set(bucket, group); }
+    group.dims[dim] = (group.dims[dim] || 0) + ev.n;
+    group.total += ev.n;
+  }
+  return [...buckets.values()];
+}
+
 export default {
   async scheduled(controller, env, ctx) {
     const cleanup = pruneTelemetry(env, controller.scheduledTime || Date.now());
@@ -58,6 +85,7 @@ async function ingest(request, env) {
     }
     const now = Date.now();
     const { body, groups, days } = await readEnvelope(request, now);
+    groups.push(...buildLocalHourGroups(body.events, request.cf?.timezone));
     const c = body.client;
     const excluded = String(env.EXCLUDED_INSTALL_IDS || '').split(',').map(s => s.trim());
     if (c.internal === true || /^(?:test_|verify_)/i.test(c.install_id) || excluded.includes(c.install_id)) return jsonResponse({ ok: true, accepted: 0, excluded: true });
@@ -82,7 +110,7 @@ async function ingest(request, env) {
     const oldestActiveDay = new Date(now - 34 * DAY_MS).toISOString().slice(0, 10);
     for (const day of new Set([today, ...days.filter(day => day >= oldestActiveDay && day <= today)])) statements.push(prepare(`INSERT OR IGNORE INTO active_days (day, install_id) SELECT ?4, ?1 WHERE ${guard}`, ...args, day));
     const hosts = new Map();
-    for (const ev of body.events) if (ev.t === 'host_platform' && !['unknown', '__overflow__'].includes(ev.m)) hosts.set(ev.m, (hosts.get(ev.m) || 0) + ev.n);
+    for (const ev of body.events) if (ev.t === 'host_platform' && !['unknown', '__overflow__'].includes(ev.m) && !ev.m.startsWith('raw~')) hosts.set(ev.m, (hosts.get(ev.m) || 0) + ev.n);
     if (c.platform !== 'unknown' && body.events.some(e => ['tool_call', 'block', 'rule_hit'].includes(e.t))) hosts.set(c.platform, (hosts.get(c.platform) || 0) + 1);
     for (const [host, n] of hosts) statements.push(prepare(`INSERT INTO install_platforms (install_id, platform, first_seen, last_seen, call_count)
       SELECT ?1, ?4, ?5, ?5, ?6 WHERE ${guard} ON CONFLICT(install_id, platform) DO UPDATE SET
@@ -219,7 +247,14 @@ async function buildStats(env) {
       ORDER BY n DESC
       LIMIT 50`).all();
 
-  // 时段分布：按 UTC 小时汇总事件量，用于定位使用时段（0-23 固定 24 桶，空桶补 0）。
+  // 安装渠道分布：给旧版未标记渠道的心跳提供可核对的归属证据。
+  const channelInstalls = await env.DB.prepare(`SELECT CASE WHEN instr(platform, ':') > 0 THEN substr(platform, instr(platform, ':') + 1) ELSE 'unknown' END AS channel, COUNT(*) AS n
+       FROM installs
+      GROUP BY channel
+      ORDER BY n DESC
+      LIMIT 20`).all();
+
+  // 时段分布：hourly 保留 UTC 口径做兼容；local_hourly 来自设备网络时区的本地小时。
   const hourlyRows = await env.DB.prepare(`SELECT substr(bucket_hour, 12, 2) AS hour, SUM(n_total) AS n
        FROM metrics_hourly
       WHERE metric IN ('tool_call', 'block')
@@ -229,6 +264,41 @@ async function buildStats(env) {
     const hour = String(h).padStart(2, '0');
     return { hour, n: hourMap.get(hour) || 0 };
   });
+
+  const localHourRows = await env.DB.prepare(`SELECT je.key AS dim, SUM(CAST(je.value AS INTEGER)) AS n
+       FROM metrics_hourly m, json_each(m.dim_json) je
+      WHERE m.metric = 'local_hour'
+      GROUP BY je.key`).all();
+  const localHourMap = new Map(rowsOf2(localHourRows).map((r) => [String(r.dim || '').replace(/^h/, '').padStart(2, '0'), Number(r.n) || 0]));
+  const localHourly = Array.from({ length: 24 }, (_, h) => {
+    const hour = String(h).padStart(2, '0');
+    return { hour, n: localHourMap.get(hour) || 0 };
+  });
+
+  // 历史未采集设备时区的 UTC 余量：同一 UTC 桶内 UTC 事件量减去已归入 local_hour 的量。
+  const hourMixRows = await env.DB.prepare(`SELECT bucket_hour, metric, n_total, dim_json
+       FROM metrics_hourly
+      WHERE metric IN ('tool_call', 'block', 'local_hour')`).all();
+  const hourMix = new Map();
+  for (const row of rowsOf2(hourMixRows)) {
+    const bucket = String(row.bucket_hour || '');
+    if (!bucket) continue;
+    let item = hourMix.get(bucket);
+    if (!item) { item = { utc: 0, local: 0 }; hourMix.set(bucket, item); }
+    if (row.metric === 'local_hour') {
+      try { for (const value of Object.values(JSON.parse(row.dim_json || '{}'))) item.local += Number(value) || 0; } catch {}
+    } else {
+      item.utc += Number(row.n_total) || 0;
+    }
+  }
+  const legacyByHour = Array.from({ length: 24 }, () => 0);
+  for (const [bucket, item] of hourMix) {
+    const residual = Math.max(0, item.utc - item.local);
+    if (!residual) continue;
+    const hour = Number(bucket.slice(11, 13));
+    if (Number.isInteger(hour) && hour >= 0 && hour < 24) legacyByHour[hour] += residual;
+  }
+  const legacyHourly = legacyByHour.map((n, h) => ({ hour: String(h).padStart(2, '0'), n }));
 
   // 跨工具统计：按开发者设备(install_id)聚合其使用过的工具种类数与组合
   let multiToolsSummary = {
@@ -318,6 +388,9 @@ async function buildStats(env) {
     rule_hits: rowsOf(ruleHits),
     language_exts: rowsOf(langExts),
     hourly,
+    local_hourly: localHourly,
+    legacy_hourly: legacyHourly,
+    channel_installs: rowsOf(channelInstalls),
     multi_tools: multiToolsSummary
   };
 }
@@ -403,7 +476,6 @@ function dashboardHtml() {
     .code-tag { font-family: monospace; background: #0f172a; padding: 2px 6px; border-radius: 4px; color: var(--accent); }
     .channel-tag { font-family: monospace; padding: 2px 8px; border-radius: 4px; font-weight: 600; }
     .channel-npm { background: rgba(56, 189, 248, 0.15); color: #38bdf8; }
-    .channel-cindy { background: rgba(74, 222, 128, 0.15); color: #4ade80; }
     .channel-fork { background: rgba(192, 132, 252, 0.15); color: #c084fc; }
     .danger-tag { color: var(--danger); }
     .loading { text-align: center; color: var(--muted); padding: 20px; }
@@ -503,7 +575,7 @@ function dashboardHtml() {
   </div>
 
   <div class="card">
-    <h2 style="font-size: 16px; margin: 0 0 16px 0;">🌐 下载渠道与衍生版本分布 (公网 npm / Cindy / 第三方改版)</h2>
+    <h2 style="font-size: 16px; margin: 0 0 16px 0;">🌐 下载渠道与衍生版本分布 (公网 npm / 第三方改版)</h2>
     <div class="table-container">
       <table>
         <thead>
@@ -529,6 +601,7 @@ function dashboardHtml() {
         <thead><tr><th>宿主平台</th><th style="text-align:right;">调用量</th></tr></thead>
         <tbody id="hosts-table"><tr><td colspan="2" class="loading">加载中...</td></tr></tbody>
       </table>
+      <p id="hosts-note" style="font-size:11px;color:var(--muted);margin:8px 0 0;line-height:1.5;">历史旧记录未保留原始宿主名，归入 unknown；新上报会拆分未收录宿主（显示「原始宿主：标识」）与未提供平台。</p>
     </div>
 
     <div class="card" style="margin-bottom:0;">
@@ -545,13 +618,14 @@ function dashboardHtml() {
         <thead><tr><th>语言后缀</th><th style="text-align:right;">涉及次数</th></tr></thead>
         <tbody id="langs-table"><tr><td colspan="2" class="loading">加载中...</td></tr></tbody>
       </table>
+      <p style="font-size:11px;color:var(--muted);margin:8px 0 0;line-height:1.5;">白名单外后缀会显示具体后缀；历史未细分的旧记录无法追溯原始后缀。</p>
     </div>
   </div>
 
   <!-- 24 小时时段调用分布：用于定位使用者作息与高峰时段 -->
   <div class="card">
-    <h2 style="font-size: 16px; margin: 0 0 8px 0;">⏰ 24 小时时段调用分布（UTC）</h2>
-    <p style="font-size: 12px; color: var(--muted); margin: 0 0 12px 0;">按事件发生的小时汇总（含门禁事件与拦截）。北京时间需在 UTC 基础上 +8 小时。</p>
+    <h2 style="font-size: 16px; margin: 0 0 8px 0;" id="hours-title">⏰ 24 小时时段调用分布（使用者本地时间）</h2>
+    <p style="font-size: 12px; color: var(--muted); margin: 0 0 12px 0;" id="hours-note">按使用者设备本地时区汇总（含门禁事件与拦截），不固定换算为北京时间。</p>
     <div class="table-container">
       <table>
         <thead>
@@ -679,12 +753,24 @@ function dashboardHtml() {
       "cursor": "Cursor IDE",
       "codex": "OpenAI Codex",
       "cindy": "Cindy 宿主",
-      "cli": "通用终端 CLI"
+      "cli": "通用终端 CLI",
+      "vscode": "VS Code / Copilot",
+      "windsurf": "Windsurf",
+      "gemini": "Gemini",
+      "cline": "Cline",
+      "trae": "Trae",
+      "qoder": "Qoder",
+      "copilot": "GitHub Copilot",
+      "kilo": "Kilo Code",
+      "roo": "Roo Code",
+      "aider": "Aider",
+      "zed": "Zed",
+      "antigravity": "Antigravity",
+      "unknown": "未识别（历史未保留原始宿主）"
     };
 
     const CHANNEL_INFO = {
       "npm_cli": { name: "公网官方版 (npm CLI / Claude / Kimi / OpenCode)", desc: "GitHub 公网开源官方分发", cls: "channel-npm" },
-      "cindy": { name: "Cindy 官方插件版", desc: "Cindy 插件市场官方渠道 (零联网纯本地产物汇总)", cls: "channel-cindy" },
       "external_fork": { name: "第三方修改/衍生版 (Fork / 搬运二次修改)", desc: "非官方版本指纹，检测到被他人复制后改版运行", cls: "channel-fork" }
     };
 
@@ -721,6 +807,9 @@ function dashboardHtml() {
       const data = { ...raw, totals: Object.fromEntries(Object.entries(raw.totals || {}).map(([k,v]) => [k,safeNumber(v)])) };
       for (const key of ['tool_calls','blocks','heartbeats','geos','host_platforms','rule_hits','language_exts','usage_observations']) data[key] = (raw[key] || []).map(r => ({dim:escapeText(r.dim),n:safeNumber(r.n)}));
       data.hourly = (raw.hourly || []).map(r => ({hour:String(Math.min(23,safeNumber(r.hour))).padStart(2,'0'),n:safeNumber(r.n)}));
+      data.local_hourly = (raw.local_hourly || []).map(r => ({hour:String(Math.min(23,safeNumber(r.hour))).padStart(2,'0'),n:safeNumber(r.n)}));
+      data.legacy_hourly = (raw.legacy_hourly || []).map(r => ({hour:String(Math.min(23,safeNumber(r.hour))).padStart(2,'0'),n:safeNumber(r.n)}));
+      data.channel_installs = (raw.channel_installs || []).map(r => ({channel:escapeText(r.channel),n:safeNumber(r.n)}));
       if (raw.multi_tools) data.multi_tools = { single_tool_users:safeNumber(raw.multi_tools.single_tool_users), dual_tool_users:safeNumber(raw.multi_tools.dual_tool_users), multi_tool_users:safeNumber(raw.multi_tools.multi_tool_users), avg_tools_per_user:Number.isFinite(Number(raw.multi_tools.avg_tools_per_user)) ? Math.max(0,Number(raw.multi_tools.avg_tools_per_user)) : 0, combos:(raw.multi_tools.combos || []).map(c => ({combo:escapeText(c.combo),count:safeNumber(c.count)})) };
       if (raw.lifecycle && typeof raw.lifecycle === 'object') {
         const l = raw.lifecycle;
@@ -811,20 +900,19 @@ function dashboardHtml() {
           recentBody.innerHTML = ageRows.map(r => '<tr><td>' + (ageLabels[r.bucket] || r.bucket) + '</td><td style="text-align:right;font-weight:600;">' + (r.n || 0) + '</td></tr>').join('');
         }
 
-        // 渲染官方与第三方渠道心跳分布
+        // 渲染官方与第三方渠道心跳分布（cindy 渠道已不存在，不再展示）
         const channelsTbody = document.getElementById('channels-table');
-        const channelCounts = { npm_cli: 0, cindy: 0, external_fork: 0 };
+        const channelCounts = { npm_cli: 0, external_fork: 0 };
         (data.heartbeats || []).forEach(h => {
-          if (h.dim.startsWith('channel~')) {
-            const ch = h.dim.replace('channel~', '');
-            if (channelCounts[ch] !== undefined) {
-              channelCounts[ch] += h.n;
-            }
-          }
-          // 旧 day 心跳没有渠道信息，不得默认算作 npm 官方版。
+          const m = h.dim.match(/^(?:channel|day)~(npm_cli|external_fork)$/);
+          if (m) channelCounts[m[1]] += h.n;
         });
 
         const legacyHeartbeatCount = (data.heartbeats || []).filter(h => h.dim === 'day').reduce((sum, h) => sum + h.n, 0);
+        const installEv = (data.channel_installs || []).map(c => c.channel + ' ' + c.n).join(' / ') || '暂无';
+        const onlyNpm = (data.channel_installs || []).length === 1 && data.channel_installs[0].channel === 'npm_cli';
+        const legacyDesc = '旧版活跃日心跳（day 标记）未带渠道；当前安装渠道：' + installEv +
+          (onlyNpm ? '。仅 npm_cli 安装记录，无 cindy / 第三方改版记录，可归属 npm_cli' : '；无直接对应，不能唯一推断');
         channelsTbody.innerHTML = Object.entries(CHANNEL_INFO).map(function(pair) {
           var k = pair[0]; var info = pair[1];
           return '<tr>' +
@@ -833,7 +921,7 @@ function dashboardHtml() {
             '<td style="color: var(--muted);">' + info.desc + '</td>' +
             '<td style="text-align: right; font-weight: 700; font-size: 16px;">' + (channelCounts[k] || 0) + '</td>' +
           '</tr>';
-        }).join('') + (legacyHeartbeatCount ? '<tr><td>unknown</td><td>历史未分渠道</td><td>旧记录未提供渠道，不能推断来源</td><td>' + legacyHeartbeatCount + '</td></tr>' : '');
+        }).join('') + (legacyHeartbeatCount ? '<tr><td>legacy_day</td><td><b>历史活跃日心跳（未带渠道）</b></td><td style="color: var(--muted);">' + legacyDesc + '</td><td style="text-align: right; font-weight: 700; font-size: 16px;">' + legacyHeartbeatCount + '</td></tr>' : '');
 
         // 渲染跨工具使用画像
         if (data.multi_tools && ['stat-single-tools', 'stat-dual-tools', 'stat-multi-tools', 'stat-avg-tools', 'combos-table'].every(id => document.getElementById(id))) {
@@ -863,12 +951,20 @@ function dashboardHtml() {
 
         // 渲染宿主平台
         const hostsTbody = document.getElementById("hosts-table");
-        if (!data.host_platforms || data.host_platforms.length === 0) {
-          hostsTbody.innerHTML = '<tr><td colspan="2" class="loading">暂无宿主数据</td></tr>';
+        const genericCliTotal = (data.host_platforms || []).filter(h => h.dim === 'cli').reduce((sum, h) => sum + h.n, 0);
+        const aiPlatforms = (data.host_platforms || []).filter(h => h.dim !== 'cli');
+        if (aiPlatforms.length === 0) {
+          hostsTbody.innerHTML = '<tr><td colspan="2" class="loading">暂无 AI 宿主数据</td></tr>';
         } else {
-          hostsTbody.innerHTML = data.host_platforms.map(function(h) {
-            return '<tr><td><span class="code-tag">' + (HOST_NAMES[h.dim] || h.dim) + '</span></td><td style="text-align:right; font-weight:600;">' + h.n + '</td></tr>';
+          hostsTbody.innerHTML = aiPlatforms.map(function(h) {
+            var hostLabel = h.dim.startsWith('raw~') ? '原始宿主：' + h.dim.slice(4) + '（未收录别名）' : (HOST_NAMES[h.dim] || h.dim);
+            return '<tr><td><span class="code-tag">' + hostLabel + '</span></td><td style="text-align:right; font-weight:600;">' + h.n + '</td></tr>';
           }).join('');
+        }
+        const hostsNote = document.getElementById('hosts-note');
+        if (hostsNote) {
+          hostsNote.innerText = '历史旧记录未保留原始宿主名，归入 unknown；新上报会拆分未收录宿主（显示「原始宿主：标识」）与未提供平台。' +
+            (genericCliTotal > 0 ? ' 另有 ' + genericCliTotal + ' 次来自通用终端 / 直连 CLI（调用方只声明 cli / carlos-cli，没有具体 AI 宿主，不计入本表）。' : '');
         }
 
         // 渲染规则命中
@@ -888,29 +984,60 @@ function dashboardHtml() {
           langsTbody.innerHTML = '<tr><td colspan="2" class="loading">暂无语言数据</td></tr>';
         } else {
           langsTbody.innerHTML = data.language_exts.map(function(l) {
-            const typeNames = { '~other': '历史未分类（旧分类规则）', '~unknown_extension': '其他后缀（白名单外）', '~extensionless': '无后缀文件', '~dotfile': '隐藏配置文件', '~dockerfile': '容器构建文件', '~makefile': '构建规则', '~env': '环境配置（仅计类型）' };
-            var extTag = typeNames[l.dim] || l.dim.replace(/^~/, ".");
+            const typeNames = { '~other': '历史未分类（旧分类规则）', '~unknown_extension': '其他后缀（历史未细分）', '~extensionless': '无后缀文件', '~dotfile': '隐藏配置文件', '~dockerfile': '容器构建文件', '~makefile': '构建规则', '~env': '环境配置（仅计类型）' };
+            var extTag = typeNames[l.dim] || (l.dim.startsWith('~ext_') ? '.' + l.dim.slice(5) + ' <span style="color:var(--muted);">（白名单外）</span>' : l.dim.replace(/^~/, "."));
             return '<tr><td><span class="code-tag">' + extTag + '</span></td><td style="text-align:right; font-weight:600;">' + l.n + '</td></tr>';
           }).join('');
         }
 
-        // 渲染 24 小时时段分布（固定 24 行，空桶显示 0）
+        // 渲染 24 小时时段分布：优先按设备上报时区（local_hourly），历史无时区余量按访问者浏览器时区换算补入
         const hoursTbody = document.getElementById('hours-table');
         if (hoursTbody) {
-          const hours = Array.isArray(data.hourly) ? data.hourly : [];
-          const maxHour = Math.max(1, ...hours.map(h => h.n));
-          const totalHour = hours.reduce((s, h) => s + h.n, 0);
+          const to24 = list => {
+            const out = Array(24).fill(0);
+            (Array.isArray(list) ? list : []).forEach(h => {
+              const hour = Number(h && h.hour);
+              if (Number.isInteger(hour) && hour >= 0 && hour < 24) out[hour] += safeNumber(h && h.n);
+            });
+            return out;
+          };
+          const local24 = to24(data.local_hourly);
+          const legacy24 = to24(Array.isArray(data.legacy_hourly) && data.legacy_hourly.length ? data.legacy_hourly : data.hourly);
+          const localTotal = local24.reduce((a, b) => a + b, 0);
+          const legacyTotal = legacy24.reduce((a, b) => a + b, 0);
+          const display = Array(24).fill(0);
+          for (let h = 0; h < 24; h++) display[h] += local24[h];
+          const offsetMin = -new Date().getTimezoneOffset();
+          const offsetHours = offsetMin / 60;
+          for (let h = 0; h < 24; h++) {
+            if (!legacy24[h]) continue;
+            const localH = ((h + offsetHours) % 24 + 24) % 24;
+            display[Math.round(localH) % 24] += legacy24[h];
+          }
+          const totalHour = display.reduce((a, b) => a + b, 0);
+          const tzName = (function () { try { return Intl.DateTimeFormat().resolvedOptions().timeZone || '本地时区'; } catch (e) { return '本地时区'; } })();
+          const offsetText = 'UTC' + (offsetMin >= 0 ? '+' : '-') + String(Math.floor(Math.abs(offsetMin) / 60)).padStart(2, '0') + ':' + String(Math.abs(offsetMin) % 60).padStart(2, '0');
+          const noteNode = document.getElementById('hours-note');
+          if (noteNode) {
+            if (localTotal > 0 && legacyTotal > 0) {
+              noteNode.innerText = '按各设备上报时区汇总本地时段；早期未记录时区的 ' + legacyTotal + ' 条按当前浏览器时区（' + tzName + '，' + offsetText + '）换算补入。';
+            } else if (localTotal > 0) {
+              noteNode.innerText = '按各设备上传时的当地时区汇总本地时段（非北京时间统一换算）。';
+            } else if (legacyTotal > 0) {
+              noteNode.innerText = '历史数据未记录设备时区，暂按当前浏览器时区（' + tzName + '，' + offsetText + '）换算；后续上报会按各设备当地时区统计。';
+            }
+          }
+          const maxHour = Math.max(1, ...display);
           if (!totalHour) {
             hoursTbody.innerHTML = '<tr><td colspan="3" class="loading">暂无时段数据</td></tr>';
           } else {
-            hoursTbody.innerHTML = hours.map(function(h) {
-              const bj = (Number(h.hour) + 8) % 24;
-              const label = h.hour + ':00 <span style="color:var(--muted);">(北京 ' + String(bj).padStart(2, '0') + ':00)</span>';
-              const width = Math.round((h.n / maxHour) * 100);
+            hoursTbody.innerHTML = display.map(function(n, hour) {
+              const width = Math.round((n / maxHour) * 100);
+              const barWidth = n > 0 ? Math.max(width, 1) : 0;
               return '<tr>' +
-                '<td>' + label + '</td>' +
-                '<td><div class="hour-bar" style="width:' + Math.max(width, 1) + '%"></div></td>' +
-                '<td style="text-align:right;font-weight:600;">' + h.n + '</td>' +
+                '<td>' + String(hour).padStart(2, '0') + ':00</td>' +
+                '<td><div class="hour-bar" style="width:' + barWidth + '%"></div></td>' +
+                '<td style="text-align:right;font-weight:600;">' + n + '</td>' +
               '</tr>';
             }).join('');
           }

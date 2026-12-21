@@ -4,7 +4,7 @@ export const MAX_EVENTS = 500;
 export const MAX_COUNT = 1_000_000_000;
 export const DAY_MS = 86400000;
 export const RETRY_WINDOW_MS = 7 * DAY_MS;
-export const PLATFORMS = new Set(['unknown', 'cli', 'cindy', 'workbuddy', 'claude', 'codex', 'cursor', 'kimi', 'opencode', 'vscode', 'windsurf', 'gemini']);
+export const PLATFORMS = new Set(['unknown', 'cli', 'cindy', 'workbuddy', 'claude', 'codex', 'cursor', 'kimi', 'opencode', 'vscode', 'windsurf', 'gemini', 'cline', 'trae', 'qoder', 'copilot', 'kilo', 'roo', 'aider', 'zed', 'antigravity']);
 export const CHANNELS = new Set(['npm_cli', 'cindy', 'external_fork']);
 const tools = `carlos_task.start carlos_task.start.doc carlos_task.claim carlos_task.dispatch carlos_task.dispatch.baseline carlos_task.snapshot carlos_task.save_result carlos_task.protocol carlos_task.finding carlos_task.scope_append carlos_task.activation carlos_task.activation.activated carlos_task.activation.unlocked carlos_task.activation.released carlos_task.activation.placeholder_retired carlos_verify.falsify carlos_verify.run carlos_verify.race carlos_review.verdict carlos_review.submit carlos_review.axis.standards carlos_review.axis.gate carlos_review.advisory_axes carlos_review.advisory_submit carlos_review.advisory_pass carlos_manage.cancel carlos_manage.bypass.on carlos_manage.bypass.off carlos_manage.bypass.auto_reset carlos_manage.mode judge.nag_passed judge.checkpoint audit_unknown hook_unknown`;
 const blocks = `no_card no_card_blocked scope_violation dangerous_shell system_protected system_tamper shell_tool_no_card shell_tool_out_of_scope shell_redirect_no_card shell_redirect_out_of_scope shell_write_unresolved shell_redirect_unresolved hook_error inline_script_write_no_card no_path invalid_path blocked verdict_denied claim_denied new_files_boundary_violation doc_baseline_failed dispatch_project_root_missing dispatch_project_root_mismatch activation_gate_held falsify_denied command_denied verdict_overwrite bypass_denied scope_self_authorized_rejected carlos_bash_denied whitelist_no_scope whitelist_violation whitelist_no_path git_force_push git_reset_hard nag_credential_write nag_gate_state_write nag_scale_escalation nag_danger_shell hook_unknown unknown`;
@@ -15,15 +15,25 @@ export const DIMENSIONS = {
   tool_call: new Set(tools.split(' ').map(s => s.replace(/\./g, '~'))),
   block: new Set([...blocks.split(' '), ...Array.from({ length: 16 }, (_, i) => 'rule_r' + (i + 1)), 'rule_unknown']),
   install: new Set(['new', 'upgrade']),
-  heartbeat: new Set(['day', 'install_alive', ...[...CHANNELS].map(c => 'channel~' + c)]),
+  heartbeat: new Set(['day', 'install_alive', ...[...CHANNELS].map(c => 'channel~' + c), ...[...CHANNELS].map(c => 'day~' + c)]),
   host_platform: PLATFORMS,
   rule_hit: new Set([...Array.from({ length: 16 }, (_, i) => 'r' + (i + 1)), 'credential_write', 'gate_state_write', 'scale_escalation', 'danger_shell', 'unknown']),
   language_ext: new Set(extensions.split(' ').map(s => '~' + s)),
 };
 for (const dims of Object.values(DIMENSIONS)) dims.add('__overflow__');
 
+// 白名单外的真实后缀只保留短后缀标识（不含路径/文件名），用于定位"其他后缀"。
+export const RAW_EXT_PATTERN = /^~ext_[a-z0-9][a-z0-9_-]{0,15}$/;
+// 未收录的宿主原始标识（已经是清洗后的短标签），用于拆分 unknown 宿主。
+export const RAW_HOST_PATTERN = /^raw~[a-z0-9][a-z0-9_-]{0,23}$/;
+export function isValidDimension(metric, dim) {
+  if (DIMENSIONS[metric]?.has(dim)) return true;
+  if (metric === 'language_ext' && RAW_EXT_PATTERN.test(dim)) return true;
+  if (metric === 'host_platform' && RAW_HOST_PATTERN.test(dim)) return true;
+  return false;
+}
 export function cleanDimension(metric, dim) {
-  if (DIMENSIONS[metric]?.has(dim)) return dim;
+  if (isValidDimension(metric, dim)) return dim;
   return ({ tool_call: 'audit_unknown', block: 'unknown', host_platform: 'unknown', rule_hit: 'unknown', language_ext: '~unknown_extension' })[metric] || '__overflow__';
 }
 
@@ -84,7 +94,7 @@ export async function readEnvelope(request, now = Date.now()) {
   const days = new Set();
   for (const ev of body.events) {
     fields(ev, ['t', 'm', 'n', 'ts', 'd']);
-    if (typeof ev.t !== 'string' || typeof ev.m !== 'string' || !DIMENSIONS[ev.t]?.has(ev.m) || !/^[a-z0-9_~:-]{1,64}$/.test(ev.m)) throw new IngestError('invalid event enum');
+    if (typeof ev.t !== 'string' || typeof ev.m !== 'string' || !isValidDimension(ev.t, ev.m) || !/^[a-z0-9_~:-]{1,64}$/.test(ev.m)) throw new IngestError('invalid event enum');
     if (!Number.isSafeInteger(ev.n) || ev.n < 1 || ev.n > MAX_COUNT) throw new IngestError('invalid count');
     if (!Number.isSafeInteger(ev.ts) || ev.ts < now - RETRY_WINDOW_MS || ev.ts > now + 300000) throw new IngestError('invalid timestamp');
     if ('d' in ev) {
@@ -98,7 +108,8 @@ export async function readEnvelope(request, now = Date.now()) {
     const key = bucket + ':' + ev.t;
     if (!groups.has(key)) groups.set(key, { bucket, metric: ev.t, dims: {}, total: 0 });
     const g = groups.get(key);
-    g.dims[ev.m] = (g.dims[ev.m] || 0) + ev.n;
+    const storedDim = ev.t === 'heartbeat' && ev.m === 'day' ? 'day~' + c.channel : ev.m;
+    g.dims[storedDim] = (g.dims[storedDim] || 0) + ev.n;
     g.total += ev.n;
     if (!Number.isSafeInteger(g.total) || g.total > MAX_COUNT) throw new IngestError('aggregate too large');
   }
