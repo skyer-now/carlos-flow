@@ -254,6 +254,7 @@ CI 与发布在 `windows-latest`、`ubuntu-latest`、`macos-15-intel` 上执行�
 - 全部入口失败回执统一带 `next`，开卡错误区分原话缺失、引用不匹配、新文件授权未锚定与路径不存在；Claude Code / OpenCode 的 `init` 安装由 Carlos 托管的 `/carlos-report` 命令，`doctor` 盘点、`uninstall --commands` 仅删托管文件。
 - 检测到 OpenCode `opencode.jsonc` 时 init 拒绝另建或改写 `opencode.json`，doctor 只读识别 JSONC 与双配置；README 与快速开始补充 MCP 连接成功不等于写前拦截生效的说明。
 - 遥测保留白名单外真实后缀与未收录宿主的清洗标识；看板 24 小时时段按设备本地时区统计（历史数据按浏览器时区兜底），移除不存在的 Cindy 渠道行，补充旧活跃日心跳归属依据，通用终端/CLI 直连不再混入 AI 宿主分布；新增日语、俄语 README 与核心文档。
+- 发布结果（2026-12-21）：`main` 与 tag `v3.18.0` 已推送（发布提交 `f7e446f`）；npm `carlos-flow@3.18.0`（`latest=3.18.0`）；GitHub Release `v3.18.0` 已发布；Release 工作流运行 `50782614999`（重跑 attempt 2）三平台验证（含隐私过滤）与发布全部成功。
 
 ### v3.17.0 更新说明：工作流报告（HTML / Markdown）
 

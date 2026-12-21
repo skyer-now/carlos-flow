@@ -190,6 +190,7 @@ CI and publication run the same full test plan, checks, real package installatio
 - All failure paths return a consistent machine-readable `next`; card creation errors distinguish missing quote source, unmatched quote, unanchored new-file authorization and missing path. `init` for Claude Code / OpenCode installs the Carlos-managed `/carlos-report` command; `doctor` reports it read-only and `uninstall --commands` removes only managed command files.
 - OpenCode `opencode.jsonc` is detected: init refuses to create or rewrite `opencode.json`, and doctor reports JSONC/dual-config read-only. READMEs and quickstarts clarify that an MCP connection does not mean pre-write hooks are active.
 - Telemetry preserves real out-of-whitelist file suffixes and sanitized raw identifiers for unlisted hosts; the dashboard reports local-hour usage by device timezone (browser-timezone fallback for legacy data), removes the non-existent Cindy channel row, explains legacy active-day heartbeats, and keeps generic terminal/CLI direct usage out of AI host distribution. Japanese and Russian READMEs plus core docs are added.
+- Release result (2026-12-21): `main` and tag `v3.18.0` pushed (release commit `f7e446f`); npm `carlos-flow@3.18.0` (`latest=3.18.0`); GitHub Release `v3.18.0` published; Release workflow run `50782614999` (attempt 2 rerun) passed all three platform verification (including privacy filter) and publication jobs.
 
 ### v3.17.0 Changelog: workflow reports (HTML / Markdown)
 

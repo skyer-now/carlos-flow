@@ -6,6 +6,7 @@
 - **OpenCode JSONC 与安装说明**：`init` 遇到 `opencode.jsonc` 停止而不另建 `opencode.json`，`doctor` 识别 JSONC/双配置；README 与快速上手说明 MCP 连接不等于写前拦截生效，必须执行 `init` 并用 `doctor` 核对。
 - **多语言文档**：新增日文/俄文 README 与 `docs/ja/`、`docs/ru/` 核心文档，五语导航与版本/打包/审计脚本同步。
 - **测试**：新增 `test:audit-followup`、`test:failure-next`、`test:report-command` 及报告三态/旧卡兼容回归，更新契约与多语言校验脚本。
+- **发布结果（2026-12-21）**：`main` 与 tag `v3.18.0` 已推送（发布提交 `f7e446f`）；npm `carlos-flow@3.18.0`（`latest=3.18.0`）；GitHub Release `v3.18.0` 已发布；Release 工作流运行 `50782614999`（重跑 attempt 2）身份校验、三平台验证（含隐私过滤）、registry/真实安装核验与发布全部成功。
 
 ## [3.17.0] - 2026-12-21 — 工作流报告：本机只读 HTML/Markdown、固定口径统计与任务明细
 

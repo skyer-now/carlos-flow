@@ -6,6 +6,7 @@
 - **OpenCode JSONC 配置**：检测到 `~/.config/opencode/opencode.jsonc` 时 `init` 中止并说明，不新增或改写 `opencode.json`；`init --all` 跳过并警告；`doctor` 只读识别 JSONC、双配置及是否包含 `carlos-flow`。
 - **多语言首页与文档**：新增日语和俄语 README，首页五语导航统一为中文、英文、日文、俄文；补充 `docs/ja/`、`docs/ru/` 的快速上手、宿主矩阵、隐私过滤与路线图，并同步版本/README/打包/审计脚本以校验五语文档。
 - **安装安全说明**：README 与快速上手补充：MCP 连接成功不代表写前拦截已生效，必须执行对应宿主的 `carlos-flow init --target ...`，并用 `carlos-flow doctor` 核对；`postinstall` 只做遥测引导。
+- **发布结果（2026-12-21）**：`main` 与 tag `v3.18.0` 已推送（发布提交 `f7e446f`）；npm `carlos-flow@3.18.0`（`latest=3.18.0`）；GitHub Release `v3.18.0` 已发布；Release 工作流运行 `50782614999`（重跑 attempt 2）身份校验、三平台验证（含隐私过滤）、registry/真实安装核验与发布全部成功。
 
 ---
 
