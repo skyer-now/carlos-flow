@@ -660,3 +660,28 @@ test('真实 MCP：carlos_manage(report) 与 flow_report 无 sessionId 可调用
     client.close()
   }
 })
+
+test('专版报告口径借鉴：activation 与 accepted 同卡去重、会话仅计任务会话、任务显示卡住原因', () => {
+  const rows = [
+    baseEvent('decision', 'accepted', 'task-s1', localIso(2026, 12, 21, 8, 0), { goal: '自动激活任务', card_ts: 9901 }),
+    baseEvent('run', 'activation', 'task-s1', localIso(2026, 12, 21, 8, 0, 1), { goal: '自动激活任务', card_ts: 9901 }),
+    baseEvent('decision', 'accepted', 'task-s2', localIso(2026, 12, 21, 8, 5), { goal: '待补任务', card_ts: 9902 }),
+    baseEvent('decision', 'scope_violation', 'noise-s3', localIso(2026, 12, 21, 8, 6), {}),
+  ]
+  const auditDir = makeDir('borrow-metrics')
+  writeJsonl(path.join(auditDir, '2026-12-21.jsonl'), rows)
+  const runsDir = makeDir('borrow-metrics-runs')
+  fs.mkdirSync(path.join(runsDir, 'task-s2'), { recursive: true })
+  fs.writeFileSync(path.join(runsDir, 'task-s2', 'state.json'), JSON.stringify({
+    card_ts: 9902, card: { goal: '待补任务' }, activation_pending: ['acceptance'], dispatch_count: 0,
+  }))
+  const period = resolveReportPeriod('today', new Date(2026, 11, 21, 9, 30))
+  const audit = collectAuditEvents({ auditDir, start: period.start_ms, end: period.end_ms })
+  const states = collectStateSnapshots({ runsDir })
+  const model = aggregateReport({ events: audit.events, states: states.states, start: period.start_ms, end: period.end_ms, range: 'today', now: period.end })
+  assert.equal(model.metrics.tasks, 2)
+  assert.equal(model.metrics.conversations, 2, '只统计有任务记录的会话')
+  const pending = model.tasks.find((t) => t.goal === '待补任务')
+  assert.ok(pending)
+  assert.equal(pending.reason, '任务信息没填齐')
+})

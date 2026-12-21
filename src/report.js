@@ -418,7 +418,7 @@ function projectAuditEvent(rec, ts) {
   if (falsifyVerdict) event.falsify_verdict = falsifyVerdict
   if (Array.isArray(rec.violations) && rec.violations.length) event.violations_count = rec.violations.length
   if (Array.isArray(rec.introduced) && rec.introduced.length) event.introduced_count = rec.introduced.length
-  if (type === 'decision' && kind === 'accepted' && typeof rec.goal === 'string') {
+  if (((type === 'decision' && kind === 'accepted') || (type === 'run' && kind === 'activation')) && typeof rec.goal === 'string') {
     event.goal = sanitizeGoal(rec.goal)
   }
   return event
@@ -655,6 +655,7 @@ function projectStateSnapshot(rec, dirName) {
     completed_ok: rec.completed_ok === true,
     stale: rec.stale === true,
     activation_pending_count: countArray(rec.activation_pending),
+    dispatch_count: Number.isFinite(Number(rec.dispatch_count)) ? Number(rec.dispatch_count) : null,
     last_verify_ok: verify && typeof verify.ok === 'boolean' ? verify.ok : null,
     last_verify_card_ts: verify && Number.isSafeInteger(Number(verify.card_ts)) ? Number(verify.card_ts) : null,
     last_falsify_verdict: falsify ? safeToken(falsify.verdict, 24) : null,
@@ -889,7 +890,9 @@ function taskFailureReason(task) {
   if (task.lastBlockedCategory) return task.lastBlockedCategory
   const state = task.state
   if (state) {
+    if (state.activation_pending_count > 0) return '任务信息没填齐'
     if (state.stale) return '已过期'
+    if (state.dispatch_count === 0) return '还没安排执行'
     if (state.last_verify_ok === false) return '检查或反向验证未通过'
     if (state.last_falsify_verdict && state.last_falsify_verdict !== 'meaningful') return '检查或反向验证未通过'
   }
@@ -1143,8 +1146,8 @@ export function aggregateReport({
     }
   }
 
-  const sessions = new Set()
-  const acceptedEvents = []
+  const taskEvents = []
+  const taskSessions = new Set()
   const resolutionEvents = []
   const blockedEvents = []
   const verifyEvents = []
@@ -1153,12 +1156,8 @@ export function aggregateReport({
   const platformCounts = new Map()
 
   for (const event of cleanEvents) {
-    if (event.conversationEligible !== false && (event.id_short || event.sessionKey)) {
-      // collectAuditEvents 已校验非 unknown；直接传入的聚合夹具按 sessionKey/id_short 兼容。
-      if (event.conversationEligible === true || event.sessionKey) sessions.add(event.sessionKey || event.id_short)
-    }
-    if (event.type === 'decision' && event.kind === 'accepted') {
-      acceptedEvents.push(event)
+    if ((event.type === 'decision' && event.kind === 'accepted') || (event.type === 'run' && event.kind === 'activation')) {
+      taskEvents.push(event)
       if (event.platform) platformCounts.set(event.platform, (platformCounts.get(event.platform) || 0) + 1)
     }
     if (event.type === 'resolution' && event.kind === 'verdict' && event.verdict) {
@@ -1188,8 +1187,20 @@ export function aggregateReport({
   const tasks = []
   const taskByKey = new Map()
   const tasksBySession = new Map()
-  for (const event of acceptedEvents) {
-    const key = taskKeyForAccepted(event)
+  for (const event of taskEvents) {
+    // 专版口径：accepted 与 activation 都算任务记录；同会话同 card_ts 只算一条。
+    let key = taskKeyForAccepted(event)
+    if (event.kind === 'activation' && !event.card_ts) {
+      const list = tasksBySession.get(event.sessionKey) || []
+      const prev = list.length ? list[list.length - 1] : null
+      if (prev && event.ts - prev.accepted_ts <= 10000) key = prev.key
+    }
+    const existing = taskByKey.get(key)
+    if (existing) {
+      if (event.goal && !existing.goal) existing.goal = event.goal
+      existing.last_activity_ts = Math.max(existing.last_activity_ts, event.ts)
+      continue
+    }
     const state = findStateForTask({ sessionKey: event.sessionKey, card_ts: event.card_ts || null }, stateMap, statesBySession)
     const task = {
       key,
@@ -1206,7 +1217,8 @@ export function aggregateReport({
     }
     if (task.legacyNoCardTs) addWarning('legacy_card_ts_fallback')
     tasks.push(task)
-    if (!taskByKey.has(key)) taskByKey.set(key, task)
+    taskByKey.set(key, task)
+    if (event.conversationEligible !== false) taskSessions.add(event.sessionKey)
     if (!tasksBySession.has(event.sessionKey)) tasksBySession.set(event.sessionKey, [])
     tasksBySession.get(event.sessionKey).push(task)
   }
@@ -1272,13 +1284,13 @@ export function aggregateReport({
   }).length
 
   const metrics = {
-    conversations: sessions.size,
-    tasks: acceptedEvents.length,
+    conversations: taskSessions.size,
+    tasks: tasks.length,
     dispatched,
     verify_passed: verifyPassed,
     reverse_verified: reverseVerified,
     approved: approvedCount,
-    unapproved: Math.max(0, acceptedEvents.length - approvedCount),
+    unapproved: Math.max(0, tasks.length - approvedCount),
     blocked: blockedEvents.length,
   }
   const empty =
@@ -1310,7 +1322,7 @@ export function aggregateReport({
       const point = dayMap.get(key)
       if (point && point[field] !== null) point[field] += amount
     }
-    for (const event of acceptedEvents) bump(event.ts, 'new_tasks')
+    for (const task of tasks) bump(task.accepted_ts, 'new_tasks')
     for (const event of resolutionEvents) {
       if (event.verdict === 'PASS') bump(event.ts, 'approved')
     }
