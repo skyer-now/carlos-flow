@@ -1,0 +1,1372 @@
+// 工作流报告核心：只读采集、固定口径聚合、摘要与 Markdown 渲染。
+//
+// 约束：
+//   · 不修改门禁状态与审计链，不调用 loadState（避免迁移/写盘），只读解析当前状态；
+//   · 只做白名单投影，原始 quote / verify.cmd / scope / reason / 完整 sessionID 不进入模型；
+//   · 所有输出文本在渲染阶段转义；时间按本地自然日判断，筛选依据事件 ts 而非文件 mtime/日期；
+//   · 读盘、行数、事件数与耗时有上限，超限如实标记 partial 并给出不含路径的警告码。
+import fs from 'node:fs'
+import path from 'node:path'
+import { createHash } from 'node:crypto'
+import { StringDecoder } from 'node:string_decoder'
+import { redact } from './redact.js'
+
+export class ReportError extends Error {
+  constructor(message, code = 'REPORT_ERROR') {
+    super(message)
+    this.name = 'ReportError'
+    this.code = code
+  }
+}
+
+export const REPORT_RANGES = Object.freeze({
+  today: Object.freeze({ label: '今天', days: 1 }),
+  '3d': Object.freeze({ label: '最近三天', days: 3 }),
+  week: Object.freeze({ label: '最近一周', days: 7 }),
+  month: Object.freeze({ label: '最近一月', days: 30 }),
+  all: Object.freeze({ label: '安装以来', days: null }),
+})
+
+export const REPORT_FORMATS = Object.freeze({ html: 'HTML', md: 'Markdown' })
+
+const RANGE_ALIASES = Object.freeze({
+  today: ['今天', '当天', '今日', 'today'],
+  '3d': ['最近三天', '三天', '3天', '近三天', '最近3天', '近3天', '3d'],
+  week: ['最近一周', '一周', '7天', '近一周', '最近7天', '近7天', 'week', '7d'],
+  month: ['最近一月', '一月', '30天', '近一月', '最近30天', '近30天', '一个月', 'month', '30d'],
+  all: ['安装以来', '全部', '所有', '历史', '从安装以来', 'all'],
+})
+
+const RANGE_ALIAS_LOOKUP = new Map()
+for (const [range, aliases] of Object.entries(RANGE_ALIASES)) {
+  for (const alias of aliases) {
+    RANGE_ALIAS_LOOKUP.set(alias.normalize('NFKC').toLowerCase().replace(/\s+/g, ''), range)
+  }
+}
+
+const FORMAT_LOOKUP = new Map([
+  ['html', 'html'],
+  ['md', 'md'],
+  ['markdown', 'md'],
+])
+
+function nfkc(value) {
+  return String(value ?? '').normalize('NFKC').trim()
+}
+
+/** 规范化时间范围；空值默认今天，未知值明确拒绝而非静默回退。 */
+export function normalizeReportRange(value) {
+  if (value === undefined || value === null) return 'today'
+  const raw = nfkc(value)
+  if (raw === '') return 'today'
+  const key = raw.toLowerCase().replace(/\s+/g, '')
+  const range = RANGE_ALIAS_LOOKUP.get(key)
+  if (range) return range
+  throw new ReportError(
+    `未知时间范围：${raw.slice(0, 40)}。可用值：今天(today)、最近三天(3d)、最近一周(week)、最近一月(month)、安装以来(all)`,
+    'INVALID_REPORT_RANGE',
+  )
+}
+
+/** 规范化输出格式；空值默认 HTML，未知值明确拒绝。 */
+export function normalizeReportFormat(value) {
+  if (value === undefined || value === null) return 'html'
+  const raw = nfkc(value)
+  if (raw === '') return 'html'
+  const format = FORMAT_LOOKUP.get(raw.toLowerCase())
+  if (format) return format
+  throw new ReportError(
+    `未知输出格式：${raw.slice(0, 40)}。可用格式：html、md/markdown`,
+    'INVALID_REPORT_FORMAT',
+  )
+}
+
+function escapeRegex(text) {
+  return String(text).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
+function findRangeSet(text) {
+  const lower = nfkc(text).toLowerCase()
+  const found = new Map()
+  const aliases = [...RANGE_ALIAS_LOOKUP.keys()].sort((a, b) => b.length - a.length)
+  for (const alias of aliases) {
+    const range = RANGE_ALIAS_LOOKUP.get(alias)
+    if (found.has(range)) continue
+    const isAscii = /^[a-z0-9]+$/.test(alias)
+    const hit = isAscii
+      ? new RegExp(`(?<![a-z0-9])${escapeRegex(alias)}(?![a-z0-9])`, 'i').test(lower)
+      : lower.includes(alias)
+    if (hit) found.set(range, lower.indexOf(alias))
+  }
+  return found
+}
+
+function findFormatSet(text) {
+  const lower = nfkc(text).toLowerCase()
+  const units =
+    lower.includes('markdown') ||
+    /(?<![a-z0-9])md(?![a-z0-9])/i.test(lower)
+  const html = /(?<![a-z0-9])html(?![a-z0-9])/i.test(lower)
+  const found = new Set()
+  if (units) found.add('md')
+  if (html) found.add('html')
+  return found
+}
+
+/**
+ * 解析固定口令或自然语言报告请求（纯函数，不读写文件）。
+ * 固定口令：/工作流报告 [范围] [格式]；自然语言必须含“工作流报告”与明确生成/查看动作。
+ * 信息类问题（“什么是工作流报告”“怎么写”）返回 triggered:false，不生成。
+ */
+export function parseReportRequest(text) {
+  const raw = nfkc(text)
+  if (raw === '') return { triggered: false, reason: 'empty' }
+
+  const fixed = raw.match(/^[/／]\s*工作流报告(?:\s+([\s\S]*))?$/)
+  if (fixed) {
+    const tokens = String(fixed[1] || '').trim().split(/\s+/).filter(Boolean)
+    let range = null
+    let format = null
+    for (const rawToken of tokens) {
+      const token = rawToken.replace(/^[，,。.；;：:]+|[，,。.；;：:]+$/g, '')
+      if (!token) continue
+      const key = token.toLowerCase().replace(/\s+/g, '')
+      const r = RANGE_ALIAS_LOOKUP.get(key)
+      const f = FORMAT_LOOKUP.get(key)
+      if (!r && !f) {
+        throw new ReportError(
+          `无法识别的工作流报告参数：${token.slice(0, 40)}。可用范围：今天、最近三天、最近一周、最近一月、安装以来；可用格式：html、md/markdown`,
+          'INVALID_REPORT_ARGUMENT',
+        )
+      }
+      if (r) {
+        if (range && range !== r) {
+          throw new ReportError('一次只能生成一个时间范围的工作流报告，请只保留一个范围', 'INVALID_REPORT_ARGUMENT')
+        }
+        range = r
+      }
+      if (f) {
+        if (format && format !== f) {
+          throw new ReportError('一次只能选择一种报告格式，请只保留 html 或 Markdown', 'INVALID_REPORT_ARGUMENT')
+        }
+        format = f
+      }
+    }
+    return { triggered: true, fixed: true, range: range || 'today', format: format || 'html' }
+  }
+
+  if (!raw.includes('工作流报告')) return { triggered: false, reason: 'not_report' }
+
+  const informational =
+    /^(?:什么是|请问什么是|啥是|解释一下|说明一下)/.test(raw) ||
+    /(?:如何|怎么|怎样)(?:生成|做|导出|输出|查看|写|使用|整理).{0,16}工作流报告/.test(raw) ||
+    /工作流报告.{0,10}(?:怎么写|怎么做|是什么|有什么用|怎么用|如何写|如何做)/.test(raw)
+  if (informational) return { triggered: false, reason: 'informational' }
+
+  if (!/(?:生成|导出|输出|总结|汇总|查看|看一下|看看|打开|整理|给我|发我|来一份|做一份)/.test(raw)) {
+    return { triggered: false, reason: 'no_action' }
+  }
+
+  const ranges = findRangeSet(raw)
+  let range = 'today'
+  if (ranges.size > 1) {
+    throw new ReportError('一次只能生成一个时间范围的工作流报告，请只保留一个范围', 'INVALID_REPORT_RANGE')
+  }
+  if (ranges.size === 1) {
+    range = [...ranges.keys()][0]
+  } else if (
+    /(?:昨天|昨日|前天|上周|上个月|上月|去年)/.test(raw) ||
+    /最近\s*(?:\d+|[一二两三四五六七八九十]+)\s*(?:天|日|周|个?月|年)/.test(raw)
+  ) {
+    throw new ReportError(
+      '无法识别这个时间范围。可用值：今天、最近三天、最近一周、最近一月、安装以来',
+      'INVALID_REPORT_RANGE',
+    )
+  }
+
+  const formats = findFormatSet(raw)
+  if (formats.size > 1) {
+    throw new ReportError('一次只能选择一种报告格式，请只保留 html 或 Markdown', 'INVALID_REPORT_FORMAT')
+  }
+  const format = formats.size === 1 ? [...formats][0] : 'html'
+  return { triggered: true, fixed: false, range, format }
+}
+
+function toDate(value) {
+  const date = value instanceof Date ? new Date(value.getTime()) : new Date(value)
+  if (!Number.isFinite(date.getTime())) throw new ReportError('无效的生成时间', 'INVALID_REPORT_TIME')
+  return date
+}
+
+function toMs(value) {
+  if (value === undefined || value === null) return null
+  if (value instanceof Date) {
+    const ms = value.getTime()
+    return Number.isFinite(ms) ? ms : null
+  }
+  if (typeof value === 'number') return Number.isFinite(value) ? value : null
+  const ms = Date.parse(String(value))
+  return Number.isFinite(ms) ? ms : null
+}
+
+function pad2(n) {
+  return String(n).padStart(2, '0')
+}
+
+export function localDateKey(value) {
+  const d = value instanceof Date ? value : new Date(value)
+  if (!Number.isFinite(d.getTime())) return ''
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`
+}
+
+export function localMinuteKey(value) {
+  const d = value instanceof Date ? value : new Date(value)
+  if (!Number.isFinite(d.getTime())) return ''
+  return `${localDateKey(d)} ${pad2(d.getHours())}:${pad2(d.getMinutes())}`
+}
+
+export function formatLocalMinute(value) {
+  return localMinuteKey(value)
+}
+
+function formatLocalTimeShare(value) {
+  const d = value instanceof Date ? value : new Date(value)
+  if (!Number.isFinite(d.getTime())) return ''
+  return `${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}`
+}
+
+function startOfLocalDay(date) {
+  return new Date(date.getFullYear(), date.getMonth(), date.getDate(), 0, 0, 0, 0)
+}
+
+/**
+ * 计算报告统计时段（本地时区自然日）。
+ * today/3d/week/month 含今天在内的 1/3/7/30 个自然日；all 从最早可证明记录时间到生成时刻。
+ */
+export function resolveReportPeriod(rangeInput, nowInput = new Date(), earliestTs = null) {
+  const range = normalizeReportRange(rangeInput)
+  const end = toDate(nowInput)
+  let start
+  let rangeLabel = REPORT_RANGES[range].label
+  if (range === 'all') {
+    const earliest = toMs(earliestTs)
+    if (earliest !== null && earliest <= end.getTime()) {
+      start = new Date(earliest)
+    } else if (earliest !== null) {
+      start = new Date(end.getTime())
+    } else {
+      // 没有记录时不伪造很早的起点，避免误导为长期历史。
+      start = new Date(end.getTime())
+    }
+    rangeLabel = '安装以来'
+  } else {
+    const days = REPORT_RANGES[range].days
+    start = new Date(end.getFullYear(), end.getMonth(), end.getDate() - (days - 1), 0, 0, 0, 0)
+  }
+  return {
+    range,
+    range_label: rangeLabel,
+    start,
+    end,
+    start_ms: start.getTime(),
+    end_ms: end.getTime(),
+    start_local: formatLocalMinute(start),
+    end_local: formatLocalMinute(end),
+    start_date: localDateKey(start),
+    end_date: localDateKey(end),
+  }
+}
+
+const DEFAULT_BOUNDS = Object.freeze({
+  maxFiles: 1000,
+  maxTotalBytes: 128 * 1024 * 1024,
+  maxFileBytes: 16 * 1024 * 1024,
+  maxLineBytes: 1024 * 1024,
+  maxEvents: 200000,
+  maxDurationMs: 10000,
+  maxStates: 10000,
+  maxStateFileBytes: 4 * 1024 * 1024,
+  maxTotalStateBytes: 64 * 1024 * 1024,
+  maxStateDurationMs: 10000,
+})
+
+function mergeBounds(bounds) {
+  const out = { ...DEFAULT_BOUNDS }
+  if (bounds && typeof bounds === 'object') {
+    for (const [key, value] of Object.entries(bounds)) {
+      if (typeof value === 'number' && Number.isFinite(value) && value >= 0) out[key] = value
+    }
+  }
+  return out
+}
+
+function warningBag() {
+  const counts = new Map()
+  return {
+    add(code, n = 1) {
+      if (n <= 0) return
+      counts.set(code, (counts.get(code) || 0) + n)
+    },
+    list() {
+      return [...counts.keys()].sort().map((code) => `${code}:${counts.get(code)}`)
+    },
+  }
+}
+
+function safeToken(value, max = 32) {
+  if (typeof value !== 'string' && typeof value !== 'number') return null
+  const out = String(value).trim()
+  if (!out) return null
+  return /^[A-Za-z0-9_.-]+$/.test(out) ? out.slice(0, max) : null
+}
+
+function safeSession(raw) {
+  const s = typeof raw === 'string' ? raw : String(raw ?? '')
+  const clean = s.replace(/[^A-Za-z0-9_.-]/g, '_')
+  const usable = clean && !clean.includes('..')
+  const identity = usable ? clean : 'unknown'
+  const hash = createHash('sha256').update(identity).digest('hex')
+  return {
+    sessionKey: hash,
+    idShort: `S-${hash.slice(0, 8)}`,
+    conversationEligible: usable && identity !== 'unknown',
+  }
+}
+
+/** 目标摘要白名单投影：脱敏、去控制字符、折叠空白、最多 60 字。 */
+export function sanitizeGoal(raw) {
+  let text = redact(String(raw ?? ''))
+  text = text.replace(/[\u0000-\u001F\u007F-\u009F]/g, ' ').replace(/\s+/g, ' ').trim()
+  const chars = Array.from(text)
+  if (chars.length <= 60) return chars.join('')
+  return chars.slice(0, 59).join('') + '…'
+}
+
+const PLATFORM_DISPLAY = Object.freeze({
+  opencode: 'OpenCode',
+  claude: 'Claude Code',
+  codex: 'Codex',
+  kimi: 'Kimi',
+  cindy: 'Cindy',
+  vscode: 'VS Code',
+  cursor: 'Cursor',
+  windsurf: 'Windsurf',
+  gemini: 'Gemini',
+  cli: 'CLI',
+  other: '其他',
+})
+
+const PLATFORM_ALIASES = new Map([
+  ['opencode', 'opencode'], ['opencode-ai', 'opencode'], ['opencode.cli', 'opencode'], ['opencode-desktop', 'opencode'],
+  ['claude', 'claude'], ['claude-code', 'claude'], ['claude_code', 'claude'], ['claudecode', 'claude'], ['claude code', 'claude'], ['claude-cli', 'claude'],
+  ['codex', 'codex'], ['codex-cli', 'codex'], ['codex_cli', 'codex'], ['codex-mcp-client', 'codex'],
+  ['kimi', 'kimi'], ['kimi-code', 'kimi'], ['kimi-cli', 'kimi'], ['kimi_code', 'kimi'],
+  ['cindy', 'cindy'], ['cindy-cli', 'cindy'],
+  ['vscode', 'vscode'], ['vs-code', 'vscode'], ['visual studio code', 'vscode'],
+  ['cursor', 'cursor'], ['cursor-cli', 'cursor'], ['cursor-vscode', 'cursor'],
+  ['windsurf', 'windsurf'], ['gemini', 'gemini'], ['cli', 'cli'], ['carlos-cli', 'cli'],
+])
+
+function normalizePlatform(value) {
+  if (typeof value !== 'string') return null
+  const key = value.trim().toLowerCase()
+  if (!key) return null
+  return PLATFORM_ALIASES.get(key) || (PLATFORM_DISPLAY[key] ? key : 'other')
+}
+
+function platformDisplay(key) {
+  return PLATFORM_DISPLAY[key] || PLATFORM_DISPLAY.other
+}
+
+function countArray(value) {
+  return Array.isArray(value) ? value.length : 0
+}
+
+function verdictField(value) {
+  if (typeof value === 'string') return safeToken(value, 32)
+  if (value && typeof value === 'object' && !Array.isArray(value)) return safeToken(value.verdict, 32)
+  return null
+}
+
+function projectAuditEvent(rec, ts) {
+  const session = safeSession(rec.sessionID)
+  const type = safeToken(rec.type, 32) || ''
+  const kind = safeToken(rec.kind, 40) || ''
+  const event = {
+    ts,
+    type,
+    kind,
+    sessionKey: session.sessionKey,
+    id_short: session.idShort,
+    conversationEligible: session.conversationEligible,
+    platform: normalizePlatform(rec.platform),
+  }
+  const cardTs = Number(rec.card_ts)
+  if (Number.isSafeInteger(cardTs) && cardTs > 0) event.card_ts = cardTs
+  if (typeof rec.ok === 'boolean') event.ok = rec.ok
+  if (Number.isFinite(Number(rec.exitCode))) event.exitCode = Number(rec.exitCode)
+  const role = safeToken(rec.role, 20)
+  if (role) event.role = role
+  const verdict = verdictField(rec.verdict)
+  if (verdict) event.verdict = verdict
+  const standards = verdictField(rec.standards)
+  if (standards) event.standards = standards
+  const spec = verdictField(rec.spec)
+  if (spec) event.spec = spec
+  const falsifyVerdict = verdictField(rec.falsify_verdict)
+  if (falsifyVerdict) event.falsify_verdict = falsifyVerdict
+  if (Array.isArray(rec.violations) && rec.violations.length) event.violations_count = rec.violations.length
+  if (Array.isArray(rec.introduced) && rec.introduced.length) event.introduced_count = rec.introduced.length
+  if (type === 'decision' && kind === 'accepted' && typeof rec.goal === 'string') {
+    event.goal = sanitizeGoal(rec.goal)
+  }
+  return event
+}
+
+function regularFileInfo(filePath) {
+  try {
+    const st = fs.lstatSync(filePath)
+    if (st.isSymbolicLink()) return { kind: 'symlink' }
+    if (!st.isFile()) return { kind: 'nonregular' }
+    return { kind: 'file', size: st.size }
+  } catch (e) {
+    if (e && e.code === 'ENOENT') return { kind: 'missing' }
+    return { kind: 'error' }
+  }
+}
+
+function forEachCompleteLine(file, maxBytes, maxLineBytes, onLine, handlers) {
+  let fd
+  try {
+    fd = fs.openSync(file, 'r')
+  } catch (e) {
+    handlers.onError?.(e)
+    return { bytesRead: 0, stopped: true }
+  }
+  let bytesRead = 0
+  let fileTruncated = false
+  let lineTooLarge = false
+  const buf = Buffer.allocUnsafe(64 * 1024)
+  const decoder = new StringDecoder('utf8')
+  let rest = ''
+  try {
+    for (;;) {
+      if (maxBytes === 0 || bytesRead >= maxBytes) {
+        if (bytesRead >= maxBytes) fileTruncated = true
+        break
+      }
+      const want = Math.min(buf.length, maxBytes - bytesRead)
+      const n = fs.readSync(fd, buf, 0, want, null)
+      if (n <= 0) break
+      bytesRead += n
+      rest += decoder.write(buf.subarray(0, n))
+      let index
+      while ((index = rest.indexOf('\n')) >= 0) {
+        const rawLine = rest.slice(0, index).replace(/\r$/, '')
+        rest = rest.slice(index + 1)
+        if (lineTooLarge) {
+          lineTooLarge = false
+          continue
+        }
+        if (Buffer.byteLength(rawLine, 'utf8') > maxLineBytes) {
+          handlers.onOversizeLine?.()
+          continue
+        }
+        if (onLine(rawLine) === false) return { bytesRead, stopped: true, fileTruncated }
+      }
+      if (Buffer.byteLength(rest, 'utf8') > maxLineBytes) {
+        handlers.onOversizeLine?.()
+        rest = ''
+        lineTooLarge = true
+      }
+    }
+    rest += decoder.end()
+    if (!fileTruncated && rest.length > 0) {
+      // 没有换行结尾的尾部按截断行处理，不把可能写了一半的记录当完整证据。
+      handlers.onTruncatedTail?.()
+    }
+  } catch (e) {
+    handlers.onError?.(e)
+    return { bytesRead, stopped: true, fileTruncated }
+  } finally {
+    try { fs.closeSync(fd) } catch {}
+  }
+  return { bytesRead, stopped: false, fileTruncated }
+}
+
+function dateKeysInRange(startMs, endMs) {
+  if (startMs === null || endMs === null) return null
+  const startKey = localDateKey(startMs)
+  const endKey = localDateKey(endMs)
+  return { startKey, endKey }
+}
+
+/**
+ * 只读、有界扫描 gate-audit 日文件及滚动分片。
+ * 仅按文件名日期选候选文件；事件是否计入由 ts 与 start/end 判定，并按事件本地自然日归日。
+ */
+export function collectAuditEvents({ auditDir, start = null, end = null, bounds = {} } = {}) {
+  const b = mergeBounds(bounds)
+  const warnings = warningBag()
+  const stats = {
+    files_scanned: 0,
+    lines_scanned: 0,
+    bytes_read: 0,
+    events: 0,
+    invalid_lines: 0,
+    invalid_timestamps: 0,
+    oversized_lines: 0,
+    truncated_tails: 0,
+    missing_dir: false,
+    earliest_ts: null,
+  }
+  const events = []
+  if (!auditDir || typeof auditDir !== 'string') {
+    return { events, stats, partial: false, warnings: [] }
+  }
+  let names
+  try {
+    names = fs.readdirSync(auditDir)
+  } catch (e) {
+    if (e && e.code === 'ENOENT') {
+      stats.missing_dir = true
+      return { events, stats, partial: false, warnings: [] }
+    }
+    warnings.add('audit_read_error')
+    return { events, stats, partial: true, warnings: warnings.list() }
+  }
+
+  const startMs = toMs(start)
+  const endMs = toMs(end)
+  const keys = dateKeysInRange(startMs, endMs)
+  const matched = []
+  for (const name of names) {
+    const m = /^(\d{4}-\d{2}-\d{2})(?:\.(\d+))?\.jsonl$/.exec(name)
+    if (!m) continue
+    if (keys && (m[1] < keys.startKey || m[1] > keys.endKey)) continue
+    matched.push({ name, date: m[1], seq: m[2] === undefined ? 0 : Number(m[2]) })
+  }
+  matched.sort((a, b) => (a.date === b.date ? a.seq - b.seq : a.date < b.date ? -1 : 1))
+
+  const startedAt = Date.now()
+  let stopAll = false
+  for (const item of matched) {
+    if (stopAll) break
+    if (stats.files_scanned >= b.maxFiles) {
+      warnings.add('audit_file_budget_exceeded')
+      break
+    }
+    const file = path.join(auditDir, item.name)
+    const info = regularFileInfo(file)
+    if (info.kind === 'missing') continue
+    if (info.kind === 'symlink') {
+      warnings.add('audit_link_skipped')
+      continue
+    }
+    if (info.kind !== 'file') {
+      warnings.add('audit_non_regular_skipped')
+      continue
+    }
+    stats.files_scanned += 1
+    const remainingTotal = b.maxTotalBytes - stats.bytes_read
+    if (remainingTotal <= 0) {
+      warnings.add('audit_total_budget_exceeded')
+      break
+    }
+    const maxBytes = Math.min(b.maxFileBytes, remainingTotal)
+    if (info.size > b.maxFileBytes) warnings.add('audit_file_budget_exceeded')
+    else if (info.size > remainingTotal) warnings.add('audit_total_budget_exceeded')
+
+    const result = forEachCompleteLine(
+      file,
+      maxBytes,
+      b.maxLineBytes,
+      (line) => {
+        if (Date.now() - startedAt > b.maxDurationMs) {
+          warnings.add('audit_duration_budget_exceeded')
+          stopAll = true
+          return false
+        }
+        if (!line.trim()) return true
+        stats.lines_scanned += 1
+        let rec
+        try {
+          rec = JSON.parse(line)
+          if (!rec || typeof rec !== 'object' || Array.isArray(rec)) throw new Error('invalid record')
+        } catch {
+          stats.invalid_lines += 1
+          warnings.add('audit_invalid_lines')
+          return true
+        }
+        const ts = Date.parse(rec.ts)
+        if (!Number.isFinite(ts)) {
+          stats.invalid_timestamps += 1
+          warnings.add('audit_invalid_timestamp')
+          return true
+        }
+        if (startMs !== null && ts < startMs) return true
+        if (endMs !== null && ts > endMs) return true
+        if (events.length >= b.maxEvents) {
+          warnings.add('audit_event_budget_exceeded')
+          stopAll = true
+          return false
+        }
+        events.push(projectAuditEvent(rec, ts))
+        stats.events += 1
+        if (stats.earliest_ts === null || ts < stats.earliest_ts) stats.earliest_ts = ts
+        return true
+      },
+      {
+        onOversizeLine() {
+          stats.oversized_lines += 1
+          warnings.add('audit_line_too_large')
+        },
+        onTruncatedTail() {
+          stats.truncated_tails += 1
+          warnings.add('audit_truncated_tail')
+        },
+        onError() {
+          warnings.add('audit_read_error')
+        },
+      },
+    )
+    stats.bytes_read += result.bytesRead
+    if (result.stopped) stopAll = true
+  }
+  return { events, stats, partial: warnings.list().length > 0, warnings: warnings.list() }
+}
+
+function projectStateSnapshot(rec, dirName) {
+  const baseSid = dirName.replace(/_[0-9a-f]{8}$/i, '') || dirName
+  const session = safeSession(baseSid)
+  const card = rec.card && typeof rec.card === 'object' && !Array.isArray(rec.card) ? rec.card : null
+  const cardTs = Number(rec.card_ts)
+  const verify = rec.last_verify && typeof rec.last_verify === 'object' && !Array.isArray(rec.last_verify) ? rec.last_verify : null
+  const falsify = rec.last_falsify && typeof rec.last_falsify === 'object' && !Array.isArray(rec.last_falsify) ? rec.last_falsify : null
+  const axes = rec.audit_axes && typeof rec.audit_axes === 'object' && !Array.isArray(rec.audit_axes) ? rec.audit_axes : null
+  return {
+    sessionKey: session.sessionKey,
+    id_short: session.idShort,
+    card_ts: Number.isSafeInteger(cardTs) && cardTs > 0 ? cardTs : null,
+    has_card: Boolean(card),
+    goal: sanitizeGoal(card && typeof card.goal === 'string' ? card.goal : ''),
+    verdict: safeToken(rec.verdict, 24),
+    completed_ok: rec.completed_ok === true,
+    stale: rec.stale === true,
+    activation_pending_count: countArray(rec.activation_pending),
+    last_verify_ok: verify && typeof verify.ok === 'boolean' ? verify.ok : null,
+    last_verify_card_ts: verify && Number.isSafeInteger(Number(verify.card_ts)) ? Number(verify.card_ts) : null,
+    last_falsify_verdict: falsify ? safeToken(falsify.verdict, 24) : null,
+    last_falsify_card_ts: falsify && Number.isSafeInteger(Number(falsify.card_ts)) ? Number(falsify.card_ts) : null,
+    standards: verdictField(axes && axes.standards),
+    spec: verdictField(axes && axes.spec),
+  }
+}
+
+/**
+ * 只读扫描 runs/<会话>/state.json 当前保留快照。
+ * 不调用 loadState（避免迁移/写盘），跳过符号链接/非普通文件/损坏文件并计入警告。
+ */
+export function collectStateSnapshots({ runsDir, bounds = {} } = {}) {
+  const b = mergeBounds(bounds)
+  const warnings = warningBag()
+  const stats = {
+    files_scanned: 0,
+    states: 0,
+    bytes_read: 0,
+    invalid_states: 0,
+    missing_dir: false,
+    links_skipped: 0,
+  }
+  const states = []
+  if (!runsDir || typeof runsDir !== 'string') {
+    return { states, stats, partial: false, warnings: [] }
+  }
+  let entries
+  try {
+    entries = fs.readdirSync(runsDir)
+  } catch (e) {
+    if (e && e.code === 'ENOENT') {
+      stats.missing_dir = true
+      return { states, stats, partial: false, warnings: [] }
+    }
+    warnings.add('state_read_error')
+    return { states, stats, partial: true, warnings: warnings.list() }
+  }
+  entries.sort()
+  const startedAt = Date.now()
+  for (const name of entries) {
+    if (stats.states >= b.maxStates) {
+      warnings.add('state_count_budget_exceeded')
+      break
+    }
+    if (Date.now() - startedAt > b.maxStateDurationMs) {
+      warnings.add('state_duration_budget_exceeded')
+      break
+    }
+    const dir = path.join(runsDir, name)
+    let dirInfo
+    try {
+      dirInfo = fs.lstatSync(dir)
+    } catch (e) {
+      if (e && e.code === 'ENOENT') continue
+      warnings.add('state_read_error')
+      continue
+    }
+    if (dirInfo.isSymbolicLink()) {
+      stats.links_skipped += 1
+      warnings.add('state_link_skipped')
+      continue
+    }
+    if (!dirInfo.isDirectory()) {
+      warnings.add('state_non_regular_skipped')
+      continue
+    }
+    const stateFile = path.join(dir, 'state.json')
+    const info = regularFileInfo(stateFile)
+    if (info.kind === 'missing') continue
+    if (info.kind === 'symlink') {
+      stats.links_skipped += 1
+      warnings.add('state_link_skipped')
+      continue
+    }
+    if (info.kind !== 'file') {
+      warnings.add('state_non_regular_skipped')
+      continue
+    }
+    if (stats.bytes_read + info.size > b.maxTotalStateBytes) {
+      warnings.add('state_total_budget_exceeded')
+      break
+    }
+    if (info.size > b.maxStateFileBytes) {
+      warnings.add('state_file_budget_exceeded')
+      continue
+    }
+    let parsed
+    try {
+      const raw = fs.readFileSync(stateFile, 'utf8')
+      stats.files_scanned += 1
+      stats.bytes_read += Buffer.byteLength(raw, 'utf8')
+      parsed = JSON.parse(raw)
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('invalid state')
+    } catch {
+      stats.invalid_states += 1
+      warnings.add('state_invalid')
+      continue
+    }
+    states.push(projectStateSnapshot(parsed, name))
+    stats.states += 1
+  }
+  return { states, stats, partial: warnings.list().length > 0, warnings: warnings.list() }
+}
+
+const BLOCKED_DECISION_KINDS = new Set([
+  'blocked',
+  'verdict_denied',
+  'scope_violation',
+  'bypass_denied',
+  'command_denied',
+  'verify_loop_blocked',
+  'verify_race_detected',
+  'doc_baseline_failed',
+])
+
+const BLOCKED_FINDING_KINDS = new Set([
+  'dangerous_shell',
+  'no_card',
+  'no_card_blocked',
+  'system_protected',
+  'system_tamper',
+  'shell_tool_no_card',
+  'shell_tool_out_of_scope',
+  'shell_redirect_no_card',
+  'shell_redirect_out_of_scope',
+  'shell_write_unresolved',
+  'shell_redirect_unresolved',
+  'hook_error',
+  'inline_script_write_no_card',
+  'no_path',
+  'invalid_path',
+])
+
+function isBlockedEvent(event) {
+  if (event.type === 'decision' && BLOCKED_DECISION_KINDS.has(event.kind)) return true
+  if (event.type === 'run' && event.kind === 'falsify_denied') return true
+  if (event.type === 'finding' && BLOCKED_FINDING_KINDS.has(event.kind)) return true
+  return false
+}
+
+export const BLOCKED_REASON_LABELS = Object.freeze([
+  '改了允许范围外的文件',
+  '审核条件未满足',
+  '检查或反向验证未通过',
+  '危险操作 / 没建任务就改动',
+  '授权或免检不允许',
+  '其他规则拦截',
+  '暂时无法确认',
+])
+
+function classifyBlocked(event) {
+  const kind = event.kind || ''
+  if (
+    kind === 'scope_violation' ||
+    kind === 'shell_redirect_out_of_scope' ||
+    kind === 'shell_tool_out_of_scope' ||
+    (event.violations_count || 0) > 0 ||
+    (event.introduced_count || 0) > 0
+  ) {
+    return BLOCKED_REASON_LABELS[0]
+  }
+  if (kind === 'verdict_denied') {
+    const standardsOk = event.standards === 'PASS'
+    const specOk = event.spec === 'PASS'
+    if (!standardsOk || !specOk) return BLOCKED_REASON_LABELS[1]
+    if (event.exitCode !== undefined && event.exitCode !== 0) return BLOCKED_REASON_LABELS[2]
+    return BLOCKED_REASON_LABELS[5]
+  }
+  if (
+    kind === 'falsify_denied' ||
+    kind === 'verify_loop_blocked' ||
+    kind === 'verify_race_detected' ||
+    (event.exitCode !== undefined && event.exitCode !== 0) ||
+    (event.falsify_verdict && event.falsify_verdict !== 'meaningful')
+  ) {
+    return BLOCKED_REASON_LABELS[2]
+  }
+  if (
+    kind === 'command_denied' ||
+    kind === 'dangerous_shell' ||
+    kind === 'no_card' ||
+    kind.startsWith('no_card_') ||
+    kind === 'shell_tool_no_card' ||
+    kind === 'shell_redirect_no_card' ||
+    kind === 'system_tamper' ||
+    kind.startsWith('system_tamper') ||
+    kind === 'inline_script_write_no_card'
+  ) {
+    return BLOCKED_REASON_LABELS[3]
+  }
+  if (kind === 'bypass_denied') return BLOCKED_REASON_LABELS[4]
+  if (kind === 'blocked' || BLOCKED_FINDING_KINDS.has(kind) || BLOCKED_DECISION_KINDS.has(kind)) {
+    return BLOCKED_REASON_LABELS[5]
+  }
+  return BLOCKED_REASON_LABELS[6]
+}
+
+function taskKeyForAccepted(event) {
+  if (event.card_ts) return `${event.sessionKey}|c:${event.card_ts}`
+  return `${event.sessionKey}|legacy:${event.ts}`
+}
+
+function findStateForTask(task, stateMap, statesBySession) {
+  if (task.card_ts) {
+    const exact = stateMap.get(`${task.sessionKey}|c:${task.card_ts}`)
+    if (exact) return exact
+  }
+  const list = statesBySession.get(task.sessionKey) || []
+  if (!list.length) return null
+  // 记录缺少 card_ts 的旧任务：只按会话匹配且不猜测跨卡；取最接近当前任务的快照。
+  if (!task.card_ts) return list[0]
+  return null
+}
+
+function pickStage(task, approved) {
+  const state = task.state
+  if (state) {
+    if (state.stale) return '已过期'
+    if (state.activation_pending_count > 0) return '占位卡待补'
+    if (approved) return '已通过'
+    if (state.verdict) return `已裁定 ${state.verdict}`
+    if (state.last_verify_ok === false) return '检查未通过'
+    if (state.last_falsify_verdict && state.last_falsify_verdict !== 'meaningful') return '反向验证未通过'
+    return '待审'
+  }
+  return '仅日志记录'
+}
+
+function taskFailureReason(task) {
+  if (task.lastBlockedCategory) return task.lastBlockedCategory
+  const state = task.state
+  if (state) {
+    if (state.stale) return '已过期'
+    if (state.last_verify_ok === false) return '检查或反向验证未通过'
+    if (state.last_falsify_verdict && state.last_falsify_verdict !== 'meaningful') return '检查或反向验证未通过'
+  }
+  return '-'
+}
+
+function escapeMarkdownCell(value) {
+  return String(value ?? '')
+    .replace(/\\/g, '\\\\')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/\|/g, '\\|')
+    .replace(/`/g, '\\`')
+    .replace(/\[/g, '\\[')
+    .replace(/\]/g, '\\]')
+    .replace(/\r?\n/g, ' ')
+}
+
+function summaryPathFormat(format) {
+  return format === 'md' ? 'Markdown' : 'HTML'
+}
+
+function timeShare(model) {
+  const raw = model.period?.end_local || ''
+  const m = /^\d{4}-(\d{2}-\d{2}) (\d{2}:\d{2})$/.exec(raw)
+  return m ? `${m[1]} ${m[2]}` : raw
+}
+
+/** 生成服务端摘要行；模型原样展示，不自行重算数字。 */
+export function buildSummaryLines(model) {
+  const m = model || {}
+  const rangeLabel = m.range_label || REPORT_RANGES[m.range]?.label || '今天'
+  const lines = []
+  lines.push(`📊 ${rangeLabel}的工作流报告 · 截至 ${timeShare(m)}`)
+  if (m.empty) {
+    lines.push('🌙 这段时间还没有工作记录')
+  } else {
+    const metrics = m.metrics || {}
+    lines.push(`✅ 审核通过 ${metrics.approved ?? 0} 个 · ⏳ 未审核通过 ${metrics.unapproved ?? 0} 个`)
+    const blocked = metrics.blocked ?? 0
+    if (blocked > 0) {
+      const top = (m.blocked_categories || []).find((x) => x.count > 0)
+      const reason = top ? top.category : BLOCKED_REASON_LABELS[5]
+      lines.push(`🛡️ 拦下 ${blocked} 次：${reason}`)
+    } else {
+      lines.push('🛡️ 没有被拦下的修改')
+    }
+  }
+  if (m.file_path) {
+    lines.push(`📄 详细报告（${summaryPathFormat(m.format)}）：\`${m.file_path}\``)
+  }
+  const suggestions = Array.isArray(m.next_suggestions) && m.next_suggestions.length
+    ? m.next_suggestions
+    : buildNextSuggestions(m)
+  if (suggestions.length) {
+    const joined = suggestions.length === 1
+      ? suggestions[0]
+      : `${suggestions.slice(0, -1).join('、')}，或${suggestions[suggestions.length - 1]}`
+    lines.push(`${m.empty ? '💡 可以问我' : '💡 还可以问我'}：${joined}`)
+  }
+  return lines
+}
+
+/** 根据当前范围、格式与是否有数据生成 2~3 条可执行引导（空数据按规则收敛）。 */
+export function buildNextSuggestions(model) {
+  const m = model || {}
+  const range = m.range || 'today'
+  const format = m.format === 'md' ? 'md' : 'html'
+  if (m.empty) {
+    if (range === 'today') return ['看最近一周的工作流报告']
+    if (range === 'week') return ['看最近一月的工作流报告', '看安装以来的工作流报告']
+    if (range === 'month') return ['看最近一周的工作流报告', '看安装以来的工作流报告']
+    return ['看今天的工作流报告', '看最近一周的工作流报告']
+  }
+  const ranges = {
+    today: ['看最近三天', '看最近一周'],
+    '3d': ['看今天', '看最近一周'],
+    week: ['看最近一月', '看安装以来'],
+    month: ['看最近一周', '看安装以来'],
+    all: ['看今天', '看最近一周'],
+  }[range] || ['看最近一周']
+  return [...ranges, format === 'md' ? '换成 HTML' : '换成 Markdown'].slice(0, 3)
+}
+
+function warningSummary(warnings) {
+  if (!Array.isArray(warnings) || !warnings.length) return ''
+  return warnings.slice(0, 6).join('、')
+}
+
+/** 渲染 Markdown 报告（HTML 与 Markdown 共用同一模型；本函数在 W1 先落地）。 */
+export function renderMarkdown(model) {
+  const m = model || {}
+  const label = m.range_label || REPORT_RANGES[m.range]?.label || '今天'
+  const lines = []
+  lines.push(`# Carlos 工作流报告 · ${label}`, '')
+  lines.push(`- 统计范围：${label}（${m.period?.start_local || ''} 至 ${m.period?.end_local || ''}）`)
+  lines.push(`- 生成时间：${m.period?.end_local || ''}`)
+  lines.push('- 数据范围：本机全部 Carlos 记录（按当前保留的任务状态与可用审计日志统计）')
+  if (m.partial) lines.push('- 数据完整性：部分记录读取受限，以下指标仅基于可用记录。')
+  lines.push('')
+
+  if (m.empty) {
+    lines.push('本时段没有记录。', '')
+    lines.push('## 数据说明', '')
+    lines.push('- 依据本机当前保留的任务状态与可用审计日志只读统计；没有记录时不堆砌 0 指标与空图表。')
+    lines.push('- 报告正文不含用户原话、完整会话 ID、绝对路径、命令输出或凭据。')
+    lines.push('- 报告保留：reports 目录按总计保留最近 30 份；数据截至生成时刻。')
+    if (m.partial) lines.push(`- 读取警告：${warningSummary(m.warnings)}`)
+    return lines.join('\n') + '\n'
+  }
+
+  const metrics = m.metrics || {}
+  const suggestions = Array.isArray(m.next_suggestions) ? m.next_suggestions : buildNextSuggestions(m)
+  const oneLine =
+    `这段时间共记录 ${metrics.conversations ?? 0} 个对话、${metrics.tasks ?? 0} 个任务；` +
+    `审核通过 ${metrics.approved ?? 0} 个，未审核通过 ${metrics.unapproved ?? 0} 个；` +
+    `拦下 ${metrics.blocked ?? 0} 次。`
+  lines.push('## 一句话总结', '', oneLine, '')
+
+  lines.push('## 关键数字', '')
+  lines.push('| 指标 | 数值 | 说明 |', '|---|---:|---|')
+  const keys = [
+    ['对话数', metrics.conversations ?? 0, '有记录的不同对话数'],
+    ['任务记录', metrics.tasks ?? 0, '登记了目标与验收的任务数'],
+    ['安排执行', metrics.dispatched ?? 0, '实际安排执行的次数'],
+    ['检查通过', metrics.verify_passed === null ? '暂无历史检查记录' : (metrics.verify_passed ?? 0), '真实执行检查并通过的次数（旧记录暂无此事件）'],
+    ['反向验证有效', metrics.reverse_verified ?? 0, '故意改坏一次后，检查能发现问题的次数'],
+    ['审核通过', metrics.approved ?? 0, '按最终审核结果统计'],
+    ['未审核通过', metrics.unapproved ?? 0, '尚未审核通过、被拒或待跟进的记录'],
+    ['拦下操作', metrics.blocked ?? 0, '按规则被拦下的操作次数'],
+  ]
+  for (const [name, value, desc] of keys) {
+    lines.push(`| ${name} | ${escapeMarkdownCell(value)} | ${escapeMarkdownCell(desc)} |`)
+  }
+  lines.push('')
+  if (Array.isArray(m.platforms) && m.platforms.length) {
+    lines.push(`来自哪些工具：${m.platforms.map((p) => `${escapeMarkdownCell(p.name)} × ${p.count}`).join('、')}。`, '')
+  }
+
+  lines.push('## 每天的变化', '')
+  if (Array.isArray(m.trend) && m.trend.length) {
+    lines.push('| 日期 | 新任务 | 审核通过 | 拦下 | 检查通过 |', '|---|---:|---:|---:|---:|')
+    for (const p of m.trend) {
+      const verify = p.verify_passed === null ? '—' : p.verify_passed
+      lines.push(`| ${p.date} | ${p.new_tasks} | ${p.approved} | ${p.blocked} | ${verify} |`)
+    }
+    lines.push('')
+    if (m.metrics?.verify_passed === null) lines.push('> 检查通过：暂无历史检查记录；新增检查事件后，后续报告会按天展示。', '')
+    if (m.trend_truncated) lines.push('> 图表仅展示最近 60 天，关键数字仍按整个统计范围统计。', '')
+  } else {
+    lines.push('本时段没有按天趋势可展示。', '')
+  }
+
+  lines.push('## 被拦下的原因', '')
+  if (Array.isArray(m.blocked_categories) && m.blocked_categories.some((x) => x.count > 0)) {
+    lines.push('| 原因 | 次数 |', '|---|---:|')
+    for (const item of m.blocked_categories) {
+      if (item.count > 0) lines.push(`| ${escapeMarkdownCell(item.category)} | ${item.count} |`)
+    }
+    lines.push('')
+  } else {
+    lines.push('没有被拦下的修改。', '')
+  }
+
+  lines.push('## 任务明细', '')
+  if (Array.isArray(m.tasks) && m.tasks.length) {
+    lines.push('| 时间 | 对话 | 目标摘要 | 状态 | 拦截/失败原因 |', '|---|---|---|---|---|')
+    for (const task of m.tasks) {
+      const stage = task.stage && task.stage !== '已通过' ? `（${task.stage}）` : ''
+      lines.push(
+        `| ${escapeMarkdownCell(task.time)} | ${escapeMarkdownCell(task.id_short)} | ${escapeMarkdownCell(task.goal || '-')} | ` +
+          `${escapeMarkdownCell(task.status + stage)} | ${escapeMarkdownCell(task.reason || '-')} |`,
+      )
+    }
+    lines.push('')
+  } else {
+    lines.push('本时段没有任务记录。', '')
+  }
+
+  lines.push('## 接下来可以问我', '')
+  for (const item of suggestions) lines.push(`- ${item}`)
+  lines.push('')
+
+  lines.push('## 数据说明', '')
+  lines.push('- 依据本机当前保留的任务状态与可用审计日志只读统计；不联网、不新增遥测，不读取用户原话全文。')
+  lines.push('- 报告正文不含用户原话、完整会话 ID、绝对路径、命令输出或凭据；所有动态文本均已转义。')
+  lines.push('- 报告保留：reports 目录按总计保留最近 30 份；数据截至生成时刻。')
+  if (m.partial) lines.push(`- 读取警告：${warningSummary(m.warnings)}`)
+  return lines.join('\n') + '\n'
+}
+
+/**
+ * 聚合入口：一次解析、一次聚合，供 Markdown 与后续 HTML 共用。
+ * events/states 来自 collectAuditEvents / collectStateSnapshots；仅在 [start, end] 内的事件计入。
+ */
+export function aggregateReport({
+  events = [],
+  states = [],
+  start = null,
+  end = null,
+  range: rangeInput = 'today',
+  format: formatInput = 'html',
+  now = null,
+  partial = false,
+  warnings = [],
+} = {}) {
+  const range = normalizeReportRange(rangeInput)
+  const format = normalizeReportFormat(formatInput)
+  const rangeLabel = REPORT_RANGES[range].label
+  const endMs = toMs(end) ?? toMs(now) ?? Date.now()
+  const endDate = new Date(endMs)
+
+  const rawEvents = []
+  for (const raw of Array.isArray(events) ? events : []) {
+    if (!raw || typeof raw !== 'object') continue
+    const ts = toMs(raw.ts)
+    if (ts === null || ts > endMs) continue
+    rawEvents.push({ ...raw, ts })
+  }
+  rawEvents.sort((a, b) => a.ts - b.ts)
+
+  let startMs = toMs(start)
+  if (startMs === null && range === 'all') {
+    const earliest = rawEvents.length ? Math.min(...rawEvents.map((e) => e.ts)) : null
+    startMs = earliest !== null ? earliest : endMs
+  }
+  if (startMs === null) startMs = resolveReportPeriod(range, endDate).start_ms
+  const cleanEvents = rawEvents.filter((event) => event.ts >= startMs)
+  const period = {
+    start_local: formatLocalMinute(new Date(startMs)),
+    end_local: formatLocalMinute(new Date(endMs)),
+    start_ms: startMs,
+    end_ms: endMs,
+    start_date: localDateKey(new Date(startMs)),
+    end_date: localDateKey(new Date(endMs)),
+  }
+
+  const warningList = []
+  const seenWarnings = new Set()
+  for (const w of [...(Array.isArray(warnings) ? warnings : [])]) {
+    if (typeof w === 'string' && w && !seenWarnings.has(w)) {
+      seenWarnings.add(w)
+      warningList.push(w)
+    }
+  }
+  const addWarning = (code) => {
+    if (!seenWarnings.has(code)) {
+      seenWarnings.add(code)
+      warningList.push(code)
+    }
+  }
+
+  const sessions = new Set()
+  const acceptedEvents = []
+  const resolutionEvents = []
+  const blockedEvents = []
+  const verifyEvents = []
+  let dispatched = 0
+  let reverseVerified = 0
+  const platformCounts = new Map()
+
+  for (const event of cleanEvents) {
+    if (event.conversationEligible !== false && (event.id_short || event.sessionKey)) {
+      // collectAuditEvents 已校验非 unknown；直接传入的聚合夹具按 sessionKey/id_short 兼容。
+      if (event.conversationEligible === true || event.sessionKey) sessions.add(event.sessionKey || event.id_short)
+    }
+    if (event.type === 'decision' && event.kind === 'accepted') {
+      acceptedEvents.push(event)
+      if (event.platform) platformCounts.set(event.platform, (platformCounts.get(event.platform) || 0) + 1)
+    }
+    if (event.type === 'resolution' && event.kind === 'verdict' && event.verdict) {
+      resolutionEvents.push(event)
+    }
+    if (isBlockedEvent(event)) blockedEvents.push(event)
+    if (event.type === 'run' && event.kind === 'snapshot' && event.ok === true && (event.role === 'executor' || event.role === 'auditor')) {
+      dispatched += 1
+    }
+    if (event.type === 'run' && event.kind === 'falsify' && event.verdict === 'meaningful') {
+      reverseVerified += 1
+    }
+    if (event.type === 'verify_result' || (event.type === 'run' && event.kind === 'verify_result')) {
+      verifyEvents.push(event)
+    }
+  }
+
+  const stateMap = new Map()
+  const statesBySession = new Map()
+  for (const st of Array.isArray(states) ? states : []) {
+    if (!st || typeof st !== 'object') continue
+    if (st.card_ts) stateMap.set(`${st.sessionKey}|c:${st.card_ts}`, st)
+    if (!statesBySession.has(st.sessionKey)) statesBySession.set(st.sessionKey, [])
+    statesBySession.get(st.sessionKey).push(st)
+  }
+
+  const tasks = []
+  const taskByKey = new Map()
+  const tasksBySession = new Map()
+  for (const event of acceptedEvents) {
+    const key = taskKeyForAccepted(event)
+    const state = findStateForTask({ sessionKey: event.sessionKey, card_ts: event.card_ts || null }, stateMap, statesBySession)
+    const task = {
+      key,
+      sessionKey: event.sessionKey,
+      id_short: event.id_short || 'S-unknown',
+      card_ts: event.card_ts || null,
+      accepted_ts: event.ts,
+      last_activity_ts: event.ts,
+      goal: state?.goal || event.goal || '',
+      state: state || null,
+      resolutionVerdict: null,
+      lastBlockedCategory: null,
+      legacyNoCardTs: !event.card_ts,
+    }
+    if (task.legacyNoCardTs) addWarning('legacy_card_ts_fallback')
+    tasks.push(task)
+    if (!taskByKey.has(key)) taskByKey.set(key, task)
+    if (!tasksBySession.has(event.sessionKey)) tasksBySession.set(event.sessionKey, [])
+    tasksBySession.get(event.sessionKey).push(task)
+  }
+  for (const list of tasksBySession.values()) list.sort((a, b) => a.accepted_ts - b.accepted_ts || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0))
+
+  const findTaskForEvent = (event) => {
+    const list = tasksBySession.get(event.sessionKey) || []
+    if (!list.length) return null
+    if (event.card_ts) {
+      const exact = taskByKey.get(`${event.sessionKey}|c:${event.card_ts}`)
+      if (exact) return exact
+      // 有 card_ts 的旧事件不跨卡猜测；直接传入的夹具可能缺 accepted 对应卡。
+      return null
+    }
+    let picked = null
+    for (const t of list) {
+      if (t.accepted_ts <= event.ts) picked = t
+      else break
+    }
+    if (picked && event.type === 'resolution') addWarning('legacy_card_ts_fallback')
+    return picked
+  }
+
+  for (const event of resolutionEvents) {
+    const task = findTaskForEvent(event)
+    if (!task) continue
+    task.resolutionVerdict = event.verdict
+    task.last_activity_ts = Math.max(task.last_activity_ts, event.ts)
+  }
+  for (const event of blockedEvents) {
+    const task = findTaskForEvent(event)
+    if (!task) continue
+    task.lastBlockedCategory = classifyBlocked(event)
+    task.last_activity_ts = Math.max(task.last_activity_ts, event.ts)
+  }
+  for (const event of cleanEvents) {
+    if (event.type !== 'run' || event.kind !== 'falsify' && event.kind !== 'snapshot' || !event.card_ts) continue
+    if (event.kind === 'falsify' && event.verdict !== 'meaningful') continue
+    if (event.kind === 'snapshot' && event.ok !== true) continue
+    const task = taskByKey.get(`${event.sessionKey}|c:${event.card_ts}`)
+    if (task) task.last_activity_ts = Math.max(task.last_activity_ts, event.ts)
+  }
+
+  const blockedByCategory = new Map(BLOCKED_REASON_LABELS.map((label) => [label, 0]))
+  for (const event of blockedEvents) {
+    const category = classifyBlocked(event)
+    blockedByCategory.set(category, (blockedByCategory.get(category) || 0) + 1)
+  }
+  const blockedCategories = BLOCKED_REASON_LABELS
+    .map((category) => ({ category, count: blockedByCategory.get(category) || 0 }))
+    .filter((item) => item.count > 0)
+
+  const verifyAvailable = verifyEvents.length > 0
+  let verifyPassed = verifyAvailable ? 0 : null
+  if (verifyAvailable) {
+    verifyPassed = verifyEvents.filter((e) => e.ok === true).length
+  }
+
+  const approvedCount = tasks.filter((task) => {
+    if (task.resolutionVerdict === 'PASS') return true
+    if (task.resolutionVerdict === null && task.state && task.state.verdict === 'PASS' && !task.state.stale) return true
+    return false
+  }).length
+
+  const metrics = {
+    conversations: sessions.size,
+    tasks: acceptedEvents.length,
+    dispatched,
+    verify_passed: verifyPassed,
+    reverse_verified: reverseVerified,
+    approved: approvedCount,
+    unapproved: Math.max(0, acceptedEvents.length - approvedCount),
+    blocked: blockedEvents.length,
+  }
+  const empty =
+    metrics.conversations === 0 &&
+    metrics.tasks === 0 &&
+    metrics.dispatched === 0 &&
+    metrics.reverse_verified === 0 &&
+    metrics.blocked === 0 &&
+    !verifyAvailable
+
+  // 按天趋势：只展示最近 60 个自然日；总览数字仍按完整时段。
+  let trend = []
+  let trendTruncated = false
+  if (!empty) {
+    const endDayKey = localDateKey(new Date(endMs))
+    const startDayKey = localDateKey(new Date(startMs))
+    const days = []
+    for (let offset = 0; offset < 60; offset += 1) {
+      const d = new Date(endDate.getFullYear(), endDate.getMonth(), endDate.getDate() - offset)
+      const key = localDateKey(d)
+      if (key < startDayKey) break
+      days.unshift(key)
+      if (key === startDayKey) break
+    }
+    trendTruncated = days.length > 0 && days[0] > startDayKey
+    const dayMap = new Map(days.map((key) => [key, { date: key, new_tasks: 0, approved: 0, blocked: 0, verify_passed: verifyAvailable ? 0 : null }]))
+    const bump = (ts, field, amount = 1) => {
+      const key = localDateKey(new Date(ts))
+      const point = dayMap.get(key)
+      if (point && point[field] !== null) point[field] += amount
+    }
+    for (const event of acceptedEvents) bump(event.ts, 'new_tasks')
+    for (const event of resolutionEvents) {
+      if (event.verdict === 'PASS') bump(event.ts, 'approved')
+    }
+    for (const event of blockedEvents) bump(event.ts, 'blocked')
+    if (verifyAvailable) {
+      for (const event of verifyEvents) if (event.ok === true) bump(event.ts, 'verify_passed')
+    }
+    trend = days.map((key) => dayMap.get(key))
+  }
+
+  const orderedTasks = [...tasks].sort((a, b) => {
+    if (b.last_activity_ts !== a.last_activity_ts) return b.last_activity_ts - a.last_activity_ts
+    return a.key < b.key ? -1 : a.key > b.key ? 1 : 0
+  })
+  const taskRows = orderedTasks.map((task) => {
+    const approved = task.resolutionVerdict === 'PASS' ||
+      (task.resolutionVerdict === null && task.state && task.state.verdict === 'PASS' && !task.state.stale)
+    const state = task.state
+    const source = state ? 'state' : 'log'
+    const goal = task.goal || ''
+    return {
+      id_short: task.id_short,
+      goal: sanitizeGoal(goal || ''),
+      status: approved ? '审核通过' : '未审核通过',
+      stage: pickStage(task, approved),
+      reason: taskFailureReason(task),
+      time: formatLocalMinute(new Date(task.last_activity_ts)),
+      source,
+    }
+  })
+
+  const platforms = [...platformCounts.entries()]
+    .map(([key, count]) => ({ name: platformDisplay(key), count }))
+    .sort((a, b) => b.count - a.count || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
+
+  const model = {
+    ok: true,
+    action: 'report',
+    range,
+    range_label: rangeLabel,
+    format,
+    title: `Carlos 工作流报告 · ${rangeLabel}`,
+    generated_at_ms: endMs,
+    generated_at_local: formatLocalMinute(new Date(endMs)),
+    period,
+    metrics,
+    platforms,
+    blocked_categories: blockedCategories,
+    trend,
+    trend_truncated: trendTruncated,
+    tasks: taskRows,
+    empty,
+    partial: Boolean(partial) || warningList.length > 0,
+    warnings: warningList,
+  }
+  model.next_suggestions = buildNextSuggestions(model)
+  model.summary_lines = buildSummaryLines(model)
+  return model
+}
+// W2 会加入 renderHtml/safeWriteReport/generateWorkflowReport。
