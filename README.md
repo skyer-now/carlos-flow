@@ -1,7 +1,7 @@
 # 🛡️ Carlos 工作流 (carlos-flow)
 
 [![Build Status](https://github.com/skyer-now/carlos-flow/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/skyer-now/carlos-flow/actions/workflows/ci.yml)
-[![Version](https://img.shields.io/badge/version-3.21.0-blue)](https://www.npmjs.com/package/carlos-flow)
+[![Version](https://img.shields.io/badge/version-3.21.1-blue)](https://www.npmjs.com/package/carlos-flow)
 [![npm downloads](https://img.shields.io/npm/dm/carlos-flow.svg)](https://www.npmjs.com/package/carlos-flow)
 [![Node.js](https://img.shields.io/badge/node-%3E%3D22.12.0-brightgreen.svg)](https://nodejs.org)
 [![MCP](https://img.shields.io/badge/MCP-1.29%2B-blue.svg)](https://modelcontextprotocol.io)
@@ -246,7 +246,13 @@ CI 与发布在 `windows-latest`、`ubuntu-latest`、`macos-15-intel` 上执行�
 
 ---
 
-## 🌟 核心特性与亮点 (v3.21.0)
+## 🌟 核心特性与亮点 (v3.21.1)
+
+### v3.21.1 更新说明：清理命令并入 prune 入口与参数安全边界收紧
+
+- 测试残留清理统一到 `prune --test-residuals`，`clean` 保留为兼容别名自动转发；帮助、工具契约与 OpenCode 快速上手说明同步更新。
+- `--older-than` 必须为大于 0 的天数，非法值直接报错，不再静默回落为不限天数；`--prefix` 只能在内置测试前缀内收窄，未知/冲突参数与 `--all` 一律拒绝，真实会话不会被误删。
+- 清理命令回归断言扩充至 18 项；全量测试 73/73、检查 21/21、打包实测 2/2 全部通过。
 
 ### v3.21.0 更新说明：开卡容错加固、备份深度回收、确认文案对齐与测试隔离收口
 

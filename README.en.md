@@ -182,7 +182,13 @@ CI and publication run the same full test plan, checks, real package installatio
 
 ---
 
-## 🌟 Highlights & New Features in v3.21.0
+## 🌟 Highlights & New Features in v3.21.1
+
+### v3.21.1 Changelog: unified cleanup entry point and tighter argument safety boundaries
+
+- Test-residual cleanup now runs through `prune --test-residuals`; `clean` remains as a compatible alias that forwards automatically. Help text, tool contracts and the OpenCode quickstart are updated accordingly.
+- `--older-than` requires a positive number of days and errors on invalid values instead of silently falling back to no time limit; `--prefix` can only narrow within built-in test prefixes, and unknown, conflicting or `--all` arguments are rejected so real sessions are never deleted by mistake.
+- Cleanup regression checks expanded to 18 assertions; full tests 73/73, checks 21/21 and package verification 2/2 all pass.
 
 ### v3.21.0 Changelog: resilient card creation, deep backup pruning, confirmation prompt alignment and test isolation
 

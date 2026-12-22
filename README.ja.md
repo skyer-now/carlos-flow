@@ -1,7 +1,7 @@
 # 🛡️ Carlos Flow
 
 [![Build Status](https://github.com/skyer-now/carlos-flow/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/skyer-now/carlos-flow/actions/workflows/ci.yml)
-[![Version](https://img.shields.io/badge/version-3.21.0-blue)](https://www.npmjs.com/package/carlos-flow)
+[![Version](https://img.shields.io/badge/version-3.21.1-blue)](https://www.npmjs.com/package/carlos-flow)
 [![npm downloads](https://img.shields.io/npm/dm/carlos-flow.svg)](https://www.npmjs.com/package/carlos-flow)
 [![Node.js](https://img.shields.io/badge/node-%3E%3D22.12.0-brightgreen.svg)](https://nodejs.org)
 [![MCP](https://img.shields.io/badge/MCP-1.29%2B-blue.svg)](https://modelcontextprotocol.io)
@@ -177,7 +177,13 @@ CI とリリースは `windows-latest`、`ubuntu-latest`、`macos-15-intel` で�
 
 ---
 
-## 🌟 主な機能とハイライト (v3.21.0)
+## 🌟 主な機能とハイライト (v3.21.1)
+
+### v3.21.1 アップデート内容：クリーンアップ入口の統一と引数安全境界の強化
+
+- テスト残留のクリーンアップを `prune --test-residuals` に統一し、`clean` は互換エイリアスとして自動転送します。ヘルプ、ツール契約、OpenCode クイックスタートも同期更新しました。
+- `--older-than` は 0 より大きい日数のみ受け付け、不正値はエラーにして暗黙に無期限へ戻さないようにしました。`--prefix` は組み込みテスト接頭辞内の絞り込みのみ許可し、未知・競合引数や `--all` はすべて拒否して実セッションを誤削除しません。
+- クリーンアップ回帰テストは 18 項目に拡充。全テスト 73/73、チェック 21/21、パッケージ検証 2/2 がすべて通過しました。
 
 ### v3.21.0 アップデート内容：カード作成の耐障害性強化、バックアップの完全回収、確認プロンプトの整合性、テスト環境の分離向上
 

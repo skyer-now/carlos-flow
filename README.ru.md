@@ -1,7 +1,7 @@
 # 🛡️ Carlos Flow
 
 [![Build Status](https://github.com/skyer-now/carlos-flow/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/skyer-now/carlos-flow/actions/workflows/ci.yml)
-[![Version](https://img.shields.io/badge/version-3.21.0-blue)](https://www.npmjs.com/package/carlos-flow)
+[![Version](https://img.shields.io/badge/version-3.21.1-blue)](https://www.npmjs.com/package/carlos-flow)
 [![npm downloads](https://img.shields.io/npm/dm/carlos-flow.svg)](https://www.npmjs.com/package/carlos-flow)
 [![Node.js](https://img.shields.io/badge/node-%3E%3D22.12.0-brightgreen.svg)](https://nodejs.org)
 [![MCP](https://img.shields.io/badge/MCP-1.29%2B-blue.svg)](https://modelcontextprotocol.io)
@@ -177,7 +177,13 @@ CI и релиз выполняют одинаковый полный план �
 
 ---
 
-## 🌟 Ключевые возможности и преимущества (v3.21.0)
+## 🌟 Ключевые возможности и преимущества (v3.21.1)
+
+### v3.21.1 Обновление: единый вход очистки и усиленные границы безопасности аргументов
+
+- Очистка остатков тестов теперь выполняется через `prune --test-residuals`, а `clean` остаётся совместимым псевдонимом с автоматической переадресацией. Справка, контракты инструментов и краткое руководство OpenCode обновлены.
+- `--older-than` принимает только положительное число дней и завершается ошибкой при неверном значении, не возвращаясь молча к «без ограничения по времени»; `--prefix` может только сужать диапазон встроенных тестовых префиксов, а неизвестные, конфликтующие аргументы и `--all` отклоняются, поэтому реальные сессии не удаляются по ошибке.
+- Регрессионные проверки очистки расширены до 18 утверждений; полные тесты 73/73, проверки 21/21 и верификация пакета 2/2 пройдены.
 
 ### v3.21.0 Обновление: повышенная устойчивость создания карточек, глубокая очистка резервных копий, согласование подсказок подтверждения и изоляция тестов
 
