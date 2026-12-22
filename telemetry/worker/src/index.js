@@ -670,13 +670,13 @@ function dashboardHtml() {
 
   <div class="tables-grid">
     <div class="card">
-      <h2 style="font-size: 16px; margin: 0 0 16px 0;">🚫 拦截原因排行（大白话）</h2>
+      <h2 style="font-size: 16px; margin: 0 0 16px 0;">🚫 拦截原因排行</h2>
       <div class="table-container">
         <table>
           <thead>
             <tr>
               <th>拦截原因</th>
-              <th>用大白话解释</th>
+              <th>说明</th>
               <th style="text-align: right;">拦截次数</th>
             </tr>
           </thead>
@@ -688,13 +688,13 @@ function dashboardHtml() {
     </div>
 
     <div class="card">
-      <h2 style="font-size: 16px; margin: 0 0 16px 0;">⚙️ 系统操作记录（大白话）</h2>
+      <h2 style="font-size: 16px; margin: 0 0 16px 0;">⚙️ 系统操作记录</h2>
       <div class="table-container">
         <table>
           <thead>
             <tr>
               <th>操作名称</th>
-              <th>用大白话解释</th>
+              <th>说明</th>
               <th style="text-align: right;">调用次数</th>
             </tr>
           </thead>
