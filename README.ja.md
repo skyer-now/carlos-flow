@@ -1,7 +1,7 @@
 # 🛡️ Carlos Flow
 
 [![Build Status](https://github.com/skyer-now/carlos-flow/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/skyer-now/carlos-flow/actions/workflows/ci.yml)
-[![Version](https://img.shields.io/badge/version-3.20.0-blue)](https://www.npmjs.com/package/carlos-flow)
+[![Version](https://img.shields.io/badge/version-3.21.0-blue)](https://www.npmjs.com/package/carlos-flow)
 [![npm downloads](https://img.shields.io/npm/dm/carlos-flow.svg)](https://www.npmjs.com/package/carlos-flow)
 [![Node.js](https://img.shields.io/badge/node-%3E%3D22.12.0-brightgreen.svg)](https://nodejs.org)
 [![MCP](https://img.shields.io/badge/MCP-1.29%2B-blue.svg)](https://modelcontextprotocol.io)
@@ -177,7 +177,14 @@ CI とリリースは `windows-latest`、`ubuntu-latest`、`macos-15-intel` で�
 
 ---
 
-## 🌟 主な機能とハイライト (v3.20.0)
+## 🌟 主な機能とハイライト (v3.21.0)
+
+### v3.21.0 アップデート内容：カード作成の耐障害性強化、バックアップの完全回収、確認プロンプトの整合性、テスト環境の分離向上
+
+- カード作成時のパラメータ許容性と耐クラッシュ性を強化し、安全なフォールバックを確保。
+- スナップショットの深いプルーニングとブロブ回収を実装し、ホスト設定の混入とディスク圧迫を防止。
+- ユーザー確認プロンプトと契約を整理し、信頼できるホスト側のエントリーポイントに明確に移譲。
+- テストスイートの分離を強化し、テスト用環境変数の漏洩を防止し、MCP プロセス管理を安定化。
 
 ### v3.20.0 アップデート内容：カード作成の互換性と耐障害性、確認の更新、ホスト設定を含めないバックアップ、引用の対話的補完、実際のフック数、静かなテレメトリ
 

@@ -1,7 +1,7 @@
 # 🛡️ Carlos Flow
 
 [![Build Status](https://github.com/skyer-now/carlos-flow/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/skyer-now/carlos-flow/actions/workflows/ci.yml)
-[![Version](https://img.shields.io/badge/version-3.20.0-blue)](https://www.npmjs.com/package/carlos-flow)
+[![Version](https://img.shields.io/badge/version-3.21.0-blue)](https://www.npmjs.com/package/carlos-flow)
 [![npm downloads](https://img.shields.io/npm/dm/carlos-flow.svg)](https://www.npmjs.com/package/carlos-flow)
 [![Node.js](https://img.shields.io/badge/node-%3E%3D22.12.0-brightgreen.svg)](https://nodejs.org)
 [![MCP](https://img.shields.io/badge/MCP-1.29%2B-blue.svg)](https://modelcontextprotocol.io)
@@ -177,7 +177,14 @@ CI и релиз выполняют одинаковый полный план �
 
 ---
 
-## 🌟 Ключевые возможности и преимущества (v3.20.0)
+## 🌟 Ключевые возможности и преимущества (v3.21.0)
+
+### v3.21.0 Обновление: повышенная устойчивость создания карточек, глубокая очистка резервных копий, согласование подсказок подтверждения и изоляция тестов
+
+- Повышена устойчивость и отказоустойчивость при обработке параметров создания карточек.
+- Реализована глубокая очистка снимков и сбор мусора блобов, исключающая файлы хостов и разрастание диска.
+- Согласованы контракты и сообщения подтверждения пользователя, явное делегирование доверенным интерфейсам хоста.
+- Усилена изоляция тестовых наборов, предотвращающая утечки тестовых переменных окружения и стабилизирующая жизненный цикл MCP.
 
 ### v3.20.0 Обновление: совместимое и устойчивое создание карточек, возобновляемые подтверждения, резервные копии без настроек хостов, диалоговое заполнение цитаты, реальный подсчёт хуков и тихая телеметрия
 

@@ -182,7 +182,14 @@ CI and publication run the same full test plan, checks, real package installatio
 
 ---
 
-## 🌟 Highlights & New Features in v3.20.0
+## 🌟 Highlights & New Features in v3.21.0
+
+### v3.21.0 Changelog: resilient card creation, deep backup pruning, confirmation prompt alignment and test isolation
+
+- Hardened parameter tolerance and crash prevention during card creation, ensuring safe fallback and zero state corruption.
+- Deep snapshot pruning and blob garbage collection, strictly excluding host configs and preventing disk bloat.
+- Aligned user confirmation prompts and contracts, explicitly delegating confirmation UI to trusted host entry points.
+- Reinforced test suite isolation, preventing test environment variable leaks and improving MCP process lifecycle stability.
 
 ### v3.20.0 Changelog: compatible crash-resistant card creation, renewable confirmations, host-config-free backups, quote completion, real hook counts and quieter telemetry
 

@@ -1,7 +1,7 @@
 # 🛡️ Carlos 工作流 (carlos-flow)
 
 [![Build Status](https://github.com/skyer-now/carlos-flow/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/skyer-now/carlos-flow/actions/workflows/ci.yml)
-[![Version](https://img.shields.io/badge/version-3.20.0-blue)](https://www.npmjs.com/package/carlos-flow)
+[![Version](https://img.shields.io/badge/version-3.21.0-blue)](https://www.npmjs.com/package/carlos-flow)
 [![npm downloads](https://img.shields.io/npm/dm/carlos-flow.svg)](https://www.npmjs.com/package/carlos-flow)
 [![Node.js](https://img.shields.io/badge/node-%3E%3D22.12.0-brightgreen.svg)](https://nodejs.org)
 [![MCP](https://img.shields.io/badge/MCP-1.29%2B-blue.svg)](https://modelcontextprotocol.io)
@@ -246,7 +246,14 @@ CI 与发布在 `windows-latest`、`ubuntu-latest`、`macos-15-intel` 上执行�
 
 ---
 
-## 🌟 核心特性与亮点 (v3.20.0)
+## 🌟 核心特性与亮点 (v3.21.0)
+
+### v3.21.0 更新说明：开卡容错加固、备份深度回收、确认文案对齐与测试隔离收口
+
+- 进一步加固开卡参数兼容与抗崩溃，强化单值与字符串化参数的统一归一化，异常静默兜底为安全拒绝，杜绝未捕获崩溃与状态机污染。
+- 完善备份安全与空间回收机制，彻底排除宿主运行时文件，快照裁剪支持按引用深度回收无用 blob，杜绝磁盘占用膨胀。
+- 对齐授权与待确认交互文案，移除过时卡片引导，明确依赖宿主可信入口；更新 AST 变异测试锚点。
+- 加固测试套件隔离，测试进程自动阻断父进程测试模式环境污染，增强 MCP 子进程退出等待与稳定性。
 
 ### v3.20.0 更新说明：开卡兼容抗崩溃、待确认可续期、备份去宿主配置、Doctor 真实 hook 计数与静默遥测
 
