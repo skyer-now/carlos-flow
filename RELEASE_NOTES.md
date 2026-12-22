@@ -1,3 +1,15 @@
+# Carlos Flow v3.20.0 发布说明
+
+- **开卡更宽容，也不容易崩**：传成 JSON 字符串或单个值的数组参数（如 scope、acceptance）会先自动归一化再走同一套校验；布尔、数字、枚举和授权仍严格校验。校验器或卡片校验出异常只记录并返回安全结果；自动开卡某一步失败不会误报“已激活”，也不会破坏已有任务卡。
+- **确认请求不再 10 分钟强制失效**：待授权请求过期后点击仍可按原请求续期签发（仍然只生效一次，超过 7 天或超出容量才清理）；纯自动空占位卡保持原有的延迟清理，不新增后台定时器。
+- **备份不再保存宿主配置**：任务快照会跳过 OpenCode / Claude Code / Codex / Kimi / WorkBuddy / Cindy 等宿主配置与门禁隐私、遥测状态文件；旧清单里的这类条目不再复用并会回收遗留副本；每个文件仍只保留最近 3 版。
+- **原话对不上时改为交互式补全**：卡片的 quote 找不到时，会区分“还没登记原话 / 读取失败 / 引用不匹配”，给出登记或逐字摘录后原样重试的步骤；不会替用户编造引用，也不会自动放行。
+- **Doctor 诊断更准**：能正确读取带注释、尾随逗号的 `opencode.jsonc`；以真实 hook 数量判断是否生效，只有 MCP 连接时会明确提示写前拦截还没生效；OpenCode 触发插件也支持 JSONC 配置。
+- **遥测更安静**：去掉主线程同步查找，节流前不读偏好文件，仍以独立后台进程运行；测试残留会话记录不再计入全局遥测指标；自动开卡后只保留“Carlos 已启用”提示。
+- **验证与测试**：新增 `test:phased-hardening`，并回归参数兼容、授权续期、备份过滤、Doctor JSONC、Quote 补全、遥测过滤与引导器、Hardening、Falsify、E2E、Handler Parity、平台初始化等；正式发布仍由三平台 Release 工作流执行全量验证、隐私过滤、registry 与真实安装核验。
+
+---
+
 # Carlos Flow v3.19.0 发布说明
 
 - **只读命令不再被误拦**：`git log --oneline -5`、`git -C <目录> log`、`git --no-pager log`、`git branch -vv`、`git tag -l`、`git remote -v`、`du -sh`、`cut`、`sort`、`uniq -c`、`tree` 等只读排查命令，在 Claude Code / Kimi / OpenCode 的写前钩子里直接放行；会产生差异输出、注入配置、调用签名程序或写文件的形式（`git log -p`、`git -c`、`--format=%G?` 及其修饰写法、`sort -o` 与长选项缩写、Windows `sort /O`、`uniq - out.txt`、`tree -o` 等）仍然拦截，并修正了签名格式在禁用外部 diff 后的漏检问题。

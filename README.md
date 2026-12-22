@@ -1,7 +1,7 @@
 # 🛡️ Carlos 工作流 (carlos-flow)
 
 [![Build Status](https://github.com/skyer-now/carlos-flow/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/skyer-now/carlos-flow/actions/workflows/ci.yml)
-[![Version](https://img.shields.io/badge/version-3.19.0-blue)](https://www.npmjs.com/package/carlos-flow)
+[![Version](https://img.shields.io/badge/version-3.20.0-blue)](https://www.npmjs.com/package/carlos-flow)
 [![npm downloads](https://img.shields.io/npm/dm/carlos-flow.svg)](https://www.npmjs.com/package/carlos-flow)
 [![Node.js](https://img.shields.io/badge/node-%3E%3D22.12.0-brightgreen.svg)](https://nodejs.org)
 [![MCP](https://img.shields.io/badge/MCP-1.29%2B-blue.svg)](https://modelcontextprotocol.io)
@@ -246,7 +246,14 @@ CI 与发布在 `windows-latest`、`ubuntu-latest`、`macos-15-intel` 上执行�
 
 ---
 
-## 🌟 核心特性与亮点 (v3.19.0)
+## 🌟 核心特性与亮点 (v3.20.0)
+
+### v3.20.0 更新说明：开卡兼容抗崩溃、待确认可续期、备份去宿主配置、Doctor 真实 hook 计数与静默遥测
+
+- 开卡参数支持字符串 JSON 与单值数组自动归一化后复用同一份校验（标量类型、授权与枚举仍严格）；校验异常只记录不崩溃，自动开卡步骤失败不再误报已激活、也不破坏已有状态。
+- 待确认请求取消 10 分钟硬过期：过期后点击仍可按原请求续期签发（仍单次消费、7 天保留上限）；备份只存业务状态，跳过宿主配置/门禁隐私/遥测文件并回收旧副本，仍保留最近 3 版。
+- Quote 原话失败改为交互式补全：区分空数据源/读取失败/引用不匹配，给出登记或逐字摘录后原样重试步骤，不编造引用、不自动放行；Doctor 重写 JSONC 解析并以真实 hook 数量判断是否生效。
+- 遥测引导去掉主线程同步查找，节流前不读偏好文件，测试残留记录不再计入全局指标；自动开卡提示只保留“Carlos 已启用”。
 
 ### v3.19.0 更新说明：只读命令不再误拦、报告补计钩子拒绝、测试隔离与隐私守卫补漏
 

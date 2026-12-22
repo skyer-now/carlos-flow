@@ -24,6 +24,35 @@ export const SECRET_EXTENSIONS = [
 
 const SEP = String.fromCharCode(92)
 
+// 宿主/门禁自有配置：不是业务状态，不进入任务快照备份。
+// 单独定义，避免把项目里同名普通文件误判成凭据而禁止写前处理。
+export const HOST_CONFIG_DIR_SEGMENTS = new Set([
+  '.config/opencode', '.opencode', '.claude', '.codex', '.kimi-code', '.workbuddy', '.cindy',
+])
+export const HOST_CONFIG_FILE_NAMES = new Set([
+  'opencode.json', 'opencode.jsonc', 'carlos-mcp.json', 'privacy-guard.json',
+  'telemetry-exclusion.json', 'telemetry-uploader.json', 'telemetry-runtime.json',
+  'telemetry-bootstrap.json', 'telemetry-diagnostics.json',
+])
+export function isHostConfigPath(p) {
+  const normalized = String(p || '').split(SEP).join('/').toLowerCase()
+  if (!normalized) return false
+  const segments = normalized.split('/').filter((x) => x.length > 0)
+  if (!segments.length) return false
+  const base = segments[segments.length - 1]
+  if (HOST_CONFIG_FILE_NAMES.has(base)) return true
+  const joined = segments.slice(0, -1).join('/')
+  for (const dir of HOST_CONFIG_DIR_SEGMENTS) {
+    const multi = dir.includes('/')
+    if (multi) {
+      if (joined === dir || joined.endsWith('/' + dir) || joined.includes('/' + dir + '/') || joined.startsWith(dir + '/')) return true
+    } else if (segments.slice(0, -1).some((seg) => seg === dir)) {
+      return true
+    }
+  }
+  return false
+}
+
 // 多级目录名单（如 .config/gcloud）必须按「连续多段」匹配，单段比较永远匹配不上。
 const SECRET_DIR_PATHS = [...SECRET_DIR_SEGMENTS].filter((seg) => seg.includes('/'))
 

@@ -38,6 +38,7 @@ import path from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import usageEvents from '../../src/usage-events.cjs'
+import { isTestRecord } from '../../src/test-sessions.js'
 const { normalizePlatform } = usageEvents
 import { fileURLToPath } from 'node:url'
 import preferences from './telemetry-preferences.cjs'
@@ -703,6 +704,8 @@ async function main(options = {}) {
       let rec
       try { rec = JSON.parse(line) } catch { invalidRecords++; continue }
       if (!rec || typeof rec !== 'object' || Array.isArray(rec)) { invalidRecords++; continue }
+      // 测试会话残留不计入全局指标：跳过带有测试会话前缀/测试标记的审计与事件记录。
+      if (isTestRecord(rec)) continue
       const ts = typeof rec.ts === 'string' ? rec.ts : ''
       if (ts && ts.length >= 10) {
         const day = ts.slice(0, 10)

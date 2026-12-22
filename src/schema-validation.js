@@ -16,8 +16,9 @@ function typeName(value) {
   return typeof value
 }
 
-function validateNode(schema, value, field) {
+function validateNode(schema, value, field, depth = 0) {
   if (!schema || typeof schema !== 'object') return null
+  if (depth > 64) return `${field} 嵌套过深`
 
   if (schema.type) {
     const expected = schema.type
@@ -62,7 +63,7 @@ function validateNode(schema, value, field) {
     if (schema.maxItems !== undefined && value.length > schema.maxItems) return `${field} 元素数量超限，最多 ${schema.maxItems} 个`
     if (schema.items) {
       for (let i = 0; i < value.length; i++) {
-        const error = validateNode(schema.items, value[i], `${field}[${i}]`)
+        const error = validateNode(schema.items, value[i], `${field}[${i}]`, depth + 1)
         if (error) return error
       }
     }
@@ -81,7 +82,7 @@ function validateNode(schema, value, field) {
     }
     for (const [key, child] of Object.entries(schema.properties || {})) {
       if (value[key] === undefined) continue
-      const error = validateNode(child, value[key], `${field}.${key}`)
+      const error = validateNode(child, value[key], `${field}.${key}`, depth + 1)
       if (error) return error
     }
   }
@@ -96,10 +97,73 @@ function validateNode(schema, value, field) {
  * @returns {{ok: true} | {ok: false, error: string}}
  */
 export function validateToolArguments(schema, args) {
-  if (!schema || typeof schema !== 'object') return { ok: true }
-  if (!args || typeof args !== 'object' || Array.isArray(args)) {
-    return { ok: false, error: `arguments 类型错误，期望 object（实际 ${typeName(args)}）` }
+  try {
+    if (!schema || typeof schema !== 'object') return { ok: true }
+    if (!args || typeof args !== 'object' || Array.isArray(args)) {
+      return { ok: false, error: `arguments 类型错误，期望 object（实际 ${typeName(args)}）` }
+    }
+    const error = validateNode(schema, args, 'arguments')
+    return error ? { ok: false, error } : { ok: true }
+  } catch (e) {
+    // 校验器自身异常不导致请求崩溃；交给 handler 按业务口径处理（宽容兼容模式）。
+    return { ok: true, warning: 'schema_validation_unavailable' }
   }
-  const error = validateNode(schema, args, 'arguments')
-  return error ? { ok: false, error } : { ok: true }
+}
+
+function parseStringifiedJson(value) {
+  const text = String(value || '').trim()
+  if (!text) return { ok: false }
+  if (!((text.startsWith('{') && text.endsWith('}')) || (text.startsWith('[') && text.endsWith(']')))) return { ok: false }
+  try { return { ok: true, value: JSON.parse(text) } } catch { return { ok: false } }
+}
+
+function normalizeNode(schema, value, seen) {
+  if (!schema || typeof schema !== 'object') return value
+  if (schema.type === 'array') {
+    let next = value
+    if (typeof next === 'string') {
+      const parsed = parseStringifiedJson(next)
+      if (parsed.ok && Array.isArray(parsed.value)) next = parsed.value
+      else if (next.trim() !== '') next = [next.trim()]
+      else next = []
+    } else if (next !== undefined && next !== null && !Array.isArray(next)) {
+      // 单个值自动包成数组：兼容调用方把 scope/acceptance 写成单个字符串
+      next = [next]
+    }
+    if (Array.isArray(next) && schema.items) {
+      return next.map((item) => normalizeNode(schema.items, item, seen))
+    }
+    return next
+  }
+  if (schema.type === 'object') {
+    let next = value
+    if (typeof next === 'string') {
+      const parsed = parseStringifiedJson(next)
+      if (parsed.ok && parsed.value && typeof parsed.value === 'object' && !Array.isArray(parsed.value)) next = parsed.value
+    }
+    if (!next || typeof next !== 'object' || Array.isArray(next)) return next
+    if (seen.has(next)) return next
+    seen.add(next)
+    const out = { ...next }
+    for (const [key, child] of Object.entries(schema.properties || {})) {
+      if (out[key] !== undefined) out[key] = normalizeNode(child, out[key], seen)
+    }
+    return out
+  }
+  // 标量类型不做隐式转换：布尔/数字/枚举是门禁安全语义，类型不符必须由 schema 拒绝。
+  // 宽容兼容只覆盖“字符串 JSON / 单值数组”等常见形态笔误。
+  return value
+}
+
+/**
+ * 宽容兼容归一化：只在硬校验失败后尝试常见形态修正（字符串 JSON、单值数组）。
+ * 不凭空补字段、不改写枚举或安全相关值；归一化后仍需通过同一份 schema 校验。
+ */
+export function normalizeToolArguments(schema, args) {
+  if (!schema || typeof schema !== 'object' || !args || typeof args !== 'object' || Array.isArray(args)) return args
+  try {
+    return normalizeNode(schema, args, new WeakSet())
+  } catch {
+    return args
+  }
 }

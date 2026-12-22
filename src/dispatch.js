@@ -16,6 +16,7 @@ import {
 //   · pathKey —— win32 折叠大小写、其它平台敏感，授权写法与落盘写法必须同口径；
 //   · realTargetPath —— 唯一一份「这条路径真实落在哪里」的解析。
 import { pathKey, realTargetPath, isSecretBearingPath } from './card.js'
+import { isHostConfigPath } from './secret-paths.js'
 import { isProtectedInstructionFile, scopeHasExactFile } from './judge/paths.js'
 export { isSecretBearingPath }
 import { hasSecretContent } from './secret-paths.js'
@@ -430,9 +431,9 @@ export function backupManifestEntries(dir, opts = {}) {
         if (opts.strict === true) throw new Error('Invalid manifest record')
         return null
       }
-      // 所有历史备份读取前统一排除凭据存储：这类条目一律不再读取或复用。
+      // 所有历史备份读取前统一排除凭据存储与宿主配置：这类条目一律不再读取或复用。
       // 只读核验里不做删除：副本由事务内的 pruneSnapshotsLocked 在确认无引用后清理。
-      if (isSecretBearingPath(e.orig)) return null
+      if (isSecretBearingPath(e.orig) || isHostConfigPath(e.orig)) return null
       if (e.backup) {
         if (!allowMissingSha) {
           if (!hasValidBackupSha(e)) {
@@ -896,8 +897,10 @@ function pruneSnapshotsLocked(dir, maxVersions) {
         .map((e) => path.resolve(e.backup)),
     ),
   ]
-  if (dropped > 0) commitBackupManifest(dir, kept, garbage)
-  return { kept: kept.length, dropped, blobsRemoved: garbage.length }
+  const filteredRaw = rawRefs.filter((e) => e.orig && (isSecretBearingPath(e.orig) || isHostConfigPath(e.orig))).length
+  // 历史凭据/宿主配置条目已被过滤，即使没有超过版本上限也要重写清单并回收旧 blob。
+  if (dropped > 0 || filteredRaw > 0 || garbage.length > 0) commitBackupManifest(dir, kept, garbage)
+  return { kept: kept.length, dropped: dropped + filteredRaw, blobsRemoved: garbage.length }
 }
 export function pruneSnapshots(sid, maxVersions = SNAPSHOT_KEEP_VERSIONS) {
   return withBackupTransaction(sid, (dir) =>
@@ -915,6 +918,12 @@ export function snapshotFiles(sid, paths, cwd, cardTs = null) {
     for (const p of list) {
       const ts = new Date().toISOString()
       const orig = path.isAbsolute(p) ? p : path.join(cwd || process.cwd(), p)
+      if (isHostConfigPath(orig)) {
+        const skipped = { ts, orig, backup: null, created: false, excluded: 'host_config' }
+        if (cardTs) skipped.card_ts = cardTs
+        entries.push(skipped)
+        continue
+      }
       // 统一读取前校验：凭据存储、父目录链接、越界路径、非普通文件一律不读。
       const rootDir = cwd || path.dirname(orig)
       const probe = inspectBackupTarget(orig, rootDir)
@@ -1051,7 +1060,7 @@ export function readManifest(sid, filterCardTs = null) {
       // 旧快照重新校验：本修复前产生的密钥类条目可能已经把明文副本写进 backup/。
       // 这类条目一律不复用（避免拿旧副本还原/对比），并尽力删除遗留副本。
       // 只过滤不删除：副本清理由备份事务在确认无引用后统一处理。
-      if (isSecretBearingPath(e.orig)) continue
+      if (isSecretBearingPath(e.orig) || isHostConfigPath(e.orig)) continue
       const existing = latest.get(e.orig)
       if (!existing || e.ts >= existing.ts) {
         latest.set(e.orig, e)
@@ -1073,7 +1082,10 @@ export function readManifestAll(sid) {
       const t = line.trim()
       if (!t) continue
       try {
-        all.push(JSON.parse(line))
+        const parsed = JSON.parse(line)
+        if (!parsed || typeof parsed !== 'object') continue
+        if (parsed.orig && (isSecretBearingPath(parsed.orig) || isHostConfigPath(parsed.orig))) continue
+        all.push(parsed)
       } catch {}
     }
     return all

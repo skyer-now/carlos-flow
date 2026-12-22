@@ -35,7 +35,8 @@ export const REVIEWED_MIGRATIONS = Object.freeze({
   // v3.15.0 后契约对齐：flow_trigger_check 新增 opencodeHost；claim 无卡补 next；flow_audit 全局读取不参与按项目兜底（本轮有意迁移，上面逐项复核）。
   // v3.17.0：新增 flow_report（工作流报告）并扩展为 29 底层/33 工具，契约计数同步更新。
   'test/handler-parity.mjs': { before: '3e9c95bb2ba8714e52a4ffb3081755f6aca9b2a447fb0b127285437e47f8fe83', after: '244221d07b340b4c56a1ecbdc1178de17b4082db749528583c038ff0065f11ec' },
-  'test/opencode-notice.test.mjs': { before: 'eaae95fbf47d7598626524030a7fd5e297c97563ab48768806c7094b48c3b004', after: '6083bede9e8d6bb9a222888920c3e26fed8f0437bf01fc46511397e8e2207a53' },
+  // v3.19 后：自动开卡提示收敛为仅“Carlos 已启用”，移除冗余流程/待补字段说明；断言迁移为不包含状态/补齐说明。
+  'test/opencode-notice.test.mjs': { before: '6083bede9e8d6bb9a222888920c3e26fed8f0437bf01fc46511397e8e2207a53', after: '6d6701bb13413ef488c080a573cc42bb60a6123603d38fee3091d92605ab17d4' },
   // v3.16.0：新增 flow_task_handbook（B10）并扩展门面到 28 个底层能力/32 个工具，测试计数同步更新。
   'test/guardrail-extensions.test.mjs': { before: 'e1e9d1dd93723a40114f866fb9c780de3c3f5f3eb733bc9ebf926b2b11d1eb4b', after: 'd4a65b01de730a9b2b0ea758210f8e90eeca1cae0de560284c64f5e710340909' },
   'test/facade-surface.test.mjs': { before: '139c82ee7853640261748557d57616dbdc41e3739ae77e846844c006e7ccac72', after: '85a710b79808dc39809c1727dcf4e4ee419d4d2fe485550aefef464a538f5e6f' },

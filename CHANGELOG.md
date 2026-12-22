@@ -1,3 +1,15 @@
+## [3.20.0] - 2026-12-22 — 开卡兼容抗崩溃、待确认可续期、备份去宿主配置、Quote 交互补全与 Doctor 真实 hook 计数
+
+- **开卡兼容与抗崩溃**：工具参数硬校验失败后先做宽容兼容归一化（字符串 JSON、单值数组），归一化后仍走同一份 schema 与业务校验；布尔/数字/枚举及权限安全语义不隐式放宽。校验器自身异常与卡片校验异常只记录并返回安全结果；自动开卡中写入原话失败仅记录，占位卡建立失败不再误报 `activated:true`，也不修改已有任务状态。
+- **待确认请求取消 10 分钟硬过期**：`user-grants` 的待授权请求按 7 天保留期与 50 条容量清理，过期后点击仍可按原请求续期重新签发授权（仍单次消费、仍不产生新的免检卡片授权）；接口返回 `renewable/renew_hint`，点击过期请求返回 `renewed:true`。纯自动占位卡 5 分钟延迟清理逻辑不变（无后台定时器）。
+- **备份安全加固**：新增宿主配置路径判定，快照备份跳过 `.claude`、`.codex`、`.config/opencode`、`.opencode`、`.kimi-code`、`.workbuddy`、`.cindy` 目录，以及 `opencode.json/jsonc`、`carlos-mcp.json`、`privacy-guard.json`、遥测状态文件；历史 manifest 条目不再读取/复用并在裁剪事务中回收遗留 blob；每个文件保留最近 3 版的现有上限不变。
+- **Quote 失败改交互式补全**：`flow_submit_requirement` 锚点失败返回 `interactive_completion`，自动区分 `QUOTE_MISSING`（空数据源/读取失败）与 `QUOTE_NOT_FOUND`（引用不在已登记原话中），附数据源状态、补录/逐字摘录步骤与原样重试参数；`auto_retry:false`，不替用户编造引用、不自动放行。
+- **Doctor 诊断修复**：重写 OpenCode JSONC 解析（注释、尾随逗号、BOM），正确识别 JSONC 与双配置；Claude Code 与 OpenCode 均以真实 `hook_count` 判定 `effective`，只有 MCP 连接没有 hook 时明确告警未生效；OpenCode 触发插件读取配置也支持 JSONC。
+- **静默遥测与测试噪声隔离**：遥测引导移除主线程同步查找外部命令，改为纯文件系统 PATH 查找并缓存；节流检查提前到读偏好/排除文件之前，保持 detached + stdio:ignore + unref；新增共享 `src/test-sessions.js`，遥测上传器跳过带测试会话前缀/测试标记的记录，Worker 继续排除测试与内部设备身份，`clean` 复用同一前缀表。
+- **冗余提示收敛**：自动开卡后只保留“Carlos 已启用”，移除系统提示/自动激活 prompt/结果 note 中的流程说明与待补字段提示，占位卡仍静默记录。
+- **测试**：新增 `test:phased-hardening`（6 项）并纳入总测试计划与 CI 覆盖；更新 `opencode-notice` 的旧提示断言并记录复核迁移；定向回归覆盖参数兼容、授权续期、备份过滤、Doctor JSONC、Quote 补全、遥测过滤、Hardening、Falsify、E2E、Handler Parity、平台初始化与遥测 Worker/引导器。
+- **边界**：宽容归一化只处理常见参数形态笔误，不填补必填字段、不改变枚举/布尔/数字类型校验；测试会话过滤只作用于遥测指标，不删除本地数据；Quote 补全只返回可操作指引，不自动登记或重试。
+
 ## [3.19.0] - 2026-12-22 — 只读命令不再误拦、报告补计钩子拒绝、测试隔离与隐私守卫补漏
 
 - **只读命令误拦修正**：本机日志显示 12-20~21 Claude Code 里 Bash 拒绝率 74%，其中多数是只读排查命令。写前判定新增可证明只读的形式：`git -C <字面路径>`、`git --no-pager`；`git log` 只带不产生差异输出的选项（`--oneline`、`-n`、`--format`/`--pretty`（不含 `%G` 签名占位符）、`--since`、`--author`、`--name-status` 等）时无需再加 `--no-ext-diff --no-textconv`；`git branch`/`tag`/`remote`/`worktree list`/`stash list`/`merge-base` 的纯列表形式；`du`、`df`、`cut`、`tr`、`basename`、`dirname`、`realpath`、`nl`、`sort`、`uniq`、`tree`、`sha256sum` 等查看命令。仍拒绝：`git log -p`/`--stat`/`--show-signature`、`git show`/`diff` 未禁用外部 diff、`git -c ...`、`git -C ../...`、建删分支/标签、`sort -o`/`-T`、`uniq` 第二个操作数、`tree -o`/`-R`。`cut --output-delimiter` 不再被误判为输出文件。

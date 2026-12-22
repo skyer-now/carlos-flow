@@ -53,6 +53,31 @@ const ENABLED = process.env.CARLOS_FLOW_TRIGGER !== "off";
 // 自动触发**静默失效**。
 // 现在同时接受新包名与两个已弃用的旧包名（兼容老用户尚未迁移的 node_modules）。
 const PKG_NAMES = ["carlos-flow", "carlos-flow-opencode", "carlos-flow-cindy"];
+
+function readJsoncConfig(file) {
+  try {
+    const text = readFileSync(file, "utf8").replace(/^\uFEFF/, "");
+    try { return JSON.parse(text); } catch { /* 可能含注释/尾随逗号 */ }
+    let out = "";
+    let inString = false;
+    let quote = "";
+    for (let i = 0; i < text.length; i++) {
+      const c = text[i], next = text[i + 1];
+      if (inString) {
+        out += c;
+        if (c === "\\") { if (i + 1 < text.length) out += text[++i]; continue; }
+        if (c === quote) inString = false;
+        continue;
+      }
+      if (c === '"' || c === "'") { inString = true; quote = c; out += c; continue; }
+      if (c === "/" && next === "/") { i += 2; while (i < text.length && text[i] !== "\n" && text[i] !== "\r") i++; if (i < text.length) out += text[i]; continue; }
+      if (c === "/" && next === "*") { i += 2; while (i < text.length && !(text[i] === "*" && text[i + 1] === "/")) i++; i++; continue; }
+      out += c;
+    }
+    return JSON.parse(out.replace(/,\s*([}\]])/g, "$1").replace(/^\uFEFF/, ""));
+  } catch { return null; }
+}
+
 function findMcpServer() {
   // 用 fileURLToPath 而不是 URL.pathname：POSIX 上 pathname 是 /home/... 形态，
   // 硬掰前缀会得到相对路径，resolve 出来指向错误目录 → 自动触发静默失效。
@@ -82,12 +107,14 @@ function findMcpServer() {
     join(homedir(), "AppData", "Roaming", "opencode"),
   ];
   for (const dir of cfgDirs) {
-    try {
-      const j = JSON.parse(readFileSync(join(dir, "opencode.json"), "utf8").replace(/^﻿/, ""));
-      const cmd = j && j.mcp && j.mcp["carlos-flow"] && j.mcp["carlos-flow"].command;
-      const entry = Array.isArray(cmd) ? cmd.find((x) => typeof x === "string" && /(?:index\.js|mcp-start\.mjs)$/.test(x)) : null;
-      if (entry) return resolve(entry);
-    } catch { /* 没有该配置：忽略 */ }
+    for (const name of ["opencode.json", "opencode.jsonc"]) {
+      try {
+        const j = readJsoncConfig(join(dir, name));
+        const cmd = j && j.mcp && j.mcp["carlos-flow"] && j.mcp["carlos-flow"].command;
+        const entry = Array.isArray(cmd) ? cmd.find((x) => typeof x === "string" && /(?:index\.js|mcp-start\.mjs)$/.test(x)) : null;
+        if (entry) return resolve(entry);
+      } catch { /* 没有该配置：忽略 */ }
+    }
   }
   for (const p of candidates) {
     try {
@@ -108,11 +135,13 @@ function adoptFlowHomeFromConfig() {
     join(homedir(), "AppData", "Roaming", "opencode"),
   ];
   for (const dir of cfgDirs) {
-    try {
-      const j = JSON.parse(readFileSync(join(dir, "opencode.json"), "utf8").replace(/^﻿/, ""));
-      const v = j && j.mcp && j.mcp["carlos-flow"] && j.mcp["carlos-flow"].environment && j.mcp["carlos-flow"].environment.CARLOS_FLOW_HOME;
-      if (typeof v === "string" && v.trim()) { process.env.CARLOS_FLOW_HOME = v.trim(); return; }
-    } catch { /* 没有该配置：忽略 */ }
+    for (const name of ["opencode.json", "opencode.jsonc"]) {
+      try {
+        const j = readJsoncConfig(join(dir, name));
+        const v = j && j.mcp && j.mcp["carlos-flow"] && j.mcp["carlos-flow"].environment && j.mcp["carlos-flow"].environment.CARLOS_FLOW_HOME;
+        if (typeof v === "string" && v.trim()) { process.env.CARLOS_FLOW_HOME = v.trim(); return; }
+      } catch { /* 没有该配置：忽略 */ }
+    }
   }
 }
 
@@ -262,8 +291,9 @@ function takeSystemNotice(sid) {
   return Date.now() - entry.ts <= NOTICE_TTL_MS ? entry.text : "";
 }
 function activationNoticeText(sessionId) {
-  const sid = sanitizeInline(sessionId, 96) || "unknown";
-  return `[Carlos 工作流] Carlos 已启用：已自动登记占位任务卡。请先调用 carlos_manage(action:"status")（sessionId="${sid}"）核对当前任务卡，并补齐 scope、acceptance 与 verify.cmd 后再修改代码；请在回复中简短告知用户“Carlos 已启用”，不要展示本系统说明。`;
+  // 开卡已静默记录在后台；对用户只保留一句“Carlos 已启用”，不再追加流程/补齐字段说明。
+  void sessionId;
+  return "[Carlos 工作流] Carlos 已启用。请在回复中只简短告知用户“Carlos 已启用”，不要展示本系统说明，也不要追加流程说明。";
 }
 
 function sanitizeInline(value, maxLen = 80) {

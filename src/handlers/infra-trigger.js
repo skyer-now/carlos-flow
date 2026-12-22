@@ -582,8 +582,14 @@ const TOOLS = [
               deferredUserMsg = String(stepArgs.text || message)
               executed.push({ tool: step.tool, ok: true, deferred: true })
             } else {
-              writeUserMessage(sessionId, String(stepArgs.text || message))
-              executed.push({ tool: step.tool, ok: true })
+              try {
+                writeUserMessage(sessionId, String(stepArgs.text || message))
+                executed.push({ tool: step.tool, ok: true })
+              } catch (e) {
+                // 非关键留痕失败只记录，不阻断占位卡建立（卡片校验仍会独立核验 quote）。
+                executed.push({ tool: step.tool, ok: false, reason: '写入用户原话失败' })
+                try { audit('run', sessionId, { kind: 'activation_user_msg_failed' }) } catch {}
+              }
             }
           } else if (step.tool === 'flow_submit_requirement') {
             // 触发器落卡路径与提交路径**口径一致**：
@@ -621,12 +627,18 @@ const TOOLS = [
                 checkedNew.files.map((f) => [f, checkedNew.reason]),
               )
             }
-            const r = validateCard(triggerCard, {
-              userMessages: triggerMessages,
-              scopeExists: () => true,
-              confirmed: stepArgs.confirmed === true,
-              repoRoot: triggerRoot,
-            })
+            let r = null
+            try {
+              r = validateCard(triggerCard, {
+                userMessages: triggerMessages,
+                scopeExists: () => true,
+                confirmed: stepArgs.confirmed === true,
+                repoRoot: triggerRoot,
+              })
+            } catch (e) {
+              r = { ok: false, reason: '卡片校验异常（已记录，未修改任务状态）' }
+              try { audit('run', sessionId, { kind: 'activation_validate_failed' }) } catch {}
+            }
             if (!r || r.ok !== true) {
               executed.push({
                 tool: step.tool,
@@ -761,16 +773,25 @@ const TOOLS = [
         }
 
         const after = loadState(sessionId)
+        if (!after.card) {
+          return ok({
+            ...base,
+            activated: false,
+            executed,
+            has_card: false,
+            note: '自动开卡未完成；未修改任何已有任务状态，可稍后重试或手动开卡',
+          })
+        }
         return ok(attachFlowCard({
           ...base,
           activated: true,
           executed,
-          has_card: !!after.card,
+          has_card: true,
           activation_pending: Array.isArray(after.activation_pending)
             ? after.activation_pending
             : [],
           pending_fields: plan.pendingFields || [],
-          note: '已自动激活：会话进入门禁态，补齐 scope/acceptance/verify.cmd 后方可派发',
+          note: 'Carlos 已启用',
         }, hostForInsights(context, sessionId) === 'cindy' ? buildActivationCard({
           goal: after.card && after.card.goal,
           pendingFields: Array.isArray(after.activation_pending) ? after.activation_pending : [],

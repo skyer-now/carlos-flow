@@ -5,7 +5,7 @@ import { cleanExpiredRuns } from './state.js'
 import { listActiveCardsForCwd } from './judge/card-scope.js'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { recordUsage } from './usage-events.cjs'
-import { validateToolArguments } from './schema-validation.js'
+import { validateToolArguments, normalizeToolArguments } from './schema-validation.js'
 import { attachNext, nextForMessage, nextForScene } from './friendly-guidance.js'
 
 // 门面递归分发共用观察上下文，每个外层调用只追加一次本地记录。
@@ -250,7 +250,19 @@ async function callToolInner(toolName, args = {}, context, runtime) {
     }
   }
 
-  const validation = validateToolArgs(toolName, args)
+  let validation = validateToolArgs(toolName, args)
+  // 宽容兼容模式：硬校验失败时先尝试常见参数形态归一化（字符串 JSON、单值数组），
+  // 归一化后仍走同一份 schema 与业务校验；不补齐缺失字段，也不放宽权限/授权类判断。
+  if (!validation.ok) {
+    const normalized = normalizeToolArguments(t.inputSchema, args)
+    if (normalized !== args) {
+      const retried = validateToolArgs(toolName, normalized)
+      if (retried.ok) {
+        args = normalized
+        validation = retried
+      }
+    }
+  }
   if (!validation.ok) {
     const missingFields = (t.inputSchema.required || []).filter(field => args?.[field] === undefined || args?.[field] === null || args?.[field] === '')
     const minimalExample = {}

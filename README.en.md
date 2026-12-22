@@ -182,7 +182,14 @@ CI and publication run the same full test plan, checks, real package installatio
 
 ---
 
-## 🌟 Highlights & New Features in v3.19.0
+## 🌟 Highlights & New Features in v3.20.0
+
+### v3.20.0 Changelog: compatible crash-resistant card creation, renewable confirmations, host-config-free backups, quote completion, real hook counts and quieter telemetry
+
+- Card creation accepts JSON-stringified arrays and single values by normalizing them before the same schema checks (scalar types, enums and authorization stay strict). Validation failures are logged safely instead of crashing; a failed automatic activation step no longer reports success or mutates existing state.
+- Pending confirmations no longer hard-expire after 10 minutes: clicking an expired request renews it for one-time use (7-day retention cap stays); backups store business state only, skip host/gate/telemetry config files and reclaim old copies while keeping the latest 3 versions per file.
+- Unmatched quotes now return interactive completion guidance distinguishing empty source, read failure and quote mismatch, with steps to register or copy the exact words and retry; no fabricated quotes and no automatic bypass. Doctor now parses JSONC properly and uses the real hook count to decide effectiveness.
+- Telemetry bootstrap drops the synchronous main-thread lookup, checks throttling before reading preferences, and test-session records are excluded from global metrics; automatic activation only shows "Carlos 已启用".
 
 ### v3.19.0 Changelog: read-only commands no longer blocked, reports count hook denials, test isolation and privacy guard fixes
 

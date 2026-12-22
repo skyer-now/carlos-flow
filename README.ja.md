@@ -1,7 +1,7 @@
 # 🛡️ Carlos Flow
 
 [![Build Status](https://github.com/skyer-now/carlos-flow/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/skyer-now/carlos-flow/actions/workflows/ci.yml)
-[![Version](https://img.shields.io/badge/version-3.19.0-blue)](https://www.npmjs.com/package/carlos-flow)
+[![Version](https://img.shields.io/badge/version-3.20.0-blue)](https://www.npmjs.com/package/carlos-flow)
 [![npm downloads](https://img.shields.io/npm/dm/carlos-flow.svg)](https://www.npmjs.com/package/carlos-flow)
 [![Node.js](https://img.shields.io/badge/node-%3E%3D22.12.0-brightgreen.svg)](https://nodejs.org)
 [![MCP](https://img.shields.io/badge/MCP-1.29%2B-blue.svg)](https://modelcontextprotocol.io)
@@ -177,7 +177,14 @@ CI とリリースは `windows-latest`、`ubuntu-latest`、`macos-15-intel` で�
 
 ---
 
-## 🌟 主な機能とハイライト (v3.19.0)
+## 🌟 主な機能とハイライト (v3.20.0)
+
+### v3.20.0 アップデート内容：カード作成の互換性と耐障害性、確認の更新、ホスト設定を含めないバックアップ、引用の対話的補完、実際のフック数、静かなテレメトリ
+
+- カード作成では JSON 文字列の配列や単一値を正規化してから同じスキーマ検証を通します（スカラー型・列挙・権限は厳格なまま）。検証エラーは記録して安全に返し、自動有効化の失敗を成功と誤判定せず既存状態も壊しません。
+- 確認待ちリクエストの 10 分強制期限を廃止し、期限切れ後もクリックで更新して単回利用できます（7 日保持の上限は維持）。バックアップは業務状態のみ保存し、ホスト設定・ゲート・テレメトリ設定を除外して古い複製を回収、各ファイル最新 3 版は維持します。
+- 引用が一致しない場合は「原話未登録 / 読み取り失敗 / 引用不一致」を区別し、登録または逐字引用して再試行する手順を返します。引用の捏造や自動許可はしません。Doctor は JSONC を正しく解析し、実際のフック数で有効性を判定します。
+- テレメトリ起動はメインスレッドの同期検索を廃止し、節流確認を設定読み込みより先に実行。テストセッションの記録は全体指標から除外し、自動カード作成の通知は「Carlos 已启用」のみにします。
 
 ### v3.19.0 アップデート内容：読み取り専用コマンドの誤ブロック解消、レポートでフック拒否を集計、テスト隔離とプライバシーガード補強
 

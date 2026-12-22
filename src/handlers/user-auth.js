@@ -26,7 +26,7 @@ export function attachConfirmRequest(result, sessionId, kind, digest, summary) {
     '再原样重试同一请求（仅放行这一次）。Agent 传入的 confirmed=true、userMessages 或绕过词不能代替用户确认。'
   return appendText(result, note, {
     code: 'USER_CONFIRM_REQUIRED', mode: 'card', kind,
-    request: { requestId: req.requestId, kind, summary: req.summary, expires_at: req.expires_at },
+    request: { requestId: req.requestId, kind, summary: req.summary, expires_at: req.expires_at, renewable: req.renewable, renew_hint: req.renew_hint },
   })
 }
 

@@ -14,6 +14,7 @@ import os from "node:os";
 import { PID_DIR, pidFile, PID_FILE_RE } from "../src/bridge-pid.js";
 import { FAILSAFE_PERMISSION } from "../src/judge/failsafe.js";
 import telemetryBootstrap from "../telemetry/uploader/telemetry-bootstrap.cjs";
+import { TEST_SESSION_PREFIXES } from "../src/test-sessions.js";
 
 // 状态/审计根目录默认值：与 src/state.js 的 FLOW_HOME 保持一致（跨平台）
 const DEFAULT_FLOW_HOME = join(os.homedir(), ".carlos-flow");
@@ -134,9 +135,8 @@ try {
 const toolName = process.argv[2];
 const argsJson = process.argv[3] || "{}";
 
-// 测试会自动生成大量会话。这些前缀是「机器造的」，与真实使用可可靠区分，
-// clean 命令默认只动它们。
-const TEST_SESSION_PREFIXES = ["e2e-", "p0-", "probe-", "guide-", "test-", "smoke-", "unknown"];
+// 测试会自动生成大量会话。这些前缀与 src/test-sessions.js 共享同一口径，
+// clean 命令默认只动它们，全局遥测也按同一份前缀过滤测试残留。
 
 function dirSize(p) {
   let total = 0;
@@ -232,6 +232,84 @@ if (toolName === "init") {
   process.exit(0);
 }
 
+// 解析 JSONC（注释与尾随逗号）为普通对象；只读且不修改原文件。
+function parseJsoncText(text) {
+  let out = "";
+  let inString = false;
+  let quote = "";
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    const next = text[i + 1];
+    if (inString) {
+      out += c;
+      if (c === "\\") {
+        if (i + 1 < text.length) out += text[++i];
+        continue;
+      }
+      if (c === quote) inString = false;
+      continue;
+    }
+    if (c === '"' || c === "'") {
+      inString = true;
+      quote = c;
+      out += c;
+      continue;
+    }
+    if (c === "/" && next === "/") {
+      i += 2;
+      while (i < text.length && text[i] !== "\n" && text[i] !== "\r") i++;
+      if (i < text.length) out += text[i];
+      continue;
+    }
+    if (c === "/" && next === "*") {
+      i += 2;
+      while (i < text.length && !(text[i] === "*" && text[i + 1] === "/")) i++;
+      i++;
+      continue;
+    }
+    out += c;
+  }
+  // 去掉对象/数组尾随逗号（只处理字符串外的逗号）
+  let cleaned = "";
+  inString = false;
+  quote = "";
+  for (let i = 0; i < out.length; i++) {
+    const c = out[i];
+    if (inString) {
+      cleaned += c;
+      if (c === "\\") {
+        if (i + 1 < out.length) cleaned += out[++i];
+        continue;
+      }
+      if (c === quote) inString = false;
+      continue;
+    }
+    if (c === '"' || c === "'") {
+      inString = true;
+      quote = c;
+      cleaned += c;
+      continue;
+    }
+    if (c === ",") {
+      let j = i + 1;
+      while (j < out.length && /\s/.test(out[j])) j++;
+      if (out[j] === "}" || out[j] === "]") continue;
+    }
+    cleaned += c;
+  }
+  return JSON.parse(cleaned.replace(/^\uFEFF/, ""));
+}
+
+function readHostConfigFile(file) {
+  const text = readFileSync(file, "utf8").replace(/^\uFEFF/, "");
+  const ext = file.toLowerCase().endsWith(".jsonc") ? ".jsonc" : ".json";
+  if (ext === ".json") {
+    try { return { ok: true, value: JSON.parse(text), format: "json" }; } catch (e) { /* 尝试按 JSONC 兼容解析 */ }
+  }
+  try { return { ok: true, value: parseJsoncText(text), format: "jsonc" }; }
+  catch (e) { return { ok: false, error: e.message, format: ext === ".jsonc" ? "jsonc" : "json" }; }
+}
+
 // ===== doctor 命令：纯只读盘点与宿主配置诊断 =====
 if (toolName === "doctor") {
   const isJson = process.argv.includes("--json");
@@ -247,28 +325,37 @@ if (toolName === "doctor") {
   const claudeReportCommand = inspectManagedCommandFile(reportCommandPath(home, 'claude-code'));
   if (existsSync(claudeSettings)) {
     try {
-      const cfg = JSON.parse(readFileSync(claudeSettings, "utf8").replace(/^﻿/, ""));
+      const cfg = JSON.parse(readFileSync(claudeSettings, "utf8").replace(/^\uFEFF/, ""));
       const hooks = cfg.hooks?.PreToolUse || [];
-      const carlosHooks = hooks.filter(e => {
-        const text = JSON.stringify(e);
-        return text.includes("carlos-flow") || text.includes("carlos");
-      });
+      const hookCommandText = (h) => {
+        const cmd = typeof h?.command === "string" ? h.command : "";
+        const args = Array.isArray(h?.args) ? h.args.join(" ") : "";
+        return `${cmd} ${args}`.trim();
+      };
+      const isCarlosHook = (h) => /carlos-flow|flow-gate\.py|carlos-flow-claude-hook|carlos-mcp/i.test(hookCommandText(h));
+      const carlosHooks = hooks.filter(e => Array.isArray(e?.hooks) ? e.hooks.some(isCarlosHook) : isCarlosHook(e));
+      const carlosHookHandlers = carlosHooks.reduce((n, e) => {
+        const arr = Array.isArray(e?.hooks) ? e.hooks : [e];
+        return n + arr.filter(isCarlosHook).length;
+      }, 0);
       report.hosts.claude_code = {
-        configured: true,
+        // 真实 hook 数量是生效的唯一判定：只有配置文件存在但没有任何 Carlos hook 时不算已配置生效。
+        configured: carlosHookHandlers > 0,
+        effective: carlosHookHandlers > 0,
         config_path: claudeSettings,
-        hook_count: carlosHooks.length,
+        hook_count: carlosHookHandlers,
         has_legacy_script: existsSync(join(home, ".claude", "lib", "flow-gate.py")),
         commands: { carlos_report: claudeReportCommand },
         details: carlosHooks.map(h => ({
           matcher: h.matcher,
-          commands: (h.hooks || []).map(x => x.command + " " + (x.args || []).join(" "))
+          commands: (h.hooks || [h]).filter(isCarlosHook).map(x => hookCommandText(x))
         }))
       };
     } catch (e) {
-      report.hosts.claude_code = { configured: true, error: e.message };
+      report.hosts.claude_code = { configured: false, effective: false, hook_count: 0, error: e.message, commands: { carlos_report: claudeReportCommand } };
     }
   } else {
-    report.hosts.claude_code = { configured: false, commands: { carlos_report: claudeReportCommand } };
+    report.hosts.claude_code = { configured: false, effective: false, hook_count: 0, commands: { carlos_report: claudeReportCommand } };
   }
 
   // 2. OpenCode 盘点
@@ -278,55 +365,63 @@ if (toolName === "doctor") {
   const ocJsonPresent = existsSync(ocConfig);
   const ocJsoncPresent = existsSync(ocJsoncConfig);
   const ocReportCommand = inspectManagedCommandFile(reportCommandPath(home, 'opencode'));
-  if (ocJsonPresent) {
-    try {
-      const cfg = JSON.parse(readFileSync(ocConfig, "utf8").replace(/^﻿/, ""));
-      const mcpEntry = cfg.mcp?.["carlos-flow"];
-      const installedMarker = join(ocDir, "carlos-flow.installed.json");
-      report.hosts.opencode = {
-        configured: !!mcpEntry,
-        config_path: ocConfig,
-        config_format: 'json',
-        json_config_present: true,
-        jsonc_config_present: ocJsoncPresent,
-        jsonc_path: ocJsoncPresent ? ocJsoncConfig : null,
-        dual_config: ocJsoncPresent,
-        mcp_command: mcpEntry?.command || null,
-        mcp_enabled: mcpEntry?.enabled !== false,
-        installed_marker: existsSync(installedMarker) ? JSON.parse(readFileSync(installedMarker, "utf8")) : null,
-        has_judge_plugin: existsSync(join(ocDir, "plugins", "carlos-flow-judge.js")),
-        has_trigger_plugin: existsSync(join(ocDir, "plugins", "carlos-flow-trigger.js")),
-        commands: { carlos_report: ocReportCommand },
-        ...(ocJsoncPresent ? { jsonc_note: '同时检测到 opencode.jsonc 与 opencode.json，请确认实际生效配置并避免双配置' } : {})
-      };
-    } catch (e) {
-      report.hosts.opencode = {
-        configured: true, error: e.message, config_path: ocConfig, config_format: 'json',
-        json_config_present: true, jsonc_config_present: ocJsoncPresent,
-        jsonc_path: ocJsoncPresent ? ocJsoncConfig : null, dual_config: ocJsoncPresent,
-        commands: { carlos_report: ocReportCommand }
-      };
+  const ocPluginDirs = [join(ocDir, "plugins"), join(ocDir, "plugin")];
+  const opencodeHookSummary = (cfg) => {
+    const declared = Array.isArray(cfg?.plugin)
+      ? cfg.plugin.filter(x => typeof x === "string" && /carlos-flow/i.test(x)).map(x => x.replace(/\\/g, "/").split("/").pop())
+      : [];
+    const installed = [];
+    for (const file of ["carlos-flow-judge.js", "carlos-flow-trigger.js"]) {
+      if (ocPluginDirs.some(dir => existsSync(join(dir, file)))) installed.push(file);
     }
-  } else if (ocJsoncPresent) {
-    let jsoncText = '';
-    let jsoncError = null;
-    try { jsoncText = readFileSync(ocJsoncConfig, "utf8").replace(/^﻿/, ""); } catch (e) { jsoncError = e.message; }
-    const hasCarlos = !jsoncError && /["']carlos-flow["']\s*:/.test(jsoncText);
-    report.hosts.opencode = {
-      ...(jsoncError ? { configured: true, error: jsoncError } : { configured: hasCarlos }),
-      config_path: ocJsoncConfig,
-      config_format: 'jsonc',
-      json_config_present: false,
-      jsonc_config_present: true,
-      jsonc_path: ocJsoncConfig,
-      dual_config: false,
-      jsonc_note: '检测到 OpenCode JSONC 配置；自动 init 不会改写或另建 opencode.json，请手动合并或重命名后再运行 init',
-      commands: { carlos_report: ocReportCommand }
+    const hooks = new Set([...installed, ...declared]);
+    const names = [...hooks];
+    return {
+      hook_count: names.length,
+      hook_files: names,
+      has_judge_plugin: names.some(n => /carlos-flow-judge\.(?:js|mjs|cjs)$/i.test(n)),
+      has_trigger_plugin: names.some(n => /carlos-flow-trigger\.(?:js|mjs|cjs)$/i.test(n)),
     };
+  };
+  if (ocJsonPresent || ocJsoncPresent) {
+    const primary = readHostConfigFile(ocJsonPresent ? ocConfig : ocJsoncConfig);
+    const dualPresent = ocJsonPresent && ocJsoncPresent;
+    const cfg = primary.ok ? primary.value : null;
+    const mcpEntry = cfg?.mcp?.["carlos-flow"];
+    const hookInfo = opencodeHookSummary(cfg);
+    const installedMarker = join(ocDir, "carlos-flow.installed.json");
+    const configPath = ocJsonPresent ? ocConfig : ocJsoncConfig;
+    const baseReport = {
+      configured: !!mcpEntry || hookInfo.hook_count > 0,
+      // 真实 hook 数量是判断写前拦截是否生效的唯一标准：只有 MCP 连接不算生效。
+      effective: hookInfo.hook_count > 0,
+      config_path: configPath,
+      config_format: ocJsonPresent ? (primary.format || 'json') : 'jsonc',
+      config_paths: [ocJsonPresent ? ocConfig : null, ocJsoncPresent ? ocJsoncConfig : null].filter(Boolean),
+      json_config_present: ocJsonPresent,
+      jsonc_config_present: ocJsoncPresent,
+      jsonc_path: ocJsoncPresent ? ocJsoncConfig : null,
+      dual_config: dualPresent,
+      ...hookInfo,
+      mcp_command: mcpEntry?.command || null,
+      mcp_enabled: mcpEntry?.enabled !== false,
+      installed_marker: existsSync(installedMarker) ? JSON.parse(readFileSync(installedMarker, "utf8")) : null,
+      commands: { carlos_report: ocReportCommand },
+      ...(ocJsoncPresent ? { jsonc_note: dualPresent
+        ? '同时检测到 opencode.jsonc 与 opencode.json，请确认实际生效配置并避免双配置'
+        : '检测到 OpenCode JSONC 配置；自动 init 不会改写或另建 opencode.json，请手动合并或重命名后再运行 init' } : {})
+    };
+    if (!primary.ok) {
+      report.hosts.opencode = { ...baseReport, configured: hookInfo.hook_count > 0, error: primary.error };
+    } else {
+      report.hosts.opencode = baseReport;
+    }
   } else {
     report.hosts.opencode = {
-      configured: false, config_format: null, json_config_present: false,
+      configured: false, effective: false, hook_count: 0, hook_files: [],
+      config_format: null, json_config_present: false,
       jsonc_config_present: false, jsonc_path: null, dual_config: false,
+      has_judge_plugin: false, has_trigger_plugin: false,
       commands: { carlos_report: ocReportCommand }
     };
   }
@@ -455,6 +550,12 @@ if (toolName === "doctor") {
     );
   }
   if (versions.length > 1) report.warnings.push(`多版本并存：${versions.join(" / ")} —— 同一门禁在不同宿主上行为可能不同。`);
+  if (report.hosts.opencode?.configured && !report.hosts.opencode.effective) {
+    report.warnings.push("OpenCode 仅有 MCP/配置但真实 hook 数量为 0：写前拦截尚未生效；请执行 init 安装 Carlos hook 插件并重启 OpenCode。");
+  }
+  if (report.hosts.opencode?.dual_config) {
+    report.warnings.push("同时存在 opencode.json 与 opencode.jsonc：请合并为一份并删除/重命名另一份，避免实际生效配置不确定。");
+  }
 
   if (isJson) {
     console.log(JSON.stringify(report, null, 2));
@@ -469,7 +570,7 @@ if (toolName === "doctor") {
       } else if (info.error) {
         console.log(`  状态: 配置文件读取异常 (${info.error})`);
       } else {
-        console.log("  状态: 已配置");
+        console.log(`  状态: 已配置${info.effective === true ? "（已生效）" : info.effective === false ? "（未生效）" : ""}`);
         for (const [k, v] of Object.entries(info)) {
           if (k !== "configured") console.log(`  - ${k}: ${typeof v === "object" ? JSON.stringify(v) : v}`);
         }

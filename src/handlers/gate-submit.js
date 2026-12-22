@@ -66,6 +66,46 @@ const fail = (message) => {
   return attachNext(res, nextForMessage(typeof msg === 'string' ? msg : ''))
 }
 
+// 原话锚点失败时返回交互式补全说明：不替用户编造 quote，不静默放行，
+// 只把「数据源状态 → 下一步补录/摘录 → 原样重试」明确交回给调用方。
+function quoteCompletionGuide(reason, diagnostic, sourceError) {
+  const scene = nextForMessage(reason)
+  const code = scene && (scene.code === 'QUOTE_MISSING' || scene.code === 'QUOTE_NOT_FOUND') ? scene.code : null
+  if (!code) return null
+  const sourceState = code === 'QUOTE_MISSING'
+    ? (sourceError ? 'unavailable' : 'empty')
+    : 'available'
+  const count = Number(diagnostic && diagnostic.message_count) || 0
+  const steps = code === 'QUOTE_MISSING'
+    ? sourceState === 'unavailable'
+      ? [
+          '用户原话数据源读取失败：先确认宿主会话已正确连接，或请用户提供原话后调用 flow_add_user_msg 登记。',
+          '用逐字摘录的用户原话作为 quote，原样重试 flow_submit_requirement（保留已填字段）。',
+        ]
+      : [
+          '请用户给出本次需求的原话（不要改写或编造），或从当前对话中复制用户原话。',
+          '调用 flow_add_user_msg 把该原话登记到当前会话。',
+          '用同一段原话作为 quote，原样重试 flow_submit_requirement（保留已填字段）。',
+        ]
+    : [
+        `已登记 ${count} 条用户原话，但都不包含当前 quote：请逐字复制其中与需求对应的片段，不要概括或改写。`,
+        '如果用户还没有说出授权/需求原话，请先请用户明确说出，调用 flow_add_user_msg 登记后再试。',
+        '用逐字原话替换 quote 后，原样重试 flow_submit_requirement（保留已填字段）。',
+      ]
+  return {
+    mode: 'complete_and_retry',
+    code,
+    data_source: {
+      state: sourceState,
+      message_count: count,
+      ...(sourceError ? { error: '用户原话数据源读取失败（未回显原始错误）' } : {}),
+    },
+    steps,
+    retry: { tool: 'flow_submit_requirement', replace: ['quote'], keep_other_fields: true },
+    auto_retry: false,
+  }
+}
+
 const TOOLS = [
 {
     name: 'flow_submit_requirement',
@@ -551,11 +591,13 @@ const TOOLS = [
         // OpenCode prompt）登记的真实用户消息。flow_add_user_msg 是 Agent 可写的，不能作为授权依据。
         let messages = asStringArray(a.userMessages)
         let authMessages = verifiedTurnTexts(sessionId)
+        let messageSourceError = null
         try {
           const fetched = await getUserMessages(sessionId, 20)
           if (Array.isArray(fetched)) messages = messages.concat(fetched)
         } catch (e) {
-          log(`getUserMessages 失败：${e && e.message ? e.message : e}`)
+          messageSourceError = e && e.message ? e.message : String(e)
+          log(`getUserMessages 失败：${messageSourceError}`)
         }
         // 直连模式且用户在启动时显式选择信任 Agent 自述时，在已登记用户原话之外再采纳调用方原话
         //（保留 verifiedTurnTexts，避免直连模式把宿主/测试登记的真实用户原话覆盖掉）。
@@ -719,7 +761,14 @@ const TOOLS = [
         }
 
         const tier = cardTier(card)
-        const result = validateCard(card, options)
+        let result
+        try {
+          result = validateCard(card, options)
+        } catch (e) {
+          // 校验异常不得让开卡流程崩溃：仅记录并使本轮拒绝，不修改任何状态。
+          log(`validateCard 异常：${e && e.message ? e.message : e}`)
+          return reject({ ok: false, reason: '卡片校验异常，未修改任何状态，请检查卡片字段后重试', findings: [], tier })
+        }
         const findings =
           result && Array.isArray(result.findings) ? result.findings : []
 
@@ -732,7 +781,11 @@ const TOOLS = [
               tier,
             })
           audit('decision', sessionId, { kind: 'blocked', reason, tier })
-          return reject({ ok: false, reason, findings, tier })
+          const completion = quoteCompletionGuide(reason, result && result.quote_diagnostic, messageSourceError)
+          return reject({
+            ok: false, reason, findings, tier,
+            ...(completion ? { interactive_completion: completion } : {}),
+          })
         }
 
         card.env = { git_head: gitHead(execDir), project: execDir }

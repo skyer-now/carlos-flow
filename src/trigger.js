@@ -758,6 +758,8 @@ function deriveGoal(message, matchedKeywords = [], proposalSummary = null) {
  */
 function buildActivationPrompt(result, goal, matchedKeywords, mode = 'auto') {
   const isAuto = mode === 'auto';
+  // 自动开卡已静默记录；对用户只保留“Carlos 已启用”，不再输出冗长流程说明。
+  if (isAuto) return 'Carlos 已启用';
   return [
     isAuto ? '【Carlos 触发引擎已激活工作流】' : '【Carlos 触发引擎建议手动启动门禁】',
     '',

@@ -161,7 +161,7 @@ test('自动激活成功后通过系统上下文提示 Carlos 已启用，不改
   assert.equal(sys.length, 1)
   assert.equal(sys[0].type, 'text')
   assert.match(sys[0].text, /Carlos 已启用/)
-  assert.match(sys[0].text, /carlos_manage\(action:"status"\)/)
+  assert.doesNotMatch(sys[0].text, /carlos_manage\(action:"status"\)|补齐 scope|占位任务卡/, '开卡提示只保留已启用确认，不追加流程/字段说明')
 
   const again = nextSystem(hooks, 'oc-trigger-toast')
   assert.equal(again.length, 0, '激活提示只交一次，不重复刷')

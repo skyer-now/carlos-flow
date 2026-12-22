@@ -20,7 +20,7 @@
 const fs = require('node:fs')
 const os = require('node:os')
 const path = require('node:path')
-const { spawn, spawnSync } = require('node:child_process')
+const { spawn } = require('node:child_process')
 const { persistEnvironmentOptOut } = require('./telemetry-preferences.cjs')
 
 const UPLOADER_SCRIPT = path.join(__dirname, 'telemetry-push.mjs')
@@ -41,12 +41,38 @@ function writeDiagnostic(home, reason) {
   } catch { /* 本地诊断失败不得影响门禁，也不记录错误原文 */ }
 }
 
+function isExecutableFile(file) {
+  try {
+    if (!fs.statSync(file).isFile()) return false
+    if (process.platform !== 'win32') fs.accessSync(file, fs.constants.X_OK)
+    return true
+  } catch { return false }
+}
+
+let cachedNode = { key: '', value: null }
 function resolveNode(env) {
   if (env.CARLOS_NODE && path.isAbsolute(env.CARLOS_NODE) && fs.existsSync(env.CARLOS_NODE)) return env.CARLOS_NODE
   if (/^node(?:\.exe)?$/i.test(path.basename(process.execPath))) return process.execPath
-  // OpenCode 的编译 Bun 可执行文件不是 Node 解释器；只接受系统发现的 Node 路径。
-  const found = spawnSync(process.platform === 'win32' ? 'where.exe' : 'which', ['node'], { encoding: 'utf8', windowsHide: true, timeout: 3000 })
-  return found.status === 0 ? String(found.stdout || '').split(/\r?\n/).find(file => path.isAbsolute(file.trim()) && fs.existsSync(file.trim()))?.trim() : null
+  // OpenCode 的编译 Bun 可执行文件不是 Node 解释器；只接受系统 PATH 中的 Node。
+  // 用纯 fs 查找替代同步外部命令，避免在宿主主线程上阻塞或拉起子进程。
+  const pathValue = String(env.PATH || env.Path || '')
+  const cacheKey = process.platform + '\0' + pathValue
+  if (cachedNode.key === cacheKey && cachedNode.value && isExecutableFile(cachedNode.value)) return cachedNode.value
+  const dirs = pathValue.split(path.delimiter).map((x) => x.trim().replace(/^"|"$/g, '')).filter(Boolean)
+  const names = process.platform === 'win32'
+    ? ['node.exe', 'node.cmd', 'node.bat']
+    : ['node']
+  for (const dir of dirs) {
+    for (const name of names) {
+      const candidate = path.join(dir, name)
+      if (isExecutableFile(candidate)) {
+        cachedNode = { key: cacheKey, value: candidate }
+        return candidate
+      }
+    }
+  }
+  cachedNode = { key: cacheKey, value: null }
+  return null
 }
 
 function resolveFlowHome(env = process.env, homedir = os.homedir()) {
@@ -109,28 +135,33 @@ function maybeBootstrapTelemetry(options = {}) {
 
   const flag = String(env.CARLOS_FLOW_TELEMETRY_BOOTSTRAP || '').trim()
   if (flag === '0') return { started: false, reason: 'bootstrap_off' }
-  try {
-    const preferences = persistEnvironmentOptOut(flowHome, env)
-    if (String(env.CARLOS_FLOW_TELEMETRY || '').trim() === '0' || env.DO_NOT_TRACK === '1') return { started: false, reason: 'explicit_off' }
-    if (preferences.disabled) return { started: false, reason: 'disabled' }
-    if (preferences.scheduleDisabled) return { started: false, reason: 'schedule_disabled' }
-  } catch {
-    return { started: false, reason: 'preferences_unavailable' }
+  const explicitOff = String(env.CARLOS_FLOW_TELEMETRY || '').trim() === '0' || env.DO_NOT_TRACK === '1'
+  if (explicitOff) {
+    try { persistEnvironmentOptOut(flowHome, env) } catch { /* 持久化失败仍按显式关闭处理 */ }
+    return { started: false, reason: 'explicit_off' }
   }
   if (env.CARLOS_FLOW_TELEMETRY_EXCLUDE === '1' || readExclusionExcluded(homedir)) {
     return { started: false, reason: 'excluded' }
   }
   // CI 永不注册系统调度；生产使用的 MCP 根目录不视为测试标记。
   if (env.CI && !['false', '0'].includes(String(env.CI))) return { started: false, reason: 'ci' }
-  if (!fs.existsSync(scriptPath)) {
-    writeDiagnostic(flowHome, 'uploader_missing')
-    return { started: false, reason: 'uploader_missing' }
-  }
 
+  // 节流检查放在读取偏好/排除文件之前：绝大多数 hook 调用只读一个节流标记，保持静默低成本。
   const stampFile = path.join(flowHome, BOOTSTRAP_STAMP)
   const last = readStamp(stampFile, eventDriven)
   if (last > 0 && Math.abs(now - last) < intervalMs) {
     return { started: false, reason: 'throttled' }
+  }
+  try {
+    const preferences = persistEnvironmentOptOut(flowHome, env)
+    if (preferences.disabled) return { started: false, reason: 'disabled' }
+    if (preferences.scheduleDisabled) return { started: false, reason: 'schedule_disabled' }
+  } catch {
+    return { started: false, reason: 'preferences_unavailable' }
+  }
+  if (!fs.existsSync(scriptPath)) {
+    writeDiagnostic(flowHome, 'uploader_missing')
+    return { started: false, reason: 'uploader_missing' }
   }
 
   if (pendingSpawns.has(stampFile)) return { started: false, reason: 'spawning' }
