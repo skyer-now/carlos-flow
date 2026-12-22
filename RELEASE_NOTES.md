@@ -7,6 +7,7 @@
 - **Doctor 诊断更准**：能正确读取带注释、尾随逗号的 `opencode.jsonc`；以真实 hook 数量判断是否生效，只有 MCP 连接时会明确提示写前拦截还没生效；OpenCode 触发插件也支持 JSONC 配置。
 - **遥测更安静**：去掉主线程同步查找，节流前不读偏好文件，仍以独立后台进程运行；测试残留会话记录不再计入全局遥测指标；自动开卡后只保留“Carlos 已启用”提示。
 - **验证与测试**：新增 `test:phased-hardening`，并回归参数兼容、授权续期、备份过滤、Doctor JSONC、Quote 补全、遥测过滤与引导器、Hardening、Falsify、E2E、Handler Parity、平台初始化等；正式发布仍由三平台 Release 工作流执行全量验证、隐私过滤、registry 与真实安装核验。
+- **发布结果（2026-12-22）**：`main` 与 tag `v3.20.0` 已推送（发布提交 `89e2e72`）；npm `carlos-flow@3.20.0`（`latest=3.20.0`）；GitHub Release `v3.20.0` 已发布；Release 工作流运行 `50955816278` 身份校验、三平台验证（含隐私过滤）、registry/真实安装核验与发布全部成功。
 
 ---
 

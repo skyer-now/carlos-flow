@@ -190,6 +190,7 @@ CI and publication run the same full test plan, checks, real package installatio
 - Pending confirmations no longer hard-expire after 10 minutes: clicking an expired request renews it for one-time use (7-day retention cap stays); backups store business state only, skip host/gate/telemetry config files and reclaim old copies while keeping the latest 3 versions per file.
 - Unmatched quotes now return interactive completion guidance distinguishing empty source, read failure and quote mismatch, with steps to register or copy the exact words and retry; no fabricated quotes and no automatic bypass. Doctor now parses JSONC properly and uses the real hook count to decide effectiveness.
 - Telemetry bootstrap drops the synchronous main-thread lookup, checks throttling before reading preferences, and test-session records are excluded from global metrics; automatic activation only shows "Carlos 已启用".
+- Release result (2026-12-22): `main` and tag `v3.20.0` pushed (release commit `89e2e72`); npm `carlos-flow@3.20.0` (`latest=3.20.0`); GitHub Release `v3.20.0` published; Release workflow run `50955816278` passed identity, all three platform verification (including privacy filter), registry/real-install verification and publication jobs.
 
 ### v3.19.0 Changelog: read-only commands no longer blocked, reports count hook denials, test isolation and privacy guard fixes
 
