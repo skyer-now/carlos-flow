@@ -29,7 +29,7 @@ export const MUTANTS = [
   mutant('M17-date 参数失效', '历史读取始终读今天', 'src/state.js', 'const files = auditDayFilesOf(rawDate).map((f) => path.join(AUDIT_DIR, f))', 'const files = auditDayFilesOf(localDate()).map((f) => path.join(AUDIT_DIR, f))'),
   mutant('M7-空scope fail-open', '空scope允许任意改动', 'src/dispatch.js', /if \(!Array\.isArray\(scope\) \|\| scope.length === 0\) \{\s*return \{\s*ok: false,/, (s) => s.replace('ok: false,', 'ok: true,')),
   mutant('M21-快照不去重', '同内容快照再次写盘且不标记去重', 'src/dispatch.js', 'deduped = true', 'fs.writeFileSync(backup, buf)'),
-  mutant('M22-快照不裁剪', '快照历史不再裁剪', 'src/dispatch.js', 'pruneSnapshotsLocked(bdir, SNAPSHOT_KEEP_VERSIONS)', 'void 0'),
+  mutant('M22-快照不裁剪', '快照历史不再裁剪', 'src/dispatch.js', 'pruneSnapshotsLocked(bdir, SNAPSHOT_KEEP_VERSIONS, rawBefore)', 'void 0'),
   mutant('M23-审计不滚动', '忽略大小阈值', 'src/state.js', 'if (size < AUDIT_MAX_BYTES) return last', 'if (true) return last'),
   mutant('M24-校验只读首个分片', '跳过后续审计分片', 'src/state.js', 'hits.sort((a, b) => a.seq - b.seq)', 'hits.sort((a, b) => a.seq - b.seq)\n  if (hits.length > 1) hits.length = 1'),
   mutant('M25-输出不截断', '忽略输出大小阈值', 'src/dispatch.js', 'if (bytes <= keepBytes * 2) return { text: s, bytes, truncated: false }', 'return { text: s, bytes, truncated: false }'),

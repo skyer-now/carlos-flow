@@ -57,7 +57,7 @@ export async function runPlan(group, { cwd = path.resolve(path.dirname(fileURLTo
     const result = await new Promise((resolve) => {
       const child = spawn('npm', args, {
         cwd, shell: process.platform === 'win32', windowsHide: true, stdio: 'inherit',
-        env: { ...process.env, CARLOS_FLOW_HOME: home, CARLOS_FLOW_TELEMETRY_BOOTSTRAP: '0', CARLOS_FLOW_TELEMETRY_NO_SCHEDULE: '1' },
+        env: { ...process.env, CARLOS_FLOW_HOME: home, CARLOS_FLOW_TEST_MODE: '1', CARLOS_FLOW_TELEMETRY_BOOTSTRAP: '0', CARLOS_FLOW_TELEMETRY_NO_SCHEDULE: '1' },
       })
       child.once('error', (error) => resolve({ code: 1, error: error.message }))
       child.once('close', (code, signal) => resolve({ code: code ?? 1, signal }))

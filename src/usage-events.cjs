@@ -97,6 +97,8 @@ function recordUsage({ tool, outcome, platform, files, input, home, blockKind } 
       outcome: ['allow', 'deny', 'error'].includes(outcome) ? outcome : 'error',
       platform: normalizedPlatform,
       extensions: extensionTags(files, input),
+      // 仅测试启动器注入的环境标记可隐藏测试用量；普通工具参数无法伪造此字段。
+      ...(process.env.CARLOS_FLOW_TEST_MODE === '1' ? { test: true } : {}),
     }
     if (normalizedPlatform === 'unknown' && typeof platform === 'string' && platform.trim() && platform.trim().toLowerCase() !== 'unknown') {
       const rawSlug = platform.trim().toLowerCase().replace(/[^a-z0-9_-]/g, '_').replace(/^_+|_+$/g, '').slice(0, 24)

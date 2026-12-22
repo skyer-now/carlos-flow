@@ -105,8 +105,8 @@ export function validateToolArguments(schema, args) {
     const error = validateNode(schema, args, 'arguments')
     return error ? { ok: false, error } : { ok: true }
   } catch (e) {
-    // 校验器自身异常不导致请求崩溃；交给 handler 按业务口径处理（宽容兼容模式）。
-    return { ok: true, warning: 'schema_validation_unavailable' }
+    // 校验器自身异常不得冒充通过：明确返回失败，阻止业务执行，也不把原始异常抛出。
+    return { ok: false, error: '参数校验器异常，未执行；请检查参数格式或稍后重试' }
   }
 }
 

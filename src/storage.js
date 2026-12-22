@@ -11,6 +11,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { createHash, randomBytes } from 'node:crypto'
 import { FLOW_HOME, AUDIT_DIR, RUNS_DIR, sanitizeId, archiveStateSession } from './state.js'
+import { isTestSessionId } from './test-sessions.js'
 import {
   withBackupTransaction,
   backupManifestEntries,
@@ -121,6 +122,7 @@ export function sessionSummary(dirName) {
   const backup = dirUsage(path.join(dir, 'backup'))
   return {
     session: dirName,
+    is_test_session: isTestSessionId(dirName),
     bytes: usage.bytes,
     files: usage.files,
     backup_bytes: backup.bytes,
@@ -235,6 +237,9 @@ export function storageOverview({ limit = 10, inactiveDays = 7 } = {}) {
     .sort((x, y) => y.inactive_days - x.inactive_days)
   const terminal = staleCandidates.filter((x) => x.prune_safe)
 
+  const testSummaries = summaries.filter((x) => x.is_test_session === true)
+  const testBytes = testSummaries.reduce((n, x) => n + x.bytes, 0)
+  const sessionBytes = summaries.reduce((n, x) => n + x.bytes, 0)
   const auditDays = auditDayStats()
   const auditBytes = auditDays.reduce((n, x) => n + x.bytes, 0)
   const triggerUsage = dirUsage(path.join(FLOW_HOME, 'trigger-state'))
@@ -244,6 +249,11 @@ export function storageOverview({ limit = 10, inactiveDays = 7 } = {}) {
     sessions,
     summaries,
     totalBytes: totalBytes + reportUsage.bytes,
+    // 分类仅用于解释占用；totalBytes 始终保留真实磁盘总占用，不让过滤掩盖文件存在。
+    testSessions: testSummaries.length,
+    testBytes,
+    businessSessions: summaries.length - testSummaries.length,
+    businessBytes: sessionBytes - testBytes,
     backupBytes,
     top,
     backupTop,

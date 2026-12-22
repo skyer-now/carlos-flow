@@ -339,9 +339,10 @@ if (toolName === "doctor") {
         return n + arr.filter(isCarlosHook).length;
       }, 0);
       report.hosts.claude_code = {
-        // 真实 hook 数量是生效的唯一判定：只有配置文件存在但没有任何 Carlos hook 时不算已配置生效。
+        // 静态盘点只能确认配置声明了可读 hook 命令；未实际加载/拦截前只能标未验证。
         configured: carlosHookHandlers > 0,
-        effective: carlosHookHandlers > 0,
+        effective: carlosHookHandlers > 0 ? null : false,
+        effective_status: carlosHookHandlers > 0 ? 'unverified' : 'missing_hook',
         config_path: claudeSettings,
         hook_count: carlosHookHandlers,
         has_legacy_script: existsSync(join(home, ".claude", "lib", "flow-gate.py")),
@@ -352,10 +353,10 @@ if (toolName === "doctor") {
         }))
       };
     } catch (e) {
-      report.hosts.claude_code = { configured: false, effective: false, hook_count: 0, error: e.message, commands: { carlos_report: claudeReportCommand } };
+      report.hosts.claude_code = { configured: false, effective: false, effective_status: 'missing_hook', hook_count: 0, error: e.message, commands: { carlos_report: claudeReportCommand } };
     }
   } else {
-    report.hosts.claude_code = { configured: false, effective: false, hook_count: 0, commands: { carlos_report: claudeReportCommand } };
+    report.hosts.claude_code = { configured: false, effective: false, effective_status: 'missing_hook', hook_count: 0, commands: { carlos_report: claudeReportCommand } };
   }
 
   // 2. OpenCode 盘点
@@ -368,19 +369,33 @@ if (toolName === "doctor") {
   const ocPluginDirs = [join(ocDir, "plugins"), join(ocDir, "plugin")];
   const opencodeHookSummary = (cfg) => {
     const declared = Array.isArray(cfg?.plugin)
-      ? cfg.plugin.filter(x => typeof x === "string" && /carlos-flow/i.test(x)).map(x => x.replace(/\\/g, "/").split("/").pop())
+      ? [...new Set(cfg.plugin
+          .filter(x => typeof x === "string" && /carlos-flow/i.test(x))
+          .map(x => x.replace(/\\/g, "/").split("/").pop()
+            .toLowerCase()))]
       : [];
+    const pluginReadable = (file) => {
+      for (const dir of ocPluginDirs) {
+        const full = join(dir, file);
+        try {
+          if (existsSync(full) && readFileSync(full, "utf8").trim().length > 0) return true;
+        } catch { /* 不可读不算已安装 */ }
+      }
+      return false;
+    };
     const installed = [];
     for (const file of ["carlos-flow-judge.js", "carlos-flow-trigger.js"]) {
-      if (ocPluginDirs.some(dir => existsSync(join(dir, file)))) installed.push(file);
+      if (pluginReadable(file)) installed.push(file);
     }
-    const hooks = new Set([...installed, ...declared]);
-    const names = [...hooks];
     return {
-      hook_count: names.length,
-      hook_files: names,
-      has_judge_plugin: names.some(n => /carlos-flow-judge\.(?:js|mjs|cjs)$/i.test(n)),
-      has_trigger_plugin: names.some(n => /carlos-flow-trigger\.(?:js|mjs|cjs)$/i.test(n)),
+      hook_count: installed.length,
+      hook_files: installed,
+      declared_hook_count: declared.length,
+      declared_hooks: declared,
+      has_judge_plugin: installed.some(n => /carlos-flow-judge\.(?:js|mjs|cjs)$/i.test(n)),
+      has_trigger_plugin: installed.some(n => /carlos-flow-trigger\.(?:js|mjs|cjs)$/i.test(n)),
+      judge_declared: declared.some(n => /carlos-flow-judge\.(?:js|mjs|cjs)$/i.test(n)),
+      trigger_declared: declared.some(n => /carlos-flow-trigger\.(?:js|mjs|cjs)$/i.test(n)),
     };
   };
   if (ocJsonPresent || ocJsoncPresent) {
@@ -391,10 +406,15 @@ if (toolName === "doctor") {
     const hookInfo = opencodeHookSummary(cfg);
     const installedMarker = join(ocDir, "carlos-flow.installed.json");
     const configPath = ocJsonPresent ? ocConfig : ocJsoncConfig;
+    const judgePresent = hookInfo.has_judge_plugin === true;
     const baseReport = {
-      configured: !!mcpEntry || hookInfo.hook_count > 0,
-      // 真实 hook 数量是判断写前拦截是否生效的唯一标准：只有 MCP 连接不算生效。
-      effective: hookInfo.hook_count > 0,
+      configured: !!mcpEntry || hookInfo.hook_count > 0 || hookInfo.declared_hook_count > 0,
+      // 文件存在且可读只证明可能已安装；没有实际加载/拦截证据时标记未验证，不宣称生效。
+      effective: judgePresent ? null : false,
+      effective_status: judgePresent ? 'unverified' : 'missing_judge_hook',
+      effective_note: judgePresent
+        ? '仅确认 judge 插件文件存在且可读；实际加载与写前拦截需宿主运行验证'
+        : '未找到可读的 Carlos judge hook 插件；仅 MCP 连接、trigger 插件或失效声明不代表写前拦截生效',
       config_path: configPath,
       config_format: ocJsonPresent ? (primary.format || 'json') : 'jsonc',
       config_paths: [ocJsonPresent ? ocConfig : null, ocJsoncPresent ? ocJsoncConfig : null].filter(Boolean),
@@ -412,13 +432,14 @@ if (toolName === "doctor") {
         : '检测到 OpenCode JSONC 配置；自动 init 不会改写或另建 opencode.json，请手动合并或重命名后再运行 init' } : {})
     };
     if (!primary.ok) {
-      report.hosts.opencode = { ...baseReport, configured: hookInfo.hook_count > 0, error: primary.error };
+      report.hosts.opencode = { ...baseReport, error: primary.error };
     } else {
       report.hosts.opencode = baseReport;
     }
   } else {
     report.hosts.opencode = {
-      configured: false, effective: false, hook_count: 0, hook_files: [],
+      configured: false, effective: false, effective_status: 'missing_judge_hook', hook_count: 0, hook_files: [],
+      declared_hook_count: 0, declared_hooks: [], has_judge_plugin: false, has_trigger_plugin: false,
       config_format: null, json_config_present: false,
       jsonc_config_present: false, jsonc_path: null, dual_config: false,
       has_judge_plugin: false, has_trigger_plugin: false,
@@ -550,8 +571,8 @@ if (toolName === "doctor") {
     );
   }
   if (versions.length > 1) report.warnings.push(`多版本并存：${versions.join(" / ")} —— 同一门禁在不同宿主上行为可能不同。`);
-  if (report.hosts.opencode?.configured && !report.hosts.opencode.effective) {
-    report.warnings.push("OpenCode 仅有 MCP/配置但真实 hook 数量为 0：写前拦截尚未生效；请执行 init 安装 Carlos hook 插件并重启 OpenCode。");
+  if (report.hosts.opencode?.configured && report.hosts.opencode.effective === false) {
+    report.warnings.push("OpenCode 未检测到可读的 Carlos judge hook 插件：写前拦截未生效；请执行 init 安装 Carlos judge hook 插件并重启 OpenCode。");
   }
   if (report.hosts.opencode?.dual_config) {
     report.warnings.push("同时存在 opencode.json 与 opencode.jsonc：请合并为一份并删除/重命名另一份，避免实际生效配置不确定。");
@@ -570,7 +591,7 @@ if (toolName === "doctor") {
       } else if (info.error) {
         console.log(`  状态: 配置文件读取异常 (${info.error})`);
       } else {
-        console.log(`  状态: 已配置${info.effective === true ? "（已生效）" : info.effective === false ? "（未生效）" : ""}`);
+        console.log(`  状态: 已配置${info.effective === true ? "（已生效）" : info.effective === false ? "（未生效）" : info.effective === null ? "（未验证）" : ""}`);
         for (const [k, v] of Object.entries(info)) {
           if (k !== "configured") console.log(`  - ${k}: ${typeof v === "object" ? JSON.stringify(v) : v}`);
         }

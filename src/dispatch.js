@@ -858,7 +858,7 @@ function rawManifestRefs(dir) {
     .filter(Boolean)
 }
 
-function pruneSnapshotsLocked(dir, maxVersions) {
+function pruneSnapshotsLocked(dir, maxVersions, extraRawRefs = []) {
   if (!Number.isInteger(maxVersions) || maxVersions < 1)
     throw new Error('Invalid retention')
   const all = backupManifestEntries(dir, { allowMissingSha: true, strict: true })
@@ -889,7 +889,8 @@ function pruneSnapshotsLocked(dir, maxVersions) {
   for (const e of kept) if (e.backup) referenced.add(refKey(e.backup))
   // 原始引用集合包含被过滤掉的旧条目：它们若不再被保留条目引用，就该作为垃圾清理。
   // 判重与 recoverBackup 共用 refKey（否则大小写/分隔符差异会让保留中的 blob 被误删）。
-  const rawRefs = rawManifestRefs(dir)
+  // 过滤掉的旧条目已不在新 manifest 中；由调用方传入过滤前的原始引用，才能回收其孤立副本。
+  const rawRefs = [...rawManifestRefs(dir), ...extraRawRefs]
   const garbage = [
     ...new Set(
       rawRefs
@@ -912,6 +913,7 @@ export function pruneSnapshots(sid, maxVersions = SNAPSHOT_KEEP_VERSIONS) {
 // 不存在→created:true；复制失败→error 且不中断其余
 export function snapshotFiles(sid, paths, cwd, cardTs = null) {
   return withBackupTransaction(sid, (bdir) => {
+    const rawBefore = rawManifestRefs(bdir)
     const previous = backupManifestEntries(bdir, { allowMissingSha: true })
     const entries = []
     const list = Array.isArray(paths) ? paths : []
@@ -978,7 +980,7 @@ export function snapshotFiles(sid, paths, cwd, cardTs = null) {
     if (entries.some((e) => e.error))
       throw new Error('Snapshot preparation failed: ' + JSON.stringify(entries))
     commitBackupManifest(bdir, [...previous, ...entries])
-    pruneSnapshotsLocked(bdir, SNAPSHOT_KEEP_VERSIONS)
+    pruneSnapshotsLocked(bdir, SNAPSHOT_KEEP_VERSIONS, rawBefore)
     return entries
   })
 }

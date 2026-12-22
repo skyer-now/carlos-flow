@@ -15,6 +15,7 @@ export function startMcpClient({ entry, cwd, env = {}, surface = 'legacy', nodeA
   delete baseEnv.CARLOS_FLOW_TRUST_AGENT_CONFIRM;
   if (!strictConfirm) baseEnv.CARLOS_FLOW_TRUST_AGENT_CONFIRM = '1';
   delete baseEnv.CARLOS_FLOW_TOOL_SURFACE;
+  baseEnv.CARLOS_FLOW_TEST_MODE = '1';
   if (surface === 'legacy') baseEnv.CARLOS_FLOW_TOOL_SURFACE = 'legacy';
   const child = spawn(process.execPath, [...nodeArgs, entry, ...serverArgs], {
     cwd,

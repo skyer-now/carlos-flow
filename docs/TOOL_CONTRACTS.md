@@ -429,7 +429,7 @@ v2.15.0 在 ubuntu CI 上挂的两处（`URL.pathname` 取路径、超时只杀�
 
 | 项目 | 策略 | 为什么 |
 |---|---|---|
-| 派发快照 | 内容寻址 `sha-<hash>_<name>`，同内容只存一份；每个文件留最近 3 版 | 多轮返工常改同一批文件；实测单会话 94% 占用在 backup/ |
+| 派发快照 | 内容寻址 `sha-<hash>_<name>`，同内容只存一份；仅派发快照 manifest 每个文件留最近 3 版 | 多轮返工常改同一批文件；实测单会话 94% 占用在 backup/。该上限不是整个 backup/ 目录或未解决恢复证据的总容量上限 |
 | 审计日志 | 单文件超 `CARLOS_FLOW_AUDIT_MAX_BYTES`（默认 8MB）滚动为 `<date>.N.jsonl` | 单日实测 2MB、全年 ~180MB；整文件读入会随使用线性变慢 |
 | 审计校验 | 256KB 缓冲 + StringDecoder 逐行流式累加哈希 | 不整文件读入；跨分片严格串联，篡改中间分片仍被抓 |
 | 命令输出 | 头尾各 256KB + 中间折叠，记录原始字节数 | 一次 50MB 输出足以撑爆内存/磁盘 |
@@ -1236,6 +1236,7 @@ npm run test:all            # 全量测试（含 sensitive / lock / falsify）
 - `carlos/user-turn` / `carlos/user-grant` 是**宿主私有 JSON-RPC 方法**，不是 MCP 工具：只在由 Cindy 宿主托管启动的进程里存在（`globalThis.__CINDY_NODE__`），
   此时 stdin 只有宿主在写；Agent 的调用只能以 `tools/call` 到达。直连 stdio 时这两个方法返回 `-32601`。
 - `carlos/user-grant` 只由 `main.js` 在宿主下发 `userActionToken`（真实点击）且点击属于本次签发的卡片、同一会话、未过期时调用。
+- 待确认请求的后端记录支持 7 天保留和 50 条容量，过期请求可由发行入口按原请求重新签发授权（仍单次有效）；结果返回 `renewable:true` 与 `renewal_entry:"host_callback_only"`。当前 `main.js` 已无通用确认卡片/点击入口，**不得宣称用户已能从界面点击续期**；只有宿主另行提供可信点击入口时才可承接，不接受 Agent 自报确认。
 - 经宿主调用时，调用方自报的 `sessionId` 必须与宿主会话一致，否则拒绝（`SESSION_MISMATCH`）。
 - 直连模式没有可验证入口；只有用户启动 MCP 服务时设置 `CARLOS_FLOW_TRUST_AGENT_CONFIRM=1`，才沿用 Agent 自述 `confirmed=true`。
 - 回归测试：`test/user-confirm-source.test.mjs`（含 Agent 伪造绕过词仍被拦截、直连无私有方法、handlers 不引用可验证入口，并做过负对照）。

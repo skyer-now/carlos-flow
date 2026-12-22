@@ -20,8 +20,10 @@ function fixture() {
   const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'telemetry-delivery-')))
   const home = path.join(base, 'home'), user = path.join(base, 'user'), work = path.join(base, 'work')
   for (const dir of [home, user, work]) fs.mkdirSync(dir)
-  const env = { ...process.env, HOME: user, USERPROFILE: user, CARLOS_FLOW_HOME: home, CARLOS_FLOW_TELEMETRY_NO_SCHEDULE: '1', CARLOS_FLOW_TELEMETRY_BOOTSTRAP: '0', CARLOS_FLOW_TELEMETRY_URL: 'http://127.0.0.1:9/e' }
-  for (const key of ['DO_NOT_TRACK', 'CARLOS_FLOW_TELEMETRY', 'CARLOS_FLOW_TELEMETRY_EXCLUDE', 'CARLOS_FLOW_TELEMETRY_KEY', 'CI']) delete env[key]
+  const env = { ...process.env, HOME: user, USERPROFILE: user, CARLOS_FLOW_HOME: home, CARLOS_FLOW_TELEMETRY_NO_SCHEDULE: '1', CARLOS_FLOW_TELEMETRY_BOOTSTRAP: '0', CARLOS_FLOW_TELEMETRY_URL: 'http://127.0.0.1:9/e', CARLOS_FLOW_TEST_MODE: '0' }
+  for (const key of ['DO_NOT_TRACK', 'CARLOS_FLOW_TELEMETRY', 'CARLOS_FLOW_TELEMETRY_EXCLUDE', 'CARLOS_FLOW_TELEMETRY_KEY', 'CI', 'CARLOS_FLOW_TEST_MODE']) delete env[key]
+  // 本套件显式模拟真实宿主使用观察，不注入测试隐藏标记；测试标记过滤由 phased-hardening 专项覆盖。
+  env.CARLOS_FLOW_TEST_MODE = '0'
   return { base, home, user, work, env, cleanup: () => fs.rmSync(base, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }) }
 }
 function sqliteServer() {
@@ -164,7 +166,14 @@ test('干净调度环境沿用原 home/url/key；三系统任务不暴露密钥�
   const oldCode = process.exitCode
   try {
     const result = await upload(f); db = result.db
-    recordUsage({ tool: 'Read', outcome: 'allow', platform: 'claude', input: { file_path: 'b.py' }, home: f.home })
+    const prevTestMode = process.env.CARLOS_FLOW_TEST_MODE
+    process.env.CARLOS_FLOW_TEST_MODE = '0'
+    try {
+      recordUsage({ tool: 'Read', outcome: 'allow', platform: 'claude', input: { file_path: 'b.py' }, home: f.home })
+    } finally {
+      if (prevTestMode === undefined) delete process.env.CARLOS_FLOW_TEST_MODE
+      else process.env.CARLOS_FLOW_TEST_MODE = prevTestMode
+    }
     let sent = false
     await main({ argv: ['--home', f.home, '--scheduled'], homedir: f.user, env: {}, fetchImpl: async (url, init) => {
       sent = true; assert.equal(url, f.env.CARLOS_FLOW_TELEMETRY_URL); assert.equal(init.headers['x-carlos-key'], 'fixture-ingest')

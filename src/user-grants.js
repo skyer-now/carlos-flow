@@ -21,8 +21,9 @@ import { flowHome, safeId } from './judge/home.js'
 import { isHostManagedWorker } from './host-context.js'
 import { recordUserMessageClickReceipt, loadPendingInsightPrompts, promptSha256 } from './insights-host-receipt.js'
 
-// 待确认请求只作为卡片展示与点击续期凭据，不再在 10 分钟后硬删除；
-// 授权兑现本身仍是单次有效；未点击的旧请求按容量（50 条）与 7 天保留期清理。
+// 待确认请求的后端记录按保留期与容量清理，过期请求仍可按原请求重新签发授权；
+// 授权兑现本身仍是单次有效。是否存在可点击的宿主确认入口由宿主单独决定，
+// 当前没有通用确认卡片时不得宣称用户可从界面续期。
 export const GRANT_TTL_MS = 10 * 60 * 1000
 export const GRANT_SOFT_RENEW_WINDOW_MS = 10 * 60 * 1000
 export const REQUEST_RETENTION_MS = 7 * 24 * 60 * 60 * 1000
@@ -99,7 +100,8 @@ export function requestGrant(sid, kind, digest, summary, env = process.env, now 
     requestId, kind, digest, summary: d.requests[requestId].summary,
     expires_at: new Date(now + GRANT_TTL_MS).toISOString(),
     renewable: true,
-    renew_hint: '确认卡片过期后点击仍会按原请求重新签发授权（单次有效）；不会自动替你确认。',
+    renewal_entry: 'host_callback_only',
+    renew_hint: '后端支持过期请求按原请求重新签发授权（单次有效）；当前宿主若未提供可点击确认入口，不能从界面续期，也不会自动替你确认。',
   }
 }
 

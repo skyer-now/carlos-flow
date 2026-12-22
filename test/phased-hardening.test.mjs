@@ -37,6 +37,14 @@ function makeHome(name) {
   return { root, home, env }
 }
 
+test('校验器自身异常 fail-closed：返回失败、不抛异常、不进入业务', async () => {
+  const { validateToolArguments } = await import('../src/schema-validation.js')
+  const schema = { type: 'object', get properties() { throw new Error('schema boom') } }
+  const result = validateToolArguments(schema, { x: 1 })
+  assert.equal(result.ok, false)
+  assert.match(result.error, /参数校验器异常/)
+})
+
 test('开卡参数宽容兼容：单值数组/JSON 字符串归一化后再校验，缺必填与错标量类型仍拒绝', async () => {
   const { validateToolArguments, normalizeToolArguments } = await import('../src/schema-validation.js')
   const schema = {
@@ -75,7 +83,9 @@ test('待确认请求不再 10 分钟硬关闭：过期点击可续期，超 7 �
   const t0 = 1_000_000
   const req = requestGrant('sid-renew', 'card', digest, '提交卡片', env, t0)
   assert.equal(req.renewable, true)
+  assert.equal(req.renewal_entry, 'host_callback_only')
   assert.match(req.renew_hint, /重新签发|续期/)
+  assert.match(req.renew_hint, /未提供可点击确认入口|不能从界面续期/)
   const renewed = recordGrant('sid-renew', req.requestId, env, t0 + 11 * 60 * 1000)
   assert.equal(renewed.ok, true, '超过 10 分钟点击仍应按原请求重新签发授权')
   assert.equal(renewed.renewed, true)
@@ -112,7 +122,7 @@ test('快照只备份业务状态：宿主配置与凭据路径一律不进入�
   assert.equal(dispatch.backupManifestEntries(path.join(process.env.CARLOS_FLOW_HOME, 'gate-state', 'runs', 'backup-phased', 'backup')).some((e) => /opencode\.json|settings\.json/.test(e.orig)), false)
 })
 
-test('Doctor 识别 JSONC 注释/尾随逗号，以真实 hook 数量判断是否生效', () => {
+test('Doctor 识别 JSONC 注释/尾随逗号，只报告安装线索并区分未验证', () => {
   const a = makeHome('doctor-jsonc')
   const ocDir = path.join(a.home, '.config', 'opencode')
   fs.mkdirSync(path.join(ocDir, 'plugins'), { recursive: true })
@@ -132,7 +142,8 @@ test('Doctor 识别 JSONC 注释/尾随逗号，以真实 hook 数量判断是�
   assert.equal(report.hosts.opencode.configured, true)
   assert.equal(report.hosts.opencode.hook_count, 1)
   assert.equal(report.hosts.opencode.has_judge_plugin, true)
-  assert.equal(report.hosts.opencode.effective, true)
+  assert.equal(report.hosts.opencode.effective, null, '静态盘点无实际加载证据时只能标记未验证')
+  assert.equal(report.hosts.opencode.effective_status, 'unverified')
   assert.match(report.hosts.opencode.jsonc_note, /JSONC/)
 
   const b = makeHome('doctor-mcp-only')
@@ -142,8 +153,100 @@ test('Doctor 识别 JSONC 注释/尾随逗号，以真实 hook 数量判断是�
   const reportB = runDoctor(b)
   assert.equal(reportB.hosts.opencode.configured, true)
   assert.equal(reportB.hosts.opencode.effective, false, '只有 MCP 连接不算写前拦截已生效')
+  assert.equal(reportB.hosts.opencode.effective_status, 'missing_judge_hook')
   assert.equal(reportB.hosts.opencode.hook_count, 0)
-  assert.ok(reportB.warnings.some((w) => /hook 数量为 0/.test(w)), JSON.stringify(reportB.warnings))
+  assert.ok(reportB.warnings.some((w) => /未检测到可读的 Carlos judge hook/.test(w)), JSON.stringify(reportB.warnings))
+})
+
+test('Doctor 不把仅 trigger 插件或缺文件的 judge 声明判为生效', () => {
+  const runDoctor = (f) => {
+    const r = spawnSync(process.execPath, [CLI, 'doctor', '--json'], { cwd: f.root, env: f.env, encoding: 'utf8', windowsHide: true, timeout: 15000 })
+    assert.equal(r.status, 0, r.stderr)
+    return JSON.parse(r.stdout)
+  }
+  const a = makeHome('doctor-trigger-only')
+  const aDir = path.join(a.home, '.config', 'opencode')
+  fs.mkdirSync(path.join(aDir, 'plugins'), { recursive: true })
+  fs.writeFileSync(path.join(aDir, 'plugins', 'carlos-flow-trigger.js'), '// trigger only\n')
+  fs.writeFileSync(path.join(aDir, 'opencode.json'), JSON.stringify({ mcp: { 'carlos-flow': { command: ['node', 'src/index.js'] } } }))
+  const reportA = runDoctor(a)
+  assert.equal(reportA.hosts.opencode.configured, true)
+  assert.equal(reportA.hosts.opencode.hook_count, 1)
+  assert.equal(reportA.hosts.opencode.has_judge_plugin, false)
+  assert.equal(reportA.hosts.opencode.effective, false, '仅 trigger 插件不代表写前拦截生效')
+  assert.equal(reportA.hosts.opencode.effective_status, 'missing_judge_hook')
+
+  const b = makeHome('doctor-declared-missing')
+  const bDir = path.join(b.home, '.config', 'opencode')
+  fs.mkdirSync(bDir, { recursive: true })
+  fs.writeFileSync(path.join(bDir, 'opencode.json'), JSON.stringify({
+    mcp: { 'carlos-flow': { command: ['node', 'src/index.js'] } },
+    plugin: ['carlos-flow/plugins/carlos-flow-judge.js'],
+  }))
+  const reportB = runDoctor(b)
+  assert.equal(reportB.hosts.opencode.configured, true)
+  assert.equal(reportB.hosts.opencode.declared_hook_count, 1)
+  assert.equal(reportB.hosts.opencode.hook_count, 0, '配置声明但没有实际可读文件不得计为 installed hook')
+  assert.equal(reportB.hosts.opencode.has_judge_plugin, false)
+  assert.equal(reportB.hosts.opencode.effective, false)
+  assert.equal(reportB.hosts.opencode.effective_status, 'missing_judge_hook')
+})
+
+test('宿主配置旧备份条目被过滤后，裁剪事务仍回收其孤立副本', async () => {
+  const dispatch = await import('../src/dispatch.js')
+  const repo = path.join(TMP, 'backup-orphan-repo')
+  fs.mkdirSync(repo, { recursive: true })
+  const sid = 'backup-orphan-session'
+  const bdir = path.join(process.env.CARLOS_FLOW_HOME, 'gate-state', 'runs', sid, 'backup')
+  fs.mkdirSync(bdir, { recursive: true })
+  const oldHost = path.join(repo, 'opencode.json')
+  const oldBytes = Buffer.from('{"host":"config"}\n')
+  const oldSha = (await import('node:crypto')).createHash('sha256').update(oldBytes).digest('hex')
+  const oldBlob = path.join(bdir, 'sha-orphan-oldhost.js')
+  fs.writeFileSync(oldBlob, oldBytes)
+  fs.writeFileSync(path.join(bdir, 'manifest.jsonl'), JSON.stringify({ ts: '2026-12-01T00:00:00.000Z', orig: oldHost, backup: oldBlob, created: false, sha: oldSha, bytes: oldBytes.length, card_ts: 1 }) + '\n')
+  const business = path.join(repo, 'business.txt')
+  fs.writeFileSync(business, 'business v1\n')
+  const entries = dispatch.snapshotFiles(sid, ['business.txt'], repo, 2)
+  assert.equal(entries[0].backup !== undefined && entries[0].backup !== null, true)
+  assert.equal(fs.existsSync(oldBlob), false, '旧宿主配置孤立副本必须被裁剪事务回收')
+  assert.equal(fs.existsSync(entries[0].backup), true, '业务快照保留')
+})
+
+test('可信测试环境标记隔离 usage_observation 并分类存储，不掩盖真实总占用', async () => {
+  const require = createRequire(import.meta.url)
+  const { recordUsage } = require('../src/usage-events.cjs')
+  const { isTestRecord } = await import('../src/test-sessions.js')
+  const oldMode = process.env.CARLOS_FLOW_TEST_MODE
+  const home = path.join(TMP, 'test-marker-flow')
+  process.env.CARLOS_FLOW_TEST_MODE = '1'
+  try {
+    recordUsage({ tool: 'Read', outcome: 'allow', platform: 'opencode', input: { path: 'a.js' }, home })
+  } finally {
+    if (oldMode === undefined) delete process.env.CARLOS_FLOW_TEST_MODE
+    else process.env.CARLOS_FLOW_TEST_MODE = oldMode
+  }
+  const usageDir = path.join(home, 'gate-usage')
+  const usageFile = path.join(usageDir, fs.readdirSync(usageDir)[0])
+  const rec = JSON.parse(fs.readFileSync(usageFile, 'utf8').trim())
+  assert.equal(rec.test, true)
+  assert.equal(isTestRecord(rec), true)
+
+  const storage = await import('../src/storage.js')
+  const runs = path.join(process.env.CARLOS_FLOW_HOME, 'gate-state', 'runs')
+  const testSid = 'e2e-classification-check'
+  const realSid = 'real-classification-check'
+  for (const sid of [testSid, realSid]) {
+    fs.mkdirSync(path.join(runs, sid), { recursive: true })
+    fs.writeFileSync(path.join(runs, sid, 'payload.bin'), 'x'.repeat(17))
+  }
+  const o = storage.storageOverview({ limit: 10, inactiveDays: 7 })
+  const sessionTotal = o.summaries.reduce((n, s) => n + s.bytes, 0)
+  assert.equal(o.summaries.find((s) => s.session === testSid)?.is_test_session, true)
+  assert.equal(o.summaries.find((s) => s.session === realSid)?.is_test_session, false)
+  assert.ok(o.testSessions >= 1)
+  assert.equal(o.testBytes + o.businessBytes, sessionTotal, '分类字节必须与真实会话总量对账')
+  assert.ok(o.totalBytes >= sessionTotal, 'totalBytes 保留真实总占用，不因过滤缩小')
 })
 
 test('Quote 锚点失败返回交互式补全：自动区分空数据源与引用不匹配，不自动造引用', async () => {
@@ -200,8 +303,14 @@ test('遥测启动不占主线程：resolveNode 纯文件系统查找；上传�
 
   const telHome = path.join(TMP, 'telemetry-filter-home')
   const auditDir = path.join(telHome, 'gate-audit')
+  const usageDir = path.join(telHome, 'gate-usage')
   fs.mkdirSync(auditDir, { recursive: true })
+  fs.mkdirSync(usageDir, { recursive: true })
   const now = new Date().toISOString()
+  fs.writeFileSync(path.join(usageDir, now.slice(0, 10) + '.jsonl'), [
+    JSON.stringify({ ts: now, type: 'usage_observation', tool: 'Read', outcome: 'allow', platform: 'opencode', extensions: ['~js'], test: true }),
+    JSON.stringify({ ts: now, type: 'usage_observation', tool: 'Read', outcome: 'allow', platform: 'opencode', extensions: ['~js'] }),
+  ].join('\n') + '\n')
   fs.writeFileSync(path.join(auditDir, now.slice(0, 10) + '.jsonl'), [
     JSON.stringify({ ts: now, type: 'run', kind: 'accepted', sessionID: 'e2e-test-session' }),
     JSON.stringify({ ts: now, type: 'run', kind: 'accepted', sessionID: 'test-noisy' }),
@@ -225,6 +334,7 @@ test('遥测启动不占主线程：resolveNode 纯文件系统查找；上传�
   assert.equal(run.status, 0, run.stderr)
   const summary = JSON.parse(run.stdout)
   assert.equal(summary.counters?.tool_call?.['carlos_task~start'], 1, '仅真实会话计入全局遥测：' + JSON.stringify(summary.counters))
+  assert.equal(summary.counters?.usage_observation?.allow, 1, '带可信 test 标记的 usage_observation 必须被跳过')
   const { isTestRecord } = await import('../src/test-sessions.js')
   assert.equal(isTestRecord({ sessionID: 'e2e-foo' }), true)
   assert.equal(isTestRecord({ sessionID: 'real-foo' }), false)

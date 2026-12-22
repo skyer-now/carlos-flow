@@ -11,6 +11,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
+process.env.CARLOS_FLOW_TEST_MODE = '1'
 const real = path.resolve(os.homedir(), '.carlos-flow').toLowerCase()
 const cur = process.env.CARLOS_FLOW_HOME ? path.resolve(process.env.CARLOS_FLOW_HOME).toLowerCase() : ''
 if (!cur || cur === real || cur.startsWith('~')) {
