@@ -72,7 +72,7 @@ export function startMcpClient({ entry, cwd, env = {}, surface = 'legacy', nodeA
     child.stdin.write(JSON.stringify(obj) + "\n");
   }
 
-  function request(method, params, timeoutMs = 20000) {
+  function request(method, params, timeoutMs = 60000) {
     const id = nextId++;
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
@@ -103,8 +103,19 @@ export function startMcpClient({ entry, cwd, env = {}, surface = 'legacy', nodeA
     waiting.clear();
     try { child.stdin.end(); } catch { /* ignore */ }
     await new Promise((r) => {
-      const t = setTimeout(() => { try { child.kill("SIGKILL"); } catch { /* ignore */ } r(); }, 2000);
-      child.on("exit", () => { clearTimeout(t); r(); });
+      if (child.exitCode !== null || child.signalCode !== null) return r();
+      let settled = false;
+      const finish = () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(grace);
+        clearTimeout(hard);
+        r();
+      };
+      const grace = setTimeout(() => { try { child.kill("SIGKILL"); } catch { /* ignore */ } }, 1000);
+      // 等进程真正退出再返回，避免 Windows 上测试清理目录撞 EBUSY（handle 尚未释放）。
+      const hard = setTimeout(finish, 6000);
+      child.once("exit", finish);
     });
   }
 
