@@ -407,7 +407,7 @@ main.js 里再抄一份（抄一份必漂移）；main.js 只维护「操作 →
 **证据绑定**：`last_verify.card_ts` 记录这次验证针对哪张卡；PASS 门禁要求它与当前卡一致，
 旧卡的绿灯不能被新卡复用（缺该字段的历史状态退化为「验证时间必须晚于卡提交时间」）。
 
-**存储清理（`carlos prune` / `scripts/prune.mjs`，v2.16.0）**
+**存储清理（`carlos prune` / `scripts/prune.mjs`，v2.16.0；`clean` 已合并为 `prune --test-residuals`）**
 
 | 维度 | 行为 |
 |---|---|
@@ -417,7 +417,9 @@ main.js 里再抄一份（抄一份必漂移）；main.js 只维护「操作 →
 | 保护 | 没有结论的会话永不动；**审计目录一字节不碰**（脚本执行前后自校验文件数与字节，变了就退出码 1） |
 | 备份 | 历史时间戳命名 → 内容寻址（blob 名只带扩展名，跨文件名也去重），manifest 指针同步改写，迁移后仍可还原 |
 | 开关 | `--apply`、`--older-than N`、`--backups-only`、`--sessions-only`、`--archive-root` |
-| 测试 | `test:prune`（当前 61 条：既有回归及两类欠账、身份 CAS、真实排队 writer、owner/EXDEV/未知结果故障矩阵） |
+| 测试残留清理 | `--test-residuals` 模式（原 `clean` 合并而来）：仅清理测试前缀会话，默认 dry-run，`--apply` 才硬删；支持 `--older-than N`、`--prefix`；`--prefix` 只能在内置测试前缀内收窄（如 `p0-`、`e2e-foo`），`root-` 等其他前缀直接拒绝；不接受归档参数或 `--all`。旧名 `carlos-flow clean` 保留为等价别名 |
+| 参数校验 | 未知参数直接报错拒绝，不静默忽略；`--older-than` 必须是大于 0 的天数，0、负数、非数字直接报错退出，不回退默认值 |
+| 测试 | `test:prune`（当前 70 条：既有回归及两类欠账、身份 CAS、真实排队 writer、owner/EXDEV/未知结果故障矩阵）；`test:clean` 覆盖 `--test-residuals` 与 `clean` 别名 |
 
 **跨平台门禁（`check:portability`，v2.16.0）**
 

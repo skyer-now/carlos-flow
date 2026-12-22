@@ -14,7 +14,6 @@ import os from "node:os";
 import { PID_DIR, pidFile, PID_FILE_RE } from "../src/bridge-pid.js";
 import { FAILSAFE_PERMISSION } from "../src/judge/failsafe.js";
 import telemetryBootstrap from "../telemetry/uploader/telemetry-bootstrap.cjs";
-import { TEST_SESSION_PREFIXES } from "../src/test-sessions.js";
 
 // 状态/审计根目录默认值：与 src/state.js 的 FLOW_HOME 保持一致（跨平台）
 const DEFAULT_FLOW_HOME = join(os.homedir(), ".carlos-flow");
@@ -117,7 +116,7 @@ function resolveBridgeToken() {
   return token;
 }
 
-const SKIP_BRIDGE_TOKEN = ['init', 'doctor', 'uninstall'].includes(process.argv[2]);
+const SKIP_BRIDGE_TOKEN = ['init', 'doctor', 'uninstall', 'receipt', 'prune', 'clean', '--version', '-v', '--help', '-h', 'help'].includes(process.argv[2]);
 const BRIDGE_TOKEN = SKIP_BRIDGE_TOKEN ? undefined : resolveBridgeToken();
 
 // 智能触发引擎（本文件是 ESM，必须用动态 import；require 在 ESM 中不存在）
@@ -134,94 +133,6 @@ try {
 
 const toolName = process.argv[2];
 const argsJson = process.argv[3] || "{}";
-
-// 测试会自动生成大量会话。这些前缀与 src/test-sessions.js 共享同一口径，
-// clean 命令默认只动它们，全局遥测也按同一份前缀过滤测试残留。
-
-function dirSize(p) {
-  let total = 0;
-  const walk = (d) => {
-    let ents = [];
-    try { ents = readdirSync(d, { withFileTypes: true }); } catch { return; }
-    for (const e of ents) {
-      const full = join(d, e.name);
-      if (e.isDirectory()) walk(full);
-      else { try { total += statSync(full).size; } catch {} }
-    }
-  };
-  walk(p);
-  return total;
-}
-
-/**
- * 清理测试残留会话（gate-state/runs/<sid>）。
- *
- * 绝不删除 gate-audit：审计是逐日哈希链，删一天就断链，
- * 「谁在什么时候批了什么」就永久查不回来了 —— 这不是磁盘占用问题，是可信度问题。
- */
-function runClean(opts) {
-  const runsDir = join(process.env.CARLOS_FLOW_HOME || DEFAULT_FLOW_HOME, "gate-state", "runs");
-  if (!existsSync(runsDir)) {
-    console.log("没有需要清理的会话目录（" + runsDir + " 不存在）");
-    return { ok: true };
-  }
-  const now = Date.now();
-  const cutoff = opts.olderThanDays > 0 ? now - opts.olderThanDays * 86400_000 : 0;
-  const isTest = (name) => (opts.prefixes ? opts.prefixes.some((p) => name === p || name.startsWith(p)) : true);
-
-  let names = [];
-  try {
-    names = readdirSync(runsDir, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => e.name);
-  } catch (e) {
-    console.error("读取会话目录失败：" + e.message);
-    return { ok: false };
-  }
-
-  const targets = [];
-  const kept = [];
-  for (const n of names) {
-    const full = join(runsDir, n);
-    let mtimeMs = 0;
-    try { mtimeMs = statSync(full).mtimeMs; } catch {}
-    const oldEnough = !cutoff || mtimeMs < cutoff;
-    if (isTest(n) && oldEnough) targets.push({ name: n, full, size: dirSize(full) });
-    else kept.push(n);
-  }
-
-  const totalBytes = targets.reduce((s, t) => s + t.size, 0);
-  const mb = (n) => (n / 1048576).toFixed(1) + " MB";
-
-  console.log("════ 会话清理" + (opts.apply ? "（执行模式）" : "（预览模式，不会删任何东西）") + " ════");
-  console.log("  会话目录: " + runsDir);
-  console.log("  总会话数: " + names.length);
-  console.log("  待清理  : " + targets.length + " 个测试残留，共 " + mb(totalBytes));
-  console.log("  保留    : " + kept.length + " 个（真实会话 + 不匹配前缀的）");
-  if (targets.length > 0) {
-    const sample = targets.slice(0, 5).map((t) => t.name).join(", ");
-    console.log("  样例    : " + sample + (targets.length > 5 ? " …" : ""));
-  }
-  console.log("  注意    : 审计流水（gate-audit）永远不会被删 —— 它是哈希链，断一天就查不回去了");
-
-  if (!opts.apply) {
-    console.log("\n确认无误后加 --apply 真正执行：");
-    console.log("  node carlos.js clean --apply");
-    console.log("只清更早的：  node carlos.js clean --apply --older-than 7");
-    return { ok: true };
-  }
-
-  let removed = 0, reclaimed = 0, failed = 0;
-  for (const t of targets) {
-    try {
-      rmSync(t.full, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
-      removed++; reclaimed += t.size;
-    } catch {
-      failed++;
-    }
-  }
-  console.log("\n✅ 已删除 " + removed + " 个会话，释放 " + mb(reclaimed) + (failed ? "；失败 " + failed + " 个（可能被占用）" : ""));
-  if (failed) console.log("   补充：关闭占用这些目录的进程后重跑即可。");
-  return { ok: failed === 0 };
-}
 
 // ===== init 命令：一键生成宿主配置 =====
 if (toolName === "init") {
@@ -699,37 +610,17 @@ if (toolName === "receipt") {
   }
 }
 
-if (toolName === "prune") {
-  // 存储清理入口：转发到 scripts/prune.mjs（默认 dry-run，--apply 才移动归档）。
+if (toolName === "prune" || toolName === "clean") {
+  // 存储清理统一入口：转发到 scripts/prune.mjs。
+  // clean 为旧名兼容别名，等价于 prune --test-residuals（只清理测试前缀会话）。
   const { spawnSync } = await import("node:child_process");
-  const r = spawnSync(process.execPath, [join(ROOT_ABS, "scripts", "prune.mjs"), ...process.argv.slice(3)], {
+  const forwarded = toolName === "clean" ? ["--test-residuals", ...process.argv.slice(3)] : process.argv.slice(3);
+  const r = spawnSync(process.execPath, [join(ROOT_ABS, "scripts", "prune.mjs"), ...forwarded], {
     stdio: "inherit",
     env: process.env,
+    windowsHide: true,
   });
   process.exit(r.status === null ? 1 : r.status);
-}
-
-if (toolName === "clean") {
-  // 清理命令（不需要 bridge / MCP）：轻量化的运维入口。
-  //
-  // 背景（2026-11-17 实测）：840 个会话目录里 587 个是测试残留，18MB。
-  // 以前没有任何清理手段，只能人工进目录删。
-  //
-  // 安全口径：
-  //   · 默认**只列不删**（dry-run），必须显式 --apply 才真的删
-  //   · 默认只动**测试前缀**的会话（e2e-/p0-/probe-/guide-/test-/smoke-），
-  //     真实会话（root-/maint-/audit-/用户自起名）一律不碰
-  //   · **绝不删除 gate-audit**：审计是哈希链，删一天就断链，追溯能力就没了
-  const opts = { apply: false, prefixes: TEST_SESSION_PREFIXES, olderThanDays: 0 };
-  for (let i = 3; i < process.argv.length; i++) {
-    const a = process.argv[i];
-    if (a === "--apply") opts.apply = true;
-    else if (a === "--all") opts.prefixes = null; // 危险：连真实会话一起列（仍默认不删）
-    else if (a === "--older-than") opts.olderThanDays = Number(process.argv[++i]) || 0;
-    else if (a === "--prefix") opts.prefixes = [String(process.argv[++i] || "").trim()].filter(Boolean);
-  }
-  const r = runClean(opts);
-  process.exit(r.ok ? 0 : 1);
 }
 
 // --help / -h / --version：CLI 不是"没有这些参数"，而是之前根本没实现，
@@ -748,7 +639,9 @@ const USAGE = `用法: carlos-flow <工具名> [json参数] | --key=value 扁平
   carlos-flow init --target opencode|claude-code|kimi|cursor|cline|vscode|claude|generic|...
   carlos-flow doctor [--json]          盘点宿主配置与多份安装副本
   carlos-flow uninstall --commands [--target claude-code|opencode|all]  卸载 Carlos 托管的 /carlos-report 命令文件
-  carlos-flow clean --older-than 7     清理测试残留会话（默认只列不删，--apply 才删）
+  carlos-flow prune [--apply] [--older-than N] [--backups-only|--sessions-only]  归档陈旧终态会话、备份去重
+  carlos-flow prune --test-residuals [--apply] [--older-than N] [--prefix p]  清理测试残留会话（原 clean，默认只列不删）
+  carlos-flow clean [--apply] ...      兼容旧名，等同 prune --test-residuals
   carlos-flow receipt <sessionId>      打印证据收据（Merkle 根 + 三段叶子）
   carlos-flow --version                打印版本号
   carlos-flow --help                   打印本帮助`;
@@ -766,18 +659,6 @@ if (toolName === "--version" || toolName === "-v") {
 if (!toolName || toolName === "--help" || toolName === "-h" || toolName === "help") {
   console.log(USAGE);
   process.exit(toolName ? 0 : 1);
-}
-
-if (!toolName) {
-  console.error("用法: node carlos.js <工具名> [json参数]");
-  console.error("      node carlos.js clean [--apply] [--older-than 7]   清理测试残留会话（默认只列不删）");
-  console.error("      node carlos.js init --target cindy|opencode|cursor|cline|vscode|claude|claude-code|kimi|workbuddy|codex|trae|qoder|generic");
-  console.error("");
-  console.error("最常用的三个工具（其余见 flow_protocol）：");
-  console.error("  flow_status     看当前进度：有没有任务卡、走到哪一步、下一步该做什么");
-  console.error("  flow_trigger_check  判断这句话该不该启动工作流（智能激活）");
-  console.error("  flow_bypass     临时跳过审查（需 confirmed:true）");
-  process.exit(1);
 }
 
 // 参数解析：第 3 个参数以 { 开头 → 按 JSON 解析（老用法）；
