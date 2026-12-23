@@ -199,8 +199,20 @@ const TOOLS = [
         const filterCardTs = state && state.card_ts ? state.card_ts : null
         const entries = readManifest(sessionId, filterCardTs)
         const plan = []
+        let unavailable = 0
         for (const entry of entries) {
           if (!entry) continue
+          if (entry.excluded) {
+            unavailable++
+            plan.push({
+              action: 'unavailable',
+              target: entry.orig,
+              source: null,
+              reason: String(entry.excluded),
+              note: '该文件无快照，不能自动还原',
+            })
+            continue
+          }
           if (entry.created === true) {
             plan.push({ action: 'delete', target: entry.orig, source: null })
           } else {
@@ -216,7 +228,8 @@ const TOOLS = [
           card_ts: filterCardTs,
           count: plan.length,
           plan,
-          note: '这是还原计划，不会自动执行；实际还原需人工确认后按 plan 操作。',
+          unavailable,
+          note: '这是还原计划，不会自动执行；实际还原需人工确认后按 plan 操作。标记 unavailable 的条目无快照，不能自动还原。',
         })
       } catch (e) {
         return fail(e && e.message ? e.message : String(e))

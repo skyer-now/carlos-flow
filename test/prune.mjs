@@ -1171,6 +1171,50 @@ try {
   )
   check('5b. 审计链仍然可校验', state.verifyAuditChain().ok === true)
 
+  // ---- 6. 阶段 4：长期无结论会话只归档、活动锁保护、归档恢复核对 ----
+  {
+    const archiveRoot4 = fs.mkdtempSync(path.join(os.tmpdir(), 'carlos-prune-stage4-'))
+    const lockedSid = 'long-open-locked'
+    const openSid = 'long-open'
+    const ready = path.join(HOME, 'stage4-lock-ready')
+    let holder = null
+    try {
+      makeSession(openSid, { terminal: false, daysAgo: 45, content: 'open-restore-content' })
+      makeSession(lockedSid, { terminal: false, daysAgo: 45, content: 'locked-content' })
+      // 子进程持有状态锁 15s（覆盖 applyPrune 的 5s 等锁超时）
+      const code = `import fs from 'node:fs'; const s = await import(${JSON.stringify(new URL('../src/state.js', import.meta.url).href)}); await s.withStateLock(${JSON.stringify(lockedSid)}, async () => { fs.writeFileSync(${JSON.stringify(ready)}, '1'); await new Promise(r => setTimeout(r, 15000)); });`
+      holder = spawn(process.execPath, ['--input-type=module', '-e', code], { env: { ...process.env }, stdio: 'ignore', windowsHide: true })
+      const deadline = Date.now() + 10000
+      while (!fs.existsSync(ready) && Date.now() < deadline) await new Promise(r => setTimeout(r, 10))
+      assert.ok(fs.existsSync(ready), '锁持有者未就绪')
+      const p4 = storage.planPrune({ inactiveDays: 30, noVerdictDays: 30 })
+      const openEntry = p4.archivable.find((s) => s.session === openSid)
+      const lockedEntry = p4.archivable.find((s) => s.session === lockedSid)
+      check('6a. 长期无结论会话进入归档计划并标注 no_verdict', !!openEntry && openEntry.no_verdict === true)
+      check('6b. 归档预览含字节与数量', !!openEntry && p4.archivableBytes >= openEntry.bytes && p4.archivableNoVerdict >= 2)
+      const r4 = await storage.applyPrune({ ...p4, archivable: [openEntry, lockedEntry].filter(Boolean), backupConversion: [] }, { apply: true, archiveRoot: archiveRoot4 })
+      check('6c. 长期无结论会话被归档（原目录已移出）', r4.archived.some((x) => x.session === openSid) && !fs.existsSync(path.join(RUNS, openSid)))
+      check('6d. 有活动锁的会话不会被归档', !r4.archived.some((x) => x.session === lockedSid) && fs.existsSync(path.join(RUNS, lockedSid, 'state.json')) && r4.archiveFailed.includes(lockedSid))
+      const archivedDir = path.join(r4.archiveDir, 'runs', openSid)
+      const beforeHash = createHash('sha256').update(fs.readFileSync(path.join(archivedDir, 'state.json'))).digest('hex')
+      const cliRestore = spawnSync(process.execPath, [fileURLToPath(new URL('../scripts/prune.mjs', import.meta.url)), '--restore', archivedDir], { env: { ...process.env, CARLOS_FLOW_HOME: HOME }, encoding: 'utf8', windowsHide: true, timeout: 30000 })
+      check('6e0. CLI --restore 预览可用', cliRestore.status === 0 && JSON.parse(cliRestore.stdout).apply === false && fs.existsSync(archivedDir), cliRestore.stderr.slice(0, 120))
+      const preview = storage.restoreArchivedSession(archivedDir)
+      check('6e. 归档恢复先预览不动', preview.ok === true && preview.apply === false && fs.existsSync(archivedDir))
+      storage.restoreArchivedSession(archivedDir, { apply: true })
+      const afterHash = createHash('sha256').update(fs.readFileSync(path.join(RUNS, openSid, 'state.json'))).digest('hex')
+      check('6f. 归档恢复到原目录且内容一致', afterHash === beforeHash && !fs.existsSync(archivedDir))
+      assert.throws(() => storage.restoreArchivedSession(archivedDir, { apply: true }))
+      check('6g. 归档已移走时恢复拒绝', true)
+    } finally {
+      try { if (holder) holder.kill() } catch { /* 可吞：测试清理 */ }
+      try { fs.rmSync(archiveRoot4, { recursive: true, force: true }) } catch { /* 可吞：测试清理 */ }
+      try { fs.rmSync(path.join(RUNS, lockedSid), { recursive: true, force: true }) } catch { /* 可吞：测试清理 */ }
+      try { fs.rmSync(path.join(RUNS, openSid), { recursive: true, force: true }) } catch { /* 可吞：测试清理 */ }
+      try { fs.rmSync(ready, { force: true }) } catch { /* 可吞：测试清理 */ }
+    }
+  }
+
   try {
     fs.rmSync(archiveRoot, { recursive: true, force: true })
   } catch {

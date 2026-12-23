@@ -98,6 +98,7 @@ function pruneState(dirName) {
     state,
     mtime: Number(after.mtimeMs),
     safe: !!object && ['PASS', 'DIRECTION', 'LOCAL', 'WARN', 'FAIL'].includes(state.verdict) && noActive && noHistory,
+    no_verdict_safe: !!object && state.verdict == null && noActive && noHistory,
     identity: {
       directory: [directory.dev, directory.ino, directory.birthtimeNs].map(String),
       file: identity(after),
@@ -122,7 +123,7 @@ export function sessionSummary(dirName) {
   const backup = dirUsage(path.join(dir, 'backup'))
   return {
     session: dirName,
-    is_test_session: isTestSessionId(dirName),
+    is_test_session: isTestSessionId(dirName) || state?.is_test_session === true || state?.test_session === true,
     bytes: usage.bytes,
     files: usage.files,
     backup_bytes: backup.bytes,
@@ -133,6 +134,7 @@ export function sessionSummary(dirName) {
     completed_ok: !!(state && state.completed_ok),
     has_card: !!(state && state.card),
     prune_safe: !!prune?.safe,
+    prune_no_verdict_safe: !!prune?.no_verdict_safe,
     prune_identity: prune?.identity || null,
   }
 }
@@ -373,13 +375,20 @@ function migrateBackupsLocked(sid, dir, dryRun) {
  * - archivable：其中已是终态、状态可确认且两类审计队列均无欠账的会话
  * - backups：可迁移去重的备份（历史时间戳命名）
  */
-export function planPrune({ inactiveDays = 30, limit = 500 } = {}) {
+export function planPrune({ inactiveDays = 30, noVerdictDays = 30, limit = 500 } = {}) {
   const sessions = listSessions(limit)
   const summaries = sessions.map(sessionSummary)
   const stale = summaries
     .filter((x) => x.inactive_days !== null && x.inactive_days >= inactiveDays)
     .sort((x, y) => y.bytes - x.bytes)
-  const archivable = stale.filter((x) => x.prune_safe)
+  const terminalArchivable = stale.filter((x) => x.prune_safe)
+  // 长期没有结论的会话：只归档、不删除；阈值不早于 inactiveDays 且默认不短于 30 天。
+  const noVerdictCutoff = Math.max(inactiveDays, Number.isFinite(noVerdictDays) ? noVerdictDays : 30)
+  const noVerdictArchivable = summaries
+    .filter((x) => x.verdict === null && x.inactive_days !== null && x.inactive_days >= noVerdictCutoff && x.prune_no_verdict_safe)
+    .sort((x, y) => y.bytes - x.bytes)
+    .map((x) => ({ ...x, no_verdict: true }))
+  const archivable = [...terminalArchivable, ...noVerdictArchivable]
 
   // 待迁移的备份 = **manifest 里被当作 backup 指针引用**、且还不是内容寻址命名的文件。
   //
@@ -425,11 +434,13 @@ export function planPrune({ inactiveDays = 30, limit = 500 } = {}) {
 
   return {
     inactiveDays,
+    noVerdictDays: noVerdictCutoff,
     sessions: summaries.length,
     archivable,
+    archivableNoVerdict: noVerdictArchivable.length,
     archivableBytes: archivable.reduce((n, x) => n + x.bytes, 0),
     staleBytes: stale.reduce((n, x) => n + x.bytes, 0),
-    keepActive: summaries.filter((x) => x.verdict === null).length,
+    keepActive: summaries.filter((x) => x.verdict === null && !noVerdictArchivable.some((y) => y.session === x.session)).length,
     backupConversion,
     backupLegacyBytes: backupConversion.reduce((n, x) => n + x.legacy_bytes, 0),
   }
@@ -484,15 +495,17 @@ export async function applyPrune(plan, { apply = false, archiveRoot } = {}) {
     }
     let moved = false
     try {
-      if (sanitizeId(s.session) !== s.session || !s.prune_identity || !s.prune_safe)
+      if (sanitizeId(s.session) !== s.session || !s.prune_identity || !(s.prune_safe || (s.no_verdict === true && s.prune_no_verdict_safe)))
         throw new Error('旧计划缺少可确认的归档身份')
       // archiveStateSession 也只读定位，不为归档取得锁而重建 session。
       fs.lstatSync(src)
       const dest = archiveDestination(root, stamp, s.session)
       const validate = () => {
         const current = pruneState(s.session)
-        return current.safe && Number.isFinite(plan.inactiveDays) && plan.inactiveDays >= 0 &&
-          Date.now() - current.mtime >= plan.inactiveDays * 86400000 &&
+        const eligible = s.no_verdict === true ? current.no_verdict_safe === true : current.safe === true
+        const minDays = s.no_verdict === true ? Math.max(plan.inactiveDays, plan.noVerdictDays ?? 30) : plan.inactiveDays
+        return eligible && Number.isFinite(minDays) && minDays >= 0 &&
+          Date.now() - current.mtime >= minDays * 86400000 &&
           JSON.stringify(current.identity) === JSON.stringify(s.prune_identity)
       }
       moved = await archiveStateSession(s.session, validate, () => {
@@ -506,7 +519,7 @@ export async function applyPrune(plan, { apply = false, archiveRoot } = {}) {
       result.archiveErrors.push({ session: s.session, error: error.message })
     }
     if (moved) {
-      result.archived.push({ session: s.session, bytes: s.bytes })
+      result.archived.push({ session: s.session, bytes: s.bytes, ...(s.no_verdict === true ? { no_verdict: true } : {}) })
       result.archiveBytes += s.bytes
     } else {
       result.archiveFailed.push(s.session)
@@ -523,6 +536,33 @@ export async function applyPrune(plan, { apply = false, archiveRoot } = {}) {
   }
 
   return result
+}
+
+/**
+ * 把已归档的会话目录搬回 RUNS_DIR（先预检，默认需要 apply:true，不覆盖已有会话）。
+ * 成功/预览返回 { ok, apply, session, from, to }；任何不满足前提都抛错。
+ */
+export function restoreArchivedSession(archivedSessionDir, { apply = false } = {}) {
+  if (typeof archivedSessionDir !== 'string' || !archivedSessionDir.trim()) throw new Error('缺少归档会话目录')
+  const from = path.resolve(archivedSessionDir)
+  const st = fs.lstatSync(from)
+  if (st.isSymbolicLink() || !st.isDirectory()) throw new Error('归档会话不是普通目录')
+  const session = path.basename(from)
+  if (sanitizeId(session) !== session) throw new Error('归档会话目录名不是合法会话 ID')
+  if (!fs.existsSync(path.join(from, 'state.json'))) throw new Error('归档会话缺少 state.json，拒绝恢复')
+  const to = path.join(RUNS_DIR, session)
+  if (fs.existsSync(to)) throw new Error('目标会话已存在，拒绝覆盖：' + session)
+  if (!apply) return { ok: true, apply: false, session, from, to }
+  fs.mkdirSync(RUNS_DIR, { recursive: true })
+  try {
+    fs.renameSync(from, to)
+  } catch (error) {
+    if (!error || error.code !== 'EXDEV') throw error
+    fs.cpSync(from, to, { recursive: true, errorOnExist: true, force: false })
+    fs.rmSync(from, { recursive: true, force: true })
+  }
+  if (!fs.existsSync(path.join(to, 'state.json'))) throw new Error('恢复后未找到 state.json：' + to)
+  return { ok: true, apply: true, session, from, to }
 }
 
 /**

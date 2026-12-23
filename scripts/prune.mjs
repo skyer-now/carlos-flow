@@ -20,7 +20,7 @@
 //   node scripts/prune.mjs --test-residuals [--apply] [--older-than N] [--prefix p]  # 测试残留清理（原 clean）
 import fs from "node:fs";
 import path from "node:path";
-import { planPrune, applyPrune } from "../src/storage.js";
+import { planPrune, applyPrune, restoreArchivedSession } from "../src/storage.js";
 import { FLOW_HOME, AUDIT_DIR } from "../src/state.js";
 import { TEST_SESSION_PREFIXES, isTestSessionId } from "../src/test-sessions.js";
 
@@ -31,6 +31,8 @@ if (has("--help") || has("-h")) {
     "用法：carlos-flow prune [选项]（脚本入口：node scripts/prune.mjs [选项]）",
     "  prune [--apply] [--older-than N] [--backups-only|--sessions-only] [--archive-root 目录]",
     "        归档陈旧/终态会话并回收可去重的历史备份；默认只预览，--apply 才执行；--older-than 默认 30 天",
+    "  prune --restore <归档会话目录> [--apply]",
+    "        把已归档的会话目录搬回 RUNS_DIR（默认只预览；目标已存在时拒绝覆盖）",
     "  prune --test-residuals [--apply] [--older-than N] [--prefix p]",
     "        只清理内置测试前缀的残留会话（原 clean，默认只列不删，--older-than 默认 0 不限）",
     "  prune --help | -h    打印本帮助",
@@ -64,8 +66,8 @@ const archiveRoot = (() => {
 // 参数校验：未知参数与危险组合 fail-closed，不静默忽略。
 const allowed = new Set(testResiduals
   ? ["--test-residuals", "--apply", "--older-than", "--prefix", "--all"]
-  : ["--apply", "--older-than", "--backups-only", "--sessions-only", "--archive-root", "--all"]);
-const valueFlags = new Set(testResiduals ? ["--older-than", "--prefix"] : ["--older-than", "--archive-root"]);
+  : ["--apply", "--older-than", "--backups-only", "--sessions-only", "--archive-root", "--restore", "--all"]);
+const valueFlags = new Set(testResiduals ? ["--older-than", "--prefix"] : ["--older-than", "--archive-root", "--restore"]);
 for (let i = 0; i < argv.length; i++) {
   const a = argv[i];
   if (valueFlags.has(a)) {
@@ -98,6 +100,24 @@ if (testResiduals) {
 }
 
 const olderThan = positiveDays("--older-than", testResiduals ? 0 : 30);
+const restoreDir = (() => {
+  const i = argv.indexOf("--restore");
+  return i >= 0 ? argv[i + 1] : undefined;
+})();
+if (restoreDir !== undefined) {
+  if (backupsOnly || sessionsOnly || archiveRoot !== undefined) {
+    console.error("--restore 不能与清理选项（--backups-only/--sessions-only/--archive-root）同用");
+    process.exit(1);
+  }
+  try {
+    const out = restoreArchivedSession(restoreDir, { apply });
+    console.log(JSON.stringify(out));
+    process.exit(0);
+  } catch (e) {
+    console.error("恢复失败：" + (e && e.message ? e.message : e));
+    process.exit(1);
+  }
+}
 
 // --prefix 只能在内置测试前缀范围内「收窄」（如 p0-、e2e-foo），
 // 不能换成任意前缀：否则 --prefix root- 就能硬删真实会话。
@@ -221,7 +241,8 @@ if (testResiduals) {
   console.log("  FLOW_HOME   : " + FLOW_HOME);
   console.log("  会话总数    : " + plan.sessions + "（其中 " + plan.keepActive + " 个没有结论，永不动）");
   console.log("  阈值        : 超过 " + olderThan + " 天未活动");
-  console.log("  可归档      : " + plan.archivable.length + " 个终态会话，共 " + mb(plan.archivableBytes));
+  console.log("  可归档      : " + plan.archivable.length + " 个会话，共 " + mb(plan.archivableBytes) +
+    (plan.archivableNoVerdict ? "（其中长期无结论 " + plan.archivableNoVerdict + " 个，只归档不删除）" : ""));
   if (plan.archivable.length) {
     console.log("  样例        : " + plan.archivable.slice(0, 5).map((x) => x.session + "(" + x.inactive_days + "d)").join(", "));
   }

@@ -344,6 +344,8 @@ export function defaultState() {
     mode: 'pro',
     mode_ts: 0,
     claimed_profile: null,
+    // 测试模式下创建的会话显式打标记，不再只靠会话名前缀识别测试残留。
+    ...(process.env.CARLOS_FLOW_TEST_MODE === '1' ? { is_test_session: true } : {}),
     // 状态文件结构版本号。
     // 为什么需要：早先靠 {...defaultState(), ...parsed} 做防御性合并，
     // 但**没有版本号** —— 将来改字段名（如 bypass_ts → bypass_at）时，

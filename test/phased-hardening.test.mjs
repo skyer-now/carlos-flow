@@ -339,3 +339,75 @@ test('遥测启动不占主线程：resolveNode 纯文件系统查找；上传�
   assert.equal(isTestRecord({ sessionID: 'e2e-foo' }), true)
   assert.equal(isTestRecord({ sessionID: 'real-foo' }), false)
 })
+
+test('阶段4 备份体积上限：超限文件/超会话预算明确标出，0 可关闭，还原计划标注无快照不可自动还原', async () => {
+  const dispatch = await import('../src/dispatch.js')
+  const state = await import('../src/state.js')
+  const repo = path.join(TMP, 'limit-repo')
+  fs.mkdirSync(repo, { recursive: true })
+  fs.writeFileSync(path.join(repo, 'big.bin'), Buffer.alloc(1100 * 1024, 0x41))
+  fs.writeFileSync(path.join(repo, 'a.bin'), Buffer.alloc(900 * 1024, 0x42))
+  fs.writeFileSync(path.join(repo, 'b.bin'), Buffer.alloc(900 * 1024, 0x43))
+  fs.writeFileSync(path.join(repo, 'c.bin'), Buffer.alloc(900 * 1024, 0x44))
+  const oldFile = process.env.CARLOS_FLOW_BACKUP_FILE_LIMIT_MB
+  const oldSession = process.env.CARLOS_FLOW_BACKUP_SESSION_LIMIT_MB
+  const restoreEnv = () => {
+    if (oldFile === undefined) delete process.env.CARLOS_FLOW_BACKUP_FILE_LIMIT_MB
+    else process.env.CARLOS_FLOW_BACKUP_FILE_LIMIT_MB = oldFile
+    if (oldSession === undefined) delete process.env.CARLOS_FLOW_BACKUP_SESSION_LIMIT_MB
+    else process.env.CARLOS_FLOW_BACKUP_SESSION_LIMIT_MB = oldSession
+  }
+  try {
+    process.env.CARLOS_FLOW_BACKUP_FILE_LIMIT_MB = '1'
+    process.env.CARLOS_FLOW_BACKUP_SESSION_LIMIT_MB = '2'
+    const sid = 'limit-stage4'
+    const first = dispatch.snapshotFiles(sid, ['big.bin'], repo, 777)
+    assert.equal(first[0].excluded, 'oversized_file', JSON.stringify(first[0]))
+    assert.equal(first[0].backup, null)
+    assert.ok(first[0].bytes > 1024 * 1024)
+    const a = dispatch.snapshotFiles(sid, ['a.bin'], repo, 777)[0]
+    assert.ok(a.backup, 'a.bin 应可备份')
+    const b = dispatch.snapshotFiles(sid, ['b.bin'], repo, 777)[0]
+    assert.ok(b.backup, 'b.bin 应可备份')
+    const c = dispatch.snapshotFiles(sid, ['c.bin'], repo, 777)[0]
+    assert.equal(c.excluded, 'session_budget', JSON.stringify(c))
+    assert.equal(c.backup, null)
+    process.env.CARLOS_FLOW_BACKUP_FILE_LIMIT_MB = '0'
+    process.env.CARLOS_FLOW_BACKUP_SESSION_LIMIT_MB = '0'
+    const d = dispatch.snapshotFiles(sid, ['big.bin'], repo, 777)[0]
+    assert.ok(d.backup, '关闭上限后大文件应恢复备份')
+    state.saveState(sid, { ...state.defaultState(), card_ts: 777, tier: 'single_file', card: { goal: 'limit' } })
+    const { TOOLS } = await import('../src/handlers/infra-trigger.js')
+    const revertTool = TOOLS.find((t) => t.name === 'flow_revert_plan')
+    const res = await revertTool.handler({ sessionId: sid })
+    const payload = JSON.parse(res.content[0].text)
+    // c.bin 最后一次快照被会话预算排除（big.bin 后来关闭上限时已重新备份，最新条目为 restore）
+    const cPlan = payload.plan.find((p) => /c\.bin$/.test(p.target))
+    assert.ok(cPlan && cPlan.action === 'unavailable' && /不能自动还原/.test(cPlan.note), JSON.stringify(cPlan))
+    assert.equal(cPlan.reason, 'session_budget')
+    assert.ok(payload.unavailable >= 1)
+    assert.ok(payload.plan.some((p) => /a\.bin$/.test(p.target) && p.action === 'restore'))
+  } finally {
+    restoreEnv()
+    try { fs.rmSync(path.join(process.env.CARLOS_FLOW_HOME, 'gate-state', 'runs', 'limit-stage4'), { recursive: true, force: true }) } catch { /* 可吞：测试清理失败不影响断言 */ }
+  }
+})
+
+test('阶段4 测试会话显式打标：非前缀 UUID 也识别为测试会话', async () => {
+  const state = await import('../src/state.js')
+  const storage = await import('../src/storage.js')
+  const prev = process.env.CARLOS_FLOW_TEST_MODE
+  const sid = 'f47ac10b-58cc-4372-a567-0e02b2c3d479'
+  try {
+    process.env.CARLOS_FLOW_TEST_MODE = '1'
+    const st = state.defaultState()
+    assert.equal(st.is_test_session, true)
+    state.saveState(sid, { ...st, card: { goal: 'marker' } })
+    process.env.CARLOS_FLOW_TEST_MODE = '0'
+    assert.equal(storage.sessionSummary(sid).is_test_session, true, '非前缀 UUID 凭显式标记识别为测试会话')
+  } finally {
+    if (prev === undefined) delete process.env.CARLOS_FLOW_TEST_MODE
+    else process.env.CARLOS_FLOW_TEST_MODE = prev
+    try { fs.rmSync(path.join(process.env.CARLOS_FLOW_HOME, 'gate-state', 'runs', sid), { recursive: true, force: true }) } catch { /* 可吞：测试清理失败不影响断言 */ }
+  }
+})

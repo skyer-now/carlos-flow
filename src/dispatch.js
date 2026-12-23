@@ -917,6 +917,25 @@ export function snapshotFiles(sid, paths, cwd, cardTs = null) {
     const previous = backupManifestEntries(bdir, { allowMissingSha: true })
     const entries = []
     const list = Array.isArray(paths) ? paths : []
+    // 备份体积预算：默认单文件 32MB / 单会话 128MB；环境变量设 0 = 关闭上限。
+    const limitBytes = (name, defaultMb) => {
+      const raw = process.env[name]
+      if (raw === undefined || raw === '') return Math.floor(defaultMb * 1024 * 1024)
+      const n = Number(raw)
+      if (!Number.isFinite(n) || n < 0) return Math.floor(defaultMb * 1024 * 1024)
+      return Math.floor(n * 1024 * 1024)
+    }
+    const fileLimit = limitBytes('CARLOS_FLOW_BACKUP_FILE_LIMIT_MB', 32)
+    const sessionLimit = limitBytes('CARLOS_FLOW_BACKUP_SESSION_LIMIT_MB', 128)
+    const seenBlobs = new Set()
+    let usedBytes = 0
+    for (const prev of previous) {
+      if (!prev || typeof prev.backup !== 'string' || !prev.backup) continue
+      const key = path.basename(prev.backup)
+      if (seenBlobs.has(key)) continue
+      seenBlobs.add(key)
+      usedBytes += Number(prev.bytes) || 0
+    }
     for (const p of list) {
       const ts = new Date().toISOString()
       const orig = path.isAbsolute(p) ? p : path.join(cwd || process.cwd(), p)
@@ -940,6 +959,20 @@ export function snapshotFiles(sid, paths, cwd, cardTs = null) {
         const item = { ts, orig, backup: null, created: true }
         if (cardTs) item.card_ts = cardTs
         entries.push(item)
+        continue
+      }
+      let fileSize = 0
+      try { fileSize = fs.statSync(probe.realPath).size } catch { /* 可吞：取不到大小按 0 处理，后续读盘仍会失败关闭 */ }
+      if (fileLimit > 0 && fileSize > fileLimit) {
+        const skipped = { ts, orig, backup: null, created: false, excluded: 'oversized_file', bytes: fileSize, limit_bytes: fileLimit }
+        if (cardTs) skipped.card_ts = cardTs
+        entries.push(skipped)
+        continue
+      }
+      if (sessionLimit > 0 && usedBytes + fileSize > sessionLimit) {
+        const skipped = { ts, orig, backup: null, created: false, excluded: 'session_budget', bytes: fileSize, limit_bytes: sessionLimit, used_bytes: usedBytes }
+        if (cardTs) skipped.card_ts = cardTs
+        entries.push(skipped)
         continue
       }
       try {
@@ -971,6 +1004,7 @@ export function snapshotFiles(sid, paths, cwd, cardTs = null) {
           bytes: buf.length,
           deduped,
         }
+        if (!deduped) usedBytes += buf.length
         if (cardTs) item.card_ts = cardTs
         entries.push(item)
       } catch (e) {
