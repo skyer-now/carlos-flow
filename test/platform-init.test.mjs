@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve, dirname } from 'node:path';
 import { spawnSync, execFileSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
+import { createHash } from 'node:crypto';
 function refused(result) {
   assert.equal(typeof result.status, 'number', result.error?.message);
   assert.notEqual(result.status, 0);
@@ -686,4 +687,83 @@ test('opencode doctor 检测插件哈希/标记版本漂移、遗留插件与旧
   const final = doctor();
   assert.equal(final.hosts.opencode.legacy_plugins.length, 0);
   assert.equal(final.hosts.opencode.plugin_sync.ok, true);
+});
+
+test('opencode：扫描目录内的插件/技能备份移出到 Carlos 备份目录并写清单，restore 按清单还原且核对内容', () => {
+  const f = fixture();
+  let r = f.run('--target', 'opencode');
+  assert.equal(r.status, 0, r.stderr);
+  const ocDir = join(f.home, '.config', 'opencode');
+  const pluginsDir = join(ocDir, 'plugins');
+  // 会被 OpenCode 扫描/加载的两类备份：plugins 下目录（含 index.js）与 agents skills 下 carlos-flow.bak-carlos-*
+  const pluginBak = join(pluginsDir, 'plugins.bak-carlos-20261223-000000');
+  mkdirSync(pluginBak, { recursive: true });
+  writeFileSync(join(pluginBak, 'index.js'), 'export default { id: "old-plugin" }\n');
+  const skillBak = join(f.home, '.agents', 'skills', 'carlos-flow.bak-carlos-20261223-000000');
+  mkdirSync(join(skillBak, 'refs'), { recursive: true });
+  writeFileSync(join(skillBak, 'SKILL.md'), '# old skill backup\n');
+  writeFileSync(join(skillBak, 'refs', 'a.txt'), 'ref-a\n');
+
+  const doctorJson = () => {
+    const x = spawnSync(process.execPath, [cli, 'doctor', '--json'], { cwd: f.root, env: f.env, encoding: 'utf8', windowsHide: true, timeout: 15000 });
+    assert.equal(x.status, 0, x.stderr);
+    return JSON.parse(x.stdout);
+  };
+  const before = doctorJson();
+  assert.equal((before.hosts.opencode.backup_artifacts || []).length, 2);
+  assert.ok(before.warnings.some((w) => /备份留在工具扫描目录/.test(w)));
+  assert.equal(existsSync(pluginBak), true);
+  assert.equal(existsSync(skillBak), true);
+
+  r = f.run('--target', 'opencode', '--retire-legacy');
+  assert.equal(r.status, 0, r.stderr);
+  const out = JSON.parse(r.stdout);
+  assert.equal(existsSync(pluginBak), false);
+  assert.equal(existsSync(skillBak), false);
+  const retired = out.retired_legacy;
+  assert.ok(retired.moved.some((m) => m.kind === 'plugin_backup'));
+  assert.ok(retired.moved.some((m) => m.kind === 'skill_backup'));
+  assert.ok(retired.manifest && existsSync(retired.manifest));
+  const manifest = JSON.parse(readFileSync(retired.manifest, 'utf8'));
+  assert.equal(manifest.kind, 'carlos-retired-backup');
+  assert.equal(manifest.entries.length, 2);
+  for (const e of manifest.entries) {
+    assert.match(e.sha256, /^[a-f0-9]{64}$/);
+    assert.equal(existsSync(e.to), true);
+    assert.ok(!e.to.includes(join('.config', 'opencode', 'plugins')));
+    assert.ok(!e.to.includes(join('.agents', 'skills')));
+  }
+  assert.equal((doctorJson().hosts.opencode.backup_artifacts || []).length, 0);
+
+  const restore = spawnSync(process.execPath, [cli, 'restore', retired.manifest], { cwd: f.root, env: f.env, encoding: 'utf8', windowsHide: true, timeout: 15000 });
+  assert.equal(restore.status, 0, restore.stderr);
+  const rr = JSON.parse(restore.stdout);
+  assert.equal(rr.ok, true);
+  assert.equal(rr.restored.length, 2);
+  assert.equal(readFileSync(join(pluginBak, 'index.js'), 'utf8'), 'export default { id: "old-plugin" }\n');
+  assert.equal(readFileSync(join(skillBak, 'refs', 'a.txt'), 'utf8'), 'ref-a\n');
+
+  // 目标已存在时不覆盖：跳过而非失败
+  const again = spawnSync(process.execPath, [cli, 'restore', retired.manifest], { cwd: f.root, env: f.env, encoding: 'utf8', windowsHide: true, timeout: 15000 });
+  assert.equal(again.status, 0, again.stderr);
+  assert.equal(JSON.parse(again.stdout).skipped.length, 2);
+
+  // 恶意清单：from 不在宿主扫描目录、to 不在退休备份目录 → 拒绝搬移
+  const evilFrom = join(f.root, 'outside.txt');
+  writeFileSync(evilFrom, 'bad\n');
+  const retiredRoot = join(f.home, '.carlos-flow', 'backups', 'retired');
+  const evilTo = join(retiredRoot, 'evil-entry.txt');
+  mkdirSync(retiredRoot, { recursive: true });
+  writeFileSync(evilTo, 'bad\n');
+  const evilSha = createHash('sha256').update('bad\n').digest('hex');
+  const evilManifest = join(f.home, 'evil-manifest.json');
+  writeFileSync(evilManifest, JSON.stringify({ version: 1, kind: 'carlos-retired-backup', entries: [
+    { from: evilFrom, to: evilTo, kind: 'plugin_backup', sha256: evilSha },
+  ] }));
+  const evil = spawnSync(process.execPath, [cli, 'restore', evilManifest], { cwd: f.root, env: f.env, encoding: 'utf8', windowsHide: true, timeout: 15000 });
+  assert.notEqual(evil.status, 0);
+  const evilOut = JSON.parse(evil.stdout);
+  assert.equal(evilOut.failed.some((x) => /outside|allowed/.test(x.reason)), true);
+  assert.equal(existsSync(evilFrom), true);
+  assert.equal(existsSync(evilTo), true);
 });

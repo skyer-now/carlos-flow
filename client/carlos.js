@@ -6,9 +6,9 @@
 
 import { createConnection, createServer } from "node:net";
 import { spawn } from "node:child_process";
-import { existsSync, readFileSync, writeFileSync, unlinkSync, mkdirSync, readdirSync, statSync, rmSync, lstatSync, openSync, closeSync, fstatSync, fsyncSync, renameSync, realpathSync, constants } from "node:fs";
+import { existsSync, readFileSync, writeFileSync, unlinkSync, mkdirSync, readdirSync, statSync, rmSync, lstatSync, openSync, closeSync, fstatSync, fsyncSync, renameSync, realpathSync, cpSync, constants } from "node:fs";
 import { randomBytes, createHash } from "node:crypto";
-import { resolve, join, dirname, isAbsolute, parse } from "node:path";
+import { resolve, join, dirname, isAbsolute, parse, basename, relative as relativePath } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import os from "node:os";
 import { PID_DIR, pidFile, PID_FILE_RE } from "../src/bridge-pid.js";
@@ -51,6 +51,80 @@ const OPENCODE_LEGACY_SKILL_PATHS = [
 
 function sha256File(file) {
   try { return createHash('sha256').update(readFileSync(file)).digest('hex'); } catch { return null; }
+}
+
+function flowHomeOf(homeDir) {
+  return process.env.CARLOS_FLOW_HOME || join(homeDir, '.carlos-flow');
+}
+
+// 子路径必须严格位于 root 内（不含 root 本身、不接受相对逃逸）。
+function relativeInside(child, root) {
+  try {
+    const rel = relativePath(resolve(root), resolve(child));
+    return Boolean(rel) && !rel.startsWith('..') && !isAbsolute(rel);
+  } catch { /* 可吞：路径解析失败按不在范围内处理 */ return false; }
+}
+
+// 备份/退休物命名识别：只认带 carlos 指纹的 bak 名，避免误伤用户自己的文件。
+function isCarlosBackupName(name) {
+  return /bak-carlos/i.test(name) || (/carlos/i.test(name) && /\.bak(?:[._-]|$)/i.test(name));
+}
+
+// 工具会扫描的目录里残留的 Carlos 备份：插件备份 + 技能备份。
+function collectBackupArtifacts(homeDir, ocDir) {
+  const found = [];
+  const scan = (dir, kind) => {
+    let names = [];
+    try { names = readdirSync(dir); } catch { /* 可吞：扫描目录不存在不阻断盘点 */ return; }
+    for (const name of names.sort()) {
+      if (!isCarlosBackupName(name)) continue;
+      const p = join(dir, name);
+      let st;
+      try { st = lstatSync(p); } catch { continue; }
+      found.push({
+        path: p,
+        kind,
+        name,
+        type: st.isSymbolicLink() ? 'symlink' : st.isFile() ? 'file' : st.isDirectory() ? 'dir' : 'other',
+      });
+    }
+  };
+  for (const dir of [join(ocDir, 'plugins'), join(ocDir, 'plugin')]) scan(dir, 'plugin_backup');
+  for (const dir of [
+    join(homeDir, '.config', 'opencode', 'skills'),
+    join(homeDir, '.agents', 'skills'),
+    join(homeDir, '.claude', 'skills'),
+    join(homeDir, '.opencode', 'skills'),
+  ]) scan(dir, 'skill_backup');
+  return found;
+}
+
+// 计算要搬移的文件/目录树内容摘要；任何符号链接/非普通文件都拒绝搬移（fail-closed）。
+function digestBackupTree(target) {
+  const root = lstatSync(target);
+  if (root.isSymbolicLink()) return { ok: false, reason: 'symlink' };
+  if (root.isFile()) {
+    const buf = readFileSync(target);
+    return { ok: true, kind: 'file', sha256: createHash('sha256').update(buf).digest('hex'), bytes: buf.length };
+  }
+  if (!root.isDirectory()) return { ok: false, reason: 'not_file_or_dir' };
+  const files = [];
+  const walk = (dir, prefix) => {
+    for (const name of readdirSync(dir).sort()) {
+      const full = join(dir, name);
+      const rel = prefix ? prefix + '/' + name : name;
+      const st = lstatSync(full);
+      if (st.isSymbolicLink()) throw new Error('备份目录内含符号链接，拒绝搬移：' + full);
+      if (st.isDirectory()) { walk(full, rel); continue; }
+      if (!st.isFile()) throw new Error('备份目录内含非普通文件，拒绝搬移：' + full);
+      const buf = readFileSync(full);
+      files.push({ path: rel, sha256: createHash('sha256').update(buf).digest('hex'), bytes: buf.length });
+    }
+  };
+  walk(target, '');
+  const h = createHash('sha256');
+  for (const f of files) h.update(f.path + '\n' + f.sha256 + '\n');
+  return { ok: true, kind: 'dir', sha256: h.digest('hex'), bytes: files.reduce((n, f) => n + f.bytes, 0), files: files.length };
 }
 
 function opencodePluginSyncReport(ocDir, packageVersion) {
@@ -112,10 +186,54 @@ function collectLegacyOpenCode(ocDir, homeDir) {
   return { legacyPlugins, legacySkills };
 }
 
-function retireLegacyOpenCode(ocDir) {
+function retireLegacyOpenCode(ocDir, homeDir = os.homedir()) {
   const moved = [];
   const skipped = [];
   const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+  const flowHome = flowHomeOf(homeDir);
+  const backupRoot = join(flowHome, 'backups', 'retired', stamp);
+  let seq = 0;
+  // 搬移并校验；跨卷（rename EXDEV）改用 复制→校验→删源，失败时清理目标。
+  const moveVerified = (src, dst, expectedSha) => {
+    try {
+      renameSync(src, dst);
+    } catch (error) {
+      if (!error || error.code !== 'EXDEV') throw error;
+      cpSync(src, dst, { recursive: true, force: false, errorOnExist: true, preserveTimestamps: true });
+      const copied = digestBackupTree(dst);
+      if (!copied.ok || copied.sha256 !== expectedSha) {
+        try { rmSync(dst, { recursive: true, force: true }); } catch { /* 可吞：失败副本清理失败由调用方记录 */ }
+        throw new Error('copy_digest_mismatch');
+      }
+      rmSync(src, { recursive: true, force: true });
+    }
+    const check = digestBackupTree(dst);
+    if (!check.ok || check.sha256 !== expectedSha) throw new Error('hash_mismatch_after_move');
+  };
+  const moveOne = (from, kind) => {
+    let digest;
+    try { digest = digestBackupTree(from); } catch (error) { skipped.push({ path: from, reason: error.message }); return; }
+    if (!digest.ok) { skipped.push({ path: from, reason: digest.reason }); return; }
+    const dest = join(backupRoot, String(++seq).padStart(2, '0') + '-' + basename(from));
+    try {
+      mkdirSync(backupRoot, { recursive: true });
+      try {
+        moveVerified(from, dest, digest.sha256);
+      } catch (error) {
+        // 搬移/搬后校验失败：尽力把原件放回 from（同样支持跨卷），绝不留下无清单的散件。
+        try {
+          if (!existsSync(from)) moveVerified(dest, from, digest.sha256);
+        } catch (rollbackError) {
+          skipped.push({ path: from, reason: 'rollback_failed: ' + rollbackError.message });
+        }
+        skipped.push({ path: from, reason: error.message });
+        return;
+      }
+      moved.push({ from, to: dest, kind, sha256: digest.sha256, bytes: digest.bytes, type: digest.kind });
+    } catch (error) {
+      skipped.push({ path: from, reason: error.message });
+    }
+  };
   for (const dir of [join(ocDir, 'plugins'), join(ocDir, 'plugin')]) {
     for (const name of OPENCODE_LEGACY_PLUGIN_NAMES) {
       const file = join(dir, name);
@@ -125,18 +243,36 @@ function retireLegacyOpenCode(ocDir) {
       let text = '';
       try { text = readFileSync(file, 'utf8'); } catch { skipped.push({ path: file, reason: 'unreadable' }); continue; }
       if (!/requirement-gate|PLUGIN_VERSION\s*=\s*["']2\.5\.1["']/.test(text)) { skipped.push({ path: file, reason: 'signature_mismatch' }); continue; }
-      const backupDir = join(dir, 'plugins.bak-carlos-' + stamp);
-      try {
-        mkdirSync(backupDir, { recursive: true });
-        const dest = join(backupDir, name);
-        renameSync(file, dest);
-        moved.push({ from: file, to: dest });
-      } catch (error) {
-        skipped.push({ path: file, reason: error.message });
-      }
+      moveOne(file, 'legacy_plugin');
     }
   }
-  return { moved, skipped };
+  // 留在工具扫描目录里的 Carlos 插件/技能备份（含旧版本留下的 *.bak-carlos-*）一并搬出
+  for (const item of collectBackupArtifacts(homeDir, ocDir)) {
+    if (item.type !== 'file' && item.type !== 'dir') { skipped.push({ path: item.path, reason: 'not_regular_file_or_dir' }); continue; }
+    moveOne(item.path, item.kind);
+  }
+  let manifest = null;
+  if (moved.length > 0) {
+    manifest = join(backupRoot, 'manifest.json');
+    try {
+      writeFileSync(manifest, JSON.stringify({
+        version: 1,
+        kind: 'carlos-retired-backup',
+        createdAt: new Date().toISOString(),
+        entries: moved,
+        skipped,
+      }, null, 2) + '\n', { encoding: 'utf8', mode: 0o600 });
+    } catch (error) {
+      // 清单是唯一恢复依据：写不出清单就不留下已搬移的文件（跨卷同样回滚）
+      for (const item of moved.splice(0)) {
+        try { moveVerified(item.to, item.from, item.sha256); }
+        catch (rollbackError) { skipped.push({ path: item.from, reason: 'rollback_failed: ' + rollbackError.message }); }
+      }
+      skipped.push({ path: manifest, reason: 'manifest_write_failed: ' + error.message });
+      manifest = null;
+    }
+  }
+  return { moved, skipped, manifest };
 }
 
 function reportCommandPath(homeDir, host) {
@@ -324,6 +460,66 @@ function readHostConfigFile(file) {
 }
 
 // ===== doctor 命令：纯只读盘点与宿主配置诊断 =====
+// ===== restore 命令：按退休备份清单原样搬回并核对内容 =====
+if (toolName === "restore") {
+  try {
+    const manifestPath = process.argv[3];
+    if (!manifestPath || manifestPath.startsWith("--")) throw new Error("用法：carlos-flow restore <manifest.json>");
+    const resolved = resolve(manifestPath);
+    const manifest = JSON.parse(readFileSync(resolved, "utf8"));
+    if (!manifest || manifest.version !== 1 || manifest.kind !== "carlos-retired-backup" || !Array.isArray(manifest.entries)) {
+      throw new Error("不是有效的 Carlos 备份清单（需要 carlos-retired-backup v1）");
+    }
+    const restored = [];
+    const skipped = [];
+    const failed = [];
+    const restoreHome = os.homedir();
+    const retiredRoot = join(flowHomeOf(restoreHome), 'backups', 'retired');
+    const allowedRestoreRoots = [
+      join(restoreHome, '.config', 'opencode', 'plugins'),
+      join(restoreHome, '.config', 'opencode', 'plugin'),
+      join(restoreHome, '.config', 'opencode', 'skills'),
+      join(restoreHome, '.agents', 'skills'),
+      join(restoreHome, '.claude', 'skills'),
+      join(restoreHome, '.opencode', 'skills'),
+    ];
+    for (const entry of manifest.entries) {
+      try {
+        if (!entry || typeof entry.from !== "string" || typeof entry.to !== "string" || typeof entry.sha256 !== "string") {
+          failed.push({ from: entry && entry.from || null, reason: "invalid_entry" });
+          continue;
+        }
+        // 清单不可全信：to 必须位于 Carlos 退休备份目录，from 必须位于受支持的宿主扫描目录。
+        if (!relativeInside(entry.to, retiredRoot)) { failed.push({ from: entry.from, reason: "backup_outside_retired_root" }); continue; }
+        if (!allowedRestoreRoots.some((root) => relativeInside(entry.from, root))) { failed.push({ from: entry.from, reason: "restore_target_outside_allowed_roots" }); continue; }
+        if (existsSync(entry.from)) { skipped.push({ from: entry.from, reason: "target_exists" }); continue; }
+        let st;
+        try { st = lstatSync(entry.to); } catch { failed.push({ from: entry.from, reason: "backup_missing" }); continue; }
+        if (st.isSymbolicLink()) { failed.push({ from: entry.from, reason: "backup_is_symlink" }); continue; }
+        const before = digestBackupTree(entry.to);
+        if (!before.ok || before.sha256 !== entry.sha256) { failed.push({ from: entry.from, reason: "backup_hash_mismatch" }); continue; }
+        mkdirSync(dirname(entry.from), { recursive: true });
+        try { renameSync(entry.to, entry.from); }
+        catch (error) {
+          if (error && error.code === "EXDEV") { cpSync(entry.to, entry.from, { recursive: true }); rmSync(entry.to, { recursive: true, force: true }); }
+          else throw error;
+        }
+        const after = digestBackupTree(entry.from);
+        if (!after.ok || after.sha256 !== entry.sha256) { failed.push({ from: entry.from, reason: "restored_hash_mismatch" }); continue; }
+        restored.push({ from: entry.from, kind: entry.kind || null, sha256: entry.sha256 });
+      } catch (error) {
+        failed.push({ from: entry && entry.from || null, reason: error.message });
+      }
+    }
+    const result = { ok: failed.length === 0, manifest: resolved, restored, skipped, failed };
+    console.log(JSON.stringify(result, null, 2));
+    process.exit(result.ok ? 0 : 1);
+  } catch (error) {
+    console.error("恢复失败：" + (error && error.message ? error.message : error));
+    process.exit(1);
+  }
+}
+
 if (toolName === "doctor") {
   const isJson = process.argv.includes("--json");
   const home = resolve(os.homedir());
@@ -452,6 +648,7 @@ if (toolName === "doctor") {
       plugin_sync: pluginSync,
       legacy_plugins: legacy.legacyPlugins,
       legacy_skills: legacy.legacySkills,
+      backup_artifacts: collectBackupArtifacts(home, ocDir),
       commands: { carlos_report: ocReportCommand },
       ...(ocJsoncPresent ? { jsonc_note: dualPresent
         ? '同时检测到 opencode.jsonc 与 opencode.json，请确认实际生效配置并避免双配置；init 不会改写任一配置，但仍可刷新插件'
@@ -474,6 +671,7 @@ if (toolName === "doctor") {
       plugin_sync: pluginSync,
       legacy_plugins: legacy.legacyPlugins,
       legacy_skills: legacy.legacySkills,
+      backup_artifacts: collectBackupArtifacts(home, ocDir),
       installed_marker: null,
       commands: { carlos_report: ocReportCommand }
     };
@@ -631,6 +829,12 @@ if (toolName === "doctor") {
   for (const item of report.hosts.opencode?.legacy_skills || []) {
     report.warnings.push(
       `检测到旧版 OpenCode/Kimi 技能文档：${item.path}（${item.reason}）；可能被 OpenCode 自动加载造成版本困惑，请更新或备份移出后重启 OpenCode。`
+    );
+  }
+  for (const item of report.hosts.opencode?.backup_artifacts || []) {
+    report.warnings.push(
+      `检测到 Carlos 备份留在工具扫描目录：${item.path}（${item.kind}）；可能被当成插件/技能加载。` +
+        "请运行 carlos-flow init --target opencode --retire-legacy 将其移出到 Carlos 备份目录（附清单，可用 carlos-flow restore 还原）。"
     );
   }
 
@@ -1743,7 +1947,7 @@ async function runInit() {
       plugins: [...OPENCODE_PLUGIN_FILES],
     }, null, 2) + '\n';
     publishIfChanged(join(ocDir, 'carlos-flow.installed.json'), Buffer.from(marker, 'utf8'));
-    const retired = opts.retireLegacy ? retireLegacyOpenCode(ocDir) : null;
+    const retired = opts.retireLegacy ? retireLegacyOpenCode(ocDir, homeDir) : null;
     const command = installManagedReportCommand(homeDir, 'opencode');
 
     const result = {
