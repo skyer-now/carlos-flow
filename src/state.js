@@ -40,6 +40,7 @@ export const FLOW_HOME = path.normalize(
     path.join(os.homedir(), '.carlos-flow'),
 )
 export const AUDIT_DIR = path.join(FLOW_HOME, 'gate-audit')
+export const AUDIT_DIAG_FILE = path.join(FLOW_HOME, 'logs', 'audit-tail-diagnostics.jsonl')
 export const TELEMETRY_DIR = path.join(FLOW_HOME, 'gate-telemetry')
 export const RUNS_DIR = path.join(FLOW_HOME, 'gate-state', 'runs')
 
@@ -1347,6 +1348,46 @@ export async function claimStaleOffer(sid, expected, cwd, contextCwd) {
   })
 }
 
+let auditDiagnosticVersionCache
+function auditDiagnosticVersion() {
+  if (auditDiagnosticVersionCache !== undefined) return auditDiagnosticVersionCache
+  try {
+    auditDiagnosticVersionCache = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version || 'unknown'
+  } catch {
+    /* 可吞：读不到版本号时用 unknown，不影响诊断落盘 */
+    auditDiagnosticVersionCache = 'unknown'
+  }
+  return auditDiagnosticVersionCache
+}
+
+// 审计尾行坏行的结构化诊断：只写文件、偏移、字节数、进程与版本，绝不写坏行原文。
+// 写入 FLOW_HOME/logs/audit-tail-diagnostics.jsonl；诊断写失败不阻断审计追加本身。
+function recordAuditTailDiagnostic(file, offset, bytes) {
+  const rec = {
+    ts: new Date().toISOString(),
+    kind: 'audit_tail_unparsable',
+    file: path.basename(file),
+    offset,
+    bytes,
+    pid: process.pid,
+    version: auditDiagnosticVersion(),
+  }
+  try {
+    fs.mkdirSync(path.dirname(AUDIT_DIAG_FILE), { recursive: true })
+    fs.appendFileSync(AUDIT_DIAG_FILE, JSON.stringify(rec) + '\n', 'utf8')
+  } catch {
+    /* 可吞：诊断文件写失败不能阻断审计追加，尾部另走 stderr 留痕 */
+  }
+  try {
+    process.stderr.write(
+      `[carlos-flow] 审计尾行无法解析（${rec.file} 偏移 ${offset}，${bytes} 字节），已跳过该行并记录诊断；链完整性请用 verifyAuditChain 复核\n`,
+    )
+  } catch {
+    /* 可吞：stderr 不可写时以结构化诊断文件为准，链校验仍可事后复核 */
+  }
+  return rec
+}
+
 // 追加审计返回明确回执；错误不抛出，由调用者决定 fail-closed 策略。
 // 读取审计文件最后一条记录的 hash（多进程安全：每次从磁盘尾部取，不依赖进程内变量）
 // 无 hash 的旧格式记录及坏行继续向前跳过，返回最近符合格式的 hash；找不到才退全 0。
@@ -1356,15 +1397,17 @@ function lastHashOf(file) {
   try {
     const fd = fs.openSync(file, 'r')
     try {
-      let pos = fs.fstatSync(fd).size
+      const size = fs.fstatSync(fd).size
+      let pos = size
       let parts = []
       let lineBytes = 0
+      let lineEnd = size
       const addPart = part => {
         lineBytes += part.length
         if (lineBytes > AUDIT_RECORD_MAX_BYTES) throw auditCapacityError('旧审计尾行', lineBytes)
         if (part.length) parts.push(part)
       }
-      const readHash = () => {
+      const readHash = (lineStart, byteCount) => {
         // 先拼完整行的字节再解码，避免反向块边界切断 UTF8 多字节字符。
         const line = Buffer.concat(parts.reverse()).toString('utf8')
         parts = []
@@ -1374,12 +1417,8 @@ function lastHashOf(file) {
           if (r && typeof r.hash === 'string' && r.hash.length === 64)
             return r.hash
         } catch {
-          // 可吞：坏行跳过（不阻断追加），但必须留痕——静默跳过会让链起点悄悄退回 ZERO。
-          try {
-            process.stderr.write('[carlos-flow] 审计尾行无法解析，已跳过该行；链完整性请用 verifyAuditChain 复核\n')
-          } catch {
-            /* 可吞：stderr 不可写时无第二条通道，链校验仍可事后复核 */
-          }
+          // 可吞：坏行跳过（不阻断追加）；空行（如末尾换行后的零长度行）静默，非空坏行必须留结构化诊断。
+          if (line.trim()) recordAuditTailDiagnostic(file, lineStart, byteCount)
         }
         return null
       }
@@ -1397,13 +1436,14 @@ function lastHashOf(file) {
         for (let i = len - 1; i >= 0; i--) {
           if (buf[i] !== 10) continue
           addPart(buf.subarray(i + 1, end))
-          const hash = readHash()
+          const hash = readHash(pos + i + 1, lineEnd - (pos + i + 1))
           if (hash) return hash
           end = i
+          lineEnd = pos + i
         }
         addPart(buf.subarray(0, end))
       }
-      return readHash() || ZERO
+      return readHash(0, lineEnd) || ZERO
     } finally {
       fs.closeSync(fd)
     }

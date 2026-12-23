@@ -5,8 +5,8 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { spawnSync } from 'node:child_process'
-import { fileURLToPath } from 'node:url'
+import { spawn, spawnSync } from 'node:child_process'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { startMcpClient } from './_mcp-client.mjs'
 import { nextForMessage } from '../src/friendly-guidance.js'
 
@@ -172,4 +172,151 @@ test('OpenCode JSONC：--all 仅警告不生成 json；双配置时 init 拒绝�
   assert.equal(report.hosts.opencode.jsonc_config_present, true)
   assert.equal(report.hosts.opencode.json_config_present, true)
   assert.equal(report.hosts.opencode.dual_config, true)
+})
+
+// ---- 阶段 1：安静启动 / 审计尾行坏行诊断 / 多进程并发写审计 ----
+
+function runNodeScript(script, env) {
+  return new Promise((resolve) => {
+    const child = spawn(process.execPath, ['--input-type=module', '-e', script], {
+      cwd: ROOT, env, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'],
+    })
+    let stdout = ''
+    let stderr = ''
+    child.stdout.on('data', (d) => { stdout += d })
+    child.stderr.on('data', (d) => { stderr += d })
+    child.on('error', (e) => resolve({ status: -1, stdout, stderr: stderr + String(e && e.message) }))
+    child.on('close', (code) => resolve({ status: code ?? -1, stdout, stderr }))
+  })
+}
+
+test('阶段1 正常启动不写 stderr；CARLOS_FLOW_LOG_LEVEL=debug 才输出 ready 行', async () => {
+  const baseEnv = { CARLOS_FLOW_TELEMETRY_BOOTSTRAP: '0', CARLOS_FLOW_TELEMETRY_NO_SCHEDULE: '1' }
+  const homeQuiet = fs.mkdtempSync(path.join(tmp, 'quiet-'))
+  const quiet = startMcpClient({
+    entry: path.join(ROOT, 'src', 'index.js'), cwd: ROOT, surface: 'default',
+    env: { ...baseEnv, CARLOS_FLOW_HOME: homeQuiet },
+  })
+  try {
+    const init = await quiet.initialize()
+    assert.equal(init.result?.serverInfo?.name, 'carlos-flow')
+    await quiet.request('tools/list', {})
+    assert.equal(quiet.stderr.join(''), '', '正常启动与调用不得写 stderr')
+  } finally {
+    await quiet.close()
+  }
+
+  const homeDebug = fs.mkdtempSync(path.join(tmp, 'quiet-debug-'))
+  const dbg = startMcpClient({
+    entry: path.join(ROOT, 'src', 'index.js'), cwd: ROOT, surface: 'default',
+    env: { ...baseEnv, CARLOS_FLOW_HOME: homeDebug, CARLOS_FLOW_LOG_LEVEL: 'debug' },
+  })
+  try {
+    await dbg.initialize()
+    assert.match(dbg.stderr.join(''), /ready \(stdio\)/, '调试开关打开时输出就绪行')
+  } finally {
+    await dbg.close()
+  }
+})
+
+test('阶段1 审计尾行坏行写结构化诊断（不含原文），正常追加不误报', () => {
+  const home = fs.mkdtempSync(path.join(tmp, 'audit-diag-'))
+  const stateUrl = pathToFileURL(path.join(ROOT, 'src', 'state.js')).href
+  const script = `
+import fs from 'node:fs'
+import path from 'node:path'
+import assert from 'node:assert/strict'
+const st = await import(${JSON.stringify(stateUrl)})
+const { audit, AUDIT_DIR, AUDIT_DIAG_FILE, verifyAuditChain } = st
+const seed = audit('run', 'audit-diag', { kind: 'seed' })
+assert.equal(seed.persisted, true)
+const second = audit('run', 'audit-diag', { kind: 'normal' })
+assert.equal(second.persisted, true)
+assert.equal(fs.existsSync(AUDIT_DIAG_FILE), false, '正常追加（尾部换行）不得写诊断')
+const file = path.join(AUDIT_DIR, fs.readdirSync(AUDIT_DIR).filter((n) => n.endsWith('.jsonl'))[0])
+const raw = 'NOT-JSON 尾部坏行原文不得落盘'
+fs.appendFileSync(file, raw + '\\n')
+const next = audit('run', 'audit-diag', { kind: 'after' })
+assert.equal(next.persisted, true)
+assert.equal(next.prevHash, second.hash, '跳过坏行后仍接上最近有效 hash')
+assert.equal(fs.existsSync(AUDIT_DIAG_FILE), true, '坏行必须写结构化诊断')
+const lines = fs.readFileSync(AUDIT_DIAG_FILE, 'utf8').trim().split('\\n')
+assert.equal(lines.length, 1)
+const diag = JSON.parse(lines[0])
+assert.equal(diag.kind, 'audit_tail_unparsable')
+assert.equal(diag.file, path.basename(file))
+assert.ok(Number.isInteger(diag.offset) && diag.offset > 0, 'offset')
+assert.ok(Number.isInteger(diag.bytes) && diag.bytes === Buffer.byteLength(raw), 'bytes')
+assert.equal(diag.pid, process.pid)
+assert.ok(typeof diag.version === 'string' && diag.version.length > 0, 'version')
+assert.equal(JSON.stringify(diag).includes('尾部坏行原文'), false, '诊断不得包含原文')
+const v = verifyAuditChain()
+assert.equal(v.ok, false)
+assert.equal(v.invalidLines, 1)
+console.log('diag-ok')
+`
+  const r = spawnSync(process.execPath, ['--input-type=module', '-e', script], {
+    cwd: ROOT,
+    env: { ...process.env, CARLOS_FLOW_HOME: home, CARLOS_FLOW_TEST_MODE: '1' },
+    encoding: 'utf8', windowsHide: true, timeout: 30000,
+  })
+  assert.equal(r.status, 0, r.stderr + r.stdout)
+  assert.match(r.stdout, /diag-ok/)
+  assert.match(r.stderr, /审计尾行无法解析/)
+  assert.equal(r.stderr.includes('尾部坏行原文'), false)
+})
+
+test('阶段1 多进程并发写审计：零坏行、无丢失、链校验通过', async () => {
+  const home = fs.mkdtempSync(path.join(tmp, 'audit-stress-'))
+  const stateUrl = pathToFileURL(path.join(ROOT, 'src', 'state.js')).href
+  const workers = 5
+  const perWorker = 12
+  const env = {
+    ...process.env,
+    CARLOS_FLOW_HOME: home,
+    CARLOS_FLOW_TEST_MODE: '1',
+    CARLOS_FLOW_TELEMETRY_BOOTSTRAP: '0',
+    CARLOS_FLOW_TELEMETRY_NO_SCHEDULE: '1',
+    CARLOS_AUDIT_LOCK_TIMEOUT_MS: '30000',
+  }
+  const results = await Promise.all(Array.from({ length: workers }, (_, k) => {
+    const script = `
+const st = await import(${JSON.stringify(stateUrl)})
+for (let i = 0; i < ${perWorker}; i++) {
+  const r = st.audit('run', 'stress-${k}', { kind: 'stress', worker: ${k}, seq: i })
+  if (!r.persisted) { console.error('not persisted', r.error); process.exit(1) }
+}
+console.log('worker-${k}-done')
+`
+    return runNodeScript(script, env)
+  }))
+  for (const [i, r] of results.entries()) {
+    assert.equal(r.status, 0, `worker ${i}: ` + r.stderr)
+    assert.match(r.stdout, new RegExp(`worker-${i}-done`))
+    assert.equal(r.stderr, '', `worker ${i} 并发追加不得产生警告或坏行`)
+  }
+  const auditDir = path.join(home, 'gate-audit')
+  const files = fs.readdirSync(auditDir).filter((n) => n.endsWith('.jsonl'))
+  const records = []
+  for (const n of files) {
+    for (const line of fs.readFileSync(path.join(auditDir, n), 'utf8').split('\n')) {
+      if (line) records.push(JSON.parse(line))
+    }
+  }
+  assert.equal(records.length, workers * perWorker, '并发写入记录数不得丢失')
+  const seen = new Set(records.filter((r) => r.kind === 'stress').map((r) => r.worker + ':' + r.seq))
+  assert.equal(seen.size, workers * perWorker, '每条并发记录唯一可读')
+  const verify = spawnSync(process.execPath, ['--input-type=module', '-e', `
+const st = await import(${JSON.stringify(stateUrl)})
+const v = st.verifyAuditChain()
+console.log('VERIFY ' + JSON.stringify({ ok: v.ok, total: v.total, broken: v.broken, invalidLines: v.invalidLines, complete: v.complete }))
+`], { cwd: ROOT, env, encoding: 'utf8', windowsHide: true, timeout: 30000 })
+  assert.equal(verify.status, 0, verify.stderr)
+  const line = verify.stdout.split('\n').find((l) => l.startsWith('VERIFY '))
+  assert.ok(line, verify.stdout + verify.stderr)
+  const v = JSON.parse(line.slice('VERIFY '.length))
+  assert.equal(v.ok, true, JSON.stringify(v))
+  assert.equal(v.broken, 0)
+  assert.equal(v.invalidLines, 0)
+  assert.equal(v.total, workers * perWorker)
 })

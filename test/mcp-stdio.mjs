@@ -192,7 +192,8 @@ try {
   // 9. stdout 只能有协议消息（日志必须走 stderr）
   check("9a. stdout 没有混入非 JSON 内容", client.noise.length === 0,
     client.noise.length ? client.noise.slice(0, 2).join(" | ") : "");
-  check("9b. 启动日志走 stderr", client.stderr.join("").includes("ready (stdio)"));
+  check("9b. 正常启动与调用不写 stderr", client.stderr.join("") === "",
+    client.stderr.join("").slice(0, 120));
 } finally {
   await client.close();
   try { fs.rmSync(HOME, { recursive: true, force: true }); } catch { /* ignore */ }

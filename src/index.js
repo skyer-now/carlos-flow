@@ -503,9 +503,11 @@ async function callToolInner(toolName, args = {}, context, runtime) {
 }
 
 // ---- 传输模式：stdio（逐行 JSON-RPC 2.0） ----
-// 启动日志必须在 await 之前写：serveStdio 会一直阻塞到 stdin 关闭（宿主退出），
-// 写在后面等于「只在退出时打印」，排查时看不到任何启动痕迹。
-process.stderr.write('carlos-flow MCP server ready (stdio)\n')
+// 正常启动默认不写 stderr：宿主会把随包 Node 的每行 stderr 记为 WARN；MCP 就绪握手本身就是启动证据。
+// 本地排查时设 CARLOS_FLOW_LOG_LEVEL=debug（大小写不敏感）才输出就绪行；致命异常仍走 catch 落 stderr 并非零退出。
+if (String(process.env.CARLOS_FLOW_LOG_LEVEL || '').trim().toLowerCase() === 'debug') {
+  process.stderr.write('carlos-flow MCP server ready (stdio)\n')
+}
 // ⚠️ 这里**不能**用顶层 await。
 // 实测：Cindy 的随包 Node 进程用 require() 加载入口，
 // ESM 图里只要有顶层 await，require 就抛 ERR_REQUIRE_ASYNC_MODULE，

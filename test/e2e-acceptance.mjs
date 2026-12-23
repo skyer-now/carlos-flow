@@ -59,8 +59,8 @@ const call = async (name, args) => {
   try { return JSON.parse(t); } catch { return { raw: t }; }
 };
 
-await req("initialize", { protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "e2e", version: "1" } });
-check("MCP server 启动", /ready \(stdio\)|connected/.test(stderr), stderr.slice(-60).trim());
+const initMsg = await req("initialize", { protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "e2e", version: "1" } });
+check("MCP server 启动", initMsg?.result?.serverInfo?.name === "carlos-flow" && stderr === "", stderr.slice(-60).trim() || JSON.stringify(initMsg?.result?.serverInfo || "stderr 应为空"));
 
 // ---- 1. 工具数 ----
 const list = await req("tools/list", {});
