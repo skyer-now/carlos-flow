@@ -1,7 +1,7 @@
 # 🛡️ Carlos Flow
 
 [![Build Status](https://github.com/skyer-now/carlos-flow/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/skyer-now/carlos-flow/actions/workflows/ci.yml)
-[![Version](https://img.shields.io/badge/version-3.21.1-blue)](https://www.npmjs.com/package/carlos-flow)
+[![Version](https://img.shields.io/badge/version-3.22.0-blue)](https://www.npmjs.com/package/carlos-flow)
 [![npm downloads](https://img.shields.io/npm/dm/carlos-flow.svg)](https://www.npmjs.com/package/carlos-flow)
 [![Node.js](https://img.shields.io/badge/node-%3E%3D22.12.0-brightgreen.svg)](https://nodejs.org)
 [![MCP](https://img.shields.io/badge/MCP-1.29%2B-blue.svg)](https://modelcontextprotocol.io)
@@ -177,7 +177,15 @@ CI とリリースは `windows-latest`、`ubuntu-latest`、`macos-15-intel` で�
 
 ---
 
-## 🌟 主な機能とハイライト (v3.21.1)
+## 🌟 主な機能とハイライト (v3.22.0)
+
+### v3.22.0 アップデート内容：OpenCode の本物の多輪トリガー、インストール診断の強化、プロジェクト経験の確認入口
+
+- **多輪トリガーの取りこぼしを解消**：OpenCode トリガープラグインが直近 5 件の実際の会話を `recentMessages` として渡し、「方案 B で」「改下」「在试试」「全部テストして」などの方案選択や続きの短句を認識。付帯制限付きの肯定依頼（「a.js だけ変更して、commit しないで」など）も分句で判定し、方案文脈のない短句では誤動作しません。
+- **子セッションとチェックポイントの静音化**：子エージェント/子セッションでは自動作成カードや「Carlos 有効」通知を出さず、同じチェックポイントのフィードバックは書き込み世代とテキスト指紋で重複排除。synthetic の新ターンで繰り返さず、新しい書き込みや検査通過後は再通知できます。
+- **インストールと診断の安定化**：`doctor` がプラグインの SHA-256 とマーカーを照合し、旧 `requirement-gate.js`/旧スキルを検出。`init --target opencode` はプラグイン・マーカー・管理コマンドを冪等更新し、`opencode.jsonc` では設定を書き換えません。`mcp-start.mjs` 入口をプロセス内コアへ解決し、`prune/clean --help` も使用法を表示します。
+- **ファサードとローカライズ**：`schema_detail` がファサードを越えて動作を特定し曖昧候補を返します。`carlos_verify(action:"experience")` でプロジェクト経験候補の一覧・確認・却下・削除が可能。実行時 UI の中国語/英語と英語モード切替口令を追加し、`carlos_manage` の説明に `mode` とセッション紐付けを明記しました。
+- **ガードレールと検証**：免検以外の全エージェント（carlos/executor を含む）で認証情報・ゲート状態・範囲外・危険コマンドを検査。OpenCode の権限拒否は `block_kind` を記録し、非ツール権限動作は unknown 観測を書きません。全テスト、チェック、パッケージ、プライバシーフィルタが通過しました。
 
 ### v3.21.1 アップデート内容：クリーンアップ入口の統一と引数安全境界の強化
 - リリース結果（2026-12-23）：`main` とタグ `v3.21.1` を push（リリースコミット `3231318`）；npm `carlos-flow@3.21.1`（`latest=3.21.1`）；GitHub Release `v3.21.1` を公開；Release ワークフロー実行 `51202079024` は identity、3 プラットフォーム検証（プライバシーフィルタ含む）、registry/実インストール検証、公開ジョブをすべて通過；main CI 実行 `51202078803` も 3 プラットフォームで全通過。

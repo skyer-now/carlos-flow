@@ -182,7 +182,15 @@ CI and publication run the same full test plan, checks, real package installatio
 
 ---
 
-## 🌟 Highlights & New Features in v3.21.1
+## 🌟 Highlights & New Features in v3.22.0
+
+### v3.22.0 Changelog: real multi-turn OpenCode triggering, safer install diagnostics and project-experience verification
+
+- **No more missed multi-turn triggers**: the OpenCode trigger plugin passes the latest five real conversation messages as `recentMessages`, covering plan selections and terse follow-ups such as "use plan B", "改下", "在试试" and "test everything", including affirmative requests with an incidental restriction ("only change a.js, don't commit"); short replies still stay quiet without a proposal context.
+- **Quieter child sessions and checkpoints**: child/subagent sessions no longer auto-create placeholder cards or receive "Carlos enabled" notices; identical checkpoint feedback is deduplicated by write generation and text fingerprint so synthetic turns stop repeating it, while new writes or a clean check restore feedback.
+- **Safer installation and diagnostics**: `doctor` compares installed plugin SHA-256, warns about legacy `requirement-gate.js`/skills, and `init --target opencode` idempotently refreshes plugins, marker and managed commands without rewriting `opencode.jsonc`; the `mcp-start.mjs` entry maps back to the in-process core, and `prune/clean --help` prints usage.
+- **Facade and localization**: `schema_detail` finds actions across facades and reports ambiguous candidates; `carlos_verify(action:"experience")` lists/confirms/rejects/deletes project experience candidates with parameters and audit checks; runtime zh/en UI text and English mode-switch commands are added, and `carlos_manage` documents `mode` plus session binding.
+- **Guardrails and verification**: every non-exempt agent (including carlos/executor) goes through credential, gate-state, scope and dangerous-command checks; OpenCode permission denials record `block_kind` and non-tool permission actions no longer write unknown observations; full tests, checks, packaging and privacy filtering pass.
 
 ### v3.21.1 Changelog: unified cleanup entry point and tighter argument safety boundaries
 - Release result (2026-12-23): `main` and tag `v3.21.1` pushed (release commit `3231318`); npm `carlos-flow@3.21.1` (`latest=3.21.1`); GitHub Release `v3.21.1` published; Release workflow run `51202079024` passed identity, all three platform verification (including privacy filter), registry/real-install verification and publication jobs; main CI run `51202078803` passed on all three platforms.

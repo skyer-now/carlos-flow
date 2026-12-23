@@ -1,3 +1,13 @@
+# Carlos Flow v3.22.0 发布说明
+
+- **OpenCode 多轮对话不再漏触发**：触发插件传入最近 5 条真实会话消息，能理解“用方案 B 吧”“改下”“在试试”“你你全部测试下”等方案选择和承接短句；带附带限制的肯定请求（如“不要改 README，只改 src/a.js 并运行测试”）按分句识别；没有方案依据时不会误开卡。
+- **子代理和检查点不再刷屏**：子会话不再被自动开占位卡或收到“Carlos 已启用”；相同检查点反馈按写入代数和文本指纹去重，不再因为反馈触发新一轮后又重复提示，新写入或检查通过后可正常再次提醒。
+- **安装、诊断与门禁加固**：`doctor` 逐文件核对插件 SHA-256 与安装标记，识别旧 `requirement-gate.js` 和旧技能；`init --target opencode` 幂等刷新插件、标记与托管命令，`--retire-legacy` 仅备份移出已识别旧插件，遇 `opencode.jsonc` 不改写配置；`mcp-start.mjs` 安装入口可正确回进程内触发；所有非免检 agent（含 carlos/executor）写前都会检查凭证、门禁状态、越界与危险命令；权限拒绝记录 `block_kind` 噪声收敛。
+- **门面与本地化**：`schema_detail` 支持跨门面定位动作；新增 `carlos_verify(action:"experience")` 项目经验候选查看/核实/驳回/删除（带参数、cwd 校验与审计）；运行时卡片与门禁提示支持中文/英文及英文模式口令；`carlos_manage` 说明补齐 `mode` 与会话绑定，`prune/clean --help` 可直接查看用法。
+- **验证**：全量测试、检查、真实打包与隐私过滤通过；发布后由三平台 Release 工作流复核身份、测试、npm registry、真实安装与 GitHub Release。
+
+---
+
 # Carlos Flow v3.21.1 发布说明
 - **发布结果**（2026-12-23）：`main` 与 tag `v3.21.1` 已推送（发布提交 `3231318`）；npm `carlos-flow@3.21.1`（`latest=3.21.1`）；GitHub Release `v3.21.1` 已发布；Release 工作流运行 `51202079024` 身份校验、三平台验证（含隐私过滤）、registry/真实安装核验与发布全部成功；main CI 运行 `51202078803` 三平台全绿。
 

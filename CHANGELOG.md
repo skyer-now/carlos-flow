@@ -1,3 +1,11 @@
+## [3.22.0] - 2026-12-23 — OpenCode 多轮触发与安装诊断加固、项目经验核实入口与运行时双语
+
+- **OpenCode 多轮触发**：触发插件通过 `session.context` 传入最近 5 条真实对话作为 `recentMessages`，方案语境最多回看 5 条；覆盖“用 uiautomation + 方案 B”“用方案1吧”“改下”“你你全部测试下”“在试试”“跑一个全流程…试试看”等真实方案选择与承接短句；按分句判断否定与肯定改动（如“不要修改 README，只改 src/a.js 并运行测试”），修正只读词子串边界；没有方案语境时保持不误触。
+- **子会话与检查点降噪**：OpenCode 子代理/子会话不自动开占位卡、不排队“Carlos 已启用”；检查点相同反馈按 `writeGen + 文本指纹` 去重，不因 synthetic 新轮重复消耗注入配额或刷屏；真实新写入、检查清空或结果变化后允许重新提示。
+- **安装、诊断与护栏**：`doctor` 逐字节比较包内/已安装 judge/trigger 插件 SHA-256 并核对 marker 版本，报告遗留 `requirement-gate.js` 与旧技能；`init --target opencode` 幂等刷新插件/标记/托管命令并支持 `--retire-legacy` 仅备份移出已识别旧插件，遇 `opencode.jsonc` 或双配置只刷新插件不改写配置；`mcp-start.mjs` 入口映射回 `src/index.js` 进程内触发；所有非免检 agent（含 `carlos`/`executor`）均走凭证、门禁状态、越界与危险命令检查；OpenCode 权限拒绝按判定码写 `block_kind`，非工具权限动作不写 unknown 观察；插件读取 JSONC 配置。
+- **门面与运行时双语**：`schema_detail` 支持跨门面定位唯一动作、同名动作返回候选、未知动作返回结构化下一步；新增 `carlos_verify(action:"experience")` 项目经验候选查看/核实/驳回/删除入口（带 `candidate_id`/`note`、cwd 一致性校验与审计）；新增 `src/i18n.js`/`src/i18n-ui.mjs` 运行时中英文案（卡片、门禁提示、派发/激活/经验说明）与英文模式切换口令；`carlos_manage` 说明补齐 `mode` 动作与会话绑定要求，`prune/clean --help` 打印用法。
+- **文档与验证**：同步 README 五语版本/更新说明、OpenCode 快速上手、宿主支持矩阵、工具契约与 `skills/carlos-gate/SKILL.md`；新增/更新多轮对话复盘、子会话隔离、检查点去重、插件漂移、JSONC init、经验入口、跨门面 schema 与本地化回归测试；全量测试、全部检查、打包与隐私过滤均通过。
+
 ## [3.21.1] - 2026-12-23 — 清理命令并入 prune 入口与参数安全边界收紧
 - 发布结果（2026-12-23）：`main` 与 tag `v3.21.1` 已推送（发布提交 `3231318`）；npm `carlos-flow@3.21.1`（`latest=3.21.1`）；GitHub Release `v3.21.1` 已发布；Release 工作流运行 `51202079024` 身份校验、三平台验证（含隐私过滤）、registry/真实安装核验与发布全部成功；main CI 运行 `51202078803` 三平台全绿。
 
