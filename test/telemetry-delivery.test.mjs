@@ -77,7 +77,21 @@ test('真实 MCP：只读调用和早期拒绝各记一次，门面递归不重�
     assert.equal(records.length, 2)
     assert.ok(records.every(r => r.platform === 'opencode'))
     assert.deepEqual(records.map(r => r.outcome), ['allow', 'deny'])
+    // 阶段 3：四个本地字段落在 gate-usage；带 sessionId 的记录才有匿名会话编号；不含原会话 ID
+    assert.match(records[0].session_ref, /^[0-9a-f]{12}$/)
+    assert.equal(records[1].session_ref, undefined, '未传 sessionId 不生成会话编号')
+    assert.ok(records.every(r => Number.isInteger(r.decision_ms) && r.decision_ms >= 0))
+    assert.deepEqual(records.map(r => r.tool_raw), ['carlos_manage', 'carlos_task'])
+    assert.equal(records[0].block_kind, undefined)
+    assert.notEqual(records[1].block_kind, 'unknown', '拒绝原因不得再落为 unknown')
+    assert.notEqual(records[1].block_kind, undefined)
+    const rawUsage = files.map(file => fs.readFileSync(path.join(f.home, 'gate-usage', file), 'utf8')).join('')
+    assert.equal(rawUsage.includes('delivery-session'), false, '原会话 ID 不得落盘')
     const result = await upload(f); db = result.db
+    const wire = JSON.stringify(result.requests)
+    assert.equal(/session_ref|decision_ms|tool_raw|block_kind/.test(wire), false, '本地字段不得进入上传载荷')
+    assert.equal(wire.includes(records[0].session_ref), false, '匿名会话编号不得上传')
+    assert.equal(wire.includes('delivery-session'), false)
     const usage = Object.fromEntries(db.sqlite.prepare("SELECT key, value FROM metrics_hourly, json_each(dim_json) WHERE metric='usage_observation'").all().map(r => [r.key, r.value]))
     assert.deepEqual(usage, { allow: 1, deny: 1 })
     assert.equal(result.requests.length, 1)
@@ -85,6 +99,40 @@ test('真实 MCP：只读调用和早期拒绝各记一次，门面递归不重�
     assert.equal((await replay.json()).duplicate, true)
     assert.equal(db.sqlite.prepare("SELECT n_total FROM metrics_hourly WHERE metric='usage_observation'").get().n_total, 2)
   } finally { await client.close(); db?.sqlite.close(); f.cleanup() }
+})
+
+test('阶段3 本地四个字段：匿名会话编号可关联不可反推，耗时/工具名/拦截原因仅留 gate-usage', async () => {
+  const f = fixture(); let db
+  try {
+    recordUsage({ tool: 'flow_status', outcome: 'allow', platform: 'opencode', input: { sessionId: 'session-A' }, sessionId: 'session-A', durationMs: 987654, home: f.home })
+    recordUsage({ tool: 'Weird Tool/Name: 1', outcome: 'allow', platform: 'opencode', input: {}, sessionId: 'session-A', durationMs: 2.2, home: f.home })
+    recordUsage({ tool: 'flow_status', outcome: 'allow', platform: 'opencode', input: {}, sessionId: 'session-B', durationMs: 3, home: f.home })
+    recordUsage({ tool: 'flow_status', outcome: 'deny', platform: 'opencode', input: {}, sessionId: 'session-B', blockKind: 'scope_violation', home: f.home })
+    const dir = path.join(f.home, 'gate-usage')
+    const files = fs.readdirSync(dir)
+    const records = files.flatMap(file => fs.readFileSync(path.join(dir, file), 'utf8').trim().split('\n').map(JSON.parse))
+    assert.equal(records.length, 4)
+    assert.match(records[0].session_ref, /^[0-9a-f]{12}$/)
+    assert.equal(records[0].session_ref, records[1].session_ref, '同会话编号一致')
+    assert.notEqual(records[0].session_ref, records[2].session_ref, '不同会话编号不同')
+    assert.equal(records[0].decision_ms, 987654)
+    assert.equal(records[1].tool, 'unknown')
+    assert.equal(records[1].tool_raw, 'weird_tool_name:_1')
+    assert.equal(records[3].block_kind, 'scope_violation')
+    assert.equal(fs.statSync(path.join(f.home, 'usage-session.key')).size, 32)
+    const raw = files.map(file => fs.readFileSync(path.join(dir, file), 'utf8')).join('')
+    assert.equal(raw.includes('session-A'), false, '原会话 ID 不得落盘')
+    assert.equal(raw.includes('session-B'), false, '原会话 ID 不得落盘')
+    const result = await upload(f); db = result.db
+    const wire = JSON.stringify(result.requests)
+    for (const leaked of ['session_ref', 'decision_ms', 'tool_raw', 'block_kind', '987654', 'weird_tool_name:_1', 'scope_violation']) {
+      assert.equal(wire.includes(leaked), false, leaked + ' 不得上传')
+    }
+    for (const r of records) assert.equal(wire.includes(r.session_ref), false, '匿名会话编号不得上传')
+    for (const e of result.requests.flatMap(r => r.events || [])) {
+      if (e.t === 'block') assert.equal(e.m, 'blocked', 'block 指标不得携带具体拦截原因')
+    }
+  } finally { db?.sqlite.close(); f.cleanup() }
 })
 
 test('Claude/Kimi 真实 before-hook：允许、拒绝、宿主、全部语言均可上传且不污染审计链', async () => {
@@ -105,6 +153,8 @@ test('Claude/Kimi 真实 before-hook：允许、拒绝、宿主、全部语言�
     assert.ok(events.some(e => e.t === 'host_platform' && e.m === 'kimi'))
     for (const ext of ['~js', '~ts', '~py']) assert.ok(events.some(e => e.t === 'language_ext' && e.m === ext), ext)
     assert.ok(events.some(e => e.t === 'block'))
+    assert.equal(/system_protected|dangerous_shell|scope_violation|block_kind/.test(JSON.stringify(result.requests)), false)
+    for (const e of events) if (e.t === 'block') assert.equal(e.m, 'blocked', 'block 指标不得携带具体拦截原因')
     assert.ok(events.some(e => e.t === 'heartbeat' && e.m === 'channel~npm_cli~claude'))
     assert.ok(events.some(e => e.t === 'heartbeat' && e.m === 'channel~npm_cli~kimi'))
   } finally { db?.sqlite.close(); f.cleanup() }

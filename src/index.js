@@ -26,6 +26,31 @@ function usageOutcome(result) {
   return failed ? 'error' : 'allow'
 }
 
+// 本地拦截原因归类（只影响 gate-usage 的 block_kind 字段，不改变任何门禁结论）。
+// 只用允许枚举，避免把错误正文/命令参数带进用量字段。
+function usageBlockKind(result) {
+  const details = [result?.structuredContent]
+  const texts = Array.isArray(result?.content) ? result.content.filter(item => item?.type === 'text' && typeof item.text === 'string').map(item => item.text) : []
+  for (const text of texts) {
+    if (text.length > 65536 || !text.trimStart().startsWith('{')) continue
+    try { details.push(JSON.parse(text)) } catch {}
+  }
+  const codes = []
+  for (const detail of details) if (detail && typeof detail.code === 'string') codes.push(detail.code.toUpperCase())
+  const has = (...list) => list.some(code => codes.includes(code))
+  if (has('SCOPE_VIOLATION')) return 'scope_violation'
+  if (has('DANGEROUS_COMMAND', 'DANGEROUS_SHELL')) return 'dangerous_shell'
+  if (has('SENSITIVE_FILE', 'SYSTEM_PROTECTED')) return 'system_protected'
+  if (has('NO_CARD', 'CLAIM_REQUIRED', 'STALE_CARD', 'ACTIVATION_PENDING', 'ACTIVATION_INCOMPLETE')) return 'no_card_blocked'
+  if (codes.length > 0) return 'blocked'
+  const joined = texts.join('\n')
+  if (/scope|越界|范围外/i.test(joined)) return 'scope_violation'
+  if (/危险命令|dangerous/i.test(joined)) return 'dangerous_shell'
+  if (/没有留痕|没有任务卡|无任务卡|未开卡|no[_ ]card/i.test(joined)) return 'no_card_blocked'
+  if (/拒绝|不允许|denied/i.test(joined)) return 'blocked'
+  return 'unknown'
+}
+
 const FAILURE_CODE_SCENES = Object.freeze({
   UNKNOWN_TOOL: 'unknown_tool',
   INVALID_TOOL_ARGUMENTS: 'invalid_arguments',
@@ -221,8 +246,11 @@ async function callTool(toolName, args = {}, context, runtime) {
   if (usageCalls.getStore()) return ensureFailureNext(await callToolInner(toolName, args, context, runtime))
   return usageCalls.run(true, async () => {
     let outcome = 'error'
+    let resultForUsage
+    const startedAt = Date.now()
     try {
       const result = ensureFailureNext(await callToolInner(toolName, args, context, runtime))
+      resultForUsage = result
       // 观察失败不覆盖原始返回值，也不改变门禁结论。
       try { outcome = usageOutcome(result) } catch {}
       return result
@@ -233,6 +261,9 @@ async function callTool(toolName, args = {}, context, runtime) {
           outcome,
           platform: process.env.CARLOS_PLATFORM || globalThis[Symbol.for('carlos-flow.platform')] || (globalThis.__CINDY_NODE__ ? 'cindy' : undefined),
           input: args,
+          sessionId: args && typeof args.sessionId === 'string' ? args.sessionId : undefined,
+          durationMs: Date.now() - startedAt,
+          blockKind: outcome === 'deny' && resultForUsage ? usageBlockKind(resultForUsage) : undefined,
         })
       } catch {}
     }

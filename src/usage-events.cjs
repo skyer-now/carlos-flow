@@ -4,6 +4,7 @@
 const fs = require('node:fs')
 const os = require('node:os')
 const path = require('node:path')
+const crypto = require('node:crypto')
 
 const TOOLS = new Set([
   'carlos_task', 'carlos_verify', 'carlos_review', 'carlos_manage',
@@ -86,10 +87,46 @@ const BLOCK_KINDS = new Set(['no_card', 'no_card_blocked', 'scope_violation', 'd
   'shell_tool_no_card', 'shell_tool_out_of_scope', 'shell_redirect_no_card', 'shell_redirect_out_of_scope', 'shell_write_unresolved',
   'shell_redirect_unresolved', 'hook_error', 'inline_script_write_no_card', 'no_path', 'invalid_path', 'blocked', 'unknown'])
 
-function recordUsage({ tool, outcome, platform, files, input, home, blockKind } = {}) {
+// 匿名会话编号：用本机随机密钥（FLOW_HOME/usage-session.key，0600）做 HMAC-SHA256 取前 12 位十六进制。
+// 仅本地可关联同一会话；无法反推出会话 ID；密钥不可读时宁可不写该字段，也不降级成明文件。
+function sessionRefFor(sessionId, flowHomeAbs) {
+  if (typeof sessionId !== 'string' || !sessionId.trim()) return null
+  const keyFile = path.join(flowHomeAbs, 'usage-session.key')
+  let key = null
+  try { key = fs.readFileSync(keyFile) } catch (e) { if (e.code !== 'ENOENT') return null }
+  if (!key || key.length < 32) {
+    try {
+      const fresh = crypto.randomBytes(32)
+      fs.mkdirSync(flowHomeAbs, { recursive: true })
+      fs.writeFileSync(keyFile, fresh, { flag: 'wx', mode: 0o600 })
+      key = fresh
+    } catch (e) {
+      try { key = fs.readFileSync(keyFile) } catch { return null }
+    }
+  }
+  if (!key || key.length < 32) return null
+  return crypto.createHmac('sha256', key).update(sessionId).digest('hex').slice(0, 12)
+}
+
+// 清洗后的工具名：小写、只留安全字符、限长；会与白名单枚举 tool 分开存放，不把明文参数写进来。
+function cleanToolRaw(tool) {
+  if (typeof tool !== 'string') return ''
+  return tool.trim().toLowerCase().replace(/[^a-z0-9_.:-]/g, '_').slice(0, 40)
+}
+
+function recordUsage({ tool, outcome, platform, files, input, home, blockKind, sessionId, durationMs } = {}) {
   try {
     const now = new Date()
     const normalizedPlatform = normalizePlatform(platform)
+    const homedir = os.homedir()
+    const rawHome = home || process.env.CARLOS_FLOW_HOME || path.join(homedir, '.carlos-flow')
+    const expandedHome = rawHome === '~' ? homedir : rawHome.replace(/^~[\\/]/, homedir + path.sep)
+    const flowHomeAbs = path.resolve(expandedHome)
+    const sessionRef = sessionRefFor(sessionId, flowHomeAbs)
+    const toolRaw = cleanToolRaw(tool)
+    const ms = typeof durationMs === 'number' && Number.isFinite(durationMs)
+      ? Math.max(0, Math.min(3600000, Math.round(durationMs)))
+      : null
     const event = {
       ts: now.toISOString(),
       type: 'usage_observation',
@@ -97,6 +134,10 @@ function recordUsage({ tool, outcome, platform, files, input, home, blockKind } 
       outcome: ['allow', 'deny', 'error'].includes(outcome) ? outcome : 'error',
       platform: normalizedPlatform,
       extensions: extensionTags(files, input),
+      // 以下四个字段仅本地诊断用（不上传）：匿名会话编号、判定耗时、清洗后工具名、拦截原因。
+      ...(sessionRef ? { session_ref: sessionRef } : {}),
+      ...(ms !== null ? { decision_ms: ms } : {}),
+      ...(toolRaw ? { tool_raw: toolRaw } : {}),
       // 仅测试启动器注入的环境标记可隐藏测试用量；普通工具参数无法伪造此字段。
       ...(process.env.CARLOS_FLOW_TEST_MODE === '1' ? { test: true } : {}),
     }
@@ -105,10 +146,7 @@ function recordUsage({ tool, outcome, platform, files, input, home, blockKind } 
       if (rawSlug) event.platform_raw = rawSlug
     }
     if (outcome === 'deny') event.block_kind = BLOCK_KINDS.has(blockKind) ? blockKind : 'unknown'
-    const homedir = os.homedir()
-    const rawHome = home || process.env.CARLOS_FLOW_HOME || path.join(homedir, '.carlos-flow')
-    const expandedHome = rawHome === '~' ? homedir : rawHome.replace(/^~[\\/]/, homedir + path.sep)
-    const directory = path.join(path.resolve(expandedHome), 'gate-usage')
+    const directory = path.join(flowHomeAbs, 'gate-usage')
     fs.mkdirSync(directory, { recursive: true })
     const fd = fs.openSync(path.join(directory, now.toISOString().slice(0, 10) + '.jsonl'), 'a', 0o600)
     try {
