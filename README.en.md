@@ -185,6 +185,7 @@ CI and publication run the same full test plan, checks, real package installatio
 ## 🌟 Highlights & New Features in v3.21.1
 
 ### v3.21.1 Changelog: unified cleanup entry point and tighter argument safety boundaries
+- Release result (2026-12-23): `main` and tag `v3.21.1` pushed (release commit `3231318`); npm `carlos-flow@3.21.1` (`latest=3.21.1`); GitHub Release `v3.21.1` published; Release workflow run `51202079024` passed identity, all three platform verification (including privacy filter), registry/real-install verification and publication jobs; main CI run `51202078803` passed on all three platforms.
 
 - Test-residual cleanup now runs through `prune --test-residuals`; `clean` remains as a compatible alias that forwards automatically. Help text, tool contracts and the OpenCode quickstart are updated accordingly.
 - `--older-than` requires a positive number of days and errors on invalid values instead of silently falling back to no time limit; `--prefix` can only narrow within built-in test prefixes, and unknown, conflicting or `--all` arguments are rejected so real sessions are never deleted by mistake.
