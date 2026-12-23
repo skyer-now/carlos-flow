@@ -851,3 +851,72 @@ test('阶段5 refresh 先备份各宿主原配置到 Carlos 目录再统一刷�
   assert.ok(out3.refreshed.includes('workbuddy'), JSON.stringify(out3.results));
   assert.ok(out3.manifest && existsSync(out3.manifest));
 });
+
+test('阶段6 Carlos agent 写入有效入口 agents/ 并可被 doctor 识别；usage-metrics 统计 7/30 天两个比例', async () => {
+  const f = fixture();
+  let r = f.run('--target', 'opencode');
+  assert.equal(r.status, 0, r.stderr);
+  const ocDir = join(f.home, '.config', 'opencode');
+  const agentPath = join(ocDir, 'agents', 'carlos.md');
+  assert.equal(existsSync(agentPath), true, 'Carlos agent 应写入 agents/（实测优先目录）');
+  assert.match(readFileSync(agentPath, 'utf8'), /carlos-flow-managed:carlos-agent/);
+  const d = spawnSync(process.execPath, [cli, 'doctor', '--json'], { cwd: f.root, env: f.env, encoding: 'utf8', windowsHide: true, timeout: 15000 });
+  assert.equal(d.status, 0, d.stderr);
+  const rep = JSON.parse(d.stdout);
+  assert.equal(rep.hosts.opencode.carlos_agent.effective_path, agentPath);
+  assert.equal(rep.hosts.opencode.carlos_agent.managed, true);
+
+  const flowHome = join(f.home, '.carlos-flow');
+  const mod = await import('../src/usage-events.cjs');
+  const recordUsage = mod.recordUsage || (mod.default && mod.default.recordUsage);
+  const addEdit = (sid) => recordUsage({ tool: 'edit', outcome: 'allow', platform: 'opencode', sessionId: sid, home: flowHome, input: {} });
+  addEdit('s-edit-card');
+  addEdit('s-edit-nocard');
+  addEdit('s-card-only');
+  const iso = new Date().toISOString();
+  const auditDir = join(flowHome, 'gate-audit');
+  mkdirSync(auditDir, { recursive: true });
+  writeFileSync(join(auditDir, iso.slice(0, 10) + '.jsonl'), [
+    { ts: iso, type: 'run', sessionID: 's-edit-card', kind: 'record' },
+    { ts: iso, type: 'run', sessionID: 's-edit-card', kind: 'verify_result' },
+    { ts: iso, type: 'run', sessionID: 's-card-only', kind: 'record' },
+  ].map((o) => JSON.stringify(o)).join('\n') + '\n');
+  r = spawnSync(process.execPath, [cli, 'usage-metrics'], { cwd: f.root, env: f.env, encoding: 'utf8', windowsHide: true, timeout: 15000 });
+  assert.equal(r.status, 0, r.stderr);
+  const m = JSON.parse(r.stdout);
+  assert.equal(m.windows['7d'].edit_sessions, 3);
+  assert.equal(m.windows['7d'].edit_with_card, 2);
+  assert.equal(m.windows['7d'].card_rate, 0.6667);
+  assert.equal(m.windows['7d'].card_sessions, 2);
+  assert.equal(m.windows['7d'].card_with_verify, 1);
+  assert.equal(m.windows['7d'].verify_rate, 0.5);
+  assert.equal(m.windows['30d'].edit_sessions, 3);
+
+  // 有效入口边界：仅 agent/（单数）有受管文件时 doctor 仍识别为受管；单数有用户非托管文件时不新建复数文件遮蔽
+  const fS = fixture();
+  const singularDirS = join(fS.home, '.config', 'opencode', 'agent');
+  mkdirSync(singularDirS, { recursive: true });
+  const singularS = join(singularDirS, 'carlos.md');
+  writeFileSync(singularS, '# managed\n<!-- carlos-flow-managed:carlos-agent -->\n');
+  let rS = fS.run('--target', 'opencode');
+  assert.equal(rS.status, 0, rS.stderr);
+  assert.equal(existsSync(join(fS.home, '.config', 'opencode', 'agents', 'carlos.md')), false, '单数受管文件在时不新建复数文件');
+  const dS = spawnSync(process.execPath, [cli, 'doctor', '--json'], { cwd: fS.root, env: fS.env, encoding: 'utf8', windowsHide: true, timeout: 15000 });
+  const repS = JSON.parse(dS.stdout);
+  assert.equal(repS.hosts.opencode.carlos_agent.effective_path, singularS);
+  assert.equal(repS.hosts.opencode.carlos_agent.managed, true, '仅单数文件受管时 managed 应为 true');
+
+  const fU = fixture();
+  const singularDirU = join(fU.home, '.config', 'opencode', 'agent');
+  mkdirSync(singularDirU, { recursive: true });
+  const singularU = join(singularDirU, 'carlos.md');
+  writeFileSync(singularU, '# 用户自己的 agent\n');
+  const rU = fU.run('--target', 'opencode');
+  assert.equal(rU.status, 0, rU.stderr);
+  assert.equal(existsSync(join(fU.home, '.config', 'opencode', 'agents', 'carlos.md')), false, '不得新建复数文件遮蔽用户单数文件');
+  assert.equal(readFileSync(singularU, 'utf8'), '# 用户自己的 agent\n');
+  const dU = spawnSync(process.execPath, [cli, 'doctor', '--json'], { cwd: fU.root, env: fU.env, encoding: 'utf8', windowsHide: true, timeout: 15000 });
+  const repU = JSON.parse(dU.stdout);
+  assert.equal(repU.hosts.opencode.carlos_agent.effective_path, singularU);
+  assert.equal(repU.hosts.opencode.carlos_agent.managed, false);
+});

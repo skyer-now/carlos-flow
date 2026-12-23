@@ -7,7 +7,7 @@
 import { createConnection, createServer } from "node:net";
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync, unlinkSync, mkdirSync, readdirSync, statSync, rmSync, lstatSync, openSync, closeSync, fstatSync, fsyncSync, renameSync, realpathSync, cpSync, constants } from "node:fs";
-import { randomBytes, createHash } from "node:crypto";
+import { randomBytes, createHash, createHmac } from "node:crypto";
 import { resolve, join, dirname, isAbsolute, parse, basename, relative as relativePath } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import os from "node:os";
@@ -41,6 +41,21 @@ const REPORT_COMMAND_CONTENT = [
   '生成后把回执中的 `summary_lines` 逐行原样展示给用户，不要重算数字、不要编造建议；需要详情时给出 `file_path`。若工具返回错误，按错误提示说明。',
 ].join('\n') + '\n';
 
+const CARLOS_AGENT_MARKER = '<!-- carlos-flow-managed:carlos-agent -->';
+const CARLOS_AGENT_FILE = 'carlos.md';
+const CARLOS_AGENT_CONTENT = [
+  '---',
+  'description: Carlos 工作流主 Agent（开卡 → 改动 → 验证 → 交叉复核 → 裁定）',
+  'mode: primary',
+  '---',
+  CARLOS_AGENT_MARKER,
+  '你是 Carlos 工作流主 Agent。',
+  '1. 修改任何文件前先用 `carlos_task`（action:"submit"）登记目标、scope、可判定的 acceptance 与 verify.cmd；只改授权范围内的文件。',
+  '2. 改完运行 `carlos_verify` 的 run 与 falsify（负对照：改动前失败、改动后通过）。',
+  '3. 用 `carlos_review` 完成双轴交叉复核并记录 PASS 后才能宣称完成；无法验证的事项如实标注「未验证」。',
+  '',
+].join('\n') + '\n';
+
 const OPENCODE_PLUGIN_FILES = ['carlos-flow-judge.js', 'carlos-flow-trigger.js'];
 const OPENCODE_LEGACY_PLUGIN_NAMES = ['requirement-gate.js'];
 const OPENCODE_LEGACY_SKILL_PATHS = [
@@ -51,6 +66,27 @@ const OPENCODE_LEGACY_SKILL_PATHS = [
 
 function sha256File(file) {
   try { return createHash('sha256').update(readFileSync(file)).digest('hex'); } catch { return null; }
+}
+
+// Carlos agent 有效入口：OpenCode 2.5.1 实测 agent/ 与 agents/ 都读，同名时 agents/（复数）优先。
+function inspectCarlosAgent(ocDir) {
+  const singular = join(ocDir, 'agent', CARLOS_AGENT_FILE);
+  const plural = join(ocDir, 'agents', CARLOS_AGENT_FILE);
+  const present = (p) => { try { const st = lstatSync(p); return st.isFile() && !st.isSymbolicLink(); } catch { return false; } };
+  const singularOn = present(singular);
+  const pluralOn = present(plural);
+  const effectivePath = pluralOn ? plural : singularOn ? singular : null;
+  let managed = false;
+  if (effectivePath) { try { managed = readFileSync(effectivePath, 'utf8').includes(CARLOS_AGENT_MARKER); } catch { /* 可吞：读不到则不声称受管 */ } }
+  return {
+    singular_path: singular,
+    plural_path: plural,
+    singular_present: singularOn,
+    plural_present: pluralOn,
+    effective_path: effectivePath,
+    precedence: 'agents/ 优先于 agent/（OpenCode 2.5.1 实测）',
+    managed,
+  };
 }
 
 function flowHomeOf(homeDir) {
@@ -525,6 +561,71 @@ if (toolName === "refresh") {
   }
 }
 
+// ===== usage-metrics 命令：统计 OpenCode 流程采纳（7/30 天窗口，只读本地匿名记录）=====
+if (toolName === "usage-metrics") {
+  try {
+    const home = resolve(os.homedir());
+    const flowHome = flowHomeOf(home);
+    const now = Date.now();
+    let key = null;
+    try { key = readFileSync(join(flowHome, 'usage-session.key')); } catch { /* 可吞：无密钥时不能关联审计侧会话 */ }
+    const refOf = (sid) => {
+      if (!key || key.length < 32 || typeof sid !== 'string' || !sid.trim()) return null;
+      return createHmac('sha256', key).update(sid).digest('hex').slice(0, 12);
+    };
+    const writeTools = new Set(['edit', 'write', 'apply_patch', 'str_replace', 'str_replace_editor', 'multiedit']);
+    const readLines = (file) => { try { return readFileSync(file, 'utf8').split('\n').filter(Boolean).map((line) => { try { return JSON.parse(line); } catch { return null; } }).filter(Boolean); } catch { /* 可吞：读不到的文件不计入 */ return []; } };
+    const usageDir = join(flowHome, 'gate-usage');
+    let usageNames = [];
+    try { usageNames = readdirSync(usageDir); } catch { /* 可吞：无使用记录 */ }
+    const usage = usageNames.filter((n) => /\.jsonl(?:\.\d+)?$/.test(n)).flatMap((n) => readLines(join(usageDir, n)));
+    const auditDir = join(flowHome, 'gate-audit');
+    let auditNames = [];
+    try { auditNames = readdirSync(auditDir); } catch { /* 可吞：无审计记录 */ }
+    const audit = auditNames.filter((n) => /\.jsonl$/.test(n)).flatMap((n) => readLines(join(auditDir, n)));
+    const windows = {};
+    for (const days of [7, 30]) {
+      const start = now - days * 86400000;
+      const editRefs = new Set();
+      for (const rec of usage) {
+        if (!rec || rec.type !== 'usage_observation') continue;
+        const ts = Date.parse(rec.ts || '');
+        if (!Number.isFinite(ts) || ts < start) continue;
+        const tool = String(rec.tool || '').toLowerCase();
+        if (!writeTools.has(tool) || typeof rec.session_ref !== 'string') continue;
+        editRefs.add(rec.session_ref);
+      }
+      const cardRefs = new Set();
+      const verifyRefs = new Set();
+      for (const rec of audit) {
+        if (!rec || typeof rec.sessionID !== 'string') continue;
+        const ts = Date.parse(rec.ts || '');
+        if (!Number.isFinite(ts) || ts < start) continue;
+        const ref = refOf(rec.sessionID);
+        if (!ref) continue;
+        if (rec.kind === 'record') cardRefs.add(ref);
+        else if (rec.kind === 'verify_result') verifyRefs.add(ref);
+      }
+      const ratio = (num, den) => (den > 0 ? Number((num / den).toFixed(4)) : null);
+      const editWithCard = [...editRefs].filter((r) => cardRefs.has(r)).length;
+      const cardWithVerify = [...cardRefs].filter((r) => verifyRefs.has(r)).length;
+      windows[days + 'd'] = {
+        edit_sessions: editRefs.size,
+        edit_with_card: editWithCard,
+        card_rate: ratio(editWithCard, editRefs.size),
+        card_sessions: cardRefs.size,
+        card_with_verify: cardWithVerify,
+        verify_rate: ratio(cardWithVerify, cardRefs.size),
+      };
+    }
+    console.log(JSON.stringify({ generated_at: new Date().toISOString(), flow_home: flowHome, windows }, null, 2));
+    process.exit(0);
+  } catch (error) {
+    console.error('usage-metrics 失败：' + (error && error.message ? error.message : error));
+    process.exit(1);
+  }
+}
+
 // ===== restore-configs 命令：按 refresh 清单把各宿主原配置一键还原 =====
 if (toolName === "restore-configs") {
   try {
@@ -746,6 +847,7 @@ if (toolName === "doctor") {
       legacy_plugins: legacy.legacyPlugins,
       legacy_skills: legacy.legacySkills,
       backup_artifacts: collectBackupArtifacts(home, ocDir),
+      carlos_agent: inspectCarlosAgent(ocDir),
       commands: { carlos_report: ocReportCommand },
       ...(ocJsoncPresent ? { jsonc_note: dualPresent
         ? '同时检测到 opencode.jsonc 与 opencode.json，请确认实际生效配置并避免双配置；init 不会改写任一配置，但仍可刷新插件'
@@ -2091,6 +2193,35 @@ async function runInit() {
       plugins: [...OPENCODE_PLUGIN_FILES],
     }, null, 2) + '\n';
     publishIfChanged(join(ocDir, 'carlos-flow.installed.json'), Buffer.from(marker, 'utf8'));
+    // 6) Carlos agent 入口（写入胜出的 agents/ 目录；不覆盖也不遮蔽用户的非托管同名文件）
+    const agentPath = join(ocDir, 'agents', CARLOS_AGENT_FILE);
+    const agentSingular = join(ocDir, 'agent', CARLOS_AGENT_FILE);
+    const agentExisting = inspect(agentPath);
+    let agentStatus = 'unchanged';
+    let agentChanged = false;
+    if (agentExisting.leaf) {
+      const existingText = readFileSync(agentPath, 'utf8');
+      if (!existingText.includes(CARLOS_AGENT_MARKER)) {
+        agentStatus = 'skipped_existing';
+      } else if (existingText !== CARLOS_AGENT_CONTENT) {
+        publish(agentPath, CARLOS_AGENT_CONTENT, agentExisting.leaf, readFileSync(agentPath), agentExisting.parents);
+        agentStatus = 'updated';
+        agentChanged = true;
+      }
+    } else {
+      let singularText = null;
+      try {
+        const st = lstatSync(agentSingular);
+        if (st.isFile() && !st.isSymbolicLink()) singularText = readFileSync(agentSingular, 'utf8');
+      } catch { /* 可吞：无 agent/carlos.md 时按不存在处理 */ }
+      if (singularText !== null) {
+        agentStatus = singularText.includes(CARLOS_AGENT_MARKER) ? 'kept_singular_managed' : 'skipped_singular_user_file';
+      } else {
+        publish(agentPath, CARLOS_AGENT_CONTENT);
+        agentStatus = 'created';
+        agentChanged = true;
+      }
+    }
     const retired = opts.retireLegacy ? retireLegacyOpenCode(ocDir, homeDir) : null;
     const command = installManagedReportCommand(homeDir, 'opencode');
 
@@ -2112,6 +2243,7 @@ async function runInit() {
       } : {}),
       ...(retired ? { retired_legacy: retired } : {}),
       command: command.path, command_status: command.status, command_changed: command.changed,
+      carlos_agent: { path: agentPath, status: agentStatus, changed: agentChanged },
     };
     if (configSkipped) console.error('⚠️ ' + result.note);
     return result;

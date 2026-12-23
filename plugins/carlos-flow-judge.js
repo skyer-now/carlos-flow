@@ -38,12 +38,12 @@ const PKG_NAMES = ["carlos-flow"];
 const require = createRequire(import.meta.url);
 
 // 插件可能被复制到宿主配置目录；本地事件与后台启动必须从实际内核根目录加载。
-function recordUsage(tool, outcome, input = {}, files, blockKind) {
+function recordUsage(tool, outcome, input = {}, files, blockKind, sessionId) {
   const root = findRoot();
   if (!root) return;
   try {
     require(join(root, 'src', 'usage-events.cjs')).recordUsage({
-      tool: tool || 'unknown', outcome, platform: PLATFORM, input, files, blockKind,
+      tool: tool || 'unknown', outcome, platform: PLATFORM, input, files, blockKind, sessionId,
     });
   } catch { /* 本地事件失败不改变判定 */ }
   try {
@@ -381,7 +381,7 @@ async function handleToolBefore(payload, cwd) {
   let recorded = false;
   try {
     const core = await loadCore();
-    if (!core) { recordUsage(tool, 'error', usageInput); return; }
+    if (!core) { recordUsage(tool, 'error', usageInput, undefined, undefined, payload && payload.sessionID); return; }
     const sid = payload && payload.sessionID;
     const agent = payload && payload.agent;
     remember(sid, agent);
@@ -389,7 +389,7 @@ async function handleToolBefore(payload, cwd) {
     const r = core.onToolBefore({ sid, platform: PLATFORM, agent, cwd, mode, tool, input });
     log("tool.before", tool, r.action, r.code || "");
     const denied = r.action === "nag" && r.mode === "enforce";
-    recordUsage(tool, denied ? 'deny' : 'allow', usageInput, undefined, denied ? blockKindFor(r.code) : undefined);
+    recordUsage(tool, denied ? 'deny' : 'allow', usageInput, undefined, denied ? blockKindFor(r.code) : undefined, sid);
     recorded = true;
     // before 放行不是执行完成；减速带拒绝只记一次，不再记成异常。
     if (denied) {
@@ -399,7 +399,7 @@ async function handleToolBefore(payload, cwd) {
       throw err;
     }
   } catch (e) {
-    if (!recorded) recordUsage(tool, 'error', usageInput);
+    if (!recorded) recordUsage(tool, 'error', usageInput, undefined, undefined, payload && payload.sessionID);
     throw e;
   }
 }
@@ -508,7 +508,7 @@ export default {
             remember(sid, ev.agent);
                     const core = await loadCore();
             if (!core) {
-              if (usageTool) recordUsage(usageTool, 'error', usageInput);
+              if (usageTool) recordUsage(usageTool, 'error', usageInput, undefined, undefined, sid);
               return;
             }
             const mode = await currentFlowMode(sid);
@@ -530,10 +530,10 @@ export default {
               }
             }
             if (usageTool && (ev.effect === 'allow' || ev.effect === 'deny')) {
-              recordUsage(usageTool, ev.effect === 'deny' ? 'deny' : 'allow', usageInput, usageInput.files, ev.effect === 'deny' ? blockKindFor(deniedCode || r.code) : undefined);
+              recordUsage(usageTool, ev.effect === 'deny' ? 'deny' : 'allow', usageInput, usageInput.files, ev.effect === 'deny' ? blockKindFor(deniedCode || r.code) : undefined, sid);
             }
           } catch (e) {
-            if (usageTool) recordUsage(usageTool, 'error', usageInput, usageInput.files);
+            if (usageTool) recordUsage(usageTool, 'error', usageInput, usageInput.files, undefined, ev && ev.sessionID);
             throw e;
           }
         }));
