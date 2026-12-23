@@ -116,7 +116,16 @@ function findMcpServer() {
         const j = readJsoncConfig(join(dir, name));
         const cmd = j && j.mcp && j.mcp["carlos-flow"] && j.mcp["carlos-flow"].command;
         const entry = Array.isArray(cmd) ? cmd.find((x) => typeof x === "string" && /(?:index\.js|mcp-start\.mjs)$/.test(x)) : null;
-        if (entry) return resolve(entry);
+        if (entry) {
+          const full = resolve(entry);
+          // init 安装的 npm 入口是 telemetry/uploader/mcp-start.mjs；触发工具在进程内直接加载真实内核 src/index.js，
+          // 避免每条用户消息都 spawn 一个 MCP 子进程；找不到内核时仍返回原入口走 stdio 回退。
+          if (/mcp-start\.mjs$/i.test(full)) {
+            const core = resolve(dirname(full), "..", "..", "src", "index.js");
+            try { if (existsSync(core)) return core; } catch { /* 回退到原入口 */ }
+          }
+          return full;
+        }
       } catch { /* 没有该配置：忽略 */ }
     }
   }
