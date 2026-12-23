@@ -1,4 +1,5 @@
 ## [3.22.1] - 2026-12-23 — 修复 macOS 发布验证临时目录符号链接测试
+- 发布结果（2026-12-23）：`main` 与 tag `v3.22.1` 已推送（发布提交 `bf03074`）；npm `carlos-flow@3.22.1`（`latest=3.22.1`）；GitHub Release `v3.22.1` 已发布；Release 工作流运行 `51267927853` 身份校验、三平台验证（含 macOS 符号链接路径修复后的全量测试）、registry/真实安装核验与发布全部成功；main CI 运行 `51267927770` 三平台全绿。
 
 - **测试修复**：macOS 的 `/var` 是 `/private/var` 符号链接，OpenCode JSONC 初始化测试把 `os.tmpdir()` 直接作为 HOME，触发安装器对符号链接父路径的安全拒绝；测试基目录改用 `fs.realpathSync` 解析真实路径，生产安装器拒绝符号链接路径的安全校验保持不变。`v3.22.0` 三平台发布验证在 macOS 失败且未发布 npm/GitHub Release，改以 `v3.22.1` 发布。
 

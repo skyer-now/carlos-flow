@@ -185,6 +185,7 @@ CI and publication run the same full test plan, checks, real package installatio
 ## 🌟 Highlights & New Features in v3.22.1
 
 ### v3.22.1 Changelog: macOS release-validation fix plus the v3.22.0 OpenCode changes
+- Release result (2026-12-23): `main` and tag `v3.22.1` pushed (release commit `bf03074`); npm `carlos-flow@3.22.1` (`latest=3.22.1`); GitHub Release `v3.22.1` published; Release workflow run `51267927853` passed identity, all three platform verification (including the full tests after the macOS symlink-path fix), registry/real-install verification and publication; main CI run `51267927770` passed on all three platforms.
 
 - **Release validation fix**: fixed the OpenCode JSONC init test on macOS where the symlinked temp directory triggered the installer's symlink-parent guard; the test now resolves the real temp path while production safety checks stay unchanged.
 - **No more missed multi-turn triggers**: the OpenCode trigger plugin passes the latest five real conversation messages as `recentMessages`, covering plan selections and terse follow-ups such as "use plan B", "改下", "在试试" and "test everything", including affirmative requests with an incidental restriction ("only change a.js, don't commit"); short replies still stay quiet without a proposal context.
