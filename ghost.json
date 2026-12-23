@@ -5,7 +5,7 @@
   "name": "Carlos 工作流",
   "description": "给 AI 编程 Agent 加一层可追溯、可核对还原的中立护栏：用任务卡明确改动范围，记录派发、真实验证、负对照、审查和还原证据。约束写在代码里而非提示词里；支持有界文档任务与完成后的明确新需求换卡，保留敏感操作确认，不替代人工判断。",
   "whenToUse": "需要为 AI 编码任务明确文件范围、追踪改动、验证测试判别力、交叉复核、查询审计、生成还原计划或排查质量问题时使用。写前硬拦截仅适用于已加载对应原生钩子的宿主；其它渠道提供流程门面、减速带或事后审计。",
-  "version": "3.22.0",
+  "version": "3.22.1",
   "kind": "chip",
   "entry": "main.js",
   "card": {},
@@ -26,7 +26,7 @@
     "en": "README.en.md",
     "zh-CN": "README.zh.md"
   },
-  "releaseNotes": "OpenCode 多轮触发与子会话隔离：传入最近 5 条真实会话上下文、覆盖方案选择/承接短句与分句否定，子代理不自动开卡，相同检查点按写代数与文本指纹去重；doctor/init 核对插件 SHA、支持 JSONC 跳过配置与遗留 requirement-gate 备份移出，mcp-start 入口映射回内核；新增 carlos_verify(action:\"experience\")、schema_detail 跨门面定位、运行时中英卡片与提示、所有非免检 agent 写前检查及 prune/clean --help。",
+  "releaseNotes": "OpenCode 多轮触发与子会话隔离：传入最近 5 条真实会话上下文、覆盖方案选择/承接短句与分句否定，子代理不自动开卡，相同检查点按写代数与文本指纹去重；doctor/init 核对插件 SHA、支持 JSONC 跳过配置与遗留 requirement-gate 备份移出，mcp-start 入口映射回内核；新增 carlos_verify(action:\"experience\")、schema_detail 跨门面定位、运行时中英卡片与提示、所有非免检 agent 写前检查及 prune/clean --help；修复 macOS 临时目录符号链接下 JSONC 安装测试，Release 三平台发布验证继续覆盖。",
   "node": {
     "entry": "src/index.js",
     "entries": [

@@ -1,7 +1,7 @@
 # 🛡️ Carlos 工作流 (carlos-flow)
 
 [![Build Status](https://github.com/skyer-now/carlos-flow/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/skyer-now/carlos-flow/actions/workflows/ci.yml)
-[![Version](https://img.shields.io/badge/version-3.22.0-blue)](https://www.npmjs.com/package/carlos-flow)
+[![Version](https://img.shields.io/badge/version-3.22.1-blue)](https://www.npmjs.com/package/carlos-flow)
 [![npm downloads](https://img.shields.io/npm/dm/carlos-flow.svg)](https://www.npmjs.com/package/carlos-flow)
 [![Node.js](https://img.shields.io/badge/node-%3E%3D22.12.0-brightgreen.svg)](https://nodejs.org)
 [![MCP](https://img.shields.io/badge/MCP-1.29%2B-blue.svg)](https://modelcontextprotocol.io)
@@ -246,10 +246,11 @@ CI 与发布在 `windows-latest`、`ubuntu-latest`、`macos-15-intel` 上执行�
 
 ---
 
-## 🌟 核心特性与亮点 (v3.22.0)
+## 🌟 核心特性与亮点 (v3.22.1)
 
-### v3.22.0 更新说明：OpenCode 真实多轮触发、安装诊断加固与项目经验核实入口
+### v3.22.1 更新说明：macOS 发布验证修复与 v3.22.0 OpenCode 能力合集
 
+- **发布验证修复**：修正 macOS 临时目录符号链接导致 OpenCode JSONC 初始化测试触发安全拒绝的问题；测试改用真实路径，生产安装器的符号链接防护不变。
 - **多轮触发不再漏报**：OpenCode 触发插件读取会话最近 5 条真实对话作为 `recentMessages`，覆盖“用方案 B 吧 / 改下 / 在试试 / 全部测试下”等方案选择与承接短句，并支持带附带限制的肯定请求（如“只改 a.js，不要提交”）；没有方案语境时仍不误触。
 - **子会话与检查点降噪**：子代理/子会话不再自动新建占位卡或收到“Carlos 已启用”提示；相同检查点反馈按写入代数和文本指纹去重，不再因 synthetic 新轮反复刷屏，新写入或检查通过后恢复提示。
 - **安装与诊断更稳**：`doctor` 逐文件 SHA-256 核对插件漂移并提示遗留 `requirement-gate.js`/旧技能；`init --target opencode` 幂等刷新插件、标记与托管命令，遇 `opencode.jsonc` 不改写配置；`mcp-start.mjs` 入口可映射回内核进程内触发，`prune/clean --help` 正常打印用法。

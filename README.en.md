@@ -182,10 +182,11 @@ CI and publication run the same full test plan, checks, real package installatio
 
 ---
 
-## 🌟 Highlights & New Features in v3.22.0
+## 🌟 Highlights & New Features in v3.22.1
 
-### v3.22.0 Changelog: real multi-turn OpenCode triggering, safer install diagnostics and project-experience verification
+### v3.22.1 Changelog: macOS release-validation fix plus the v3.22.0 OpenCode changes
 
+- **Release validation fix**: fixed the OpenCode JSONC init test on macOS where the symlinked temp directory triggered the installer's symlink-parent guard; the test now resolves the real temp path while production safety checks stay unchanged.
 - **No more missed multi-turn triggers**: the OpenCode trigger plugin passes the latest five real conversation messages as `recentMessages`, covering plan selections and terse follow-ups such as "use plan B", "改下", "在试试" and "test everything", including affirmative requests with an incidental restriction ("only change a.js, don't commit"); short replies still stay quiet without a proposal context.
 - **Quieter child sessions and checkpoints**: child/subagent sessions no longer auto-create placeholder cards or receive "Carlos enabled" notices; identical checkpoint feedback is deduplicated by write generation and text fingerprint so synthetic turns stop repeating it, while new writes or a clean check restore feedback.
 - **Safer installation and diagnostics**: `doctor` compares installed plugin SHA-256, warns about legacy `requirement-gate.js`/skills, and `init --target opencode` idempotently refreshes plugins, marker and managed commands without rewriting `opencode.jsonc`; the `mcp-start.mjs` entry maps back to the in-process core, and `prune/clean --help` prints usage.

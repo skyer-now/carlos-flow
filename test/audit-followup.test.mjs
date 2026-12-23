@@ -12,7 +12,8 @@ import { nextForMessage } from '../src/friendly-guidance.js'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const CLI = path.join(ROOT, 'client', 'carlos.js')
-const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'carlos-audit-followup-'))
+// macOS 的 /var 是 /private/var 符号链接：CLI 安装会拒绝符号链接父路径，测试基目录必须先真实解析。
+const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'carlos-audit-followup-')))
 test.after(() => { try { fs.rmSync(tmp, { recursive: true, force: true }) } catch {} })
 
 function makeHome(name) {
