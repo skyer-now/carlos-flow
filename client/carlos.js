@@ -5,7 +5,7 @@
 // 首次调用自动启动 Bridge，后续直连复用
 
 import { createConnection, createServer } from "node:net";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync, unlinkSync, mkdirSync, readdirSync, statSync, rmSync, lstatSync, openSync, closeSync, fstatSync, fsyncSync, renameSync, realpathSync, cpSync, constants } from "node:fs";
 import { randomBytes, createHash } from "node:crypto";
 import { resolve, join, dirname, isAbsolute, parse, basename, relative as relativePath } from "node:path";
@@ -460,6 +460,103 @@ function readHostConfigFile(file) {
 }
 
 // ===== doctor 命令：纯只读盘点与宿主配置诊断 =====
+// ===== refresh 命令：统一刷新已配置宿主的入口（刷新前先把各宿主原配置备份到 Carlos 目录）=====
+if (toolName === "refresh") {
+  try {
+    const home = resolve(os.homedir());
+    const flowHome = flowHomeOf(home);
+    const ocDir = join(home, '.config', 'opencode');
+    const claudeSettings = join(home, '.claude', 'settings.json');
+    const kimiConfig = join(home, '.kimi-code', 'config.toml');
+    const codexConfig = join(home, '.codex', 'config.toml');
+    const codexHooks = join(home, '.codex', 'hooks.json');
+    const readText = (file) => { try { return existsSync(file) ? readFileSync(file, 'utf8') : ''; } catch { /* 可吞：读取失败按未配置处理 */ return ''; } };
+    const wbDir = join(home, '.workbuddy', 'plugins', 'marketplaces', 'workbuddy-plugins-local', 'carlos-flow');
+    const hosts = [];
+    // 只刷新确实配置了 carlos-flow 的宿主：仅存在通用配置文件不等于已安装 Carlos。
+    if (existsSync(join(ocDir, 'carlos-flow.installed.json')) ||
+        /carlos-flow/i.test(readText(join(ocDir, 'opencode.json')) + '\n' + readText(join(ocDir, 'opencode.jsonc')))) hosts.push('opencode');
+    if (/carlos-flow|flow-gate\.py|carlos-flow-claude-hook|carlos-mcp/i.test(readText(claudeSettings))) hosts.push('claude-code');
+    if (readText(kimiConfig).includes('carlos-flow')) hosts.push('kimi');
+    if (/carlos-flow/i.test(readText(codexConfig)) || /carlos-flow/i.test(readText(codexHooks))) hosts.push('codex');
+    if (existsSync(wbDir)) hosts.push('workbuddy');
+
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+    const backupRoot = join(flowHome, 'backups', 'configs', stamp);
+    const filesByHost = {
+      opencode: [join(ocDir, 'opencode.json'), join(ocDir, 'opencode.jsonc'), join(ocDir, 'carlos-flow.installed.json')],
+      'claude-code': [claudeSettings],
+      kimi: [kimiConfig],
+      codex: [codexConfig, codexHooks],
+      workbuddy: [join(wbDir, 'package.json')],
+    };
+    const entries = [];
+    for (const host of hosts) {
+      for (const file of filesByHost[host] || []) {
+        let st;
+        try { st = lstatSync(file); } catch { continue; }
+        if (st.isSymbolicLink() || !st.isFile()) continue;
+        const bytes = readFileSync(file);
+        const dest = join(backupRoot, host, basename(file));
+        mkdirSync(dirname(dest), { recursive: true });
+        cpSync(file, dest, { force: false, errorOnExist: true });
+        entries.push({ host, from: file, to: dest, sha256: createHash('sha256').update(bytes).digest('hex'), bytes: bytes.length });
+      }
+    }
+    let manifest = null;
+    if (entries.length) {
+      manifest = join(backupRoot, 'manifest.json');
+      writeFileSync(manifest, JSON.stringify({ version: 1, kind: 'carlos-config-backup', createdAt: new Date().toISOString(), entries }, null, 2) + '\n', { encoding: 'utf8', mode: 0o600 });
+    }
+
+    const results = {};
+    for (const host of hosts) {
+      const r = spawnSync(process.execPath, [fileURLToPath(import.meta.url), 'init', '--target', host], {
+        env: { ...process.env, CARLOS_INIT_TARGET: '' }, encoding: 'utf8', windowsHide: true, timeout: 120000,
+      });
+      results[host] = { status: r.status, ok: r.status === 0, ...(r.status === 0 ? {} : { stderr: String(r.stderr || '').slice(0, 300) }) };
+    }
+    const failed = Object.entries(results).filter(([, v]) => !v.ok).map(([k]) => k);
+    console.log(JSON.stringify({ ok: failed.length === 0, hosts, refreshed: hosts.filter((h) => results[h] && results[h].ok), failed, manifest, backed_up: entries.length, results }, null, 2));
+    process.exit(failed.length === 0 ? 0 : 1);
+  } catch (error) {
+    console.error('刷新失败：' + (error && error.message ? error.message : error));
+    process.exit(1);
+  }
+}
+
+// ===== restore-configs 命令：按 refresh 清单把各宿主原配置一键还原 =====
+if (toolName === "restore-configs") {
+  try {
+    const manifestPath = process.argv[3];
+    if (!manifestPath || manifestPath.startsWith('--')) throw new Error('用法：carlos-flow restore-configs <manifest.json>');
+    const manifest = JSON.parse(readFileSync(resolve(manifestPath), 'utf8'));
+    if (!manifest || manifest.kind !== 'carlos-config-backup' || !Array.isArray(manifest.entries)) throw new Error('不是有效的 Carlos 配置备份清单（carlos-config-backup）');
+    const restored = [];
+    const failed = [];
+    for (const entry of manifest.entries) {
+      try {
+        if (!entry || typeof entry.from !== 'string' || typeof entry.to !== 'string' || typeof entry.sha256 !== 'string') throw new Error('无效条目');
+        const backupBytes = readFileSync(entry.to);
+        if (createHash('sha256').update(backupBytes).digest('hex') !== entry.sha256) throw new Error('备份内容摘要不一致');
+        mkdirSync(dirname(entry.from), { recursive: true });
+        const tmp = entry.from + '.carlos-restore-' + randomBytes(6).toString('hex') + '.tmp';
+        writeFileSync(tmp, backupBytes);
+        renameSync(tmp, entry.from);
+        if (createHash('sha256').update(readFileSync(entry.from)).digest('hex') !== entry.sha256) throw new Error('还原后摘要不一致');
+        restored.push({ host: entry.host || null, from: entry.from, sha256: entry.sha256 });
+      } catch (error) {
+        failed.push({ from: entry && entry.from || null, reason: error.message });
+      }
+    }
+    console.log(JSON.stringify({ ok: failed.length === 0, restored, failed }, null, 2));
+    process.exit(failed.length === 0 ? 0 : 1);
+  } catch (error) {
+    console.error('还原配置失败：' + (error && error.message ? error.message : error));
+    process.exit(1);
+  }
+}
+
 // ===== restore 命令：按退休备份清单原样搬回并核对内容 =====
 if (toolName === "restore") {
   try {
@@ -790,6 +887,53 @@ if (toolName === "doctor") {
     report.copies.push({ path: real, version, is_current: real === ROOT_ABS, referenced_by_host: true });
   }
   report.warnings = [];
+  // 5b. 每个工具实际指向的 Carlos 版本（只读）：从宿主配置里的入口路径向上定位 package.json。
+  const versionOfEntry = (entryPath) => {
+    if (typeof entryPath !== 'string' || !entryPath) return null;
+    let dir = dirname(entryPath);
+    for (let i = 0; i < 8; i += 1) {
+      try {
+        const pkg = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8'));
+        if (pkg && pkg.name === 'carlos-flow' && pkg.version) return String(pkg.version);
+      } catch { /* 可吞：向上继续找 package.json */ }
+      const parent = dirname(dir);
+      if (parent === dir) break;
+      dir = parent;
+    }
+    return null;
+  };
+  const versionFromCommand = (cmd) => {
+    const list = Array.isArray(cmd) ? cmd : typeof cmd === 'string' ? cmd.split(/\s+/) : [];
+    for (const part of list) {
+      if (typeof part === 'string' && /(?:^|[\\/])(?:index\.js|mcp-start\.mjs)$/i.test(part)) {
+        const v = versionOfEntry(part);
+        if (v) return v;
+      }
+    }
+    return null;
+  };
+  const versionFromText = (text) => {
+    const re = /[A-Za-z]:[\\/][^\s"'`]+?[\\/](?:index\.js|mcp-start\.mjs)|[\\/][^\s"'`]+?[\\/](?:index\.js|mcp-start\.mjs)/g;
+    let m;
+    while ((m = re.exec(String(text || ''))) !== null) {
+      const v = versionOfEntry(m[0]);
+      if (v) return v;
+    }
+    return null;
+  };
+  const readOptionalText = (file) => { try { return existsSync(file) ? readFileSync(file, 'utf8') : ''; } catch { /* 可吞：读不到按空文本处理 */ return ''; } };
+  report.host_versions = {
+    opencode: versionFromCommand(report.hosts.opencode && report.hosts.opencode.mcp_command),
+    claude_code: versionFromText((report.hosts.claude_code && report.hosts.claude_code.details || []).flatMap((x) => x.commands || []).join('\n')),
+    kimi: versionFromText(readOptionalText(kimiConfig)),
+    codex: versionFromText(readOptionalText(codexConfig) + '\n' + readOptionalText(codexHooks)),
+    workbuddy: report.hosts.workbuddy && report.hosts.workbuddy.version || null,
+  };
+  for (const [host, ver] of Object.entries(report.host_versions)) {
+    if (ver && ver !== report.package_version) {
+      report.warnings.push(`版本不一致：${host} 实际指向 v${ver}，当前包 v${report.package_version}；可运行 carlos-flow refresh 统一刷新（刷新前自动备份各宿主原配置到 Carlos 目录，可用 restore-configs 还原）。`);
+    }
+  }
   for (const p of configuredPaths) {
     if (!existsSync(p)) report.warnings.push(`宿主配置里的入口不存在：${p}（该宿主实际未生效）`);
   }

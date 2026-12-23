@@ -767,3 +767,87 @@ test('opencode：扫描目录内的插件/技能备份移出到 Carlos 备份目
   assert.equal(existsSync(evilFrom), true);
   assert.equal(existsSync(evilTo), true);
 });
+
+test('阶段5 doctor 只读报告各工具实际指向的版本，并在指向旧版本时告警', () => {
+  const f = fixture();
+  let r = f.run('--target', 'opencode');
+  assert.equal(r.status, 0, r.stderr);
+  const ocDir = join(f.home, '.config', 'opencode');
+  const oldRoot = join(f.root, 'pkg', 'carlos-flow-old');
+  mkdirSync(join(oldRoot, 'src'), { recursive: true });
+  writeFileSync(join(oldRoot, 'package.json'), JSON.stringify({ name: 'carlos-flow', version: '3.0.0' }));
+  writeFileSync(join(oldRoot, 'src', 'index.js'), '// old\n');
+  const oldEntry = join(oldRoot, 'src', 'index.js');
+  const cfgPath = join(ocDir, 'opencode.json');
+  const cfg = JSON.parse(readFileSync(cfgPath, 'utf8'));
+  cfg.mcp['carlos-flow'].command = [process.execPath, oldEntry];
+  writeFileSync(cfgPath, JSON.stringify(cfg, null, 2) + '\n');
+  const claudeDir = join(f.home, '.claude');
+  mkdirSync(claudeDir, { recursive: true });
+  const claudeSettings = join(claudeDir, 'settings.json');
+  writeFileSync(claudeSettings, JSON.stringify({ hooks: { PreToolUse: [{ matcher: '*', hooks: [{ type: 'command', command: 'node ' + oldEntry + ' carlos-flow' }] }] } }));
+  const d = spawnSync(process.execPath, [cli, 'doctor', '--json'], { cwd: f.root, env: f.env, encoding: 'utf8', windowsHide: true, timeout: 15000 });
+  assert.equal(d.status, 0, d.stderr);
+  const rep = JSON.parse(d.stdout);
+  assert.equal(rep.host_versions.opencode, '3.0.0');
+  assert.equal(rep.host_versions.claude_code, '3.0.0');
+  assert.ok(rep.warnings.some((w) => /版本不一致.*opencode/.test(w)), JSON.stringify(rep.warnings.slice(-5)));
+  assert.ok(rep.warnings.some((w) => /版本不一致.*claude_code/.test(w)));
+  assert.equal(JSON.parse(readFileSync(cfgPath, 'utf8')).mcp['carlos-flow'].command[1], oldEntry);
+});
+
+test('阶段5 refresh 先备份各宿主原配置到 Carlos 目录再统一刷新，restore-configs 一键还原', () => {
+  const f = fixture();
+  let r = f.run('--target', 'opencode');
+  assert.equal(r.status, 0, r.stderr);
+  const ocDir = join(f.home, '.config', 'opencode');
+  const cfgPath = join(ocDir, 'opencode.json');
+  const cfg = JSON.parse(readFileSync(cfgPath, 'utf8'));
+  cfg.mcp['carlos-flow'].command = [process.execPath, join(f.root, 'missing-old', 'src', 'index.js')];
+  writeFileSync(cfgPath, JSON.stringify(cfg, null, 2) + '\n');
+  const beforeCfg = readFileSync(cfgPath, 'utf8');
+  const run = (argv) => spawnSync(process.execPath, [cli, ...argv], { cwd: f.root, env: f.env, encoding: 'utf8', windowsHide: true, timeout: 120000 });
+  r = run(['refresh']);
+  assert.equal(r.status, 0, r.stderr + r.stdout);
+  const out = JSON.parse(r.stdout);
+  assert.equal(out.ok, true);
+  assert.ok(out.hosts.includes('opencode'));
+  assert.ok(out.backed_up >= 1);
+  assert.ok(out.manifest && existsSync(out.manifest));
+  const manifest = JSON.parse(readFileSync(out.manifest, 'utf8'));
+  assert.equal(manifest.kind, 'carlos-config-backup');
+  assert.ok(manifest.entries.some((e) => e.from === cfgPath));
+  const afterCmd = JSON.parse(readFileSync(cfgPath, 'utf8')).mcp['carlos-flow'].command;
+  assert.ok(afterCmd.some((p) => typeof p === 'string' && /(?:index\.js|mcp-start\.mjs)$/.test(p)), JSON.stringify(afterCmd));
+  assert.notEqual(afterCmd[afterCmd.length - 1], join(f.root, 'missing-old', 'src', 'index.js'));
+  r = run(['restore-configs', out.manifest]);
+  assert.equal(r.status, 0, r.stderr + r.stdout);
+  assert.equal(readFileSync(cfgPath, 'utf8'), beforeCfg);
+  assert.equal(JSON.parse(r.stdout).ok, true);
+
+  // 未配置 Carlos 的宿主不得被 refresh 误改；已配置的 WorkBuddy 必须被发现
+  const f2 = fixture();
+  const oc2 = join(f2.home, '.config', 'opencode');
+  mkdirSync(oc2, { recursive: true });
+  const plainCfg = join(oc2, 'opencode.json');
+  writeFileSync(plainCfg, '{"mcp":{"other":{"type":"local","command":["node","x.js"]}}}\n');
+  const plainBefore = readFileSync(plainCfg, 'utf8');
+  mkdirSync(join(f2.home, '.codex'), { recursive: true });
+  writeFileSync(join(f2.home, '.codex', 'hooks.json'), '{}\n');
+  const r2 = spawnSync(process.execPath, [cli, 'refresh'], { cwd: f2.root, env: f2.env, encoding: 'utf8', windowsHide: true, timeout: 120000 });
+  assert.equal(r2.status, 0, r2.stderr + r2.stdout);
+  const out2 = JSON.parse(r2.stdout);
+  assert.deepEqual(out2.hosts, [], '无 Carlos 配置的宿主不应进入 refresh');
+  assert.equal(out2.backed_up, 0);
+  assert.equal(readFileSync(plainCfg, 'utf8'), plainBefore);
+
+  const wbDir = join(f.home, '.workbuddy', 'plugins', 'marketplaces', 'workbuddy-plugins-local', 'carlos-flow');
+  mkdirSync(wbDir, { recursive: true });
+  writeFileSync(join(wbDir, 'package.json'), JSON.stringify({ name: 'carlos-flow', version: '1.0.0' }));
+  const r3 = spawnSync(process.execPath, [cli, 'refresh'], { cwd: f.root, env: f.env, encoding: 'utf8', windowsHide: true, timeout: 120000 });
+  assert.equal(r3.status, 0, r3.stderr + r3.stdout);
+  const out3 = JSON.parse(r3.stdout);
+  assert.ok(out3.hosts.includes('workbuddy'), JSON.stringify(out3.hosts));
+  assert.ok(out3.refreshed.includes('workbuddy'), JSON.stringify(out3.results));
+  assert.ok(out3.manifest && existsSync(out3.manifest));
+});
