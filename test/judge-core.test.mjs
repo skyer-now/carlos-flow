@@ -404,13 +404,31 @@ test('写前：scratch 与文档不打扰；读类工具不处理；未知目标
   assert.equal(snap.readManifest('c1', env).some((e) => /Temp|tmp/i.test(e.orig) && e.orig.endsWith('a.js')), false)
 })
 
-test('写前：受管 agent（executor）不由判定核心拦，只记账', () => {
+test('写前：受管 agent（carlos / executor）同样受凭证、门禁状态、越界与危险命令约束', () => {
   const { env } = mkEnv()
   const proj = mkProject()
   const cred = path.join(proj, '.env'); fs.writeFileSync(cred, 'K=1')
   core.onUserMessage({ env, sid: 'c1', platform: 'test', text: '开始' })
-  const r = before(env, proj, { agent: 'executor', tool: 'write', input: { path: cred, content: 'x' } })
-  assert.equal(r.action, 'allow')
+  for (const agent of ['carlos', 'executor']) {
+    const r = before(env, proj, { agent, sid: 'c1', tool: 'write', input: { path: cred, content: 'x' } })
+    assert.equal(r.action, 'nag', agent + ' 必须仍被凭证减速带拦下')
+    assert.equal(r.code, 'credential_write')
+    const danger = before(env, proj, { agent, sid: 'c1', tool: 'shell', input: { command: 'git push origin main' } })
+    assert.equal(danger.action, 'nag', agent + ' 必须仍被危险命令拦下')
+    assert.equal(danger.code, 'danger_shell')
+  }
+  // 受管 agent 在有效任务卡 scope 外写入同样被越界拦下
+  const cardDir = path.join(env.CARLOS_FLOW_HOME, 'gate-state', 'runs', 'c1-card')
+  fs.mkdirSync(cardDir, { recursive: true })
+  fs.writeFileSync(path.join(cardDir, 'state.json'), JSON.stringify({
+    card_ts: Date.now(), card: { scope: ['app.js'], env: { project: proj }, goal: 'g' },
+  }))
+  const outside = before(env, proj, { agent: 'executor', sid: 'c1-card', tool: 'write', input: { path: path.join(proj, 'other.js'), content: 'x' } })
+  assert.equal(outside.action, 'nag')
+  assert.equal(outside.code, 'scope_violation')
+  // observe=true 仍只记账不拦截
+  const observed = before(env, proj, { agent: 'executor', sid: 'c1', observe: true, tool: 'write', input: { path: cred, content: 'x' } })
+  assert.equal(observed.action, 'allow')
   assert.equal(ledger.readLedger('c1', env).length, 1)
 })
 

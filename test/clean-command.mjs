@@ -114,6 +114,11 @@ r = run(["prune", "--test-residuals", "--apply", "--prefix", "p0-guard"]);
 check("18. 内置前缀内的更细前缀（p0-guard）仍可用",
   r.status === 0 && !existsSync(join(RUNS, "p0-guard")) && existsSync(join(RUNS, "root-real1")), (r.stderr || "").trim());
 
+r = run(["prune", "--help"]);
+check("19. prune --help 返回成功并打印用法", r.status === 0 && /--test-residuals/.test(r.stdout || "") && /--help/.test(r.stdout || ""), (r.stderr || "").trim());
+r = run(["clean", "--help"]);
+check("20. clean --help 兼容别名同样打印用法且不删文件", r.status === 0 && /--test-residuals/.test(r.stdout || "") && existsSync(join(RUNS, "root-real1")), (r.stderr || "").trim());
+
 try { rmSync(HOME, { recursive: true, force: true }); } catch {}
 console.log(`\n════ 结果: ${pass} 通过 / ${fail} 失败 ════`);
 process.exit(fail > 0 ? 1 : 0);

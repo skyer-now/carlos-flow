@@ -332,7 +332,7 @@ if (existsSync(CONFIG_PATH)) {
  */
 const COMPOUND_NOUN_PHRASES = [
   /开源实现/g, /技术实现/g, /功能实现/g, /架构实现/g, /如何实现/g, /怎么实现/g,
-  /方案设计/g, /系统设计/g, /设计方案/g, /重构计划/g, /修改建议/g, /更新说明/g,
+  /方案设计/g, /系统设计/g, /设计方案/g, /改造方案/g, /优化方案/g, /实现方案/g, /测试方案/g, /重构计划/g, /修改计划/g, /修改建议/g, /更新说明/g,
   // v3.6.1：“谁提交的/提交记录/发布说明”里的提交、发布是名词（查历史），不是要执行的动作。
   /(是谁|谁)(提交|修改|发布|更新|推送)/g, /(提交|修改|发布|更新|推送)(记录|历史|信息|说明|日志|人|者)/g,
   // “数据同步 / 同步机制”里的同步、“看看它的实现”里的实现都是名词，不是要执行的动作。
@@ -720,7 +720,15 @@ export function classifySideEffect(message, context = {}) {
   // 这种明确开发请求只因句中出现“评估”就被判只读（实测“评估”一词误杀 6 条）。
   const readOnlyAtHead = ro.some((w) => {
     const token = String(w).toLowerCase();
-    const at = s.indexOf(token);
+    let at = -1;
+    if (/^[\x00-\x7F]+$/.test(token)) {
+      // ASCII 只读词按词边界匹配：readme 里的 read、how-to 之外的子串不能当只读引导
+      const re = new RegExp(`(?<![a-z0-9])${token.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![a-z0-9])`, 'i');
+      const m = re.exec(s);
+      if (m) at = m.index;
+    } else {
+      at = s.indexOf(token);
+    }
     if (at < 0) return false;
     if (at < 8) return true;
     // 或该词所在的单个分句本身很短（≤该词长度+4），说明是纯提问而不是长指令里的插词
@@ -987,7 +995,7 @@ function classifyIntentKind(f) {
   if (f.isProgressQuery) return 'progress_query';
   if (f.nonCodeForm) return 'non_code';
   if (f.isShortConfirmation) return 'confirm_continue';
-  if (f.hasNegation && !f.hasReaffirm) return 'negated';
+  if (f.hasNegation && !f.hasReaffirm && !f.hasAffirmativeAction) return 'negated';
   const verbs = (f.matchedStrongMutating || []).length + (f.matchedHighRisk || []).length;
   if ((f.hasDiscussion || f.hasHypothesis || f.hasReadOnly) && verbs <= 1 && !f.hasReaffirm) return 'question';
   if (verbs > 0) return 'work';
@@ -1250,6 +1258,7 @@ class TriggerScorer {
         strongEntities: feats.strongEntityHits,
         nonCodeHits: feats.nonCodeHits,
         isShortConfirmation: feats.isShortConfirmation,
+        hasAffirmativeAction: feats.hasAffirmativeAction === true,
         isProgressQuery: feats.isProgressQuery
       };
     } catch (e) {

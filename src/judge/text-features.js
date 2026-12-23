@@ -78,7 +78,7 @@ const DISCUSSION_WORDS = ['讨论', '怎么看', '如何看', '你觉得', '解�
 const READONLY_WORDS = ['查看', '看看', '看一下', '看一眼', '读一下', '查一下', '统计一下', '调研一下', '分析一下目录', '目录结构', '日志', '阅读', '告诉我', '统计', '搜索', '问问', '请问', '请教', '复盘', 'grep', 'search', 'find', 'read'];
 
 // 祈使/请求口吻：明确在“请你做”而不是在聊。单独算一条触发证据（仍不够触发，只是不再被“证据不足封顶”压住）。
-const IMPERATIVE_CUE = /(帮我|帮忙|请(?!问|教|解释|说明|告诉|分析|讲)|麻烦|替我|直接|立即|马上|务必|必须|把[^，。,.]{1,20}(?:改|换|删|加|写|修|推|发|提|升级|替换|拆|重构)|please|could you|can you|go ahead|能不能(?:帮|给|把)|可不可以(?:帮|给|把))/i;
+const IMPERATIVE_CUE = /(帮我|帮忙|请(?!问|教|解释|说明|告诉|分析|讲)|麻烦|替我|给我(?:改|修|做|写|弄|处理|实现|调整|优化)|直接|立即|马上|务必|必须|把[^，。,.]{1,20}(?:改|换|删|加|写|修|推|发|提|升级|替换|拆|重构)|please|could you|can you|go ahead|能不能(?:帮|给|把)|可不可以(?:帮|给|把))/i;
 
 // 代码标识符（驼峰/下划线/函数调用）：getUser、fetch_user、foo()——出现即说明在谈代码对象。
 const CODE_IDENT_RE = /\b[a-z]+[A-Z][A-Za-z0-9]*\b|\b[a-z0-9]+_[a-z0-9_]+\b|\b\w+\(\)/;
@@ -86,9 +86,9 @@ const CODE_IDENT_RE = /\b[a-z]+[A-Z][A-Za-z0-9]*\b|\b[a-z0-9]+_[a-z0-9_]+\b|\b\w
 // ============ 改动动词（分强弱两档）============
 // 强改动动词：本身就明确表示“要改东西”。
 const STRONG_MUTATING_WORDS = [
-  '修复', '修改', '改一下', '重构', '新增', '添加', '实现', '写个', '写一个', '替换', '升级', '加个', '加一行', '加几行',
+  '修复', '修改', '改一下', '改下', '改改', '重构', '新增', '添加', '实现', '写个', '写一个', '替换', '升级', '加个', '加一行', '加几行',
   '创建', '新建', '迁移', '补充', '补齐', '解决', '改成', '改为', '换成', '接入', '落地', '拆分', '抽离', '封装', '重写', '改造',
-  '修一下', '修掉', '改掉', '回滚', '部署',
+  '修一下', '修掉', '改掉', '改好', '修好', '回滚', '部署',
   'fix', 'refactor', 'implement', 'add', 'create', 'rename', 'replace', 'bump', 'upgrade', 'patch', 'migrate', 'rewrite', 'deploy'
 ];
 
@@ -137,7 +137,7 @@ const STRONG_CODE_ENTITY_WORDS = [
 ];
 
 // 强代码文件后缀：`foo.js`、`src/a.ts`、`package.json`
-const CODE_FILE_EXT = /\b[\w-]+\.(?:js|mjs|cjs|jsx|ts|tsx|py|go|rs|java|kt|swift|c|cc|cpp|h|hpp|cs|php|rb|sh|ps1|sql|json|yaml|yml|toml|vue|css|html)\b/i;
+const CODE_FILE_EXT = /\b[\w-]+\.(?:js|mjs|cjs|jsx|ts|tsx|py|go|rs|java|kt|swift|c|cc|cpp|h|hpp|cs|php|rb|sh|ps1|cmd|bat|sql|json|yaml|yml|toml|vue|css|html)\b/i;
 
 // 弱代码实体：工程里常见，但在非工程语境里同样常见（“功能/模块/脚本/文档/配置/版本/目录”）。
 // 只作为触发证据，**不**能豁免非代码形态抑制；脚本仅在没有非代码形态词时才算（视频脚本/话术脚本不是代码）。
@@ -155,10 +155,15 @@ const PROGRESS_FAIL_CUE = /(报错|失败|没变|没改|不对|错了|坏了|崩
 const EXPLICIT_WORKFLOW_WORDS = ['carlos', '任务卡', '派发', '子代理', 'dispatch', 'executor', 'auditor'];
 
 // 短确认（“就这么干/继续/选 A/ok go ahead”）：只有存在方案语境才有意义。
-const SHORT_CONFIRM_RE = /^(?:就这么干|就按这个来|按你说的改|按方案来|按这个方案处理|按你建议的来|按计划来|选方案\s*[a-zA-Z0-9]|直接改吧|好的?[，,]?\s*开始吧|可以[，,]?\s*开始吧|选\s*[a-zA-Z0-9]|继续|开始吧|开始搞吧|搞起|搞吧|动手吧|上吧|照做|行[，,]?\s*做吧|做吧|没问题[，,]?\s*(?:开始|做|改)?吧?|同意|批准|ok[ ,.!]*(?:go ahead|proceed|do it)?|yes[ ,.!]*(?:do it|proceed|please)?|go ahead|proceed)[。.!！~\s]*$/i;
+const SHORT_CONFIRM_RE = /^(?:就这么干|就按这个来|按你说的改|按方案来|按这个方案处理|按你建议的来|按计划来|选方案\s*[a-zA-Z0-9一二三四五六七八九十]+|直接改吧|好的?[，,]?\s*开始吧|可以[，,]?\s*开始吧|选\s*[a-zA-Z0-9一二三四五六七八九十]+|继续|开始吧|开始搞吧|搞起|搞吧|动手吧|上吧|照做|行[，,]?\s*做吧|做吧|没问题[，,]?\s*(?:开始|做|改)?吧?|同意|批准|ok[ ,.!]*(?:go ahead|proceed|do it)?|yes[ ,.!]*(?:do it|proceed|please)?|go ahead|proceed)[。.!！~\s]*$/i;
+// 真实对话里的方案选择（“用 uiautomation + 方案 B”“用方案1吧”“就按方案 B”）：必须同时存在方案语境，
+// 无语境时仍按普通短句低分，不会仅因出现“方案”就开卡。
+const SHORT_CONFIRM_SELECTION_RE = /^(?:(?:用|采用|选|就|按|按照|照)[^，。！？；\n]{0,48}?(?:方案|选项)\s*[A-Za-z0-9一二三四五六七八九十]+[^，。！？；\n]{0,16}|(?:方案|选项)\s*[A-Za-z0-9一二三四五六七八九十]+(?:吧|就行|即可|可以|开始|直接|做|改)?)[。.!！~\s]*$/i;
+// 日常口语里的接续短句（“改下”“可以”“在试试”“你你全部测试下”）：只有上一轮确实给了方案/改动建议时才算确认。
+const SHORT_CONFIRM_TERSE_RE = /^(?:(?:改下|改一下|修改下|修改一下|调整下|调整一下|优化下|优化一下|修复下|修复一下|改改|弄下|弄一下|处理下|处理一下|更新下|更新一下)|(?:再|在|重新)?(?:试试?|试一下|试下)(?:看)?|你{0,3}(?:先|就|再|在)?(?:全部|全都|都|全|挨个)?(?:测试|测|验证)(?:一下|下|一?遍|试试?看?)?|(?:那|那就|先|再)?(?:跑|执行|走)(?:一下|一个|下|一遍)?(?:完整|整个)?(?:全流程|流程)(?:[^，。！？]{0,16})?(?:试试?看?)?)(?:[吧呗了呀啊])?[。.!！~\s]*$/i;
 
 // 方案/计划语境标记（用于只靠 recentMessages 推断“上一轮是否真有方案”）
-const PROPOSAL_MARKER_RE = /(方案|建议|计划|我(?:将|会|来|打算|准备)|准备(?:去)?(?:改|修|重构|新增)|需要(?:改|修改|调整|改动)|涉及|将(?:会)?(?:修改|重构|新增|改)|是否(?:执行|继续|开始|立即)|要不要我|可以吗|你看|proceed\??|shall i|i will|i'll|plan:|选哪个|已完成\s*\d+\s*\/\s*\d+|剩下.{0,30}(?:没|未)改|还没改|未完成)/i;
+const PROPOSAL_MARKER_RE = /(方案|建议|计划|我(?:将|会|来|打算|准备)|准备(?:去)?(?:改|修|重构|新增)|需要(?:改|修改|调整|改动)|涉及|将(?:会)?(?:修改|重构|新增|改)|是否(?:执行|继续|开始|立即)|要不要我|可以吗|你看|proceed\??|shall i|i will|i'll|plan:|选哪个|需要你确认|还需要我|下一步.{0,30}(?:确认|选择|执行)|已完成\s*\d+\s*\/\s*\d+|剩下.{0,30}(?:没|未)改|还没改|未完成)/i;
 
 
 /**
@@ -178,13 +183,13 @@ function hasNegationWord(low) {
 /**
  * 只靠 recentMessages 推断“方案语境”（宿主没有 proposal 字段时的唯一真实来源）。
  *
- * 保守规则：只看最近 2 条；必须同时出现 ① 方案/计划/继续类标记 ② 改动动词或代码路径/强代码实体，
+ * 保守规则：看最近 5 条（最新优先）；必须同时出现 ① 方案/计划/继续类标记 ② 改动动词或代码路径/强代码实体，
  * 才认为存在方案语境；任何一项缺失都返回 null（不乱造授权）。
  * 注意：recentMessages 只用于“触发判断”，**不是修改授权**，这里推断出的方案绝不进入任务卡 scope。
  */
 export function inferProposalFromRecent(recentMessages) {
   if (!Array.isArray(recentMessages) || recentMessages.length === 0) return null;
-  const tail = recentMessages.slice(-2).map((t) => String(t || '')).filter(Boolean).reverse();
+  const tail = recentMessages.slice(-5).map((t) => String(t || '')).filter(Boolean).reverse();
   for (const text of tail) {
     if (!PROPOSAL_MARKER_RE.test(text)) continue;
     const { clean, extractedPaths } = preprocessText(text);
@@ -239,6 +244,56 @@ export function detectTaskForm(text) {
   };
 }
 
+// 独立出现的“改/弄”（如“只改 src/a.js”“改这个文件”）：排除“改进/改善/改下/改好”等已由词表覆盖或非改动的词。
+const BARE_EDIT_RE = /(?:^|[，,。；;：:\s]|只|先|再|请|帮我|给我|麻烦|把|能|可以|直接|立即|马上)(?:改|弄)(?![变进善错天期名正装动下一成掉好为])/i;
+const ACTION_NOUN_RE = /(?:改造|修改|优化|设计|重构|实现|测试|验证|升级|迁移|更新|发布|开发|研发)(?:方案|计划|建议|思路|步骤|说明|清单|指南|文档|报告)/gi;
+
+function clauseNegationIndex(clause) {
+  let best = -1;
+  const low = String(clause || '').toLowerCase();
+  for (const w of NEGATION_WORDS) {
+    let idx = -1;
+    if (w === '别') {
+      const m = /(?<![特区差分辨类个性告道识离国级派惜送])别(?!人|的|处|致|扭|墅|名|样|称|针)/.exec(low);
+      if (m) idx = m.index;
+    } else {
+      idx = low.indexOf(w.toLowerCase());
+    }
+    if (idx >= 0 && (best < 0 || idx < best)) best = idx;
+  }
+  return best;
+}
+
+function firstActionVerbIndex(clause) {
+  let best = -1;
+  for (const w of [...STRONG_MUTATING_WORDS, ...HIGH_RISK_WORDS]) {
+    const i = clause.indexOf(String(w).toLowerCase());
+    if (i >= 0 && (best < 0 || i < best)) best = i;
+  }
+  if (BARE_EDIT_RE.test(clause)) {
+    const i = clause.search(BARE_EDIT_RE);
+    if (i >= 0 && (best < 0 || i < best)) best = i;
+  }
+  return best;
+}
+
+/**
+ * 是否有肯定式改动分句（否定只作用于它所在分句里的后续动词）。
+ * 例：“修复这个 bug，不要提交”仍有肯定分句“修复这个 bug”；
+ * “先别改代码，给我一个改造方案”中的“改造方案”是名词短语，不算改动请求。
+ */
+function hasAffirmativeActionClause(low) {
+  const actionText = String(low || '').replace(ACTION_NOUN_RE, ' ');
+  const clauses = actionText.split(/[，,。；;！!？?\n]+|(?:但是|不过|然而|但|而是)/).map((c) => c.trim()).filter(Boolean);
+  for (const clause of clauses) {
+    const vi = firstActionVerbIndex(clause);
+    if (vi < 0) continue;
+    const ni = clauseNegationIndex(clause);
+    if (ni < 0 || vi < ni) return true;
+  }
+  return false;
+}
+
 /**
  * 提取文本多维语气与意图特征
  *
@@ -257,11 +312,14 @@ export function extractTextFeatures(text, recentMessages = [], proposalSummary =
   const hasDiscussion = DISCUSSION_WORDS.some((w) => matchWordBoundary(low, w));
   const hasReadOnly = READONLY_WORDS.some((w) => matchWordBoundary(low, w));
 
-  // 2. 改动动词命中计数（强/弱分开）
+  // 2. 改动动词命中计数（强/弱分开）；“只改 a.js/改这个文件”的裸“改”也算强改动
   const matchedStrongMutating = STRONG_MUTATING_WORDS.filter((w) => matchWordBoundary(low, w));
   const matchedWeakMutating = WEAK_MUTATING_WORDS.filter((w) => matchWordBoundary(low, w));
+  // 裸“改/弄”属于弱动词：有路径/强实体等第二证据才抬到触发线，避免“直接改吧”无上下文误触
+  if (BARE_EDIT_RE.test(low) && !matchedStrongMutating.includes('改') && !matchedWeakMutating.includes('改')) matchedWeakMutating.push('改');
   const matchedMutating = [...matchedStrongMutating, ...matchedWeakMutating];
   const matchedHighRisk = HIGH_RISK_WORDS.filter((w) => matchWordBoundary(low, w));
+  const hasAffirmativeAction = hasAffirmativeActionClause(low);
 
   // 3. 转折反转（如：“先别推送，但是请把这个 bug 修复掉”）
   const hasReaffirm = /(?:但是|不过|然而|但|反而|还是把|请把|请先).*?(?:修复|修改|改|实现|重构|fix|refactor)/i.test(low);
@@ -283,7 +341,7 @@ export function extractTextFeatures(text, recentMessages = [], proposalSummary =
     matchedStrongMutating.length === 0 && matchedHighRisk.length === 0;
 
   // 6. 短指令多轮接续意图（“就这么干”、“选A”、“可以，开始吧”、“ok go ahead”、“继续”……）
-  const isShortConfirmation = SHORT_CONFIRM_RE.test(clean);
+  const isShortConfirmation = SHORT_CONFIRM_RE.test(clean) || SHORT_CONFIRM_SELECTION_RE.test(clean) || SHORT_CONFIRM_TERSE_RE.test(clean);
 
   // 7. 方案语境：显式摘要优先；否则只从 recentMessages 保守推断
   const inferred = (proposalSummary && proposalSummary.hasProposal) ? proposalSummary : inferProposalFromRecent(recentMessages);
@@ -324,6 +382,7 @@ export function extractTextFeatures(text, recentMessages = [], proposalSummary =
     matchedHighRisk,
     hasReaffirm,
     isShortConfirmation,
+    hasAffirmativeAction,
     isEmotionalDoubt,
     isQuotingDangerous,
     // v3.6.1 任务形态特征
@@ -400,8 +459,9 @@ export function scoreIntentLinear(features, proposalSummary = null) {
     }
   }
 
-  // 否定/假设/讨论/只读强烈抑制
-  if (features.hasNegation && !features.hasReaffirm) {
+  // 否定/假设/讨论/只读强烈抑制：否定只抑制没有肯定改动分句的整句请求
+  // （“不要提交，但请修复 bug”/“修复 bug，不要提交”仍应识别为改动请求）
+  if (features.hasNegation && !features.hasReaffirm && !features.hasAffirmativeAction && !confirmWithProposal) {
     logit -= 4.0;
   }
   if (features.hasHypothesis && strong + weak === 0) {

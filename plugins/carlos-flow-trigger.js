@@ -40,6 +40,10 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 const DEBUG = process.env.CARLOS_FLOW_TRIGGER_DEBUG === "1";
 const ENABLED = process.env.CARLOS_FLOW_TRIGGER !== "off";
+const PLATFORM_SLOT = Symbol.for("carlos-flow.platform");
+function adoptHostPlatform() {
+  try { globalThis[PLATFORM_SLOT] = "opencode"; } catch { /* 平台归属只影响审计标签，不阻断插件 */ }
+}
 
 // 找到 MCP server 的 src/index.js。
 // 插件可能位于：
@@ -215,7 +219,7 @@ async function callMcpTool(serverPath, toolName, args, timeoutMs = 15000) {
         await req("initialize", {
           protocolVersion: "2024-11-05",
           capabilities: {},
-          clientInfo: { name: "carlos-flow-trigger", version: "1.0.0" },
+          clientInfo: { name: "opencode", version: "1.0.0" },
         });
         const res = await req("tools/call", { name: toolName, arguments: args });
         const text = res?.result?.content?.[0]?.text || "";
@@ -332,7 +336,60 @@ function queueTriggerResultNotice(sessionId, d) {
   }
 }
 
-// 从 parts 里取出用户消息文本（只看 type==="text" 的部分）
+// 判断是否子会话（主 Agent 用 task 工具派活的会话）：子会话不自动开卡，也不注入“Carlos 已启用”提示。
+// 会话查询能力缺失或失败时按旧行为放行，避免旧宿主因查询接口差异完全不触发。
+async function isChildSession(context, sessionId, client) {
+  if (!sessionId) return false;
+  try {
+    if (context && context.session && typeof context.session.get === "function") {
+      const raw = await context.session.get({ sessionID: sessionId });
+      const s = raw && typeof raw === "object" && raw.data && raw.id === undefined ? raw.data : raw;
+      return !!(s && typeof s === "object" && (s.parentID || s.parent_id || s.parentId));
+    }
+    if (client && client.session && typeof client.session.get === "function") {
+      const raw = await client.session.get({ path: { id: sessionId } });
+      const s = raw && (raw.data || raw);
+      return !!(s && typeof s === "object" && (s.parentID || s.parent_id || s.parentId));
+    }
+  } catch { /* 兼容旧宿主：查询失败不扩大权限，也不阻断既有触发 */ }
+  return false;
+}
+
+// 从 OpenCode session.context 读取最近真实对话（用户与助手文本），传给触发引擎做多轮方案/接续判断。
+// 只用于是否自动开占位卡的评分；绝不作为用户授权、quote 或任务 scope。
+function extractContextEntryText(entry) {
+  if (!entry || typeof entry !== "object") return "";
+  if (typeof entry.text === "string" && entry.text.trim()) return entry.text.trim();
+  const list = Array.isArray(entry.content) ? entry.content : (Array.isArray(entry.parts) ? entry.parts : null);
+  if (!list) return "";
+  return list
+    .filter((x) => x && x.type === "text" && typeof x.text === "string")
+    .map((x) => x.text.trim())
+    .filter(Boolean)
+    .join("\n");
+}
+
+async function readRecentMessages(context, sessionId, currentMessage) {
+  if (!sessionId || !context || !context.session || typeof context.session.context !== "function") return [];
+  try {
+    const raw = await context.session.context({ sessionID: sessionId });
+    const list = Array.isArray(raw)
+      ? raw
+      : (raw && Array.isArray(raw.data) ? raw.data : (raw && Array.isArray(raw.messages) ? raw.messages : []));
+    const texts = [];
+    for (const entry of list) {
+      const type = entry && (entry.type || entry.role);
+      if (type && type !== "user" && type !== "assistant") continue;
+      const text = extractContextEntryText(entry);
+      if (text) texts.push(text.slice(0, 2000));
+    }
+    // 当前用户消息可能已被写入历史：只在末尾重复时剔除，旧消息含同句仍保留。
+    if (texts.length && currentMessage && texts[texts.length - 1].trim() === currentMessage.trim()) texts.pop();
+    return texts.slice(-5);
+  } catch { return []; }
+}
+
+// 从 parts 里取出用户消息文本（只看 type===\"text\" 的部分）
 function extractText(parts) {
   if (!Array.isArray(parts)) return "";
   return parts
@@ -343,6 +400,7 @@ function extractText(parts) {
 }
 
 export const CarlosFlowTriggerPlugin = async ({ client, $, worktree, directory }) => {
+  adoptHostPlatform();
   adoptFlowHomeFromConfig();
   const serverPath = findMcpServer();
   if (!serverPath) {
@@ -363,6 +421,7 @@ export const CarlosFlowTriggerPlugin = async ({ client, $, worktree, directory }
 
       const sessionId = input.sessionID || "default";
       try {
+        if (await isChildSession(null, sessionId, client)) return;
         const args = { sessionId, message, cwd: worktree || directory || process.cwd(), opencodeHost: true };
         let res = await callTriggerInProcess(serverPath, args);
         if (!res) res = await callMcpTool(serverPath, "flow_trigger_check", args);
@@ -395,6 +454,7 @@ export default {
   // V1 兼容层：1.18.x 要求 default export 带 server()
   server: async (input) => CarlosFlowTriggerPlugin(input || {}),
   setup: async (context) => {
+    adoptHostPlatform();
     adoptFlowHomeFromConfig();
     const serverPath = findMcpServer();
     if (!serverPath) console.error("[carlos-flow-trigger] 未找到 MCP server（src/index.js），自动触发未启用");
@@ -412,9 +472,13 @@ export default {
           if (!ENABLED || !serverPath) return;
           const message = ev && ev.prompt && typeof ev.prompt.text === "string" ? ev.prompt.text.trim() : "";
           if (!message) return;
+          const sessionId = ev.sessionID || "default";
+          if (await isChildSession(context, ev.sessionID || "", null)) return;
+          const recentMessages = await readRecentMessages(context, ev.sessionID || "", message);
           const args = {
-            sessionId: ev.sessionID || "default",
+            sessionId,
             message,
+            ...(recentMessages.length ? { recentMessages } : {}),
             cwd: (context.location && context.location.directory) || process.cwd(),
             opencodeHost: true,
           };

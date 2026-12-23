@@ -97,7 +97,7 @@ carlos-flow init --all
 
 生成的 `carlos-mcp.json` 使用标准 stdio：`command` 为当前 Node 可执行文件，`args` 直接指向包内 `src/index.js`，不是 Bridge 入口。`init` 不启动 Bridge、不生成令牌、不写全局宿主配置；已有 `carlos-flow` 条目与 Markdown 规则文件保留原字节。仅接受严格 JSON 的显式 `mcpServers` / `servers` 容器；不能据此推断任意宿主原生 schema。`--all` 只对已存在的可靠标记（`.cursor` 普通目录，或 `~/.config/opencode` 普通目录）尝试合并，否则仅通用导出。规则文件只是提示，不保证所有工具自动加载。
 
-`carlos-flow init --target opencode` 是原生安装：把 MCP 合并进 `~/.config/opencode/opencode.json`（先备份、只增不删、保留用户其它键），把 judge / trigger 两个插件复制到 `~/.config/opencode/plugins/`，并写一份安装标记。它只补缺失的安全兜底规则（凭证文件、强推、硬重置、`git clean` 设为 `ask`），用户已有的值一律不覆盖；插件正常时由插件改判、不弹窗，插件没加载时才弹原生确认。
+`carlos-flow init --target opencode` 是原生安装：把 MCP 合并进 `~/.config/opencode/opencode.json`（先备份、只增不删、保留用户其它键），把 judge / trigger 两个插件复制到 `~/.config/opencode/plugins/`，并写一份安装标记。它只补缺失的安全兜底规则（凭证文件、强推、硬重置、`git clean` 设为 `ask`），用户已有的值一律不覆盖；插件正常时由插件改判、不弹窗，插件没加载时才弹原生确认。升级包后请重跑 `carlos-flow init --target opencode` 并重启 OpenCode：`carlos-flow doctor` 会比较当前包与已安装插件的实际内容及安装标记版本，发现漂移时提示刷新；同时会告警未受管理的遗留 `requirement-gate.js` 插件和旧版 OpenCode/Kimi 技能文件。确认无需旧插件后，可用 `carlos-flow init --target opencode --retire-legacy` 将已识别签名的旧插件备份移出（不删除旧技能，避免误伤其它宿主）。若现有配置是 `opencode.jsonc`（或 json 与 jsonc 并存），init 不会改写或另建配置，但仍会刷新 judge/trigger 插件、安装标记与托管命令，并返回 `ok:false`、`config_skipped` 与手动合并说明（退出码 1），请手动把 `carlos-flow` 条目合并进 jsonc 后再重启。
 
 `claude-code` 与 `kimi` 两个目标会把**当前 node 的绝对路径**和钩子脚本路径写进宿主配置，并先生成带时间戳的备份；重复执行是幂等的。`claude` 是 Claude Desktop 的旧目标，仍然只做通用导出，不等同原生安装。
 
@@ -122,7 +122,7 @@ carlos-flow flow_status '{"sessionId":"test"}'
 
 | 宿主 | 门禁深度 | 状态 |
 |---|---|---|
-| **OpenCode** | 插件进程内判定（减速带 + 写前拦截） | ✅ 原生安装，实机回归通过 |
+| **OpenCode** | 插件进程内判定（所有非免检 agent：凭证/门禁状态/越界/危险命令拦截 + 回合末检查） | ✅ 原生安装，实机回归通过 |
 | **Claude Code (CLI)** | PreToolUse 钩子硬阻断 | ✅ `init --target claude-code` 已实现，测试通过 |
 | **Kimi CLI** | PreToolUse 退出码 2 物理阻断 | ✅ `init --target kimi` 已实现，测试通过 |
 | **Cindy** | 工具执行后旁听记账 + 出口改写 | ✅ 可用；**旁听发生在执行之后，不能事前拦截** |
@@ -570,7 +570,7 @@ CI 与发布在 `windows-latest`、`ubuntu-latest`、`macos-15-intel` 上执行�
 
 ### 0. 智能判定：该审核时审核，不该审核时不打扰 (v3.5.0)
 * **要解决的问题**：以前要么靠用户手敲「门禁」，要么把所有改动一律拦住——前者漏审，后者拖慢日常开发。v3.5.0 新增判定核心（`src/judge/`，纯函数 + 本地账本，不用大模型），按**这次交互的真实风险**决定审不审：
-  * **写前减速带（硬性确认门禁）**（对非受管 agent，如 OpenCode 的 build）：写凭证类文件、执行破坏性或对外发布命令（`git push`、`npm publish`、递归删除等）时拦下该次调用，错误信息里附一个**随机确认码**（绑定会话 + 操作目标 + 有效期，默认 10 分钟）。**只有用户本人在对话里回复「确认 <确认码>」**（经 OpenCode 的 prompt 钩子转交）才算确认，之后原样重试**仅放行原操作一次**；未确认前重试仍被拦截，Agent 经工具调用自报确认文本无效，换会话、过期、旧码也都无效。临时目录、文档、读取类工具不打扰；改动规模明显升级且没有任务卡的情形默认只记录（`shadow`），待实测校准后再开。
+  * **写前减速带（硬性确认门禁）**（适用于所有未由用户本人开启免检的 agent，包括 OpenCode 的 build 与受管的 carlos/executor）：写凭证类文件、执行破坏性或对外发布命令（`git push`、`npm publish`、递归删除等）时拦下该次调用，错误信息里附一个**随机确认码**（绑定会话 + 操作目标 + 有效期，默认 10 分钟）。**只有用户本人在对话里回复「确认 <确认码>」**（经 OpenCode 的 prompt 钩子转交）才算确认，之后原样重试**仅放行原操作一次**；未确认前重试仍被拦截，Agent 经工具调用自报确认文本无效，换会话、过期、旧码也都无效。临时目录、文档、读取类工具不打扰；改动规模明显升级且没有任务卡的情形默认只记录（`shadow`），待实测校准后再开。
   * **回合末检查点**（确定性、无大模型、秒级）：只报**本轮新引入**的问题——语法错误（对比改动前快照，原来就坏的不算）、你在 `judge.json` 里为项目配置的验证命令、超出当前任务卡 scope 的改动、凭证文件被改。通过则**完全静默**，有问题才反馈：OpenCode 里作为系统消息交给模型当场修复；Cindy 里追加到回复末尾（默认只记录，见下）。
   * **情绪姿态**：质问式追问、「刚才的结果对不对」这类明确审核请求、对「让我自己测试」的抱怨，会把本会话姿态收紧若干轮（阈值更低、上一轮未审文件一并检查）；表达不清的抱怨（「讲清楚」）不会被误当成要审代码。**只会收紧，永远不会放宽。**
   * **漏审兜底**：账本有缺口（解析不到写入目标、沙箱里直接写文件）时按「需要审」处理而不是放过；回合末检查失败且注入次数用尽时，记为未解决，下一条用户消息时提醒一次；判定核心自己出错只记降级事件并放行，不阻塞你。

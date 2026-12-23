@@ -13,7 +13,7 @@ import path from 'node:path'
 import vm from 'node:vm'
 import { startMcpClient } from './_mcp-client.mjs'
 
-const { createCatalog, createExternalCatalog, EXTERNAL_TOOL_NAMES, FACADE_ACTIONS } =
+const { createCatalog, createExternalCatalog, EXTERNAL_TOOL_NAMES, FACADE_ACTIONS, FACADE_LOCAL_ACTIONS } =
   await import('../src/handlers/catalog.js')
 
 const MCP_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'carlos-surface-'))
@@ -133,11 +133,11 @@ describe('阶段三 · 四门面收敛', () => {
     }
   })
 
-  it('门面 schema 的 action 枚举与路由表一致', () => {
+  it('门面 schema 的 action 枚举与路由表（含本地元动作）一致', () => {
     const tools = createExternalCatalog(() => {})
     for (const tool of tools) {
       const enumValues = tool.inputSchema.properties.action.enum
-      const mapped = Object.keys(FACADE_ACTIONS[tool.name])
+      const mapped = [...Object.keys(FACADE_ACTIONS[tool.name]), ...(FACADE_LOCAL_ACTIONS[tool.name] || [])]
       assert.deepEqual([...enumValues].sort(), [...mapped].sort(), `${tool.name} 的 action 枚举与路由表不一致`)
     }
   })

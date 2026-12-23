@@ -57,6 +57,7 @@ import {
 } from '../card.js'
 import { staleCardMessage } from './gate-helpers.js'
 import { attachFlowCard, buildTaskCard } from '../flow-cards.js'
+import { resolveLocale, tr } from '../i18n.js'
 import { hostForInsights } from '../insights-runtime.js'
 import { recommendAcceptance } from '../acceptance-map.js'
 
@@ -993,18 +994,17 @@ const TOOLS = [
         const verifyMissing =
           card.kind !== 'doc' &&
           !(card.verify && typeof card.verify.cmd === 'string' && card.verify.cmd.trim())
+        const locale = resolveLocale(a, state)
         const advisories = []
         if (nonGitWorkspace && card.kind !== 'doc')
-          advisories.push(
+          advisories.push(tr(locale, 'gate.advisory.no_git',
             '当前目录不是 Git 仓库：越界判定与验证指纹都以仓库根为基准，' +
               '请先 git init && git add -A && git commit（或改用 kind:"doc" 文档卡），' +
-              '否则 flow_check_scope / flow_verdict 会以「Git 工作区检查异常」拒绝。',
-          )
+              '否则 flow_check_scope / flow_verdict 会以「Git 工作区检查异常」拒绝。'))
         if (verifyMissing)
-          advisories.push(
+          advisories.push(tr(locale, 'gate.advisory.verify_missing',
             '这张卡没有 verify.cmd：后续 carlos_verify(action:"run") 会直接拒绝，PASS 也无法成立；' +
-              '请重新提交任务卡并带上 verify: { cmd: "<可执行的验证命令>" }（例如 npm test / node test.js）。',
-          )
+              '请重新提交任务卡并带上 verify: { cmd: "<可执行的验证命令>" }（例如 npm test / node test.js）。'))
         const acceptanceRecommendations = card.kind === 'doc'
           ? []
           : recommendAcceptance({ flowHome: FLOW_HOME, cwd: scopeRoot || execDir || process.cwd(), limit: 3 })
@@ -1040,6 +1040,7 @@ const TOOLS = [
           pendingFields: activationPending,
           tier,
           nextStep: advisories.join(' '),
+          locale,
         }) : null))
       } catch (e) {
         return fail(e && e.message ? e.message : String(e))

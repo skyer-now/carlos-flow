@@ -2,7 +2,7 @@ import { TOOLS as gateTools } from './gate.js'
 import { TOOLS as verifyTools } from './verify.js'
 import { TOOLS as auditTools } from './audit.js'
 import { TOOLS as infraTools } from './infra.js'
-import { createFacadeTools, FACADE_ACTIONS } from './facade.js'
+import { createFacadeTools, FACADE_ACTIONS, FACADE_LOCAL_ACTIONS } from './facade.js'
 import { TOOLS as advisoryTools } from './advisory.js'
 import { TOOLS as judgeTools } from './judge.js'
 import { TOOLS as taskHandbookTools } from './task-handbook.js'
@@ -75,4 +75,4 @@ export function createExternalCatalog(callTool) {
 }
 
 export const EXTERNAL_TOOL_NAMES = Object.freeze(['carlos_task', 'carlos_verify', 'carlos_review', 'carlos_manage'])
-export { FACADE_ACTIONS }
+export { FACADE_ACTIONS, FACADE_LOCAL_ACTIONS }

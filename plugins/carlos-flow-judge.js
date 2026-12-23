@@ -2,8 +2,9 @@
 //
 // 做三件事（判定逻辑全部在 src/judge/，本文件只是把 OpenCode 的钩子接上去）：
 //   1. 用户消息（prompt 钩子）：识别情绪与明确的审核请求，只会把本会话姿态收紧；
-//   2. 工具调用前（execute.before 钩子）：非受管 agent 写凭证文件 / 执行破坏性或对外发布命令 /
-//      改动规模明显升级且没有任务卡时拦下。凭证写入与危险命令是硬门禁：错误信息附确认码，
+//   2. 工具调用前（permission.evaluate / execute.before 钩子）：所有未被用户免检的 agent（含 build、carlos、executor）
+//      写凭证文件 / 改门禁状态 / 越界写卡外文件 / 执行破坏性或对外发布命令 / 改动规模明显升级且没有任务卡时拦下。
+//      凭证写入、门禁状态、越界与危险命令是硬门禁：错误信息附确认码，
 //      只有用户本人回复「确认 <确认码>」（经 prompt 钩子）后，原样重试才放行一次；规模升级仅提示；
 //   3. 回合末（experimental.idle 钩子）：对本轮改动做确定性检查（新引入的语法错误、用户配置的验证命令），
 //      通过时完全静默，发现问题才把反馈作为一条系统消息交给模型，由模型当场修复。
@@ -11,7 +12,7 @@
 // 设计红线：
 //   · 只收紧、不放宽——配置缺失或损坏一律退回默认；
 //   · 本插件自己出任何错都只记降级事件并放行，绝不阻塞用户；
-//   · 不替代原有闸门（requirement-gate 管 carlos/executor 的硬拦），这里只管"其它 agent 的减速带"和回合末检查；
+//   · 不再依赖旧 requirement-gate 插件，也不因受管 agent 标记跳过凭证、门禁状态、越界与危险命令检查；
 //   · 默认只做减速带与回合末检查；规模升级默认只记录（shadow）。可在 ~/.carlos-flow/judge.json 调整模式。
 //
 // 环境变量：
@@ -37,12 +38,12 @@ const PKG_NAMES = ["carlos-flow"];
 const require = createRequire(import.meta.url);
 
 // 插件可能被复制到宿主配置目录；本地事件与后台启动必须从实际内核根目录加载。
-function recordUsage(tool, outcome, input = {}, files) {
+function recordUsage(tool, outcome, input = {}, files, blockKind) {
   const root = findRoot();
   if (!root) return;
   try {
     require(join(root, 'src', 'usage-events.cjs')).recordUsage({
-      tool: tool || 'unknown', outcome, platform: PLATFORM, input, files,
+      tool: tool || 'unknown', outcome, platform: PLATFORM, input, files, blockKind,
     });
   } catch { /* 本地事件失败不改变判定 */ }
   try {
@@ -59,6 +60,47 @@ function permissionUsageInput(ev) {
   return { files };
 }
 
+function permissionUsageTool(action) {
+  const a = String(action || '').toLowerCase();
+  if (a === 'shell' || a === 'bash') return 'shell';
+  if (a === 'edit' || a === 'write' || a === 'patch' || a === 'delete') return 'edit';
+  if (a === 'read') return 'read';
+  return null;
+}
+
+function blockKindFor(code) {
+  if (code === 'credential_write') return 'system_protected';
+  if (code === 'gate_state_write') return 'system_tamper';
+  if (code === 'scope_violation') return 'scope_violation';
+  if (code === 'danger_shell') return 'dangerous_shell';
+  return undefined;
+}
+
+// 读取 OpenCode JSON/JSONC（注释与尾随逗号）；失败返回 null，不阻断插件加载。
+function readJsoncConfig(file) {
+  try {
+    const text = readFileSync(file, "utf8").replace(/^\uFEFF/, "");
+    try { return JSON.parse(text); } catch { /* 可能含注释/尾随逗号 */ }
+    let out = "";
+    let inString = false;
+    let quote = "";
+    for (let i = 0; i < text.length; i++) {
+      const c = text[i], next = text[i + 1];
+      if (inString) {
+        out += c;
+        if (c === "\\") { if (i + 1 < text.length) out += text[++i]; continue; }
+        if (c === quote) inString = false;
+        continue;
+      }
+      if (c === '"' || c === "'") { inString = true; quote = c; out += c; continue; }
+      if (c === "/" && next === "/") { i += 2; while (i < text.length && text[i] !== "\n" && text[i] !== "\r") i++; if (i < text.length) out += text[i]; continue; }
+      if (c === "/" && next === "*") { i += 2; while (i < text.length && !(text[i] === "*" && text[i + 1] === "/")) i++; i++; continue; }
+      out += c;
+    }
+    return JSON.parse(out.replace(/,\s*([}\]])/g, "$1").replace(/^\uFEFF/, ""));
+  } catch { return null; }
+}
+
 /** 找到包根目录（含 src/judge/core.js 的那一层）。 */
 function findRoot() {
   const here = dirname(fileURLToPath(import.meta.url));
@@ -66,19 +108,20 @@ function findRoot() {
   if (process.env.CARLOS_FLOW_ROOT) candidates.push(resolve(process.env.CARLOS_FLOW_ROOT));
   if (process.env.CARLOS_FLOW_MCP_ROOT) candidates.push(resolve(process.env.CARLOS_FLOW_MCP_ROOT));
   // 宿主配置优先于本地副本：MCP 的启动参数通常指向 OpenCode 实际使用的内核根目录。
-  for (const cfg of [
-    join(process.env.XDG_CONFIG_HOME || join(homedir(), ".config"), "opencode", "opencode.json"),
-    join(homedir(), ".config", "opencode", "opencode.json"),
-    join(homedir(), "AppData", "Roaming", "opencode", "opencode.json"),
+  for (const dir of [
+    join(process.env.XDG_CONFIG_HOME || join(homedir(), ".config"), "opencode"),
+    join(homedir(), ".config", "opencode"),
+    join(homedir(), "AppData", "Roaming", "opencode"),
   ]) {
-    try {
-      const j = JSON.parse(readFileSync(cfg, "utf8").replace(/^﻿/, ""));
-      const cmd = j && j.mcp && j.mcp["carlos-flow"] && j.mcp["carlos-flow"].command;
+    for (const name of ["opencode.json", "opencode.jsonc"]) {
+      const j = readJsoncConfig(join(dir, name));
+      if (!j) continue;
+      const cmd = j.mcp && j.mcp["carlos-flow"] && j.mcp["carlos-flow"].command;
       const entry = Array.isArray(cmd) ? cmd.find((x) => typeof x === "string" && /(?:index\.js|mcp-start\.mjs)$/.test(x)) : null;
       if (entry) {
         candidates.push(/mcp-start\.mjs$/.test(entry) ? resolve(dirname(entry), '..', '..') : resolve(dirname(entry), '..'));
       }
-    } catch { /* 没有该配置：忽略 */ }
+    }
   }
   candidates.push(resolve(here, ".."));
   for (const name of PKG_NAMES) {
@@ -97,15 +140,16 @@ function findRoot() {
 
 // 状态目录及遥测运行环境对齐；显式宿主环境（包括空字符串）始终优先。
 function adoptFlowHomeFromConfig() {
-  const cfgs = [
-    join(process.env.XDG_CONFIG_HOME || join(homedir(), ".config"), "opencode", "opencode.json"),
-    join(homedir(), ".config", "opencode", "opencode.json"),
-    join(homedir(), "AppData", "Roaming", "opencode", "opencode.json"),
+  const dirs = [
+    join(process.env.XDG_CONFIG_HOME || join(homedir(), ".config"), "opencode"),
+    join(homedir(), ".config", "opencode"),
+    join(homedir(), "AppData", "Roaming", "opencode"),
   ];
-  for (const cfg of cfgs) {
-    try {
-      const j = JSON.parse(readFileSync(cfg, "utf8").replace(/^﻿/, ""));
-      const environment = j && j.mcp && j.mcp["carlos-flow"] && j.mcp["carlos-flow"].environment;
+  for (const dir of dirs) {
+    for (const name of ["opencode.json", "opencode.jsonc"]) {
+      const j = readJsoncConfig(join(dir, name));
+      if (!j) continue;
+      const environment = j.mcp && j.mcp["carlos-flow"] && j.mcp["carlos-flow"].environment;
       if (!environment || typeof environment !== 'object' || Array.isArray(environment)) continue;
       for (const [key, value] of Object.entries(environment)) {
         if (key === 'CARLOS_FLOW_HOME' || key.startsWith('CARLOS_FLOW_TELEMETRY') ||
@@ -114,7 +158,7 @@ function adoptFlowHomeFromConfig() {
         }
       }
       return;
-    } catch { /* 没有该配置：忽略 */ }
+    }
   }
 }
 
@@ -345,7 +389,7 @@ async function handleToolBefore(payload, cwd) {
     const r = core.onToolBefore({ sid, platform: PLATFORM, agent, cwd, mode, tool, input });
     log("tool.before", tool, r.action, r.code || "");
     const denied = r.action === "nag" && r.mode === "enforce";
-    recordUsage(tool, denied ? 'deny' : 'allow', usageInput);
+    recordUsage(tool, denied ? 'deny' : 'allow', usageInput, undefined, denied ? blockKindFor(r.code) : undefined);
     recorded = true;
     // before 放行不是执行完成；减速带拒绝只记一次，不再记成异常。
     if (denied) {
@@ -458,19 +502,25 @@ export default {
         await context.permission.hook("evaluate", safe(async (ev) => {
           if (!ev || typeof ev !== "object") return;
           const usageInput = permissionUsageInput(ev);
+          const usageTool = permissionUsageTool(ev.action);
           try {
             const sid = ev.sessionID;
             remember(sid, ev.agent);
-            const core = await loadCore();
-            if (!core) { recordUsage(ev.action, 'error', usageInput); return; }
+                    const core = await loadCore();
+            if (!core) {
+              if (usageTool) recordUsage(usageTool, 'error', usageInput);
+              return;
+            }
             const mode = await currentFlowMode(sid);
             const r = core.onPermissionEvaluate({
               sid, platform: PLATFORM, agent: ev.agent, cwd: cwdOf(), mode,
               action: ev.action, resources: ev.resources,
             });
+            let deniedCode = null;
             if (r.action === "nag" && r.mode === "enforce") {
               ev.effect = "deny";
               ev.message = r.message;
+              deniedCode = r.code;
             } else if (ev.effect === "ask") {
               // 配置层兜底是 ask：插件正常工作时接管判定，不再弹原生确认。
               // 只接管本插件添加的兜底规则，用户配置的 ask 原样保留。
@@ -479,9 +529,11 @@ export default {
                 ev.effect = "allow";
               }
             }
-            if (ev.effect === 'allow' || ev.effect === 'deny') recordUsage(ev.action, ev.effect === 'deny' ? 'deny' : 'allow', usageInput, usageInput.files);
+            if (usageTool && (ev.effect === 'allow' || ev.effect === 'deny')) {
+              recordUsage(usageTool, ev.effect === 'deny' ? 'deny' : 'allow', usageInput, usageInput.files, ev.effect === 'deny' ? blockKindFor(deniedCode || r.code) : undefined);
+            }
           } catch (e) {
-            recordUsage(ev.action, 'error', usageInput, usageInput.files);
+            if (usageTool) recordUsage(usageTool, 'error', usageInput, usageInput.files);
             throw e;
           }
         }));

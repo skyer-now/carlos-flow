@@ -28,7 +28,7 @@ CI 与发布仍对 Windows、Linux、macOS 执行同一完整验证，macOS 固�
 | 宿主 / 通道 | 接入机制 | 门禁深度 | 覆盖能力范围 | 已知边界与约束 |
 |---|---|---|---|---|
 | **Kimi CLI / Kimi Code** | `PreToolUse` 钩子 (退出码 2) | **物理硬门禁** | 未开卡阻断、偷写重定向拦截、内联脚本拦截、破坏性命令拦截 | 退出码 2 规范生效；开卡后即时无阻放行 |
-| **OpenCode** (桌面端) | `plugins/carlos-flow-judge.js` (`execute.before` + `idle`) | **减速带门禁 + 回合末检查** | 非受管 Agent 破坏性操作拦截、写凭证减速带、语法诊断、自动开卡 | 需 OpenCode >=2.4.2；减速带需真实用户输入确认码 |
+| **OpenCode** (桌面端) | `plugins/carlos-flow-judge.js` (`permission.evaluate` / `execute.before` + `idle`) | **减速带门禁 + 回合末检查** | 所有非免检 agent 的凭证写入、门禁状态篡改、越界写入（存在有效任务卡时）、破坏性命令拦截；语法诊断、自动开卡 | 需 OpenCode >=2.4.2；减速带需真实用户输入确认码；init/doctor 检测插件版本与哈希漂移及遗留插件 |
 | **Cindy** (桌面端) | `chip` 沙箱 + `will-user-message` + `did-tool-execution` + `will-assistant-message` | **旁听记账 + 出口改写** | 智能触发自动登记占位卡、执行后审计流水记账、回合末状态检查与改写 | 旁听发生在工具执行后，不能事前物理硬拦；Orca 协同会话宿主不派发消息钩子 |
 | **Claude Code** (CLI) | 进程内 Hook (`PreToolUse`) | **硬门禁** | 越界文件写入、破坏性 shell 拦截、系统配置防篡改 | 需配置对应 hook 脚本 |
 | **Codex** | MCP Stdio | **不承诺硬门禁** | 任务卡状态机、流水记账、只读检查 | 处于沙箱与只读限制，不承诺外部物理硬门禁 |

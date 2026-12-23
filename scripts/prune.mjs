@@ -26,6 +26,18 @@ import { TEST_SESSION_PREFIXES, isTestSessionId } from "../src/test-sessions.js"
 
 const argv = process.argv.slice(2);
 const has = (f) => argv.includes(f);
+if (has("--help") || has("-h")) {
+  console.log([
+    "用法：carlos-flow prune [选项]（脚本入口：node scripts/prune.mjs [选项]）",
+    "  prune [--apply] [--older-than N] [--backups-only|--sessions-only] [--archive-root 目录]",
+    "        归档陈旧/终态会话并回收可去重的历史备份；默认只预览，--apply 才执行；--older-than 默认 30 天",
+    "  prune --test-residuals [--apply] [--older-than N] [--prefix p]",
+    "        只清理内置测试前缀的残留会话（原 clean，默认只列不删，--older-than 默认 0 不限）",
+    "  prune --help | -h    打印本帮助",
+    "说明：只处理会话状态/备份；绝不删除 gate-audit 哈希链审计流水。",
+  ].join("\n"));
+  process.exit(0);
+}
 // --older-than 必须是正数天数。写错（非数字、负数、0）一律报错退出，
 // 不静默退回默认值：测试残留模式默认 0 = 不限天数，静默回退等于「全部删除」。
 const positiveDays = (f, d) => {

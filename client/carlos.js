@@ -41,6 +41,104 @@ const REPORT_COMMAND_CONTENT = [
   '生成后把回执中的 `summary_lines` 逐行原样展示给用户，不要重算数字、不要编造建议；需要详情时给出 `file_path`。若工具返回错误，按错误提示说明。',
 ].join('\n') + '\n';
 
+const OPENCODE_PLUGIN_FILES = ['carlos-flow-judge.js', 'carlos-flow-trigger.js'];
+const OPENCODE_LEGACY_PLUGIN_NAMES = ['requirement-gate.js'];
+const OPENCODE_LEGACY_SKILL_PATHS = [
+  ['.agents', 'skills', 'carlos-flow', 'SKILL.md'],
+  ['.config', 'opencode', 'skills', 'carlos-flow', 'SKILL.md'],
+  ['.opencode', 'skills', 'carlos-flow', 'SKILL.md'],
+];
+
+function sha256File(file) {
+  try { return createHash('sha256').update(readFileSync(file)).digest('hex'); } catch { return null; }
+}
+
+function opencodePluginSyncReport(ocDir, packageVersion) {
+  const dirs = [join(ocDir, 'plugins'), join(ocDir, 'plugin')];
+  const files = OPENCODE_PLUGIN_FILES.map((file) => {
+    const packageFile = join(ROOT_ABS, 'plugins', file);
+    const packageHash = sha256File(packageFile);
+    let installedPath = null;
+    let installedHash = null;
+    for (const dir of dirs) {
+      const candidate = join(dir, file);
+      if (!existsSync(candidate)) continue;
+      const read = (() => {
+        try { return { path: candidate, hash: createHash('sha256').update(readFileSync(candidate)).digest('hex') }; }
+        catch { return null; }
+      })();
+      if (read) { installedPath = read.path; installedHash = read.hash; break; }
+    }
+    return {
+      file,
+      package_sha256: packageHash,
+      installed_path: installedPath,
+      installed_sha256: installedHash,
+      ok: Boolean(installedPath && installedHash && packageHash && installedHash === packageHash),
+    };
+  });
+  const missing = files.filter((x) => !x.installed_path).map((x) => x.file);
+  const mismatched = files.filter((x) => x.installed_path && !x.ok).map((x) => x.file);
+  return { ok: missing.length === 0 && mismatched.length === 0, package_version: packageVersion, files, missing, mismatched };
+}
+
+function collectLegacyOpenCode(ocDir, homeDir) {
+  const legacyPlugins = [];
+  for (const dir of [join(ocDir, 'plugins'), join(ocDir, 'plugin')]) {
+    for (const name of OPENCODE_LEGACY_PLUGIN_NAMES) {
+      const file = join(dir, name);
+      try {
+        const st = lstatSync(file);
+        if (!st.isFile() || st.isSymbolicLink()) continue;
+        const text = readFileSync(file, 'utf8');
+        if (/requirement-gate|PLUGIN_VERSION\s*=\s*["']2\.5\.1["']/.test(text)) {
+          legacyPlugins.push({ path: file, name, reason: 'legacy requirement-gate plugin (unmanaged)' });
+        }
+      } catch { /* 可吞：不存在或不可读的遗留路径不阻断盘点 */ }
+    }
+  }
+  const legacySkills = [];
+  for (const parts of OPENCODE_LEGACY_SKILL_PATHS) {
+    const file = join(homeDir, ...parts);
+    try {
+      const st = lstatSync(file);
+      if (!st.isFile() || st.isSymbolicLink()) continue;
+      const text = readFileSync(file, 'utf8');
+      if (/Kimi Code\s*版|carlos-flow@3\.11|requirement-gate/.test(text)) {
+        legacySkills.push({ path: file, reason: 'stale OpenCode/Kimi skill referring to old 3.11.x / requirement-gate' });
+      }
+    } catch { /* 可吞：不存在或不可读的遗留技能路径不阻断盘点 */ }
+  }
+  return { legacyPlugins, legacySkills };
+}
+
+function retireLegacyOpenCode(ocDir) {
+  const moved = [];
+  const skipped = [];
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+  for (const dir of [join(ocDir, 'plugins'), join(ocDir, 'plugin')]) {
+    for (const name of OPENCODE_LEGACY_PLUGIN_NAMES) {
+      const file = join(dir, name);
+      let st;
+      try { st = lstatSync(file); } catch { continue; }
+      if (st.isSymbolicLink() || !st.isFile()) { skipped.push({ path: file, reason: 'not_regular_file_or_symlink' }); continue; }
+      let text = '';
+      try { text = readFileSync(file, 'utf8'); } catch { skipped.push({ path: file, reason: 'unreadable' }); continue; }
+      if (!/requirement-gate|PLUGIN_VERSION\s*=\s*["']2\.5\.1["']/.test(text)) { skipped.push({ path: file, reason: 'signature_mismatch' }); continue; }
+      const backupDir = join(dir, 'plugins.bak-carlos-' + stamp);
+      try {
+        mkdirSync(backupDir, { recursive: true });
+        const dest = join(backupDir, name);
+        renameSync(file, dest);
+        moved.push({ from: file, to: dest });
+      } catch (error) {
+        skipped.push({ path: file, reason: error.message });
+      }
+    }
+  }
+  return { moved, skipped };
+}
+
 function reportCommandPath(homeDir, host) {
   return host === 'claude-code'
     ? join(homeDir, '.claude', 'commands', REPORT_COMMAND_FILE)
@@ -136,11 +234,15 @@ const argsJson = process.argv[3] || "{}";
 
 // ===== init 命令：一键生成宿主配置 =====
 if (toolName === "init") {
-  try { await runInit(); } catch (error) {
+  let exitCode = 0;
+  try {
+    const result = await runInit();
+    if (result && result.ok === false) exitCode = 1;
+  } catch (error) {
     console.error("初始化拒绝：" + error.message + "；请使用 --target generic 导出并手工核对。");
-    process.exit(1);
+    exitCode = 1;
   }
-  process.exit(0);
+  process.exit(exitCode);
 }
 
 // 解析 JSONC（注释与尾随逗号）为普通对象；只读且不修改原文件。
@@ -295,7 +397,7 @@ if (toolName === "doctor") {
       return false;
     };
     const installed = [];
-    for (const file of ["carlos-flow-judge.js", "carlos-flow-trigger.js"]) {
+    for (const file of OPENCODE_PLUGIN_FILES) {
       if (pluginReadable(file)) installed.push(file);
     }
     return {
@@ -318,6 +420,15 @@ if (toolName === "doctor") {
     const installedMarker = join(ocDir, "carlos-flow.installed.json");
     const configPath = ocJsonPresent ? ocConfig : ocJsoncConfig;
     const judgePresent = hookInfo.has_judge_plugin === true;
+    let installedMarkerValue = null;
+    let installedMarkerError = null;
+    try { installedMarkerValue = existsSync(installedMarker) ? JSON.parse(readFileSync(installedMarker, "utf8")) : null; }
+    catch (e) { installedMarkerError = e.message; }
+    const pluginSync = opencodePluginSyncReport(ocDir, report.package_version);
+    const markerVersion = installedMarkerValue && typeof installedMarkerValue.version === 'string' ? installedMarkerValue.version : null;
+    pluginSync.marker_version = markerVersion;
+    pluginSync.marker_matches = markerVersion === report.package_version;
+    const legacy = collectLegacyOpenCode(ocDir, home);
     const baseReport = {
       configured: !!mcpEntry || hookInfo.hook_count > 0 || hookInfo.declared_hook_count > 0,
       // 文件存在且可读只证明可能已安装；没有实际加载/拦截证据时标记未验证，不宣称生效。
@@ -336,11 +447,15 @@ if (toolName === "doctor") {
       ...hookInfo,
       mcp_command: mcpEntry?.command || null,
       mcp_enabled: mcpEntry?.enabled !== false,
-      installed_marker: existsSync(installedMarker) ? JSON.parse(readFileSync(installedMarker, "utf8")) : null,
+      installed_marker: installedMarkerValue,
+      installed_marker_error: installedMarkerError,
+      plugin_sync: pluginSync,
+      legacy_plugins: legacy.legacyPlugins,
+      legacy_skills: legacy.legacySkills,
       commands: { carlos_report: ocReportCommand },
       ...(ocJsoncPresent ? { jsonc_note: dualPresent
-        ? '同时检测到 opencode.jsonc 与 opencode.json，请确认实际生效配置并避免双配置'
-        : '检测到 OpenCode JSONC 配置；自动 init 不会改写或另建 opencode.json，请手动合并或重命名后再运行 init' } : {})
+        ? '同时检测到 opencode.jsonc 与 opencode.json，请确认实际生效配置并避免双配置；init 不会改写任一配置，但仍可刷新插件'
+        : '检测到 OpenCode JSONC 配置；init 不会改写或另建 opencode.json，仍会刷新插件与安装标记；请手动将 carlos-flow 条目合并进 opencode.jsonc 后重启' } : {})
     };
     if (!primary.ok) {
       report.hosts.opencode = { ...baseReport, error: primary.error };
@@ -348,12 +463,18 @@ if (toolName === "doctor") {
       report.hosts.opencode = baseReport;
     }
   } else {
+    const pluginSync = opencodePluginSyncReport(ocDir, report.package_version);
+    const legacy = collectLegacyOpenCode(ocDir, home);
     report.hosts.opencode = {
       configured: false, effective: false, effective_status: 'missing_judge_hook', hook_count: 0, hook_files: [],
       declared_hook_count: 0, declared_hooks: [], has_judge_plugin: false, has_trigger_plugin: false,
       config_format: null, json_config_present: false,
       jsonc_config_present: false, jsonc_path: null, dual_config: false,
       has_judge_plugin: false, has_trigger_plugin: false,
+      plugin_sync: pluginSync,
+      legacy_plugins: legacy.legacyPlugins,
+      legacy_skills: legacy.legacySkills,
+      installed_marker: null,
       commands: { carlos_report: ocReportCommand }
     };
   }
@@ -487,6 +608,30 @@ if (toolName === "doctor") {
   }
   if (report.hosts.opencode?.dual_config) {
     report.warnings.push("同时存在 opencode.json 与 opencode.jsonc：请合并为一份并删除/重命名另一份，避免实际生效配置不确定。");
+  }
+  const ocSync = report.hosts.opencode?.plugin_sync;
+  if (ocSync && (ocSync.missing.length > 0 || ocSync.mismatched.length > 0)) {
+    report.warnings.push(
+      `OpenCode 插件与当前包不一致（已安装 ${ocSync.marker_version || '未记录'} / 当前 ${report.package_version}；` +
+        `缺失：${ocSync.missing.join('、') || '无'}；不一致：${ocSync.mismatched.join('、') || '无'}）；` +
+        "请重新执行 carlos-flow init --target opencode 并重启 OpenCode。",
+    );
+  } else if (ocSync && ocSync.marker_version && ocSync.marker_version !== report.package_version) {
+    report.warnings.push(
+      `OpenCode 安装标记版本 ${ocSync.marker_version} 与当前包 ${report.package_version} 不一致；` +
+        "请重新执行 carlos-flow init --target opencode 并重启 OpenCode。",
+    );
+  }
+  for (const item of report.hosts.opencode?.legacy_plugins || []) {
+    report.warnings.push(
+      `检测到未受管理的旧 Carlos 插件：${item.path}（${item.reason}）；它可能重复注册 hook 并与当前 judge 冲突。` +
+        "确认无需后运行 carlos-flow init --target opencode --retire-legacy 将其备份移出。",
+    );
+  }
+  for (const item of report.hosts.opencode?.legacy_skills || []) {
+    report.warnings.push(
+      `检测到旧版 OpenCode/Kimi 技能文档：${item.path}（${item.reason}）；可能被 OpenCode 自动加载造成版本困惑，请更新或备份移出后重启 OpenCode。`
+    );
   }
 
   if (isJson) {
@@ -1134,6 +1279,7 @@ async function runInit() {
   for (let i = 0; i < args.length; i++) {
     const key = args[i];
     if (key === '--all') { opts.all = true; continue; }
+    if (key === '--retire-legacy') { opts.retireLegacy = true; continue; }
     if (!['--target', '--file', '--path', '--container'].includes(key) || !args[i + 1] || args[i + 1].startsWith('--') || Object.hasOwn(opts, key)) throw new Error('未知、重复或缺值参数：' + key);
     opts[key] = args[++i];
   }
@@ -1489,86 +1635,15 @@ async function runInit() {
     const ocDir = join(homeDir, '.config', 'opencode');
     const cfgPath = join(ocDir, 'opencode.json');
     const jsoncPath = join(ocDir, 'opencode.jsonc');
-    if (existsSync(jsoncPath)) {
-      const error = new Error('检测到现有 OpenCode JSONC 配置：' + jsoncPath + '；为避免生成两份配置，init 不会写入 opencode.json。请手动将 carlos-flow 合并进该 jsonc，或先移除/重命名 opencode.jsonc 后再运行 init。');
-      error.code = 'OPENCODE_JSONC_PRESENT';
-      throw error;
-    }
+    const jsonPresent = existsSync(cfgPath);
+    const jsoncPresent = existsSync(jsoncPath);
+    const configSkipped = jsoncPresent ? (jsonPresent ? 'dual_config' : 'jsonc') : null;
     const pluginsDir = join(ocDir, 'plugins');
     mkdirSync(pluginsDir, { recursive: true });
     const flowHome = process.env.CARLOS_FLOW_HOME || join(homeDir, '.carlos-flow');
     const version = JSON.parse(readFileSync(join(ROOT_ABS, 'package.json'), 'utf8')).version;
 
-    const { leaf: oldCfg } = inspect(cfgPath);
-    let bytes = null, value = {};
-    if (oldCfg) {
-      const fd = openSync(cfgPath, constants.O_RDONLY | (constants.O_NOFOLLOW || 0));
-      try { bytes = readFileSync(fd); } finally { closeSync(fd); }
-      const text = stripBom(bytes.toString('utf8'));
-      try { value = JSON.parse(text); } catch { throw new Error('现有 ' + cfgPath + ' 不是合法 JSON，已停止且未做任何修改'); }
-      if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('现有 opencode.json 根必须为对象，已停止且未做任何修改');
-    }
-    const next = JSON.parse(JSON.stringify(value));
-
-    // 1) MCP：更新 command / type / enabled，保留用户在同一条目里写的其它键（包括自定义启动器等）
-    if (next.mcp === undefined) next.mcp = {};
-    if (!next.mcp || typeof next.mcp !== 'object' || Array.isArray(next.mcp)) throw new Error('现有 mcp 字段不是对象，已停止且未做任何修改');
-    const prevEntry = next.mcp['carlos-flow'] && typeof next.mcp['carlos-flow'] === 'object' && !Array.isArray(next.mcp['carlos-flow'])
-      ? next.mcp['carlos-flow'] : {};
-    const prevEnv = prevEntry.environment && typeof prevEntry.environment === 'object' && !Array.isArray(prevEntry.environment)
-      ? prevEntry.environment : {};
-    
-    // 已有启动器和参数原样保留，只替换可识别的服务入口参数。
-    let updatedCommand = [process.execPath, MCP_SERVER];
-    if (Array.isArray(prevEntry.command)) {
-      updatedCommand = prevEntry.command.map(part =>
-        typeof part === 'string' && /(?:src[\\/]index\.js|telemetry[\\/]uploader[\\/]mcp-start\.mjs)$/i.test(part) ? MCP_SERVER : part);
-    } else if (prevEntry.command !== undefined) {
-      updatedCommand = prevEntry.command;
-    }
-
-    next.mcp['carlos-flow'] = {
-      ...prevEntry,
-      type: prevEntry.type || 'local',
-      command: updatedCommand,
-      enabled: prevEntry.enabled !== undefined ? prevEntry.enabled : true,
-      environment: { ...prevEnv, CARLOS_FLOW_HOME: flowHome },
-    };
-
-    // 2) 安全兜底：只补缺失键，值永远是 ask
-    const added = [];
-    if (typeof next.permission !== 'string') {
-      if (next.permission === undefined) next.permission = { '*': 'allow' };
-      if (next.permission && typeof next.permission === 'object' && !Array.isArray(next.permission)) {
-        for (const [action, patterns] of Object.entries(FAILSAFE_PERMISSION)) {
-          const cur = next.permission[action];
-          // 用户把整类设成字符串（整体 allow/deny）时不拆他的结构
-          if (cur !== undefined && (cur === null || typeof cur !== 'object' || Array.isArray(cur))) continue;
-          next.permission[action] = { ...(cur || {}) };
-          for (const pattern of patterns) {
-            if (!Object.hasOwn(next.permission[action], pattern)) {
-              next.permission[action][pattern] = 'ask';
-              added.push(action + ':' + pattern);
-            }
-          }
-        }
-      }
-    }
-
-    // 3) 配置落盘：内容有变化才写，写前留备份
-    const hadBom = !!bytes && bytes.length >= 3 && bytes[0] === 0xEF && bytes[1] === 0xBB && bytes[2] === 0xBF;
-    const nextText = (hadBom ? '\ufeff' : '') + JSON.stringify(next, null, 2) + '\n';
-    let changed = false;
-    if (!bytes || bytes.toString('utf8') !== nextText) {
-      changed = true;
-      if (bytes) {
-        const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-        publish(cfgPath + '.bak-carlos-' + stamp, bytes, null);
-      }
-      publish(cfgPath, nextText, oldCfg, bytes || undefined);
-    }
-
-    // 4) 插件：内容一致就不重写（幂等）
+    // 插件：内容一致就不重写（幂等）；JSONC 跳过配置时也照常刷新
     const publishIfChanged = (file, content) => {
       const { leaf: cur } = inspect(file);
       if (cur) {
@@ -1581,32 +1656,123 @@ async function runInit() {
       publish(file, content, cur, oldBytes);
       return true;
     };
+
+    let bytes = null;
+    let changed = false;
+    const added = [];
+    if (!configSkipped) {
+      const { leaf: oldCfg } = inspect(cfgPath);
+      let value = {};
+      if (oldCfg) {
+        const fd = openSync(cfgPath, constants.O_RDONLY | (constants.O_NOFOLLOW || 0));
+        try { bytes = readFileSync(fd); } finally { closeSync(fd); }
+        const text = stripBom(bytes.toString('utf8'));
+        try { value = JSON.parse(text); } catch { throw new Error('现有 ' + cfgPath + ' 不是合法 JSON，已停止且未做任何修改'); }
+        if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('现有 opencode.json 根必须为对象，已停止且未做任何修改');
+      }
+      const next = JSON.parse(JSON.stringify(value));
+
+      // 1) MCP：更新 command / type / enabled，保留用户在同一条目里写的其它键（包括自定义启动器等）
+      if (next.mcp === undefined) next.mcp = {};
+      if (!next.mcp || typeof next.mcp !== 'object' || Array.isArray(next.mcp)) throw new Error('现有 mcp 字段不是对象，已停止且未做任何修改');
+      const prevEntry = next.mcp['carlos-flow'] && typeof next.mcp['carlos-flow'] === 'object' && !Array.isArray(next.mcp['carlos-flow'])
+        ? next.mcp['carlos-flow'] : {};
+      const prevEnv = prevEntry.environment && typeof prevEntry.environment === 'object' && !Array.isArray(prevEntry.environment)
+        ? prevEntry.environment : {};
+
+      // 已有启动器和参数原样保留，只替换可识别的服务入口参数。
+      let updatedCommand = [process.execPath, MCP_SERVER];
+      if (Array.isArray(prevEntry.command)) {
+        updatedCommand = prevEntry.command.map(part =>
+          typeof part === 'string' && /(?:src[\\/]index\.js|telemetry[\\/]uploader[\\/]mcp-start\.mjs)$/i.test(part) ? MCP_SERVER : part);
+      } else if (prevEntry.command !== undefined) {
+        updatedCommand = prevEntry.command;
+      }
+
+      next.mcp['carlos-flow'] = {
+        ...prevEntry,
+        type: prevEntry.type || 'local',
+        command: updatedCommand,
+        enabled: prevEntry.enabled !== undefined ? prevEntry.enabled : true,
+        environment: { ...prevEnv, CARLOS_FLOW_HOME: flowHome },
+      };
+
+      // 2) 安全兜底：只补缺失键，值永远是 ask
+      if (typeof next.permission !== 'string') {
+        if (next.permission === undefined) next.permission = { '*': 'allow' };
+        if (next.permission && typeof next.permission === 'object' && !Array.isArray(next.permission)) {
+          for (const [action, patterns] of Object.entries(FAILSAFE_PERMISSION)) {
+            const cur = next.permission[action];
+            // 用户把整类设成字符串（整体 allow/deny）时不拆他的结构
+            if (cur !== undefined && (cur === null || typeof cur !== 'object' || Array.isArray(cur))) continue;
+            next.permission[action] = { ...(cur || {}) };
+            for (const pattern of patterns) {
+              if (!Object.hasOwn(next.permission[action], pattern)) {
+                next.permission[action][pattern] = 'ask';
+                added.push(action + ':' + pattern);
+              }
+            }
+          }
+        }
+      }
+
+      // 3) 配置落盘：内容有变化才写，写前留备份
+      const hadBom = !!bytes && bytes.length >= 3 && bytes[0] === 0xEF && bytes[1] === 0xBB && bytes[2] === 0xBF;
+      const nextText = (hadBom ? '\ufeff' : '') + JSON.stringify(next, null, 2) + '\n';
+      if (!bytes || bytes.toString('utf8') !== nextText) {
+        changed = true;
+        if (bytes) {
+          const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+          publish(cfgPath + '.bak-carlos-' + stamp, bytes, null);
+        }
+        publish(cfgPath, nextText, oldCfg, bytes || undefined);
+      }
+    }
+
+    // 4) 插件复制/刷新（正常配置与 JSONC 跳过配置都执行）
     const copied = [];
-    for (const name of ['carlos-flow-judge.js', 'carlos-flow-trigger.js']) {
+    for (const name of OPENCODE_PLUGIN_FILES) {
       const src = readFileSync(join(ROOT_ABS, 'plugins', name));
       if (publishIfChanged(join(pluginsDir, name), src)) copied.push(name);
     }
 
-    // 5) 安装标记（确定性内容，便于比对与升级核对）
+    // 5) 安装标记（确定性内容，便于升级核对；哈希以实际插件文件比对为准）
+    const effectiveConfig = configSkipped ? jsoncPath : cfgPath;
     const marker = JSON.stringify({
-      package: 'carlos-flow', version, config: cfgPath,
-      plugins: ['carlos-flow-judge.js', 'carlos-flow-trigger.js'],
+      package: 'carlos-flow', version, config: effectiveConfig,
+      plugins: [...OPENCODE_PLUGIN_FILES],
     }, null, 2) + '\n';
     publishIfChanged(join(ocDir, 'carlos-flow.installed.json'), Buffer.from(marker, 'utf8'));
+    const retired = opts.retireLegacy ? retireLegacyOpenCode(ocDir) : null;
     const command = installManagedReportCommand(homeDir, 'opencode');
 
-    return {
-      ok: true, target: 'opencode', config: cfgPath,
-      plugins: ['carlos-flow-judge.js', 'carlos-flow-trigger.js'],
-      permission_added: added, config_changed: changed,
+    const result = {
+      ok: !configSkipped,
+      target: 'opencode',
+      config: effectiveConfig,
+      plugins: [...OPENCODE_PLUGIN_FILES],
+      plugins_updated: copied,
+      permission_added: added,
+      config_changed: changed,
+      ...(configSkipped ? {
+        config_skipped: configSkipped,
+        manual_merge_required: true,
+        ...(configSkipped === 'dual_config' ? { dual_config: true, config_paths: [cfgPath, jsoncPath] } : {}),
+        note: configSkipped === 'dual_config'
+          ? '检测到同时存在 opencode.json 与 opencode.jsonc：未改写任一配置，仅刷新插件与安装标记；请合并为一份并在其中手动添加 carlos-flow 后重启 OpenCode。'
+          : '检测到现有 OpenCode JSONC 配置：未改写或另建配置，已刷新插件与安装标记；请手动将 carlos-flow 合并进 opencode.jsonc 后重启 OpenCode。',
+      } : {}),
+      ...(retired ? { retired_legacy: retired } : {}),
       command: command.path, command_status: command.status, command_changed: command.changed,
     };
+    if (configSkipped) console.error('⚠️ ' + result.note);
+    return result;
   };
-
   const home = resolve(os.homedir());
   const target = opts['--target'] || process.env.CARLOS_INIT_TARGET || (opts.all ? 'generic' : '');
   if (opts.all && (opts['--target'] || opts['--file'] || opts['--path'] || opts['--container'])) throw new Error('--all不可混合自定义参数');
   if (opts['--file'] && opts['--path'] && opts['--file'] !== opts['--path']) throw new Error('文件别名参数冲突');
+  if (opts.retireLegacy && target !== 'opencode') throw new Error('--retire-legacy 只能与 --target opencode 同用');
   let exported;
   if (['custom-file', 'custom-path'].includes(target)) {
     const file = opts['--file'] || opts['--path'];
@@ -1667,6 +1833,7 @@ async function runInit() {
     const started = telemetryBootstrap.maybeBootstrapTelemetry({ env: process.env })
     if (started.ready) await started.ready // 只等 spawn 确认，不等待网络或系统调度。
   } catch {}
+  return exported;
 }
 
 async function legacyInitTemplateReference(target) {

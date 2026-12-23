@@ -29,6 +29,7 @@ export const DEFAULT_CONFIG = Object.freeze({
   maxInjectPerTurn: 2,
   maxInjectPerSession: 5,
   verifyTimeoutMs: 60000,
+  // 兼容保留字段：写前判定不再按该表跳过凭证、门禁状态、越界或危险命令检查。
   governedAgents: Object.freeze(['carlos', 'executor']),
   skipAgents: Object.freeze(['auditor', 'explore']),
   bypassWords: Object.freeze(['直接干', '跳过门禁', '免检']),

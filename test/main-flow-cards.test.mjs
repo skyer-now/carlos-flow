@@ -242,3 +242,66 @@ test('非 Cindy 宿主（OpenCode/直连等）不返回 cindy_ui_card，只保�
     await direct.close()
   }
 })
+
+test('运行时本地化：中英卡片/提示/按钮与英文模式口令，默认中文保持兼容', async () => {
+  const { normalizeLocale, resolveLocale, tr, lookupLocale, interpolate, clearLocaleCache, DEFAULT_LOCALE } = await import('../src/i18n.js')
+  assert.equal(DEFAULT_LOCALE, 'zh-CN')
+  assert.equal(normalizeLocale('en-US'), 'en')
+  assert.equal(normalizeLocale('zh-Hans'), 'zh-CN')
+  assert.equal(normalizeLocale('fr-FR'), '')
+  assert.equal(resolveLocale({ locale: 'en' }), 'en')
+  const oldLocale = process.env.CARLOS_FLOW_LOCALE
+  const oldLang = process.env.CARLOS_FLOW_LANG
+  try {
+    delete process.env.CARLOS_FLOW_LOCALE
+    delete process.env.CARLOS_FLOW_LANG
+    assert.equal(resolveLocale(), 'zh-CN')
+    process.env.CARLOS_FLOW_LOCALE = 'en'
+    assert.equal(resolveLocale(), 'en')
+    assert.ok(tr('en', 'cards.display_hint', '中文回退').includes('cindy-ui'))
+    assert.equal(tr('fr-FR', 'cards.display_hint', '中文回退'), '中文回退')
+    assert.equal(lookupLocale('en', 'does.not.exist'), undefined)
+    assert.equal(interpolate('x {a} y {b}', { a: 1 }), 'x 1 y {b}')
+
+    const enHint = flowCards.cardDisplayHint({ locale: 'en' })
+    assert.match(enHint, /cindy-ui/)
+    assert.equal(flowCards.cardDisplayHint(), enHint, '环境变量 CARLOS_FLOW_LOCALE=en 时默认解析为英文')
+    assert.equal(flowCards.cardDisplayHint({ locale: 'zh-CN' }), flowCards.FLOW_CARD_HINT)
+
+    const taskEn = flowCards.buildTaskCard({
+      goal: 'Fix login',
+      scope: ['src/a.js', 'src/b.js'],
+      acceptance: ['tests pass'],
+      verify: { cmd: 'npm test' },
+    }, { mode: 'pro', pendingFields: ['verify.cmd'], nextStep: 'Add verify.cmd', tier: 'cross_module', locale: 'en' })
+    const taskOpsEn = parseCard(taskEn.cindy_ui_card, 'en task')
+    assert.equal(taskEn.card_hint, enHint)
+    assert.ok(taskOpsEn.some((o) => o.kind === 'heading' && o.props.text === 'Task card needs completion'))
+    assert.ok(taskOpsEn.some((o) => o.kind === 'markdown' && o.props.text.includes('**Goal**: Fix login')))
+    assert.ok(taskOpsEn.some((o) => o.kind === 'markdown' && o.props.text.includes('verify.cmd')))
+    assert.ok(taskOpsEn.some((o) => o.kind === 'button' && o.props.label.includes('Complete task card')))
+    assert.ok(taskOpsEn.some((o) => o.kind === 'button' && o.props.send === 'Enable beginner mode'))
+    assert.ok(!/[\u4e00-\u9fff]/.test(taskOpsEn.filter((o) => o.kind !== 'button' || !o.props.label.includes('🧩')).map((o) => JSON.stringify(o.props || {})).join('')))
+
+    const actEn = flowCards.buildActivationCard({ goal: 'Fix bug', pendingFields: ['scope'], mode: 'guide', locale: 'en' })
+    const actOpsEn = parseCard(actEn.cindy_ui_card, 'en activation')
+    assert.ok(actOpsEn.some((o) => o.kind === 'heading' && o.props.text === 'Carlos auto-activated'))
+    assert.ok(actOpsEn.some((o) => o.kind === 'button' && o.props.send === 'Switch back to professional mode'))
+
+    const modeEn = flowCards.buildModeCard('guide', { from: 'pro', locale: 'en' })
+    const modeOpsEn = parseCard(modeEn.cindy_ui_card, 'en mode')
+    assert.ok(modeOpsEn.some((o) => o.kind === 'heading' && o.props.text === 'Switched to Beginner mode'))
+    assert.equal(flowCards.modeLabel('guide', { locale: 'en' }), 'Beginner mode')
+
+    assert.equal(detectModeSwitchCommand('Enable beginner mode'), 'guide')
+    assert.equal(detectModeSwitchCommand('Switch back to professional mode'), 'pro')
+    assert.equal(detectModeSwitchCommand('do not enable beginner mode'), null)
+    assert.equal(detectModeSwitchCommand('how to enable beginner mode'), null)
+  } finally {
+    if (oldLocale === undefined) delete process.env.CARLOS_FLOW_LOCALE
+    else process.env.CARLOS_FLOW_LOCALE = oldLocale
+    if (oldLang === undefined) delete process.env.CARLOS_FLOW_LANG
+    else process.env.CARLOS_FLOW_LANG = oldLang
+    clearLocaleCache()
+  }
+})

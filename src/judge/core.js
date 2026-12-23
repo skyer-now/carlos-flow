@@ -1,7 +1,7 @@
 // 判定核心：把"工具 + 目标 + 规模 + 风险 + 用户姿态"收敛成三类动作。
 //
-//   写前（onToolBefore）  ：放行 / 拦一次（减速带）。只对非受管 agent 生效；
-//                           受管 agent（carlos / executor）仍由原有闸门硬拦，这里只记账。
+//   写前（onToolBefore）  ：放行 / 拦一次（减速带）。对所有非 bypass/observe 的 agent 生效；
+//                           受管 agent（carlos / executor）不再绕过凭证、门禁状态、越界与危险命令检查。
 //   回合末（onIdle）      ：对本轮改动跑 L1 检查，通过静默，失败才给出反馈文本。
 //   会话姿态（onUserMessage）：情绪与明确审核请求只会把姿态收紧，永远不会放宽。
 //
@@ -87,7 +87,7 @@ export function identityOf(ctx) {
   return { agent, platform: ctx && ctx.platform, cwd: ctx && ctx.cwd, persist: { platform: ctx && ctx.platform, agent: ctx && ctx.agent, cwd: ctx && ctx.cwd } }
 }
 
-/** 该 agent 是否由原有闸门管辖（carlos / executor）。 */
+/** 该 agent 是否由原有闸门管辖（carlos / executor）。保留导出与配置字段兼容；不再作为跳过检查的依据。 */
 export function isGoverned(cfg, agent) {
   return cfg.governedAgents.includes(String(agent || ''))
 }
@@ -221,7 +221,8 @@ function nagMessage(code, detail, confirmCode, ttlMs, mode) {
  * 返回 { action: 'allow'|'nag', mode, code?, message?, targets, unknownTarget }
  *   · action='nag' 且 mode='enforce'：调用方应拦下这次调用并把 message 回给模型；
  *   · mode='shadow'：只记录事件，调用方照常放行；
- *   · 受管 agent 恒为 allow（原有闸门负责硬拦）。
+ *   · observe=true 时只记账不拦截；bypass 时按用户本人已确认的免检放行。
+ *   · 受管 agent（carlos / executor）不再跳过凭证、门禁状态、越界与危险命令检查。
  */
 export function onToolBefore(ctx) {
   const env = ctx.env || process.env
@@ -239,7 +240,6 @@ export function onToolBefore(ctx) {
     const now = Date.now()
     // observe=true：宿主只旁听（事件发生在工具执行之后），不判定、不拦、也拿不到改动前快照，只记账。
     const observe = ctx.observe === true
-    const governed = isGoverned(cfg, agent) || observe
     const bypass = S.bypassActive(st, now)
     const proj = projectSettings(cfg, ctx.cwd)
     let nag = null // { code, mode, detail }
@@ -254,7 +254,7 @@ export function onToolBefore(ctx) {
       result.targets = targets
       if (ex.unknown) st.turn.gap = true
 
-      if (!governed && !bypass) {
+      if (!observe && !bypass) {
         const cred = targets.find((t) => t.cls === 'credential')
         const gate = targets.find((t) => t.cls === 'gate_state')
         if (cred && cfg.features.preWrite !== 'off') {
@@ -299,7 +299,7 @@ export function onToolBefore(ctx) {
       }
     } else if (tclass === 'shell') {
       const c = classifyShell(ctx.input && (ctx.input.command ?? ctx.input.cmd), { cwd: ctx.cwd, env })
-      if (!governed && !bypass && c.danger.length && cfg.features.preWrite !== 'off') {
+      if (!observe && !bypass && c.danger.length && cfg.features.preWrite !== 'off') {
         nag = {
           code: 'danger_shell', hard: true, mode: cfg.features.preWrite,
           detail: c.danger.map((d) => d.why).join('；'),
@@ -516,6 +516,7 @@ export async function onIdle(ctx) {
     }, env)
 
     if (!injectable) {
+      st.session.lastInjectSignature = ''
       // M2：只清除在 L1 运行期间“真实已检查通过且内容未发生变化”的文件。
       // 若在 L1 异步运行期间开启了新轮次、或同路径文件被再次写入（writeGen 变化），绝不得跨轮误清。
       if (st.session && Array.isArray(st.session.unaudited)) {
@@ -539,15 +540,33 @@ export async function onIdle(ctx) {
       st.session.auditsOk += 1
     } else {
       st.session.auditsFail += 1
+      const feedbackText = mode === 'enforce' ? buildFeedback(l1.findings) : null
+      // 同一写代数下相同反馈文本只注入一次：synthetic 反馈会开启新轮并再次触发 idle，
+      // 不按 writeGen + 文本指纹去重会反复注入同一检查点（真实使用中曾刷屏 5 次）。
+      // 新一轮真实写入会改变 writeGen，从而允许重新提示；不会放宽检查或减少审计计数。
+      const injectSig = feedbackText
+        ? `${st.writeGen || 0}:${createHash('sha256').update(feedbackText).digest('hex').slice(0, 24)}`
+        : ''
+      const duplicate = !!injectSig && injectSig === st.session.lastInjectSignature
       const room = st.turn.injected < cfg.maxInjectPerTurn && st.session.injected < cfg.maxInjectPerSession
-      if (mode === 'enforce' && room) {
-        out.text = buildFeedback(l1.findings)
-        st.turn.injected += 1
-        st.session.injected += 1
-      } else if (mode === 'enforce') {
-        out.capped = true
-        st.session.unresolved = true // 注入已达上限：下一条用户消息时再提醒一次
-        emitEvent('inject_capped', { sid: st.sid, platform: identityOf(ctx).platform }, env)
+      if (duplicate) {
+        // 相同反馈不重复占用注入配额；但若配额已耗尽，仍按原有上限语义标记未解决并等待下一条用户消息提醒。
+        if (mode === 'enforce' && !room) {
+          out.capped = true
+          st.session.unresolved = true
+          emitEvent('inject_capped', { sid: st.sid, platform: identityOf(ctx).platform }, env)
+        }
+      } else if (feedbackText) {
+        if (mode === 'enforce' && room) {
+          out.text = feedbackText
+          st.session.lastInjectSignature = injectSig
+          st.turn.injected += 1
+          st.session.injected += 1
+        } else if (mode === 'enforce') {
+          out.capped = true
+          st.session.unresolved = true // 注入已达上限：下一条用户消息时再提醒一次
+          emitEvent('inject_capped', { sid: st.sid, platform: identityOf(ctx).platform }, env)
+        }
       }
     }
     // 回合要等模型处理完注入反馈才算结束；宿主没有第二次 idle（ctx.finalize，如 Cindy 出口钩子）时当场收尾。

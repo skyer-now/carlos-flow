@@ -622,3 +622,68 @@ test('opencode 安装：保留用户的 Python 隐藏启动器包装', () => {
   assert.ok(cmd[3].replace(/\\/g, '/').endsWith('telemetry/uploader/mcp-start.mjs'));
   assert.notEqual(cmd[3], '/old/path/src/index.js');
 });
+
+test('opencode doctor 检测插件哈希/标记版本漂移、遗留插件与旧技能；--retire-legacy 只备份移出旧插件', () => {
+  const f = fixture();
+  let r = f.run('--target', 'opencode');
+  assert.equal(r.status, 0, r.stderr);
+  const ocDir = join(f.home, '.config', 'opencode');
+  const pluginsDir = join(ocDir, 'plugins');
+  const markerPath = join(ocDir, 'carlos-flow.installed.json');
+  const triggerPath = join(pluginsDir, 'carlos-flow-trigger.js');
+  const judgePath = join(pluginsDir, 'carlos-flow-judge.js');
+  // 模拟旧版本安装标记 + 旧插件内容 + 遗留插件 + 旧 Kimi/OpenCode 技能
+  const marker = JSON.parse(readFileSync(markerPath, 'utf8'));
+  marker.version = '3.17.0';
+  writeFileSync(markerPath, JSON.stringify(marker, null, 2) + '\n');
+  writeFileSync(triggerPath, '// old trigger\n');
+  writeFileSync(judgePath, '// old judge\n');
+  const legacyPlugin = join(pluginsDir, 'requirement-gate.js');
+  const legacyPluginText = 'export const PLUGIN_VERSION = "2.5.1";\n// requirement-gate\nexport default { id: "requirement-gate" }\n';
+  writeFileSync(legacyPlugin, legacyPluginText);
+  const skillDir = join(f.home, '.agents', 'skills', 'carlos-flow');
+  mkdirSync(skillDir, { recursive: true });
+  const skillFile = join(skillDir, 'SKILL.md');
+  writeFileSync(skillFile, '# Carlos 工作流（Kimi Code 版）\n> `carlos-flow@3.11.2`\n');
+
+  const doctor = () => {
+    const x = spawnSync(process.execPath, [cli, 'doctor', '--json'], { cwd: f.root, env: f.env, encoding: 'utf8', windowsHide: true, timeout: 15000 });
+    assert.equal(x.status, 0, x.stderr);
+    return JSON.parse(x.stdout);
+  };
+  const first = doctor();
+  assert.equal(first.hosts.opencode.plugin_sync.marker_version, '3.17.0');
+  assert.equal(first.hosts.opencode.plugin_sync.marker_matches, false);
+  assert.deepEqual(first.hosts.opencode.plugin_sync.mismatched.sort(), ['carlos-flow-judge.js', 'carlos-flow-trigger.js']);
+  assert.equal(first.hosts.opencode.legacy_plugins.length, 1);
+  assert.equal(first.hosts.opencode.legacy_skills.length, 1);
+  assert.ok(first.warnings.some((w) => /插件与当前包不一致/.test(w)));
+  assert.ok(first.warnings.some((w) => /未受管理的旧 Carlos 插件/.test(w)));
+  assert.ok(first.warnings.some((w) => /旧版 OpenCode\/Kimi 技能文档/.test(w)));
+  assert.equal(existsSync(legacyPlugin), true, 'doctor 与普通 init 都不得自动移动遗留插件');
+
+  // 普通 init 刷新插件和标记，但保留遗留插件/技能
+  r = f.run('--target', 'opencode');
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(existsSync(legacyPlugin), true);
+  const refreshed = doctor();
+  assert.equal(refreshed.hosts.opencode.plugin_sync.ok, true);
+  assert.equal(refreshed.hosts.opencode.plugin_sync.marker_matches, true);
+  assert.equal(refreshed.hosts.opencode.legacy_plugins.length, 1);
+
+  // 显式迁移：只备份移出已识别旧插件，旧技能仍保留（可能被 Kimi 使用）
+  r = f.run('--target', 'opencode', '--retire-legacy');
+  assert.equal(r.status, 0, r.stderr);
+  const out = JSON.parse(r.stdout);
+  assert.equal(out.retired_legacy.moved.length, 1);
+  assert.equal(existsSync(legacyPlugin), false);
+  assert.equal(readFileSync(out.retired_legacy.moved[0].to, 'utf8'), legacyPluginText);
+  assert.equal(existsSync(skillFile), true);
+  // 第二次幂等：没有遗留插件可移
+  r = f.run('--target', 'opencode', '--retire-legacy');
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(JSON.parse(r.stdout).retired_legacy.moved.length, 0);
+  const final = doctor();
+  assert.equal(final.hosts.opencode.legacy_plugins.length, 0);
+  assert.equal(final.hosts.opencode.plugin_sync.ok, true);
+});

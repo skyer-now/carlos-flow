@@ -28,7 +28,7 @@ export function emptyState(sid, init = {}) {
     bypassUntil: 0,
     turnN: 0,
     turn: { n: 0, active: false, startedAt: 0, writes: [], shellWrites: 0, gap: false, userAuditRequest: false, injected: 0 },
-    session: { distinct: [], injected: 0, unaudited: [], itemIdentities: {}, lastTurnWrote: false, nags: {}, confirmPending: {}, confirmations: {}, auditsOk: 0, auditsFail: 0 },
+    session: { distinct: [], injected: 0, unaudited: [], itemIdentities: {}, lastTurnWrote: false, lastInjectSignature: '', nags: {}, confirmPending: {}, confirmations: {}, auditsOk: 0, auditsFail: 0 },
   }
 }
 

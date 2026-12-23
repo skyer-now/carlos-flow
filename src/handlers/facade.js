@@ -1,5 +1,8 @@
 // facade 领域：真实工具实现与原始契约。
-import { fail } from './shared.js'
+import path from 'node:path'
+import { fail, audit, FLOW_HOME } from './shared.js'
+import { resolveLocale, tr } from '../i18n.js'
+import { flowHome as resolveFlowHome } from '../judge/home.js'
 export function createFacadeTools(callTool) {
 const TOOLS = [
 {
@@ -19,7 +22,7 @@ const TOOLS = [
         target_action: { type: 'string', description: '待查询详尽 Schema 的动作名（schema_detail）' },
         steps: { type: 'array', items: { type: 'object' }, description: '批处理管道步骤序列（pipeline_execute）' },
         stop_on_error: { type: 'boolean', description: '管道步骤出错时是否立即中止（pipeline_execute，默认 true）' },
-        sessionId: { type: 'string', description: '会话 ID' },
+        sessionId: { type: 'string', description: '会话 ID；OpenCode 无宿主会话注入时，查/改当前会话状态必须显式传当前 sessionID，省略会落到共享 unknown 会话（读到旧卡）' },
         goal: { type: 'string', description: '任务目标' },
         quote: { type: 'string', description: '用户原话摘录' },
         kind: { type: 'string', enum: ['code', 'doc'], description: '任务卡类型（submit/start/pipeline_start）：缺省/code=代码卡；doc=纯文档卡，仅限已授权文档路径、不带 verify.cmd、免代码验证与负对照，范围与交叉复核照常；自报 doc 不能绕过路径与源码验证' },
@@ -120,11 +123,7 @@ const TOOLS = [
 
       if (action === 'schema_detail') {
         const target = a.target_action || 'start'
-        const innerToolName = FACADE_ACTIONS.carlos_task[target]
-        if (!innerToolName) {
-          return fail(`未知动作 target_action: ${target}。carlos_task 支持的动作包括：${Object.keys(FACADE_ACTIONS.carlos_task).join(', ')}`)
-        }
-        return schemaDetailResponse('carlos_task', target, innerToolName)
+        return schemaDetailFor('carlos_task', target)
       }
 
       if (action === 'pipeline_execute') {
@@ -282,7 +281,7 @@ const TOOLS = [
                 pipeline: 'pipeline_start',
                 failed_step: 'dispatch',
                 error: (dispatchJson && (dispatchJson.reason || dispatchJson.message)) || '任务派发失败',
-                note: '任务卡与认领已生效，请修复派发条件后重试 dispatch，无需重新提交任务卡',
+                note: tr(resolveLocale(a), 'facade.dispatch_note', '任务卡与认领已生效，请修复派发条件后重试 dispatch，无需重新提交任务卡'),
                 steps,
               }, null, 2),
             }],
@@ -322,11 +321,11 @@ const TOOLS = [
       properties: {
         action: {
           type: 'string',
-          enum: ['run', 'falsify', 'check_scope', 'trigger_check', 'diff_hunks', 'read_artifact', 'judge', 'schema_detail'],
-          description: '操作类型：run/falsify/check_scope/trigger_check/diff_hunks/read_artifact/judge/schema_detail',
+          enum: ['run', 'falsify', 'check_scope', 'trigger_check', 'diff_hunks', 'read_artifact', 'judge', 'schema_detail', 'experience'],
+          description: '操作类型：run/falsify/check_scope/trigger_check/diff_hunks/read_artifact/judge/schema_detail/experience（项目经验候选查看与核实）',
         },
         target_action: { type: 'string', description: '待查询详尽 Schema 的动作名（schema_detail）' },
-        sessionId: { type: 'string', description: '会话 ID' },
+        sessionId: { type: 'string', description: '会话 ID；OpenCode 无宿主会话注入时，查/改当前会话状态必须显式传当前 sessionID，省略会落到共享 unknown 会话（读到旧卡）' },
         message: { type: 'string', description: '待检查的消息（trigger_check）' },
         execute: { type: 'boolean', description: 'false = 只评分不动作（trigger_check）' },
         opencodeHost: { type: 'boolean', description: '仅 OpenCode 触发插件使用的开卡避让标记（trigger_check）' },
@@ -354,6 +353,9 @@ const TOOLS = [
         agent: { type: 'string', description: '当前 agent 名称（judge）' },
         text: { type: 'string', description: '用户消息原文（judge/user_message）' },
         event: { type: 'object', description: 'Cindy 工具事件 data（judge/tool_event）' },
+        experience_op: { type: 'string', enum: ['list', 'confirm', 'reject', 'delete'], description: '项目经验候选操作：list 查看候选 / confirm 核实转正 / reject 驳回候选 / delete 删除已确认经验（experience）' },
+        candidate_id: { type: 'string', description: '候选 id（experience 的 confirm/reject/delete 必填；delete 使用已确认候选 id）' },
+        note: { type: 'string', description: '处理依据/理由（experience 的 confirm/reject/delete 必填）' },
       },
       required: ['action'],
     },
@@ -384,14 +386,17 @@ const TOOLS = [
       void a.platform
       void a.agent
       void a.event
+      void a.experience_op
+      void a.candidate_id
+      void a.note
 
       if (action === 'schema_detail') {
         const target = a.target_action || 'run'
-        const innerToolName = FACADE_ACTIONS.carlos_verify[target]
-        if (!innerToolName) {
-          return fail(`未知动作 target_action: ${target}。carlos_verify 支持的动作包括：${Object.keys(FACADE_ACTIONS.carlos_verify).join(', ')}`)
-        }
-        return schemaDetailResponse('carlos_verify', target, innerToolName)
+        return schemaDetailFor('carlos_verify', target)
+      }
+
+      if (action === 'experience') {
+        return experienceAction(a, context, sessionId, cwd)
       }
 
       const targetTool = FACADE_ACTIONS.carlos_verify[action]
@@ -417,7 +422,7 @@ const TOOLS = [
           description: '操作类型：axes/submit/guard/verdict/audit/lessons/handbook/advisory_axes/advisory_submit/advisory_guard/schema_detail',
         },
         target_action: { type: 'string', description: '待查询详尽 Schema 的动作名（schema_detail）' },
-        sessionId: { type: 'string', description: '会话 ID' },
+        sessionId: { type: 'string', description: '会话 ID；OpenCode 无宿主会话注入时，查/改当前会话状态必须显式传当前 sessionID，省略会落到共享 unknown 会话（读到旧卡）' },
         axis: { type: 'string', enum: ['standards', 'spec', 'evidence', 'feasibility'], description: '审查轴' },
         batch_id: { type: 'string', description: '审查批次 ID（submit）' },
         coverage_disposition: { type: 'object', description: '自动覆盖处置回执字典（submit）' },
@@ -498,11 +503,7 @@ const TOOLS = [
 
       if (action === 'schema_detail') {
         const target = a.target_action || 'verdict'
-        const innerToolName = FACADE_ACTIONS.carlos_review[target]
-        if (!innerToolName) {
-          return fail(`未知动作 target_action: ${target}。carlos_review 支持的动作包括：${Object.keys(FACADE_ACTIONS.carlos_review).join(', ')}`)
-        }
-        return schemaDetailResponse('carlos_review', target, innerToolName)
+        return schemaDetailFor('carlos_review', target)
       }
 
       const targetTool = FACADE_ACTIONS.carlos_review[action]
@@ -516,8 +517,9 @@ const TOOLS = [
 {
     name: 'carlos_manage',
     description:
-      '【高阶复合门面】统一管理门禁状态查询、撤销任务、一键回滚计划、存储度量与工作流报告。' +
-      '支持 action: "status"（查状态）/ "cancel"（一键撤销）/ "revert"（回滚计划）/ "stats"（存储分析）/ "report"（工作流报告）/ "bypass"（免检开关）。',
+      '【高阶复合门面】统一管理门禁状态查询、模式切换、撤销任务、一键回滚计划、存储度量与工作流报告。' +
+      '支持 action: "status"（查状态）/ "mode"（切换并展示小白/专业模式卡，参数 mode:"guide"|"pro"）/ "cancel"（一键撤销）/ "revert"（回滚计划）/ "stats"（存储分析）/ "report"（工作流报告）/ "bypass"（免检开关）。' +
+      '查/改当前会话状态时请传 sessionId（OpenCode 无宿主注入，省略 status 会读到共享 unknown 的旧状态）。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -527,7 +529,7 @@ const TOOLS = [
           description: '操作类型：status/cancel/revert/stats/report/bypass/mode/schema_detail',
         },
         target_action: { type: 'string', description: '待查询详尽 Schema 的动作名（schema_detail）' },
-        sessionId: { type: 'string', description: '会话 ID' },
+        sessionId: { type: 'string', description: '会话 ID；OpenCode 无宿主会话注入时，查/改当前会话状态必须显式传当前 sessionID，省略会落到共享 unknown 会话（读到旧卡）' },
         reason: { type: 'string', description: '撤销或操作理由' },
         on: { type: 'boolean', description: '免检开关' },
         confirmed: { type: 'boolean', description: '确认授权' },
@@ -572,11 +574,7 @@ const TOOLS = [
 
       if (action === 'schema_detail') {
         const target = a.target_action || 'status'
-        const innerToolName = FACADE_ACTIONS.carlos_manage[target]
-        if (!innerToolName) {
-          return fail(`未知动作 target_action: ${target}。carlos_manage 支持的动作包括：${Object.keys(FACADE_ACTIONS.carlos_manage).join(', ')}`)
-        }
-        return schemaDetailResponse('carlos_manage', target, innerToolName)
+        return schemaDetailFor('carlos_manage', target)
       }
 
       const targetTool = FACADE_ACTIONS.carlos_manage[action]
@@ -614,7 +612,7 @@ async function findInnerTool(name) {
   return null
 }
 
-async function schemaDetailResponse(facade, action, innerToolName) {
+async function schemaDetailResponse(facade, action, innerToolName, meta = {}) {
   const tool = await findInnerTool(innerToolName)
   if (!tool) return fail(`找不到底层工具 ${innerToolName} 的 Schema（门面路由表可能已过期）`)
   return {
@@ -627,9 +625,167 @@ async function schemaDetailResponse(facade, action, innerToolName) {
         target_tool: innerToolName,
         description: tool.description || '',
         inputSchema: tool.inputSchema || null,
-        note: '这是底层工具的真实 inputSchema；门面调用时把同名参数放在 action 同级即可（无需 action 字段）。',
+        ...meta,
+        note: meta.relocated
+          ? `动作 ${action} 属于 ${facade}（不在请求的 ${meta.requested_facade}）；已按动作名定位并返回该门面的真实 inputSchema。门面调用时把同名参数放在 action 同级即可。`
+          : '这是底层工具的真实 inputSchema；门面调用时把同名参数放在 action 同级即可（无需 action 字段）。',
       }),
     }],
+  }
+}
+
+function resolveSchemaDetail(requestedFacade, target) {
+  const own = FACADE_ACTIONS[requestedFacade] && FACADE_ACTIONS[requestedFacade][target]
+  if (own) return { kind: 'own', facade: requestedFacade, action: target, target_tool: own }
+  const localOwn = (FACADE_LOCAL_ACTIONS[requestedFacade] || []).includes(target)
+  if (localOwn) return { kind: 'local', facade: requestedFacade, action: target }
+  const matches = []
+  for (const [facade, table] of Object.entries(FACADE_ACTIONS)) {
+    if (facade === requestedFacade) continue
+    const tool = table && table[target]
+    if (tool) matches.push({ facade, action: target, target_tool: tool })
+  }
+  for (const [facade, local] of Object.entries(FACADE_LOCAL_ACTIONS)) {
+    if (facade === requestedFacade || !local.includes(target)) continue
+    matches.push({ facade, action: target, target_tool: null, local: true })
+  }
+  if (matches.length === 1) return { kind: 'relocated', facade: matches[0].facade, action: target, target_tool: matches[0].target_tool, local: matches[0].local === true, requested_facade: requestedFacade }
+  if (matches.length > 1) return { kind: 'ambiguous', requested_facade: requestedFacade, action: target, matches }
+  return { kind: 'unknown', requested_facade: requestedFacade, action: target }
+}
+
+export const FACADE_LOCAL_ACTIONS = Object.freeze({
+  carlos_verify: Object.freeze(['experience']),
+})
+
+function schemaDetailAvailableActions() {
+  const out = {}
+  for (const [facade, table] of Object.entries(FACADE_ACTIONS)) {
+    out[facade] = [...Object.keys(table), ...(FACADE_LOCAL_ACTIONS[facade] || [])]
+  }
+  return out
+}
+
+async function experienceAction(a, context, sessionId, cwd) {
+  const locale = resolveLocale(a)
+  const mod = await import('../failure-memory.js')
+  const op = ['confirm', 'reject', 'delete'].includes(a.experience_op) ? a.experience_op : 'list'
+  const hostCwd = context && typeof context.workdir === 'string' && context.workdir.trim() ? context.workdir.trim() : ''
+  const reqCwd = typeof cwd === 'string' && cwd.trim() ? cwd.trim() : (typeof a.cwd === 'string' && a.cwd.trim() ? a.cwd.trim() : '')
+  if (hostCwd && reqCwd && path.resolve(reqCwd) !== path.resolve(hostCwd)) {
+    return fail(tr(locale, 'experience.cwd_mismatch', 'cwd 与宿主工作目录不一致，拒绝访问其他项目的经验候选'))
+  }
+  const expCwd = hostCwd || reqCwd || process.cwd()
+  const flowHome = resolveFlowHome(process.env)
+  if (op === 'list') {
+    const r = mod.listCandidates({ cwd: expCwd, flowHome })
+    const body = { ok: r.ok, action: 'experience', op, project: r.project || null, candidates: Array.isArray(r.candidates) ? r.candidates : [], ...(r.reason ? { reason: r.reason } : {}) }
+    if (!r.ok) body.message = tr(locale, 'experience.list_failed', `读取项目经验候选失败：${r.reason || '未知原因'}`, { reason: r.reason || '未知原因' })
+    return r.ok
+      ? { content: [{ type: 'text', text: JSON.stringify(body) }] }
+      : { content: [{ type: 'text', text: JSON.stringify(body) }], isError: true, structuredContent: { ok: false, code: 'EXPERIENCE_LIST_FAILED', category: 'BUSINESS', message: body.message } }
+  }
+  const id = typeof a.candidate_id === 'string' ? a.candidate_id.trim() : ''
+  const note = typeof a.note === 'string' ? a.note.trim() : ''
+  if (!id) return fail(tr(locale, 'experience.candidate_id_required', `experience ${op} 需要提供 candidate_id`, { op }))
+  if (!note) return fail(tr(locale, 'experience.note_required', `experience ${op} 需要提供 note（处理依据/理由）`, { op }))
+  const r = op === 'confirm'
+    ? mod.confirmFailureExperience(id, { cwd: expCwd, flowHome, note })
+    : op === 'reject'
+      ? mod.rejectFailureCandidate(id, { cwd: expCwd, flowHome, note })
+      : mod.deleteFailureExperience(id, { cwd: expCwd, flowHome, note })
+  const body = { ok: r.ok, action: 'experience', op, ...r }
+  if (r.ok && path.resolve(FLOW_HOME) === path.resolve(flowHome)) {
+    try {
+      audit('run', String(sessionId || 'unknown'), {
+        kind: `experience_${op}`,
+        candidate_id: id,
+        reason: mod.redact(note).slice(0, 200),
+        project: r.project || null,
+      })
+    } catch (e) {
+      body.gate_audit_warning = '门禁审计写入失败：' + (e && e.message ? e.message : String(e))
+    }
+  }
+  if (!r.ok) {
+    const key = op === 'confirm' ? 'experience.confirm_failed' : op === 'reject' ? 'experience.reject_failed' : 'experience.delete_failed'
+    const fallback = op === 'confirm' ? `核实项目经验失败：${r.reason || '未知原因'}` : op === 'reject' ? `驳回项目经验候选失败：${r.reason || '未知原因'}` : `删除项目经验失败：${r.reason || '未知原因'}`
+    body.message = tr(locale, key, fallback, { reason: r.reason || '未知原因' })
+  }
+  const code = `EXPERIENCE_${op.toUpperCase()}_FAILED`
+  return r.ok
+    ? { content: [{ type: 'text', text: JSON.stringify(body) }] }
+    : { content: [{ type: 'text', text: JSON.stringify(body) }], isError: true, structuredContent: { ok: false, code, category: 'BUSINESS', message: body.message } }
+}
+
+function schemaDetailLocal(facade, action, meta = {}) {
+  return {
+    content: [{
+      type: 'text',
+      text: JSON.stringify({
+        ok: true,
+        facade,
+        action,
+        target_tool: null,
+        local: true,
+        description: '本地门面动作：复用所属门面的参数 Schema（见该门面 inputSchema 中的经验参数）',
+        inputSchema: null,
+        ...meta,
+        note: '这是门面本地动作，不路由到底层工具；参数名称见所属门面 inputSchema。',
+      }),
+    }],
+  }
+}
+
+async function schemaDetailFor(requestedFacade, target) {
+  const resolved = resolveSchemaDetail(requestedFacade, target)
+  if (resolved.kind === 'own') return schemaDetailResponse(resolved.facade, resolved.action, resolved.target_tool)
+  if (resolved.kind === 'local') return schemaDetailLocal(resolved.facade, resolved.action)
+  if (resolved.kind === 'relocated') {
+    if (resolved.local) return schemaDetailLocal(resolved.facade, resolved.action, { requested_facade: requestedFacade, relocated: true })
+    return schemaDetailResponse(resolved.facade, resolved.action, resolved.target_tool, {
+      requested_facade: requestedFacade,
+      relocated: true,
+    })
+  }
+  if (resolved.kind === 'ambiguous') {
+    const matches = resolved.matches.map((m) => ({
+      ...m,
+      how_to_query: `${m.facade}(action:"schema_detail", target_action:"${target}")`,
+    }))
+    return {
+      content: [{
+        type: 'text',
+        text: JSON.stringify({
+          ok: true,
+          ambiguous: true,
+          requested_facade: requestedFacade,
+          target_action: target,
+          matches,
+          note: `动作名 ${target} 在多个门面存在（不在 ${requestedFacade}）；请按 matches 中的门面重新调用 schema_detail 获取对应 Schema，不要猜测。`,
+        }),
+      }],
+    }
+  }
+  const available = schemaDetailAvailableActions()
+  const availableText = Object.entries(available).map(([f, list]) => `${f}: ${list.join('/')}`).join('；')
+  const message = `未知动作 target_action: ${target}。它不属于 ${requestedFacade}；可用动作：${availableText}。请改传存在的动作名，或从对应门面执行 schema_detail。`
+  const base = fail(message)
+  return {
+    ...base,
+    structuredContent: {
+      ok: false,
+      code: 'UNKNOWN_ACTION',
+      error: message,
+      requested_facade: requestedFacade,
+      target_action: target,
+      available_actions: available,
+      next: {
+        code: 'UNKNOWN_ACTION',
+        action: 'use_supported_schema_action',
+        hint: `动作 ${target} 不存在；carlos_task/carlos_verify/carlos_review/carlos_manage 的可用动作见 available_actions。若动作属于其它门面，请从该门面调用 schema_detail；不要改为猜测参数。`,
+      },
+    },
   }
 }
 

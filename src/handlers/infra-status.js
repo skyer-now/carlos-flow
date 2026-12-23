@@ -2,7 +2,8 @@
 import { requestDigest, userAuthorized } from '../user-grants.js'
 import { getRuntimeInsights, hostForInsights } from '../insights-runtime.js'
 import { renderInsightsForHost, renderInsightsCardOps } from '../../ui/insights-renderer.js'
-import { FLOW_CARD_HINT, MODE_LABELS, attachFlowCard, buildModeCard, normalizeMode } from '../flow-cards.js'
+import { FLOW_CARD_HINT, MODE_LABELS, attachFlowCard, buildModeCard, modeLabel, normalizeMode } from '../flow-cards.js'
+import { resolveLocale, tr } from '../i18n.js'
 import { realTargetPath, pathKey } from '../card.js'
 import {
   audit,
@@ -109,6 +110,7 @@ const TOOLS = [
     },
     handler: async (args, context) => {
       const { sessionId, mode, reason } = args
+      const locale = resolveLocale(args)
       const sid = sessionId || 'unknown'
       let nextMode = mode
       let previousMode = null
@@ -122,9 +124,9 @@ const TOOLS = [
       audit('decision', sid, { kind: 'mode_on', mode: mode, reason: reason })
       return ok(attachFlowCard({
         mode: nextMode,
-        mode_label: MODE_LABELS[normalizeMode(nextMode)],
+        mode_label: modeLabel(nextMode, { locale }),
         mode_switched: previousMode !== normalizeMode(nextMode),
-      }, hostForInsights(context, sid) === 'cindy' ? buildModeCard(nextMode, { from: previousMode }) : null))
+      }, hostForInsights(context, sid) === 'cindy' ? buildModeCard(nextMode, { from: previousMode, locale }) : null))
     },
   },
 {
@@ -227,6 +229,7 @@ const TOOLS = [
     handler: async (args, context, runtime) => {
       try {
         const a = args || {}
+        const locale = resolveLocale(a)
         const explicitSid = typeof a.sessionId === 'string' ? a.sessionId.trim() : ''
         const hostSid = context && typeof context.session_id === 'string' ? context.session_id.trim() : ''
         const sessionId = explicitSid || hostSid || 'unknown'
@@ -263,7 +266,7 @@ const TOOLS = [
           has_card: !!state.card,
           tier: state.tier,
           mode: normalizeMode(state.mode),
-          mode_label: MODE_LABELS[normalizeMode(state.mode)],
+          mode_label: modeLabel(state.mode, { locale }),
           mode_ts: state.mode_ts || 0,
           dispatch_count: state.dispatch_count,
           max_dispatch: MAX_DISPATCH,

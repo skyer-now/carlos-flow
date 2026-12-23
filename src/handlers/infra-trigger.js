@@ -2,6 +2,7 @@
 import { requestDigest, userAuthorized } from '../user-grants.js'
 import { realTargetPath, pathKey } from '../card.js'
 import { attachFlowCard, buildActivationCard } from '../flow-cards.js'
+import { resolveLocale, tr } from '../i18n.js'
 import { friendlyGuidance, attachNext, nextForMessage } from '../friendly-guidance.js'
 import { hostForInsights } from '../insights-runtime.js'
 import { listActiveCardsForCwd } from '../judge/card-scope.js'
@@ -782,6 +783,7 @@ const TOOLS = [
             note: '自动开卡未完成；未修改任何已有任务状态，可稍后重试或手动开卡',
           })
         }
+        const locale = resolveLocale(a, after)
         return ok(attachFlowCard({
           ...base,
           activated: true,
@@ -791,11 +793,12 @@ const TOOLS = [
             ? after.activation_pending
             : [],
           pending_fields: plan.pendingFields || [],
-          note: 'Carlos 已启用',
+          note: tr(locale, 'infra.activate.done', 'Carlos 已启用'),
         }, hostForInsights(context, sessionId) === 'cindy' ? buildActivationCard({
           goal: after.card && after.card.goal,
           pendingFields: Array.isArray(after.activation_pending) ? after.activation_pending : [],
           mode: after.mode,
+          locale,
         }) : null))
       } catch (e) {
         return fail(e && e.message ? e.message : String(e))

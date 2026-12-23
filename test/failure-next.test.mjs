@@ -95,3 +95,132 @@ test('真实 MCP：未知工具/参数错误/缺会话/门面管道失败统一�
     await client.close()
   }
 })
+
+test('真实 MCP：schema_detail 跨门面定位/同名动作候选/未知动作保留可读详情', async () => {
+  const client = startMcpClient({
+    entry: path.join(process.cwd(), 'src', 'index.js'),
+    cwd: process.cwd(),
+    surface: 'default',
+    env: {
+      CARLOS_FLOW_HOME: home,
+      CARLOS_FLOW_TELEMETRY_BOOTSTRAP: '0',
+      CARLOS_FLOW_TELEMETRY_NO_SCHEDULE: '1',
+    },
+  })
+  try {
+    await client.initialize()
+    const relocated = await client.request('tools/call', {
+      name: 'carlos_manage',
+      arguments: { action: 'schema_detail', target_action: 'start' },
+    })
+    assert.equal(relocated.result.isError === true, false, JSON.stringify(relocated.result))
+    const relocatedBody = JSON.parse(relocated.result.content[0].text)
+    assert.equal(relocatedBody.ok, true)
+    assert.equal(relocatedBody.facade, 'carlos_task')
+    assert.equal(relocatedBody.requested_facade, 'carlos_manage')
+    assert.equal(relocatedBody.relocated, true)
+    assert.equal(relocatedBody.action, 'start')
+    assert.ok(relocatedBody.inputSchema && typeof relocatedBody.inputSchema === 'object')
+
+    const ambiguous = await client.request('tools/call', {
+      name: 'carlos_manage',
+      arguments: { action: 'schema_detail', target_action: 'submit' },
+    })
+    assert.equal(ambiguous.result.isError === true, false)
+    const ambiguousBody = JSON.parse(ambiguous.result.content[0].text)
+    assert.equal(ambiguousBody.ok, true)
+    assert.equal(ambiguousBody.ambiguous, true)
+    assert.deepEqual(ambiguousBody.matches.map((m) => m.facade).sort(), ['carlos_review', 'carlos_task'])
+    assert.ok(ambiguousBody.matches.every((m) => m.how_to_query.includes('schema_detail')))
+
+    const unknown = await client.request('tools/call', {
+      name: 'carlos_manage',
+      arguments: { action: 'schema_detail', target_action: 'definitely_missing' },
+    })
+    assert.equal(unknown.result.isError, true)
+    assert.equal(unknown.result.structuredContent.code, 'UNKNOWN_ACTION')
+    assert.equal(unknown.result.structuredContent.next.code, 'UNKNOWN_ACTION')
+    assert.match(unknown.result.structuredContent.error, /definitely_missing/)
+    assert.match(unknown.result.structuredContent.error, /carlos_task/)
+    assert.ok(unknown.result.structuredContent.available_actions.carlos_task.includes('start'))
+    assert.notEqual(unknown.result.structuredContent.next.code, 'GENERAL_ERROR')
+  } finally {
+    await client.close()
+  }
+})
+
+test('真实 MCP：carlos_verify(experience) 列出/核实/驳回/删除项目经验候选并留审计', async () => {
+  const { collectVerifyFailure } = await import('../src/failure-memory.js')
+  const proj = path.join(tmp, 'experience-proj')
+  fs.mkdirSync(proj, { recursive: true })
+  const first = collectVerifyFailure(
+    { exitCode: 1, stderr: 'AssertionError: expected 1 to equal 2' },
+    { flowHome: home, cwd: proj, cmd: 'npm test', cardTs: 1, sessionId: 'exp-seed' },
+  )
+  assert.equal(first.collected, true, JSON.stringify(first))
+  const second = collectVerifyFailure(
+    { exitCode: 1, stderr: 'AssertionError: expected true to be false' },
+    { flowHome: home, cwd: proj, cmd: 'npm test', cardTs: 2, sessionId: 'exp-seed' },
+  )
+  assert.equal(second.collected, true, JSON.stringify(second))
+
+  const client = startMcpClient({
+    entry: path.join(process.cwd(), 'src', 'index.js'),
+    cwd: process.cwd(),
+    surface: 'default',
+    env: {
+      CARLOS_FLOW_HOME: home,
+      CARLOS_FLOW_TELEMETRY_BOOTSTRAP: '0',
+      CARLOS_FLOW_TELEMETRY_NO_SCHEDULE: '1',
+    },
+  })
+  try {
+    await client.initialize()
+    const callExperience = async (args) => {
+      const res = await client.request('tools/call', { name: 'carlos_verify', arguments: { action: 'experience', ...args } })
+      const text = res.result?.content?.[0]?.text || ''
+      let body = null
+      try { body = text ? JSON.parse(text) : null } catch { body = { ok: false, message: text } }
+      return { res, body }
+    }
+    let r = await callExperience({ sessionId: 'exp-client', cwd: proj })
+    assert.equal(r.res.result.isError === true, false, JSON.stringify(r.res.result).slice(0, 400))
+    assert.equal(r.body.ok, true)
+    assert.equal(r.body.action, 'experience')
+    assert.equal(r.body.op, 'list')
+    assert.equal(r.body.candidates.length, 2)
+
+    r = await callExperience({ sessionId: 'exp-client', cwd: proj, experience_op: 'confirm', candidate_id: first.id })
+    assert.equal(r.res.result.isError, true)
+    assert.match(r.body?.message || r.res.result.content[0].text, /note|依据|理由/)
+
+    r = await callExperience({ sessionId: 'exp-client', cwd: proj, experience_op: 'confirm', candidate_id: first.id, note: '断言已复核通过' })
+    assert.equal(r.res.result.isError === true, false)
+    assert.equal(r.body.ok, true)
+    assert.equal(r.body.op, 'confirm')
+
+    r = await callExperience({ sessionId: 'exp-client', cwd: proj, experience_op: 'reject', candidate_id: second.id, note: '环境偶发失败，驳回' })
+    assert.equal(r.res.result.isError === true, false)
+    assert.equal(r.body.ok, true)
+    assert.equal(r.body.op, 'reject')
+
+    r = await callExperience({ sessionId: 'exp-client', cwd: proj, experience_op: 'delete', candidate_id: first.id, note: '规则过期删除' })
+    assert.equal(r.res.result.isError === true, false)
+    assert.equal(r.body.ok, true)
+    assert.equal(r.body.op, 'delete')
+
+    r = await callExperience({ sessionId: 'exp-client', cwd: proj })
+    assert.equal(r.body.ok, true)
+    assert.equal(r.body.candidates.length, 0)
+
+    const auditDir = path.join(home, 'gate-audit')
+    const rows = fs.readdirSync(auditDir).filter((f) => f.endsWith('.jsonl'))
+      .flatMap((f) => fs.readFileSync(path.join(auditDir, f), 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)))
+    const kinds = rows.filter((e) => e.sessionID === 'exp-client' && String(e.kind || '').startsWith('experience_')).map((e) => e.kind)
+    assert.ok(kinds.includes('experience_confirm'))
+    assert.ok(kinds.includes('experience_reject'))
+    assert.ok(kinds.includes('experience_delete'))
+  } finally {
+    await client.close()
+  }
+})

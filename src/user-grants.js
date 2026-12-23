@@ -173,6 +173,7 @@ export function detectModeSwitchCommand(t) {
   if (!raw) return null
   if (/```|`[^`]+`/.test(raw)) return null
   if (/(不要|别|无需|不需要|禁止|不能|先别|暂时别|怎么|如何|为什么|是否|能不能|可不可以|要不要)/.test(raw)) return null
+  if (/\b(?:do not|don't|dont|never|why|how|should|could|can|would|whether)\b/i.test(raw)) return null
   if (/^[「『“"'].*[」』”"']$/.test(raw)) return null
   const normalized = raw.replace(/[。！!，,；;：:\s]+$/g, '').trim()
   const proRe = /^(?:请|请帮我|帮我|麻烦)?(?:关闭|退出|切回|切换|开启|启用|进入|恢复)(?:到)?(?:小白|新手|专业)模式$/
@@ -185,6 +186,9 @@ export function detectModeSwitchCommand(t) {
   if (guideRe.test(proText)) {
     if (/(?:小白|新手)模式$/.test(proText)) return 'guide'
   }
+  const lower = normalized.toLowerCase().replace(/\s+/g, ' ')
+  if (/^(?:please\s+)?(?:enable|turn on|switch to|enter)\s+(?:beginner|guide)(?:\s+mode)?$/.test(lower)) return 'guide'
+  if (/^(?:please\s+)?(?:disable|exit|turn off|return to|switch to|switch back to)\s+(?:beginner|guide|professional|pro)(?:\s+mode)?$/.test(lower)) return 'pro'
   return null
 }
 

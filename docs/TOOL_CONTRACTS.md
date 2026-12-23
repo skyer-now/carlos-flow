@@ -51,6 +51,9 @@
 - `triggerThreshold` / `autoTriggerThreshold` 只影响旧分数车道；模型车道的触发线由 `intentModel.triggerProb` / `autoProb` 决定。
 - 宿主工具 `flow_trigger_check` 的评分输入为 `message / recentMessages / complexity`（另有通用 `sessionId / cwd / execute` 与仅 OpenCode 使用的 `opencodeHost`），没有 `proposal`；短确认的“方案语境”只能从 `recentMessages` 保守推断，且**不是修改授权**。
 
+- **OpenCode 触发插件多轮与子会话边界**：V2 `prompt` 钩子先查会话父子关系，子会话（task/子代理）不调用自动开卡、不排队“Carlos 已启用”提示，避免给只读调研子代理污染占位卡；顶层会话通过 `context.session.context({sessionID})` 读取最近 5 条用户/助手文本，作为 `recentMessages` 传给 `flow_trigger_check`（只供评分/方案语境判断，不是授权或 quote）。短确认词表同时覆盖“用 uiautomation + 方案 B / 用方案1吧 / 改下 / 在试试 / 全部测试下”等日常方案选择与承接短句；只有上下文存在方案/接续依据时才触发，无方案时保持低分不误触。`carlos_manage(description/schema)` 明确列出 `mode` 动作与 OpenCode 必须显式传当前 `sessionId`，避免 `status` 落到共享 `unknown` 旧卡。
+- **检查点注入去重**：`src/judge/core.js` 在同一会话按 `writeGen + 反馈文本指纹` 记住已注入的检查点；相同反馈再次到达时不再消耗注入配额或重复输出（避免 synthetic 反馈开启新轮后再次触发 idle 导致同一提示刷屏）。真实新写入递增 `writeGen`，或检查结果清空/变化后允许重新提示；不放宽判定、不减少审计计数。`prune --help/-h` 与 `clean --help/-h` 直接打印用法并退出 0。
+
 ### D. 文档卡、范围自查与验收展示
 
 - `kind:'doc'` 独立于风险档位，只允许明确普通文档后缀和受保护的真实路径；敏感配置、代码、提示指令、隐藏目录、链接或别名逃逸均拒绝。空 `scope` 不授予任何一般写权限；可另行明确授权 `new_files`。
@@ -132,12 +135,18 @@ Cindy 0.1.150 对应官方 tag 提交 `49da5e4cefdedc7b486e1371c8e8bc5e5dcf2815`
 | 门面 | 主要动作 |
 |---|---|
 | `carlos_task` | submit / claim / dispatch / protocol / add_user_msg / save_result |
-| `carlos_verify` | run / falsify / check_scope / trigger_check / diff_hunks |
+| `carlos_verify` | run / falsify / check_scope / trigger_check / diff_hunks / judge / schema_detail / experience |
 | `carlos_review` | axes / submit / guard / verdict / audit |
 | `carlos_manage` | status / cancel / revert / stats / bypass / mode |
 
 兼容开关：`CARLOS_FLOW_TOOL_SURFACE=legacy` 恢复 26 个底层工具目录（旧客户端、脚本与本文档下方以 `flow_*` 描述的内部契约仍然有效）。
 门面 schema 覆盖底层必填参数与关键参数，转发时剔除门面专属 `action` 字段；装配期会双向校验“每个底层能力都有门面动作”与“门面动作不指向未登记操作”。
+
+`schema_detail` 跨门面定位（动作名唯一匹配其它门面时自动返回所属门面的真实 `inputSchema` 并附 `requested_facade`/`facade`/`relocated`；本地动作返回 `local:true`）；同名动作存在于多个门面（如 `submit` 同时属于 `carlos_task` 与 `carlos_review`）时返回 `ambiguous:true` 与候选 `matches` 及查询方式，不猜测；未知动作返回 `UNKNOWN_ACTION` 失败回执，`structuredContent` 同时包含可读 `error`、`available_actions` 与专用 `next.hint`。
+
+`carlos_verify(action:"experience")` 项目经验入口：`experience_op` 支持 `list`（只读查看当前项目候选）/ `confirm`（核实转正）/ `reject`（驳回候选）/ `delete`（删除已确认经验）。`confirm/reject/delete` 必须提供 `candidate_id` 与 `note`（处理依据/理由）；`cwd` 与宿主工作目录不一致时拒绝访问其他项目；成功后按项目记录审计事件 `experience_confirm` / `experience_reject` / `experience_delete`（不含凭据），失败返回带 `message` 的 `EXPERIENCE_*_FAILED` 结构化失败回执。数据仍落在原项目分区（`$CARLOS_FLOW_HOME/projects/<项目>/`），不新建第二套知识库。
+
+**运行时本地化**：`src/i18n.js` 默认 `zh-CN`，仅当显式传入 `locale/lang/language`、状态含 locale，或设置 `CARLOS_FLOW_LOCALE` / `CARLOS_FLOW_LANG` 时切换（支持 `zh-CN` / `en`）；英文缺键先回退中文目录再回退中文原文。当前覆盖主流程 `cindy_ui_card`（任务/激活/模式卡片正文、按钮 label 与 send、`card_hint`）、Gate 前置提醒（非 Git / 缺 `verify.cmd`）、`pipeline_start` 派发失败说明、自动激活 note 与经验入口错误；默认中文输出逐字保持兼容。英文模式口令也支持 `Enable beginner mode` / `Switch back to professional mode` 等（否定、疑问、引用不切换）。
 
 ## 阶段一领域化定位（2.28.1，本地准备）
 
@@ -1299,4 +1308,4 @@ npm run test:all            # 全量测试（含 sensitive / lock / falsify）
 - **任务手册（B10）**：`carlos_review(action:"handbook", sessionId, cwd?)`（底层 `flow_task_handbook`）只在任务处于当前权威 PASS 且未过期时导出 Markdown；不调用大模型、不自动采集、不重跑命令、不改任务状态/门禁结论。输出落 `$CARLOS_FLOW_HOME/task-handbooks/<项目身份>/handbook-<会话>.md`，不写项目根；内容含 schema 版本、递增条目序号、基线 commit、目标/原话、改动文件及 `classifyPath` 角色、验证/负对照命令退出码与输出指纹、交叉复核结论；落盘前统一脱敏。重复导出按状态指纹幂等，状态变化时追加条目并累计文件去重，拒绝 `.git` 完整目录段与越界路径。
 - **发布流水线选项（原 B8 / B9）**：`.github/workflows/release.yml` 的 `workflow_dispatch` 支持 `npm_tag`（`latest`/`next`，默认 `latest`；`next` 发布到预发布 dist-tag 且不替换 latest、GitHub Release 标为 prerelease）与 `publish_auth`（默认 `token`；`oidc` 需先在 npmjs.com 配置 Trusted Publisher 才可用）。`verify-npm-publish.mjs` 校验目标 dist-tag 指向本轮版本；版本号仍以 `package.json` 为唯一真源，由 `sync-version.mjs` 对齐 lock/ghost/TRIGGER_GUIDE/README。任何模式发布前均执行隐私过滤。
 
-- **工作流报告**：`carlos_manage(action:"report", range?, format?)`（底层 `flow_report`）只读本机任务状态与审计日志，支持今天/最近三天/最近一周/最近一月/安装以来（及 today/3d/week/month/all 别名），输出自包含 HTML 或 Markdown 到 `$CARLOS_FLOW_HOME/reports/workflow-report-<range>-<时间戳>-<随机hex>.(html|md)`，按总计保留最近 30 份。返回摘要行、显示 9 项指标（含审核通过/待审核/审核不通过三态与待审核中需要你处理/暂不用管拆分及占比）、动态下一步引导与文件路径，不返回明细数组/报告全文；任务明细最多展示最近 300 条并标明总数，分组标题按全量计数；旧记录缺少 `card_ts` 的兼容归并只作兼容说明、不标 partial 或读取受限。不改门禁状态、审计链或遥测；`carlos_manage(action:"report")` 绕过 loadState/bindAuditVersion，当前会话状态损坏时仍可生成报告。审计事件 accepted/snapshot/falsify 补 `card_ts`，真实执行验证后追加轻量 `verify_result`（ok/card_ts/exitCode）；历史缺该事件时检查通过标注不可用。Claude Code 与 OpenCode 执行 `carlos-flow init --target <宿主>` 时还会安装托管命令 `/carlos-report`（含托管标记，遇到同名用户自有文件不覆盖）；`carlos-flow doctor` 只读报告其存在/托管状态，`carlos-flow uninstall --commands [--target claude-code|opencode|all]` 只删除托管命令文件、不删宿主配置；未注册 `/工作流报告` 原生斜杠命令。**OpenCode 配置若为 `opencode.jsonc`，init 会检测并中止，不另建 `opencode.json`；doctor 只读识别 jsonc/双配置。**
+- **工作流报告**：`carlos_manage(action:"report", range?, format?)`（底层 `flow_report`）只读本机任务状态与审计日志，支持今天/最近三天/最近一周/最近一月/安装以来（及 today/3d/week/month/all 别名），输出自包含 HTML 或 Markdown 到 `$CARLOS_FLOW_HOME/reports/workflow-report-<range>-<时间戳>-<随机hex>.(html|md)`，按总计保留最近 30 份。返回摘要行、显示 9 项指标（含审核通过/待审核/审核不通过三态与待审核中需要你处理/暂不用管拆分及占比）、动态下一步引导与文件路径，不返回明细数组/报告全文；任务明细最多展示最近 300 条并标明总数，分组标题按全量计数；旧记录缺少 `card_ts` 的兼容归并只作兼容说明、不标 partial 或读取受限。不改门禁状态、审计链或遥测；`carlos_manage(action:"report")` 绕过 loadState/bindAuditVersion，当前会话状态损坏时仍可生成报告。审计事件 accepted/snapshot/falsify 补 `card_ts`，真实执行验证后追加轻量 `verify_result`（ok/card_ts/exitCode）；历史缺该事件时检查通过标注不可用。Claude Code 与 OpenCode 执行 `carlos-flow init --target <宿主>` 时还会安装托管命令 `/carlos-report`（含托管标记，遇到同名用户自有文件不覆盖）；`carlos-flow doctor` 只读报告其存在/托管状态，`carlos-flow uninstall --commands [--target claude-code|opencode|all]` 只删除托管命令文件、不删宿主配置；未注册 `/工作流报告` 原生斜杠命令。**OpenCode 配置若为 `opencode.jsonc`（或同时存在 json 与 jsonc），init 不会改写或另建任一配置，但会继续刷新 judge/trigger 插件、安装标记与托管命令，返回 `ok:false`、`config_skipped:"jsonc"|"dual_config"`、`manual_merge_required:true`、`plugins_updated` 与说明（退出码 1）；doctor 只读识别 jsonc/双配置。**

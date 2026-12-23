@@ -2,7 +2,7 @@
 
 > 语言: [中文](./QUICKSTART_OPENCODE.md) | [日本語](./ja/QUICKSTART_OPENCODE.md) | [Русский](./ru/QUICKSTART_OPENCODE.md)
 
-> 目标：从零装好、跑通一次带门禁的真任务、看到检查与证据。OpenCode 依赖已加载插件的执行前检查和减速带，不是 OS 沙箱；插件未加载时不能宣称硬拦截。
+> 目标：从零装好、跑通一次带门禁的真任务、看到检查与证据。OpenCode 依赖已加载插件的执行前检查（所有非免检 agent 的凭证/门禁状态/越界/危险命令拦截，以及回合末检查），不是 OS 沙箱；插件未加载时不能宣称硬拦截。
 > Node 必须 ≥ 22.12.0（OpenCode 2.2.2 / 2.4.2 实测可加载插件）。
 
 ## 1. 装 + 初始化（约 1 分钟）
@@ -28,10 +28,14 @@ carlos-flow init --target opencode
 它写了 4 个文件（都在 `~/.config/opencode/` 下）：
 - `opencode.json`：把 `mcp.carlos-flow` 合并进去（先备份、只增不删）；
 - `plugins/carlos-flow-judge.js`、`plugins/carlos-flow-trigger.js`：门禁判定与触发识别；
-- `carlos-flow.installed.json`：版本 + 文件清单（升级核对用）。
+- `carlos-flow.installed.json`：版本 + 文件清单（升级核对用；`doctor` 还会逐字节比较已安装插件与当前包插件）。
 
 它只补**缺失的**兜底规则（`.env` 类文件、强推、硬重置、`git clean` → `ask`），不覆盖你已有设置。
 兜底用 `ask` 不用 `deny`：插件正常时由插件改判、不弹窗；插件没加载才弹原生确认。
+
+**升级后刷新**：更新 npm 包后重新运行 `carlos-flow init --target opencode` 并重启 OpenCode。`carlos-flow doctor` 会报告安装标记版本、judge/trigger 插件实际哈希是否与当前包一致，以及遗留的 `requirement-gate.js` 旧插件和旧版技能文件。确认不再需要旧插件时，运行 `carlos-flow init --target opencode --retire-legacy` 将其备份移出（只处理已识别旧签名的旧插件，不删除用户自建文件或旧技能）。
+
+**已有 `opencode.jsonc` / 双配置时**：`carlos-flow init --target opencode` 不会改写或另建任何配置文件，但仍会刷新 judge/trigger 插件、安装标记和托管命令；返回 `ok:false`、`config_skipped:"jsonc"|"dual_config"`、`manual_merge_required:true`、`plugins_updated`，并打印需要手动合并的说明（退出码 1）。请合并出唯一的 `opencode.jsonc` 并在其中加入 `mcp.carlos-flow` 后重启 OpenCode；`doctor` 会显示双配置与插件同步状态。
 
 > **注意：MCP 连接成功不等于写前拦截已生效。** MCP 配置只让工具可调用；写前拦截依赖已加载的 judge/trigger 插件，装完请重启并用 `carlos-flow doctor` 核对。`npm install --ignore-scripts` 不会跳过 `init`。
 
@@ -103,7 +107,8 @@ carlos-flow prune --test-residuals        # 预览清理测试残留会话（原
 | 现象 | 原因 | 处理 |
 |---|---|---|
 | 工具列表里没有 carlos 工具 | 配置没被读到 | 确认文件是 `~/.config/opencode/opencode.json`（不是 `plugin/` 子目录），重启 OpenCode |
-| 改了文件没被拦 | 两个插件没加载 | 看 `~/.config/opencode/plugins/` 是否有那两个 js；重跑 `init --target opencode` 是幂等的 |
+| 改了文件没被拦 | 插件未加载或版本漂移 | 运行 `carlos-flow doctor` 看 `plugin_sync` 告警；重跑 `init --target opencode` 并重启 OpenCode |
+| 日志提示遗留旧插件/旧技能 | 旧 requirement-gate 或旧技能文件残留 | 用 `init --target opencode --retire-legacy` 备份移出已识别的旧插件；旧技能按告警手工更新或备份 |
 | 卡片「已过期」 | 卡片 TTL 4 小时 | 重新 `carlos_task(start)` 开一张新卡 |
 | 一直让你确认 `.env` | 兜底规则生效了 | 有意为之：凭证文件必须人工确认 |
 | 写操作报「缺少 sessionId」 | 未传会话 ID | 传本次对话的会话 ID；不传会让所有会话共用 `unknown` 槽位 |

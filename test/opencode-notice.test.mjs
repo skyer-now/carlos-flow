@@ -7,6 +7,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { spawnSync } from 'node:child_process'
 import { JUDGE_WORKSPACE, cleanupJudgeWorkspace } from './_judge-workspace.mjs'
 import { startMcpClient } from './_mcp-client.mjs'
 
@@ -62,6 +63,7 @@ function makeContext(sessions = {}, directory = PROJ, options = {}) {
     session: {
       hook: (name, fn) => { hooks['session.' + name] = fn },
       get: async ({ sessionID }) => sessions[sessionID] ?? { id: sessionID },
+      context: async ({ sessionID }) => (sessions[sessionID] && Array.isArray(sessions[sessionID].messages) ? sessions[sessionID].messages : []),
       synthetic: async (payload) => { synthetic.push(payload) },
     },
   }
@@ -167,6 +169,149 @@ test('自动激活成功后通过系统上下文提示 Carlos 已启用，不改
   assert.equal(again.length, 0, '激活提示只交一次，不重复刷')
 })
 
+
+test('OpenCode 子会话不自动激活占位卡，也不注入“Carlos 已启用”提示', async () => {
+  const proj = path.join(TMP, 'child-skip-proj')
+  fs.mkdirSync(proj, { recursive: true })
+  const sid = 'oc-child-trigger'
+  const { context, hooks } = makeContext({ [sid]: { id: sid, parentID: 'parent-root' } }, proj)
+  await triggerPlugin.setup(context)
+  await hooks['session.prompt']({
+    sessionID: sid,
+    prompt: { text: '实现工作流门禁功能，修改代码并运行测试验证，修复bug和重构模块' },
+  })
+  const st = loadState(sid)
+  assert.equal(!!st.card || st.has_card === true, false, '子会话不得自动新建占位任务卡')
+  assert.equal(nextSystem(hooks, sid).length, 0, '子会话不得收到 Carlos 已启用系统提示')
+})
+
+test('OpenCode 多轮上下文：会话历史随触发检查传入，方案选择与承接短句可激活，无方案短句不误触', async () => {
+  const proj = path.join(TMP, 'followup-plan-proj')
+  fs.mkdirSync(proj, { recursive: true })
+  const sid = 'oc-followup-plan'
+  const { context, hooks } = makeContext({
+    [sid]: {
+      id: sid,
+      messages: [
+        { type: 'user', text: '把旧的自动化脚本改成新的驱动' },
+        { type: 'assistant', content: [{ type: 'text', text: '改造方案：方案 A 平滑替换 driver.py；方案 B 重写 driver.py 并同步测试。需要你确认。' }] },
+        { type: 'user', text: '方案怎么选' },
+      ],
+    },
+  }, proj)
+  await triggerPlugin.setup(context)
+  const prompt = hooks['session.prompt']
+  await prompt({ sessionID: sid, metadata: DESKTOP_METADATA('用方案 B 吧'), prompt: { text: '用方案 B 吧' } })
+  const st = loadState(sid)
+  assert.equal(!!st.card || st.has_card === true, true, '有方案语境时的方案选择应激活占位卡')
+  assert.match(nextSystem(hooks, sid)[0].text, /Carlos 已启用/)
+
+  const noPlanProj = path.join(TMP, 'followup-noplan-proj')
+  fs.mkdirSync(noPlanProj, { recursive: true })
+  const noPlanSid = 'oc-followup-noplan'
+  const noPlan = makeContext({
+    [noPlanSid]: {
+      id: noPlanSid,
+      messages: [
+        { type: 'user', text: '你好' },
+        { type: 'assistant', content: [{ type: 'text', text: '你好，请问需要什么帮助？' }] },
+      ],
+    },
+  }, noPlanProj)
+  await triggerPlugin.setup(noPlan.context)
+  await noPlan.hooks['session.prompt']({ sessionID: noPlanSid, prompt: { text: '改下' } })
+  assert.equal(loadState(noPlanSid).card, null, '无方案语境的“改下”不得仅凭短句自动开卡')
+})
+
+test('检查点相同反馈只注入一次，不因 synthetic 新轮重复刷屏；新写入后允许再提示', async () => {
+  const proj = path.join(JUDGE_WORKSPACE, `oc-checkpoint-${process.pid}`)
+  fs.rmSync(proj, { recursive: true, force: true })
+  fs.mkdirSync(proj, { recursive: true })
+  const { context, hooks, synthetic } = makeContext({}, proj)
+  await judgePlugin.setup(context)
+  const sid = 'oc-checkpoint-dedupe'
+  const prompt = hooks['session.prompt']
+  const idle = hooks['session.experimental.idle']
+  const before = hooks['tool.execute.before']
+  assert.equal(typeof idle, 'function', '必须注册回合末钩子')
+  assert.equal(typeof before, 'function', '必须注册工具写前钩子')
+  await prompt({ sessionID: sid, metadata: DESKTOP_METADATA('改一下'), prompt: { text: '改一下' } })
+  for (let i = 0; i < 55; i++) {
+    const f = path.join(proj, `file_${i}.js`)
+    fs.writeFileSync(f, 'const a = 1\n')
+    await before({ sessionID: sid, agent: 'build', tool: 'write', input: { path: f, content: 'const a = 1\n' } })
+  }
+  await idle({ sessionID: sid, background: [] })
+  assert.equal(synthetic.length, 1, '首次检查点应注入一次反馈')
+  assert.match(synthetic[0].text, /\[Carlos 检查点\]/)
+  await idle({ sessionID: sid, background: [] })
+  assert.equal(synthetic.length, 1, '相同检查点文本不得因 synthetic 新轮重复注入')
+
+  const extra = path.join(proj, 'extra.js')
+  fs.writeFileSync(extra, 'const b = 2\n')
+  await before({ sessionID: sid, agent: 'build', tool: 'write', input: { path: extra, content: 'const b = 2\n' } })
+  await idle({ sessionID: sid, background: [] })
+  assert.equal(synthetic.length, 2, '有新写入后允许重新提示检查点')
+})
+
+test('carlos_manage 说明列出 mode 与会话绑定要求，避免模型猜参数或读错 unknown 旧卡', async () => {
+  const { createFacadeTools } = await import('../src/handlers/facade.js')
+  const TOOLS = createFacadeTools(() => ({}))
+  const manage = TOOLS.find((t) => t.name === 'carlos_manage')
+  assert.match(manage.description, /\bmode\b/, '说明应列出 mode 动作')
+  assert.match(manage.description, /sessionId/, '说明应提示查/改当前会话需传 sessionId')
+  for (const name of ['carlos_task', 'carlos_verify', 'carlos_review', 'carlos_manage']) {
+    const t = TOOLS.find((x) => x.name === name)
+    assert.match(t.inputSchema.properties.sessionId.description, /OpenCode.*sessionID|sessionId/, `${name} 的 sessionId 说明应提示 OpenCode 显式传值`)
+  }
+})
+
+test('触发引擎真实对话复盘：方案选择/承接短句带上下文可触发，无方案短句不误触', async () => {
+  const { TriggerEngine } = await import('../src/trigger.js')
+  const cases = [
+    ['用 uiautomation + 方案 B', [
+      '帮我改造旧自动化脚本',
+      '改造方案：方案 A 平滑替换 driver.py；方案 B 重写 driver.py 并同步测试。需要你确认。',
+      '方案怎么选',
+    ]],
+    ['用方案1吧', [
+      '我发现当前驱动读不到组织列表，方案 1 是局部截图 OCR（改 uia_ocr.py），方案 2 是模板匹配。你更倾向哪个？',
+    ]],
+    ['改下', [
+      '改造方案：把读取逻辑改成纯 UI 树并同步更新 uia_client.py 与测试，切回 Build 模式后我立刻落代码。',
+    ]],
+    ['你你全部测试下', [
+      '下一步实机联调准备（需要你确认）：新方案用 Python uiautomation 调整探测深度，可以把真实采集和 OA 回填加进 menu.py 并测试。',
+    ]],
+    ['在试试', [
+      '优化方案：修改 prepare_batch，在 uia_client.py 中增加对话框等待并更新测试；已更新代码逻辑。',
+    ]],
+    ['修复这个 bug，不要提交', [
+      '改造方案：修改 src/a.js 修复登录接口并运行测试。',
+    ]],
+    ['不要修改 README，只改 src/a.js 并运行测试', [
+      '改造方案：修改 src/a.js 修复登录接口并运行测试。',
+    ]],
+    ['那跑一个全流程不要发送试试看', [
+      '已把实机核实出的路径写进 uia_client.py 并完成测试；后续可做首条真实发送验收。还需要我帮你调整配置日期、或者做其他测试吗？',
+    ]],
+  ]
+  for (const [text, recentMessages] of cases) {
+    const res = TriggerEngine.processUserMessage(text, { sessionId: 'oc-replay-' + Math.random().toString(36).slice(2), recentMessages })
+    assert.equal(res.decision, 'trigger', `带方案上下文应触发：${text}（实际 ${res.decision}/${res.score}）`)
+  }
+  for (const [text, recentMessages] of [
+    ['改下', ['你好，请问需要什么帮助？']],
+    ['用方案 B 吧', ['今天天气不错']],
+    ['在试试', []],
+    ['直接改吧', []],
+    ['先别改代码，给我一个改造方案', []],
+    ['那跑一个全流程不要发送试试看', []],
+  ]) {
+    const res = TriggerEngine.processUserMessage(text, { sessionId: 'oc-replay-neg-' + Math.random().toString(36).slice(2), recentMessages })
+    assert.notEqual(res.decision, 'trigger', `无方案上下文不得自动触发：${text}（实际 ${res.decision}/${res.score}）`)
+  }
+})
 
 test('四类故障统一三段提示：OpenCode 越界/敏感文件拦截与小白、专业两种说法', () => {
   fs.writeFileSync(path.join(PROJ, '.env'), 'SECRET=test\n')
@@ -717,4 +862,101 @@ test('边界：旧状态经 saveState 续期刷新 mtime 后重新入选；仅�
     '仅更新 last_user_ts 同样会刷新 mtime，确保会经过 card_ts 校验')
   assert.equal(listActiveCardsForCwd(proj, process.env, now).some((c) => c.sid === sidLastUser), false,
     'last_user_ts 不延长 card_ts 有效期，超过 4 小时仍应判定失效')
+})
+
+test('OpenCode 权限拒绝写入对应 block_kind；非工具权限动作不产生 unknown 观察', async () => {
+  const { context, hooks } = makeContext({}, PROJ, { permission: true })
+  await judgePlugin.setup(context)
+  const evaluate = hooks['permission.evaluate']
+  assert.equal(typeof evaluate, 'function')
+  const envFile = path.join(PROJ, '.env')
+  if (!fs.existsSync(envFile)) fs.writeFileSync(envFile, 'SECRET=test\n')
+  const ev = { sessionID: 'oc-usage-kind', action: 'edit', resources: ['.env'], agent: 'build', effect: 'ask' }
+  await evaluate(ev)
+  assert.equal(ev.effect, 'deny')
+  const usageDir = path.join(FLOW_HOME, 'gate-usage')
+  const latestFile = () => {
+    const files = fs.readdirSync(usageDir).filter((f) => f.endsWith('.jsonl')).sort()
+    return path.join(usageDir, files[files.length - 1])
+  }
+  const readUsage = (file) => fs.readFileSync(file, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l))
+  let rows = readUsage(latestFile())
+  const denied = rows.find((e) => e.tool === 'edit' && e.outcome === 'deny' && e.platform === 'opencode')
+  assert.ok(denied, '必须记录 edit deny 观察')
+  assert.equal(denied.block_kind, 'system_protected', '凭证写入拒绝应映射为 system_protected')
+
+  const shell = { sessionID: 'oc-usage-kind', action: 'shell', resources: ['git push origin main'], agent: 'build', effect: 'ask' }
+  await evaluate(shell)
+  assert.equal(shell.effect, 'deny')
+  rows = readUsage(latestFile())
+  const deniedShell = rows.find((e) => e.tool === 'shell' && e.outcome === 'deny' && e.platform === 'opencode')
+  assert.equal(deniedShell?.block_kind, 'dangerous_shell')
+
+  const before = readUsage(latestFile()).length
+  const other = { sessionID: 'oc-usage-other', action: 'webfetch', resources: ['https://example.invalid'], agent: 'build', effect: 'ask' }
+  await evaluate(other)
+  assert.equal(readUsage(latestFile()).length, before, '非工具权限事件不得写入 unknown 观察')
+})
+
+test('OpenCode JSONC 配置：judge 读取 CARLOS_FLOW_HOME；trigger 在插件进程设置 opencode 平台槽', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'carlos-oc-jsonc-'))
+  try {
+    const xdg = path.join(tmp, 'xdg')
+    const ocDir = path.join(xdg, 'opencode')
+    const homeDir = path.join(tmp, 'flow-home')
+    fs.mkdirSync(ocDir, { recursive: true })
+    const cfg = `{
+      // 用户 JSONC 注释
+      "mcp": {
+        "carlos-flow": {
+          "command": ["node", ${JSON.stringify(path.join(ROOT, 'src', 'index.js'))}],
+          "environment": { "CARLOS_FLOW_HOME": ${JSON.stringify(homeDir)} },
+        },
+      },
+    }`
+    fs.writeFileSync(path.join(ocDir, 'opencode.jsonc'), cfg)
+    const script = `
+      import { pathToFileURL } from 'node:url'
+      const judge = (await import(pathToFileURL(${JSON.stringify(path.join(ROOT, 'plugins', 'carlos-flow-judge.js'))}))).default
+      const trigger = (await import(pathToFileURL(${JSON.stringify(path.join(ROOT, 'plugins', 'carlos-flow-trigger.js'))}))).default
+      const ctx = {
+        location: { directory: ${JSON.stringify(PROJ)} },
+        tool: { hook() {} },
+        session: { hook() {}, get() {} },
+        permission: { hook() {} },
+      }
+      await judge.setup(ctx)
+      const homeAfterJudge = process.env.CARLOS_FLOW_HOME
+      await trigger.setup(ctx)
+      console.log(JSON.stringify({ homeAfterJudge, platform: globalThis[Symbol.for('carlos-flow.platform')] || null }))
+    `
+    const env = { ...process.env, HOME: homeDir, USERPROFILE: homeDir, XDG_CONFIG_HOME: xdg, CARLOS_FLOW_ROOT: ROOT, CARLOS_JUDGE: '' }
+    delete env.CARLOS_FLOW_HOME
+    delete env.CARLOS_FLOW_STATE_DIR
+    const res = spawnSync(process.execPath, ['--input-type=module', '-e', script], {
+      cwd: ROOT, env, encoding: 'utf8', windowsHide: true, timeout: 30000,
+    })
+    assert.equal(res.status, 0, res.stderr)
+    const out = JSON.parse(res.stdout.trim().split('\n').pop())
+    assert.equal(out.homeAfterJudge, homeDir, 'judge 必须从 opencode.jsonc 读取 FLOW_HOME')
+    assert.equal(out.platform, 'opencode', 'trigger 必须在插件进程设置平台槽')
+  } finally {
+    try { fs.rmSync(tmp, { recursive: true, force: true }) } catch {}
+  }
+})
+
+test('OpenCode 触发插件调用自动开卡时，审计事件带 platform=opencode', async () => {
+  const platformProj = path.join(TMP, 'proj-platform-audit')
+  fs.mkdirSync(platformProj, { recursive: true })
+  const { context, hooks } = makeContext({}, platformProj)
+  await triggerPlugin.setup(context)
+  const prompt = hooks['session.prompt']
+  const text = '实现工作流门禁功能，修改代码并运行测试验证，修复bug和重构模块'
+  await prompt({ sessionID: 'oc-platform-audit', metadata: DESKTOP_METADATA(text), prompt: { text } })
+  const auditDir = path.join(FLOW_HOME, 'gate-audit')
+  const files = fs.readdirSync(auditDir).filter((f) => f.endsWith('.jsonl')).sort()
+  const rows = files.flatMap((f) => fs.readFileSync(path.join(auditDir, f), 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)))
+  const activation = rows.find((r) => r.type === 'run' && r.kind === 'activation' && r.sessionID === 'oc-platform-audit')
+  assert.ok(activation, '必须有自动开卡审计记录')
+  assert.equal(activation.platform, 'opencode', '触发调用必须把 OpenCode 平台归属写入审计')
 })
