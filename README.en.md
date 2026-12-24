@@ -185,6 +185,7 @@ CI and publication run the same full test plan, checks, real package installatio
 ## 🌟 Highlights & New Features in v3.23.0
 
 ### v3.23.0 Changelog: telemetry timeline and block-category fixes, OpenCode agent and config restore
+- Release result (2026-12-24): `main` and tag `v3.23.0` pushed (release commit `a49b0dc`); npm `carlos-flow@3.23.0` (`latest=3.23.0`); GitHub Release `v3.23.0` published; Release workflow run `51508756533` passed identity, all three platform verification (including privacy filter), registry/real-install verification and publication; main CI run `51508757070` passed on all three platforms.
 
 ### v3.23.0 Changelog: telemetry timeline and block-category fixes, OpenCode agent and config restore
 - Telemetry's 24-hour distribution now counts only ordinary tool-call observations (`usage_observation`); the separate `local_usage_hour` metric stores device-local buckets, while historical UTC data falls back to the viewer's browser timezone and is no longer mixed with system operations or blocks.

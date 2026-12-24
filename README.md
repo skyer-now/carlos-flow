@@ -249,6 +249,7 @@ CI 与发布在 `windows-latest`、`ubuntu-latest`、`macos-15-intel` 上执行�
 ## 🌟 核心特性与亮点 (v3.23.0)
 
 ### v3.23.0 更新说明：遥测时段与拦截口径修复、OpenCode Agent 安装与配置还原
+- 发布结果（2026-12-24）：`main` 与 tag `v3.23.0` 已推送（发布提交 `a49b0dc`）；npm `carlos-flow@3.23.0`（`latest=3.23.0`）；GitHub Release `v3.23.0` 已发布；Release 工作流运行 `51508756533` 身份校验、三平台验证（含隐私过滤）、registry / 真实安装核验与发布全部成功；main CI 运行 `51508757070` 三平台全绿。
 
 ### v3.23.0 更新说明：遥测时段与拦截口径修复、OpenCode Agent 安装与配置还原
 - 遥测 24 小时时段只统计普通工具调用观察（`usage_observation`），新本地小时指标 `local_usage_hour` 独立存储；历史 UTC 记录继续按访问者浏览器时区兜底，不再与系统操作或拦截重复计数。
