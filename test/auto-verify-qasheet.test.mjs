@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { detectProjectTestCommand } from '../src/card.js';
-import { generateQASheet, translateGateError } from '../ui/narrator.js';
+import { generateQASheet, translateGateError, deriveHumanChecklist } from '../ui/narrator.js';
 import { friendlyGuidance } from '../src/friendly-guidance.js';
 import { guideError } from '../src/handlers/shared.js';
 
@@ -306,4 +306,107 @@ test('4d friendlyGuidance 新增高频场景与 guide 可复制修复指令；tr
   assert.match(translateGateError('验证结果已过期（STALE）：验证通过后代码又有改动'), /【为什么】/);
   assert.match(guideError({ mode: 'guide', card: {}, activation_pending: [] }, '没有留痕，不能领取'), /还没有提交任务卡哦/);
   assert.match(guideError({ mode: 'guide', card: {}, activation_pending: [] }, '审查者（auditor）处于只读审查模式'), /【可直接复制给 AI】/);
+});
+
+describe('公版人工点验清单结构化与 guide/pro 文案护栏', () => {
+  const makeCard = (scope, goal = '检查导出效果') => ({
+    goal, quote: '测试', scope, acceptance: ['效果符合预期'], verify: { cmd: 'npm test' },
+  });
+  const derive = (scope, mode, extra = {}) => deriveHumanChecklist(
+    makeCard(scope, extra.goal === undefined ? '检查导出效果' : extra.goal),
+    { mode },
+    { mode },
+  );
+
+  test('按类别派生三段式，最多2条并用目标兜底；guide/pro标签不同且空清单不渲染', () => {
+    const cases = [
+      [['ui/card.html'], 'ui'],
+      [['src/app.js'], 'code'],
+      [['src/state.js'], 'state'],
+      [['docs/guide.md'], 'docs'],
+      [['package.json'], 'config'],
+      [['client/carlos.js'], 'cli'],
+    ];
+    for (const [scope, kind] of cases) {
+      for (const mode of ['guide', 'pro']) {
+        const items = derive(scope, mode);
+        assert.equal(items.length, 2, `${kind}/${mode} 应输出类别项 + 目标兜底项`);
+        assert.deepEqual(items.map((i) => i.kind), [kind, 'goal']);
+        for (const item of items) {
+          for (const field of ['what', 'how', 'pass']) {
+            assert.ok(typeof item[field] === 'string' && item[field].trim(), `${kind}/${mode}/${field} 非空`);
+          }
+        }
+      }
+    }
+    const multi = derive(['ui/card.html', 'src/state.js', 'docs/guide.md', 'package.json', 'client/carlos.js'], 'guide');
+    assert.deepEqual(multi.map((i) => i.kind), ['ui', 'state'], '多类别最多取前2条');
+    assert.deepEqual(derive(['docs/guide.md'], 'pro').map((i) => i.kind), ['docs', 'goal'], '不足2条用目标兜底');
+    assert.deepEqual(derive(['assets/logo.bin'], 'guide').map((i) => i.kind), ['goal'], '未知类型回落目标项');
+    assert.deepEqual(deriveHumanChecklist({}, { mode: 'guide' }, { mode: 'guide' }), [], '空卡返回空清单');
+
+    const mixCard = makeCard(['src/app.js', 'docs/guide.md', 'package.json']);
+    const proSheet = generateQASheet({ card: mixCard, card_ts: 1, mode: 'pro' }, '');
+    assert.ok(proSheet.includes('### 7. 人工点验清单'));
+    assert.ok(proSheet.includes('**核对项**') && proSheet.includes('**核对方式**') && proSheet.includes('**通过标准**'));
+    assert.ok(proSheet.includes('`src/app.js`'), 'pro 应保留文件级依据');
+    const guideSheet = generateQASheet({ card: mixCard, card_ts: 1, mode: 'guide' }, '');
+    assert.match(guideSheet, /\*\*核对什么\*\*/);
+    assert.match(guideSheet, /\*\*怎么核对\*\*/);
+    assert.match(guideSheet, /\*\*怎样算通过\*\*/);
+    assert.equal(guideSheet.includes('**核对项**'), false, 'guide 不得混用专家标签');
+    assert.equal((guideSheet.split('### 7. 人工点验清单')[1].match(/（待人工确认）/g) || []).length, 2, '最多2条');
+    assert.ok(proSheet.includes('还原不会自动执行') && guideSheet.includes('还原不会自动执行'));
+    const emptySheet = generateQASheet({ card: {}, card_ts: 1, mode: 'guide' }, '');
+    assert.equal(emptySheet.includes('### 7. 人工点验清单'), false, '空清单不渲染第7节');
+  });
+
+  test('用户可见文案自动护栏：guide 禁文件/命令/字段/协议/版本/内部词，pro 禁内部黑话；负例证明能拦截', () => {
+    const INTERNAL_JARGON = /(?:套话|旧版本对比|合规|审计哈希|免检|验收勾选|规则拼接)/;
+    const GUIDE_RULES = [
+      ['文件名/后缀', /\b[\w./-]+\.(?:md|markdown|json|jsonc|js|mjs|cjs|ts|tsx|jsx|css|scss|html?|vue|svelte|ya?ml|toml|ini|conf|lock|txt|sh|ps1|cmd|bat)\b/i],
+      ['命令', /(?:^|\s)(?:npm|node|git|npx|pnpm|yarn)\s+/i],
+      ['字段/协议', /\b(?:scope|acceptance|new_files|card_ts|last_verify|last_falsify|audit_axes|verify\.cmd|exitCode|stdout|stderr|kind|ops|send|button|flow_[a-z_]+|carlos_[a-z_]+)\b|`|cindy_ui|_card_/i],
+      ['版本号', /\b\d+\.\d+\.\d+\b/],
+      ['内部治理词', INTERNAL_JARGON],
+    ];
+    const guideViolations = (text) => GUIDE_RULES.filter(([, re]) => re.test(String(text))).map(([name]) => name);
+    const proViolations = (text) => (INTERNAL_JARGON.test(String(text)) ? ['内部治理词'] : []);
+
+    const scopes = [
+      ['ui/card.html'], ['src/app.js'], ['src/state.js'],
+      ['docs/guide.md'], ['package.json'], ['client/carlos.js'],
+    ];
+    for (const scope of scopes) {
+      const card = makeCard(scope);
+      const guideSheet = generateQASheet({ card, card_ts: 1, mode: 'guide' }, '');
+      const proSheet = generateQASheet({ card, card_ts: 1, mode: 'pro' }, '');
+      const guideBlock = guideSheet.split('### 7. 人工点验清单')[1] || '';
+      const proBlock = proSheet.split('### 7. 人工点验清单')[1] || '';
+      assert.deepEqual(guideViolations(guideBlock), [], `guide 人工清单出现禁词：${scope[0]}\n${guideBlock}`);
+      assert.deepEqual(proViolations(proBlock), [], `pro 人工清单出现内部黑话：${scope[0]}\n${proBlock}`);
+      assert.notDeepEqual(
+        deriveHumanChecklist(card, { mode: 'guide' }, { mode: 'guide' }),
+        deriveHumanChecklist(card, { mode: 'pro' }, { mode: 'pro' }),
+        '同一任务 guide 与 pro 文案必须不同',
+      );
+    }
+
+    const badGuideSamples = [
+      ['核对 CHANGELOG.md 的更新条目', '文件名/后缀'],
+      ['运行 node scripts/sync-version.mjs --check', '命令'],
+      ['确认 verify.cmd 与 exitCode = 0', '字段/协议'],
+      ['返回 kind=verdict_pass，无 button 或 send', '字段/协议'],
+      ['使用 cindy_ui_card 的 carlos_verdict_card_hero', '字段/协议'],
+      ['请升级到 3.17.0 后再确认', '版本号'],
+      ['确认发布说明没有旧版本对比套话', '内部治理词'],
+      ['未通过时不得标记为免检或合规', '内部治理词'],
+    ];
+    for (const [sample, expected] of badGuideSamples) {
+      assert.ok(guideViolations(sample).includes(expected), `guide 守卫应拦截 ${expected}：${sample}`);
+    }
+    assert.ok(proViolations('通过标准：无旧版本对比套话').includes('内部治理词'), 'pro 守卫应拦截内部规范词');
+    assert.deepEqual(proViolations('通过标准：关键路径与错误处理符合验收，未引入可见回归'), [], '正常专家文案不得误报');
+    assert.deepEqual(guideViolations('核对什么：最终效果是否符合你的要求；怎么核对：按目标实际操作一遍；怎样算通过：结果符合要求'), [], '正常小白文案不得误报');
+  });
 });

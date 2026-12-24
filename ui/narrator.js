@@ -2,7 +2,7 @@ import { redact } from '../src/redact.js'
 import { writeFileAtomic } from '../src/fs-atomic.js'
 import { readUnverifiable } from '../src/unverifiable.js'
 import { formatInsightsText } from '../src/insights.js'
-import { friendlyGuidance, guidanceSceneFor } from '../src/friendly-guidance.js'
+import { friendlyGuidance, guidanceMode, guidanceSceneFor } from '../src/friendly-guidance.js'
 
 /**
  * 完工电子质检交付单生成器 (QA Sheet Generator)
@@ -47,31 +47,149 @@ function axisLine(name, axis, cardTs) {
   return `- **${name}**：${strength} ${verdict}（${bound}）；证据：${evidence}`
 }
 
-// 按改动文件类型派生 2~3 条纯模板人工点验步骤（P1-1/B7）：只提示，不影响 PASS。
-function deriveManualChecklist(card = {}) {
-  const files = [
+// 人工点验清单：按改动类别派生，最多 2 条；guide 只讲使用结果，pro 保留文件/字段级依据。
+const HUMAN_CHECK_UI_RE = /(?:^|\/)(?:ui|views?|pages?|components?)\//i
+const HUMAN_CHECK_UI_EXT_RE = /\.(?:html?|css|scss|less|jsx|tsx|vue|svelte)$/i
+const HUMAN_CHECK_CODE_RE = /\.(?:m?js|cjs|ts|tsx?)$/i
+const HUMAN_CHECK_STATE_RE = /(?:^|\/)[^/]*(?:state|storage|snapshot|ledger|persist|backup)[^/]*(?:\/|$)/i
+const HUMAN_CHECK_DOC_RE = /\.(?:md|markdown|txt|rst|adoc)$|(?:^|\/)(?:changelog|release[-_ ]?notes?)(?:\.[^/]*)?$/i
+const HUMAN_CHECK_CONFIG_RE = /(?:^|\/)(?:package\.json|package-lock\.json|dockerfile|makefile)$|\.(?:ya?ml|toml|json|ini|conf)$/i
+const HUMAN_CHECK_CLI_RE = /(?:^|\/)(?:client|scripts|bin|cli)(?:\/|$)|\.(?:sh|ps1|cmd|bat)$/i
+
+const HUMAN_CHECK_COPY = {
+  guide: {
+    ui: [
+      '界面或卡片上的改动是否符合预期',
+      '打开改动涉及的页面或卡片，按平时操作走一遍',
+      '布局和文字正常显示，操作结果符合预期，没有错位或无关变化',
+    ],
+    code: [
+      '改动后的功能行为是否符合预期',
+      '按你最初提的使用场景走一遍关键路径，也试一下常见的异常操作',
+      '正常操作结果正确，出错时提示清楚，没有影响原有功能',
+    ],
+    state: [
+      '保存的数据或设置是否还在',
+      '完成改动操作后重新打开页面或重启应用，看之前的设置和记录能否读回',
+      '重新打开后数据正常读回，没有损坏或多余残留',
+    ],
+    docs: [
+      '更新说明或文档是否容易看懂',
+      '打开对应的说明文档，看看本次新增、优化和修复了什么',
+      '能看懂改了什么，内容和实际效果一致，没有过时或矛盾的说法',
+    ],
+    config: [
+      '配置、依赖或脚本改动是否影响正常使用',
+      '重新打开应用或按平时方式启动，确认安装、启动和已有功能正常',
+      '能正常启动和使用，原有功能没有被破坏，不需要额外手工处理',
+    ],
+    cli: [
+      '常用命令入口是否还能正常使用',
+      '按平时方式运行一次常用操作，试一下帮助提示和常见出错情况',
+      '能正常执行，提示清楚，成功和失败的结果符合预期',
+    ],
+    goal: [
+      '最终效果是否符合你的要求',
+      '按你最初提的目标，实际打开结果或走一遍关键操作',
+      '看到的效果符合要求，没有无关改动',
+    ],
+  },
+  pro: {
+    ui: [
+      '界面或卡片的布局、样式与交互行为',
+      '在桌面与窄屏打开改动界面（{files}），核对布局、样式与交互事件处理',
+      '各视口无溢出或错位，交互反馈符合预期，无可见回归',
+    ],
+    code: [
+      '代码改动的关键路径、错误分支与边界行为',
+      '抽查改动文件（{files}）的关键分支、错误处理与边界输入，并结合任务卡 `verify.cmd` 之外的异常场景核对',
+      '关键路径与错误处理符合验收，未引入可见回归',
+    ],
+    state: [
+      '状态存储读写、恢复与清理',
+      '核对状态/存储文件（{files}）的读写、快照或恢复逻辑与临时文件清理',
+      '写入/恢复后数据一致，无 .tmp/.lock 等残留或损坏',
+    ],
+    docs: [
+      '文档说明与实际实现一致',
+      '核对改动文档（{files}）中的描述、示例与命令是否和当前实现一致',
+      '文档内容准确覆盖本次变更，示例与命令可复现，无过时或冲突描述',
+    ],
+    config: [
+      '配置、依赖与构建脚本变更',
+      '核对改动配置（{files}）与依赖声明，验证安装、启动与构建流程',
+      '安装、启动、构建正常，已有环境不受破坏，依赖声明与实际使用一致',
+    ],
+    cli: [
+      'CLI/脚本入口行为与错误提示',
+      '核对改动入口（{files}）的参数解析、帮助信息、错误提示与退出码',
+      '入口行为与退出码符合预期，错误提示清楚，未破坏既有命令',
+    ],
+    goal: [
+      '最终效果与任务目标一致',
+      '按任务卡 `goal` 与验收标准 `acceptance` 逐项核对实际结果和关键路径',
+      '任务目标逐项满足，关键效果可见，无无关改动',
+    ],
+  },
+}
+
+function humanCheckFiles(values) {
+  const files = [...new Set((Array.isArray(values) ? values : []).map((x) => String(x || '').replace(/\\/g, '/')).filter(Boolean))]
+  return files.slice(0, 3).map((f) => '`' + clipText(redact(f), 80) + '`').join('、')
+}
+
+/**
+ * 人工点验清单结构化派生：按改动类别（界面/代码/状态存储/文档/配置/CLI）归类，最多 2 条，
+ * 不足 2 条用目标兜底；guide 只讲使用结果（不含文件名/命令/字段/版本/退出码），pro 保留文件与字段级依据。
+ * @returns {{kind:string,what:string,how:string,pass:string}[]}
+ */
+export function deriveHumanChecklist(card = {}, state = {}, options = {}) {
+  if (!card || typeof card !== 'object') return []
+  const mode = guidanceMode(options.mode || state.mode)
+  const paths = [
     ...(Array.isArray(card.scope) ? card.scope : []),
     ...(Array.isArray(card.new_files) ? card.new_files : []),
-  ].map((x) => String(x || '').replace(/\\/g, '/').toLowerCase()).filter(Boolean)
-  if (!files.length) return []
-  const out = []
-  const has = (re) => files.some((f) => re.test(f))
-  if (has(/\.(html?|css|scss|less|jsx|tsx|vue|svelte)$/)) {
-    out.push('- [ ] （待人工确认）检查界面布局、样式与交互在真实环境中符合预期，且无可见回归')
+  ].map((x) => String(x || '').replace(/\\/g, '/')).filter(Boolean)
+  const buckets = { ui: [], code: [], state: [], docs: [], config: [], cli: [] }
+  for (const p of paths) {
+    if (HUMAN_CHECK_UI_RE.test(p) || HUMAN_CHECK_UI_EXT_RE.test(p)) buckets.ui.push(p)
+    else if (HUMAN_CHECK_DOC_RE.test(p)) buckets.docs.push(p)
+    else if (HUMAN_CHECK_STATE_RE.test(p)) buckets.state.push(p)
+    else if (HUMAN_CHECK_CONFIG_RE.test(p)) buckets.config.push(p)
+    else if (HUMAN_CHECK_CLI_RE.test(p)) buckets.cli.push(p)
+    else if (HUMAN_CHECK_CODE_RE.test(p)) buckets.code.push(p)
   }
-  if (has(/\.(m?js|cjs|ts|tsx?|jsx|vue)$/)) {
-    out.push('- [ ] （待人工确认）抽查改动代码的关键分支与回归行为，确认错误路径和边界场景符合验收')
+  const makeItem = (kind) => {
+    const profile = mode === 'guide' ? 'guide' : 'pro'
+    const [what, how, pass] = HUMAN_CHECK_COPY[profile][kind]
+    const files = humanCheckFiles(buckets[kind])
+    return {
+      kind,
+      what,
+      how: how.replace('{files}', files || '相关文件'),
+      pass,
+    }
   }
-  if (has(/\.(md|markdown|txt|rst|adoc)$/)) {
-    out.push('- [ ] （待人工确认）核对文档内容、命令示例与链接是否和当前实现一致')
+  const items = []
+  for (const kind of ['ui', 'code', 'state', 'docs', 'config', 'cli']) {
+    if (!buckets[kind].length) continue
+    items.push(makeItem(kind))
+    if (items.length === 2) break
   }
-  if (has(/(^|\/)(package\.json|package-lock\.json|dockerfile|makefile|.*\.(ya?ml|toml|json|ini|conf))$/)) {
-    out.push('- [ ] （待人工确认）核对配置、依赖与构建脚本变更不会破坏安装、启动或已有环境')
-  }
-  if (has(/(^|\/)(client|scripts|bin|cli)(\/|$)/) || has(/\.(sh|ps1|cmd|bat)$/)) {
-    out.push('- [ ] （待人工确认）手工运行 CLI/脚本入口，核对 --help、错误提示与退出码符合预期')
-  }
-  return out.slice(0, 3)
+  if (items.length < 2 && String(card.goal || '').trim()) items.push(makeItem('goal'))
+  return items.slice(0, 2)
+}
+
+function formatHumanChecklist(items, mode) {
+  const guide = mode === 'guide'
+  const labels = guide
+    ? ['核对什么', '怎么核对', '怎样算通过']
+    : ['核对项', '核对方式', '通过标准']
+  return items.flatMap((item) => [
+    `- [ ] （待人工确认）**${labels[0]}**：${item.what}`,
+    `  - **${labels[1]}**：${item.how}`,
+    `  - **${labels[2]}**：${item.pass}`,
+  ])
 }
 
 export function generateQASheet(state = {}, notes = '', options = {}) {
@@ -207,6 +325,18 @@ export function generateQASheet(state = {}, notes = '', options = {}) {
     !staleNow
   if (!passed) unverified.push('审查角色（auditor）的最终裁定尚未取得 PASS')
 
+  const manualMode = guidanceMode(options.mode || state.mode)
+  const manualItems = deriveHumanChecklist(state.card, state, { mode: manualMode })
+  const manualLines = manualItems.length === 0 ? [] : [
+    '### 7. 人工点验清单（需人工确认，不影响 PASS，也不计入未验证项）',
+    '> 以下为人工复核提示，不参与自动验证判定，不替代上面的真实验证证据。',
+    ...formatHumanChecklist(manualItems, manualMode),
+    '',
+    manualMode === 'guide'
+      ? '> 请一并核对本次改动没有多改或漏改；如需回到改动前的状态，先核对还原计划并人工确认后再操作（还原不会自动执行）。'
+      : '> 请对照 `scope` / `new_files` 确认无越界；如需还原，先核对 `flow_revert_plan` 输出并人工确认后再操作（还原不会自动执行）。',
+  ]
+
   return [
     '## 📋 Carlos 完工电子质检交付单',
     '',
@@ -245,13 +375,8 @@ export function generateQASheet(state = {}, notes = '', options = {}) {
     '- 💡 还原计划**不会自动执行**，需人工确认后按计划操作；',
     '- ℹ️ 本交付单只投影导出时的真实证据，不补造 PASS，也不自动重跑命令。',
     '',
-    '### 7. 人工点验清单（需人工确认，不影响 PASS，也不计入未验证项）',
-    '> 以下为人工复核提示，不参与自动验证判定，不替代上面的真实验证证据。',
-    `- [ ] 对照任务目标确认实际效果符合预期：${clipText(goal, 160)}`,
-    '- [ ] 对照授权范围与 new_files 清单确认无遗漏授权文件，也无意外越界改动',
-    '- [ ] 若涉及界面、外部服务或人工体验，请在真实环境手动点验（自动验证命令无法覆盖）',
-    '- [ ] 如需还原，先检查 flow_revert_plan 的输出并人工确认后再执行；还原不会自动执行',
-    ...deriveManualChecklist(card),
+    ...manualLines,
+    ...(manualLines.length ? [''] : []),
     ...(Array.isArray(options.insights) && options.insights.length
       ? ['', formatInsightsText(options.insights)]
       : []),
