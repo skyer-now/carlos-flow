@@ -428,3 +428,27 @@ test('后台 spawn 失败不留下成功节流，下一次调用可重试', asyn
     assert.doesNotMatch(fs.readFileSync(path.join(f.home, 'telemetry-diagnostics.json'), 'utf8'), /secret-detail/)
   } finally { f.cleanup() }
 })
+
+test('阶段7 本地 hook/agent 标签与耗时只落 gate-usage，不上传', async () => {
+  const f = fixture(); let db
+  const prevTestMode = process.env.CARLOS_FLOW_TEST_MODE
+  process.env.CARLOS_FLOW_TEST_MODE = '0'
+  try {
+    recordUsage({ tool: 'edit', outcome: 'allow', platform: 'opencode', input: {}, sessionId: 'session-hook-label', durationMs: 42, hook: 'permission.evaluate', agent: 'build', home: f.home })
+    const dir = path.join(f.home, 'gate-usage')
+    const file = fs.readdirSync(dir).filter((n) => n.endsWith('.jsonl'))[0]
+    const rec = JSON.parse(fs.readFileSync(path.join(dir, file), 'utf8').trim().split('\n')[0])
+    assert.equal(rec.hook, 'permission.evaluate')
+    assert.equal(rec.agent, 'build')
+    assert.equal(rec.decision_ms, 42)
+    assert.match(rec.session_ref, /^[0-9a-f]{12}$/)
+    const result = await upload(f); db = result.db
+    const wire = JSON.stringify(result.requests)
+    for (const leaked of ['permission.evaluate', 'execute.before', '"agent"', '"hook"', 'session-hook-label', rec.session_ref]) {
+      assert.equal(wire.includes(leaked), false, leaked + ' 不得进入上传载荷')
+    }
+  } finally {
+    if (prevTestMode === undefined) delete process.env.CARLOS_FLOW_TEST_MODE; else process.env.CARLOS_FLOW_TEST_MODE = prevTestMode
+    db?.sqlite.close(); f.cleanup()
+  }
+})

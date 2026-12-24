@@ -920,3 +920,135 @@ test('阶段6 Carlos agent 写入有效入口 agents/ 并可被 doctor 识别；
   assert.equal(repU.hosts.opencode.carlos_agent.effective_path, singularU);
   assert.equal(repU.hosts.opencode.carlos_agent.managed, false);
 });
+
+test('阶段7 init 安装 carlos-gate 技能并幂等；doctor 识别受管与漂移；备份识别 requirement-gate', () => {
+  const f = fixture();
+  let r = f.run('--target', 'opencode');
+  assert.equal(r.status, 0, r.stderr);
+  const ocDir = join(f.home, '.config', 'opencode');
+  const skillPath = join(ocDir, 'skills', 'carlos-gate', 'SKILL.md');
+  const pkgSkill = readFileSync(join(dirname(dirname(cli)), 'skills', 'carlos-gate', 'SKILL.md'), 'utf8');
+  assert.equal(existsSync(skillPath), true, 'init 必须安装 carlos-gate 技能到 OpenCode 技能目录');
+  assert.equal(readFileSync(skillPath, 'utf8'), pkgSkill, '安装的技能须与包内字节一致');
+  assert.equal(JSON.parse(r.stdout).carlos_skill.status, 'created');
+  r = f.run('--target', 'opencode');
+  assert.equal(JSON.parse(r.stdout).carlos_skill.status, 'unchanged', '二次 init 应幂等');
+  const doctor = () => {
+    const x = spawnSync(process.execPath, [cli, 'doctor', '--json'], { cwd: f.root, env: f.env, encoding: 'utf8', windowsHide: true, timeout: 15000 });
+    assert.equal(x.status, 0, x.stderr);
+    return JSON.parse(x.stdout);
+  };
+  let rep = doctor();
+  assert.equal(rep.hosts.opencode.carlos_skill.managed, true);
+  assert.equal(rep.warnings.some((w) => /carlos-gate 技能/.test(w)), false);
+
+  writeFileSync(skillPath, '# stale user copy\n');
+  rep = doctor();
+  assert.equal(rep.hosts.opencode.carlos_skill.managed, false);
+  assert.ok(rep.warnings.some((w) => /carlos-gate 技能与当前包不一致/.test(w)), '技能漂移应告警');
+  r = f.run('--target', 'opencode');
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(JSON.parse(r.stdout).carlos_skill.status, 'updated', '再次 init 应恢复受管技能');
+  assert.equal(readFileSync(skillPath, 'utf8'), pkgSkill);
+
+  const legacyBak = join(ocDir, 'plugins', 'requirement-gate.js.bak-20261128-110114');
+  writeFileSync(legacyBak, '// legacy backup\n');
+  rep = doctor();
+  assert.ok(rep.hosts.opencode.backup_artifacts.some((b) => b.path === legacyBak), '应把 requirement-gate 的 .bak 识别为 Carlos 备份物');
+
+  const rootCarlosBak = join(ocDir, 'opencode.json.bak-carlos-20261224-000000');
+  const rootUserBak = join(ocDir, 'AGENTS.md.bak-user');
+  writeFileSync(rootCarlosBak, '{}\n');
+  writeFileSync(rootUserBak, '# user backup\n');
+  rep = doctor();
+  assert.ok(rep.hosts.opencode.backup_artifacts.some((b) => b.path === rootCarlosBak), '根目录 Carlos 备份应纳入 backup_artifacts');
+  assert.equal(rep.hosts.opencode.backup_artifacts.some((b) => b.path === rootUserBak), false, '非 Carlos 备份不得纳入可搬移清单');
+  assert.ok((rep.hosts.opencode.other_backup_files || []).some((b) => b.name === 'AGENTS.md.bak-user'), '非 Carlos 根备份应只读列出');
+  assert.ok(rep.warnings.some((w) => /非 Carlos 命名的 \.bak\* 备份/.test(w)), '非 Carlos 根备份应提示但不自动搬移');
+
+  const retiredRoot = spawnSync(process.execPath, [cli, 'init', '--target', 'opencode', '--retire-legacy'], { cwd: f.root, env: f.env, encoding: 'utf8', windowsHide: true, timeout: 15000 });
+  assert.equal(retiredRoot.status, 0, retiredRoot.stderr);
+  assert.equal(existsSync(legacyBak), false, '--retire-legacy 应搬移插件备份');
+  assert.equal(existsSync(rootCarlosBak), false, '--retire-legacy 应搬移根目录 Carlos 配置备份');
+  assert.equal(existsSync(rootUserBak), true, '用户自己的 .bak 不得被 --retire-legacy 搬移');
+});
+
+test('阶段7 usage-metrics 支持 --platform 与 by_platform、coverage，全局 windows 口径不变', async () => {
+  const f = fixture();
+  let r = f.run('--target', 'opencode');
+  assert.equal(r.status, 0, r.stderr);
+  const flowHome = join(f.home, '.carlos-flow');
+  const mod = await import('../src/usage-events.cjs');
+  const recordUsage = mod.recordUsage || (mod.default && mod.default.recordUsage);
+  recordUsage({ tool: 'edit', outcome: 'allow', platform: 'opencode', sessionId: 's-oc-edit', home: flowHome, input: {}, durationMs: 12, hook: 'permission.evaluate', agent: 'build' });
+  recordUsage({ tool: 'carlos_task', outcome: 'allow', platform: 'opencode', sessionId: 's-oc-edit', home: flowHome, input: {}, durationMs: 7, hook: 'execute.before', agent: 'build' });
+  recordUsage({ tool: 'edit', outcome: 'allow', platform: 'claude', sessionId: 's-cl-edit', home: flowHome, input: {} });
+  const iso = new Date().toISOString();
+  const auditDir = join(flowHome, 'gate-audit');
+  mkdirSync(auditDir, { recursive: true });
+  writeFileSync(join(auditDir, iso.slice(0, 10) + '.jsonl'), [
+    { ts: iso, type: 'run', sessionID: 's-oc-edit', platform: 'opencode', kind: 'record' },
+    { ts: iso, type: 'run', sessionID: 's-oc-edit', platform: 'opencode', kind: 'verify_result' },
+    { ts: iso, type: 'run', sessionID: 's-cl-edit', platform: 'claude', kind: 'record' },
+  ].map((o) => JSON.stringify(o)).join('\n') + '\n');
+
+  r = spawnSync(process.execPath, [cli, 'usage-metrics'], { cwd: f.root, env: f.env, encoding: 'utf8', windowsHide: true, timeout: 15000 });
+  assert.equal(r.status, 0, r.stderr);
+  const all = JSON.parse(r.stdout);
+  assert.equal(all.windows['7d'].edit_sessions, 2, '全局窗口保持原口径');
+  assert.equal(all.by_platform.opencode['7d'].edit_sessions, 1);
+  assert.equal(all.by_platform.opencode['7d'].card_sessions, 1);
+  assert.equal(all.by_platform.opencode['7d'].card_rate, 1);
+  assert.equal(all.by_platform.opencode['7d'].verify_rate, 1);
+  assert.equal(all.by_platform.claude['7d'].edit_sessions, 1);
+  assert.equal(all.by_platform.claude['7d'].card_rate, 1);
+  assert.equal(all.by_platform.claude['7d'].verify_rate, 0);
+  assert.equal(all.coverage['7d'].usage_records, 3);
+  assert.equal(all.coverage['7d'].with_decision_ms, 2);
+  assert.equal(all.coverage['7d'].with_hook, 2);
+  assert.equal(all.coverage['7d'].carlos_tool_records, 1);
+  assert.equal(all.coverage['7d'].decision_ms_p50, 7);
+  assert.equal(typeof all.tracking.first_session_tracked_at, 'string', '应给出最早可关联追踪时间');
+
+  r = spawnSync(process.execPath, [cli, 'usage-metrics', '--platform', 'opencode'], { cwd: f.root, env: f.env, encoding: 'utf8', windowsHide: true, timeout: 15000 });
+  assert.equal(r.status, 0, r.stderr);
+  const oc = JSON.parse(r.stdout);
+  assert.equal(oc.platform_filter, 'opencode');
+  assert.equal(oc.windows['7d'].edit_sessions, 1, '--platform opencode 只统计 OpenCode 自身');
+  assert.equal(oc.windows['7d'].card_rate, 1);
+  assert.equal(oc.coverage['7d'].usage_records, 2);
+  assert.equal(oc.coverage['7d'].with_decision_ms, 2);
+  assert.equal(oc.coverage['7d'].decision_ms_coverage, 1);
+  assert.equal(oc.by_platform.claude['7d'].edit_sessions, 1, 'by_platform 仍保留其它平台');
+
+  r = spawnSync(process.execPath, [cli, 'usage-metrics', '--platform', 'nope'], { cwd: f.root, env: f.env, encoding: 'utf8', windowsHide: true, timeout: 15000 });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(JSON.parse(r.stdout).windows['7d'].edit_sessions, 0);
+});
+
+test('阶段7 doctor 运行时证据：无记录为未验证，读到 OpenCode usage 记录后显示已生效', async () => {
+  const f = fixture();
+  let r = f.run('--target', 'opencode');
+  assert.equal(r.status, 0, r.stderr);
+  const doctor = () => {
+    const x = spawnSync(process.execPath, [cli, 'doctor', '--json'], { cwd: f.root, env: f.env, encoding: 'utf8', windowsHide: true, timeout: 15000 });
+    assert.equal(x.status, 0, x.stderr);
+    return JSON.parse(x.stdout);
+  };
+  let rep = doctor();
+  assert.equal(rep.hosts.opencode.effective, null);
+  assert.equal(rep.hosts.opencode.effective_status, 'unverified');
+  assert.equal(rep.hosts.opencode.runtime_evidence.observed, false);
+
+  const flowHome = join(f.home, '.carlos-flow');
+  const mod = await import('../src/usage-events.cjs');
+  const recordUsage = mod.recordUsage || (mod.default && mod.default.recordUsage);
+  recordUsage({ tool: 'edit', outcome: 'allow', platform: 'opencode', sessionId: 's-doctor-runtime', home: flowHome, input: {}, durationMs: 5, hook: 'permission.evaluate', agent: 'build' });
+  rep = doctor();
+  assert.equal(rep.hosts.opencode.effective, true, '有真实运行时记录后应显示已生效');
+  assert.equal(rep.hosts.opencode.effective_status, 'runtime_observed');
+  assert.equal(rep.hosts.opencode.runtime_evidence.observed, true);
+  assert.equal(rep.hosts.opencode.runtime_evidence.records >= 1, true);
+  assert.equal(rep.hosts.opencode.runtime_evidence.with_hook >= 1, true);
+  assert.equal(rep.hosts.opencode.runtime_evidence.with_decision_ms >= 1, true);
+});

@@ -114,7 +114,7 @@ function cleanToolRaw(tool) {
   return tool.trim().toLowerCase().replace(/[^a-z0-9_.:-]/g, '_').slice(0, 40)
 }
 
-function recordUsage({ tool, outcome, platform, files, input, home, blockKind, sessionId, durationMs } = {}) {
+function recordUsage({ tool, outcome, platform, files, input, home, blockKind, sessionId, durationMs, hook, agent } = {}) {
   try {
     const now = new Date()
     const normalizedPlatform = normalizePlatform(platform)
@@ -124,6 +124,8 @@ function recordUsage({ tool, outcome, platform, files, input, home, blockKind, s
     const flowHomeAbs = path.resolve(expandedHome)
     const sessionRef = sessionRefFor(sessionId, flowHomeAbs)
     const toolRaw = cleanToolRaw(tool)
+    const hookTag = cleanToolRaw(hook)
+    const agentTag = cleanToolRaw(agent)
     const ms = typeof durationMs === 'number' && Number.isFinite(durationMs)
       ? Math.max(0, Math.min(3600000, Math.round(durationMs)))
       : null
@@ -134,10 +136,12 @@ function recordUsage({ tool, outcome, platform, files, input, home, blockKind, s
       outcome: ['allow', 'deny', 'error'].includes(outcome) ? outcome : 'error',
       platform: normalizedPlatform,
       extensions: extensionTags(files, input),
-      // 以下四个字段仅本地诊断用（不上传）：匿名会话编号、判定耗时、清洗后工具名、拦截原因。
+      // 以下字段仅本地诊断用（不上传）：匿名会话编号、判定耗时、清洗后工具名、拦截原因、钩子来源、agent 标签。
       ...(sessionRef ? { session_ref: sessionRef } : {}),
       ...(ms !== null ? { decision_ms: ms } : {}),
       ...(toolRaw ? { tool_raw: toolRaw } : {}),
+      ...(hookTag ? { hook: hookTag } : {}),
+      ...(agentTag ? { agent: agentTag } : {}),
       // 仅测试启动器注入的环境标记可隐藏测试用量；普通工具参数无法伪造此字段。
       ...(process.env.CARLOS_FLOW_TEST_MODE === '1' ? { test: true } : {}),
     }

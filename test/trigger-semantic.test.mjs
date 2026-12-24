@@ -32,6 +32,22 @@ describe('智能向导与触发引擎进阶特性验证', () => {
       }
     });
 
+    it('只读咨询/报告请求不因“优化建议/分析报告”里的动作词被提权为 LEVEL_2', () => {
+      const reportMsgs = [
+        '能不能专业针对Opencode的使用，给一个专业的使用分析报告 ，以及优化建议，我目前聚焦解决这个客户端的使用场景和痛点',
+        '帮我写一份使用分析报告',
+        '给我一些优化建议',
+      ];
+      for (const msg of reportMsgs) {
+        assert.equal(classifySideEffect(msg), 'LEVEL_0', `纯咨询报告应判 LEVEL_0：${msg}`);
+        assert.equal(TriggerEngine.isReadOnlyIntent(msg), true, `纯咨询报告应为只读意图：${msg}`);
+      }
+      // 同时包含真实改动动作（修改/实现/优化代码）时必须保持 LEVEL_2，不得借报告名词漏拦。
+      for (const msg of ['帮我修改代码并写一份分析报告', '实现报告生成功能', '优化代码性能']) {
+        assert.equal(classifySideEffect(msg), 'LEVEL_2', `含真实改动动作不得降级：${msg}`);
+      }
+    });
+
     it('临时排查与单测判定为 LEVEL_1', () => {
       // “加几行日志”会改代码文件，按改动处理（不在此列）。
       const ephemeralMsgs = [

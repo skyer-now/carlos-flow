@@ -960,3 +960,90 @@ test('OpenCode 触发插件调用自动开卡时，审计事件带 platform=open
   assert.ok(activation, '必须有自动开卡审计记录')
   assert.equal(activation.platform, 'opencode', '触发调用必须把 OpenCode 平台归属写入审计')
 })
+
+test('OpenCode MCP 工具调用补全 sessionId 并记录 hook/agent；permission.evaluate 记录 decision_ms 且不重复', async () => {
+  const proj = path.join(TMP, 'mcp-sid-proj')
+  fs.mkdirSync(proj, { recursive: true })
+  fs.writeFileSync(path.join(proj, 'normal.js'), 'export const v = 1\n')
+  const { context, hooks } = makeContext({}, proj, { permission: true })
+  await judgePlugin.setup(context)
+  const before = hooks['tool.execute.before']
+  const evaluate = hooks['permission.evaluate']
+  assert.equal(typeof before, 'function')
+  assert.equal(typeof evaluate, 'function')
+
+  const usageDir = path.join(FLOW_HOME, 'gate-usage')
+  const allRows = () => {
+    const files = fs.readdirSync(usageDir).filter((f) => /\.jsonl$/.test(f)).sort()
+    return files.flatMap((f) => fs.readFileSync(path.join(usageDir, f), 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)))
+  }
+  const { createHmac } = await import('node:crypto')
+  const refOf = (sid) => createHmac('sha256', fs.readFileSync(path.join(FLOW_HOME, 'usage-session.key'))).update(sid).digest('hex').slice(0, 12)
+
+  const sid = 'oc-mcp-sid-binding'
+  const payload = { sessionID: sid, agent: 'build', tool: 'carlos_task', input: { action: 'status' } }
+  await before(payload)
+  assert.equal(payload.input.sessionId, sid, 'execute.before 必须为 Carlos MCP 调用补全 sessionId')
+
+  const prefixed = { sessionID: sid, agent: 'build', tool: 'carlos-flow_carlos_verify', input: { action: 'judge' } }
+  await before(prefixed)
+  assert.equal(prefixed.input.sessionId, sid, '带 MCP 前缀的 Carlos 工具名也要补全 sessionId')
+
+  const explicit = { sessionID: sid, agent: 'build', tool: 'mcp__carlos-flow__carlos_manage', input: { action: 'status', sessionId: 'other-card-sid' } }
+  await before(explicit)
+  assert.equal(explicit.input.sessionId, 'other-card-sid', '显式传入的 sessionId 不得被覆盖')
+
+  const frozenInput = Object.freeze({ action: 'status' })
+  const frozenPayload = { sessionID: sid, agent: 'build', tool: 'carlos_manage', input: frozenInput }
+  await before(frozenPayload)
+  assert.notEqual(frozenPayload.input, frozenInput, '冻结参数时改用替换 payload.input 的方式绑定')
+  assert.equal(frozenPayload.input.sessionId, sid, '替换后的参数仍应绑定 host sessionID')
+
+  const ev = { sessionID: sid, action: 'read', resources: ['normal.js'], agent: 'build', effect: 'allow' }
+  await evaluate(ev)
+  assert.equal(ev.effect, 'allow')
+
+  const rows = allRows()
+  const ref = refOf(sid)
+  const mcpRows = rows.filter((r) => r.platform === 'opencode' && r.hook === 'execute.before' && r.tool === 'carlos_task')
+  assert.equal(mcpRows.length >= 1, true, 'MCP 调用必须写入 usage 观察')
+  const taskRow = mcpRows[mcpRows.length - 1]
+  assert.equal(taskRow.session_ref, ref, 'sessionId 必须绑定到 OpenCode host sessionID 的匿名编号')
+  assert.equal(taskRow.agent, 'build')
+  assert.equal(Number.isInteger(taskRow.decision_ms) && taskRow.decision_ms >= 0, true, '钩子必须记录 decision_ms')
+  assert.equal(rows.filter((r) => r.tool === 'carlos_task' && r.session_ref === ref && r.hook === 'execute.before').length, 1, '同一次 MCP 调用只记一条（permission.evaluate 不重复记）')
+  assert.equal(rows.some((r) => r.tool === 'carlos_verify' && r.session_ref === ref && r.hook === 'execute.before'), true, '带前缀工具名要归一为白名单工具')
+  const readRow = rows.find((r) => r.tool === 'read' && r.hook === 'permission.evaluate' && r.session_ref === ref)
+  assert.ok(readRow, 'permission.evaluate 的 read 记录必须带 hook/agent/decision_ms')
+  assert.equal(readRow.agent, 'build')
+  assert.equal(Number.isInteger(readRow.decision_ms) && readRow.decision_ms >= 0, true, 'permission.evaluate 必须写入 decision_ms')
+
+  const placeholder = { sessionID: sid, agent: 'build', tool: 'carlos_task', input: { action: 'status', sessionId: '<当前会话ID>' } }
+  await before(placeholder)
+  assert.equal(placeholder.input.sessionId, sid, '技能占位符 sessionId 必须被覆盖为 host sessionID')
+  const unknownSid = { sessionID: sid, agent: 'build', tool: 'carlos_task', input: { action: 'status', sessionId: 'unknown' } }
+  await before(unknownSid)
+  assert.equal(unknownSid.input.sessionId, sid, 'unknown/default 等占位词也必须被覆盖')
+  const realOther = { sessionID: sid, agent: 'build', tool: 'carlos_task', input: { action: 'status', sessionId: 'ses_other_card' } }
+  await before(realOther)
+  assert.equal(realOther.input.sessionId, 'ses_other_card', '真实的其他任务卡 sessionId 必须保留')
+})
+
+test('OpenCode 权限 deny 兜底固定枚举 blocked，不再落 unknown', async () => {
+  const { context, hooks } = makeContext({}, PROJ, { permission: true })
+  await judgePlugin.setup(context)
+  const evaluate = hooks['permission.evaluate']
+  const sid = 'oc-usage-blocked-fallback'
+  const ev = { sessionID: sid, action: 'read', resources: ['normal.js'], agent: 'build', effect: 'deny' }
+  await evaluate(ev)
+  assert.equal(ev.effect, 'deny')
+  const usageDir = path.join(FLOW_HOME, 'gate-usage')
+  const files = fs.readdirSync(usageDir).filter((f) => /\.jsonl$/.test(f)).sort()
+  const rows = fs.readFileSync(path.join(usageDir, files[files.length - 1]), 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l))
+  const { createHmac } = await import('node:crypto')
+  const ref = createHmac('sha256', fs.readFileSync(path.join(FLOW_HOME, 'usage-session.key'))).update(sid).digest('hex').slice(0, 12)
+  const denyRow = rows.find((r) => r.tool === 'read' && r.outcome === 'deny' && r.platform === 'opencode' && r.session_ref === ref)
+  assert.ok(denyRow, '宿主策略拒绝也必须写入 deny 观察')
+  assert.equal(denyRow.block_kind, 'blocked', '未映射拒绝码必须以固定枚举 blocked 兜底')
+  assert.notEqual(denyRow.block_kind, 'unknown', '拒绝原因不得再落 unknown')
+})

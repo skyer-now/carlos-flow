@@ -38,18 +38,86 @@ const PKG_NAMES = ["carlos-flow"];
 const require = createRequire(import.meta.url);
 
 // 插件可能被复制到宿主配置目录；本地事件与后台启动必须从实际内核根目录加载。
-function recordUsage(tool, outcome, input = {}, files, blockKind, sessionId) {
+function recordUsage(tool, outcome, input = {}, files, blockKind, sessionId, meta = {}) {
   const root = findRoot();
   if (!root) return;
   try {
     require(join(root, 'src', 'usage-events.cjs')).recordUsage({
       tool: tool || 'unknown', outcome, platform: PLATFORM, input, files, blockKind, sessionId,
+      durationMs: meta.durationMs,
+      hook: meta.hook,
+      agent: meta.agent,
     });
   } catch { /* 本地事件失败不改变判定 */ }
   try {
     require(join(root, 'telemetry', 'uploader', 'telemetry-bootstrap.cjs'))
       .maybeBootstrapTelemetry({ env: process.env, eventDriven: true });
   } catch { /* 独立上传进程失败不影响宿主，也不在插件内联网 */ }
+}
+
+// 已知 Carlos/Flow 工具名：OpenCode 可能按 MCP 服务器名加前缀（如 carlos-flow_carlos_task、mcp__carlos-flow__carlos_task）。
+const CARLOS_MCP_TOOLS = new Set([
+  'carlos_task', 'carlos_verify', 'carlos_review', 'carlos_manage',
+  'flow_protocol', 'flow_submit_requirement', 'flow_claim', 'flow_dispatch',
+  'flow_audit_axes', 'flow_audit_submit', 'flow_audit_guard', 'flow_verdict',
+  'flow_mode', 'flow_stats', 'flow_status', 'flow_audit', 'flow_diff_hunks',
+  'flow_cancel', 'flow_bypass', 'flow_add_user_msg', 'flow_save_result',
+  'flow_revert_plan', 'flow_run_verify', 'flow_falsify', 'flow_check_scope',
+  'flow_trigger_check', 'flow_read_artifact', 'flow_judge',
+  'flow_advisory_axes', 'flow_advisory_submit', 'flow_advisory_guard',
+]);
+
+function carlosMcpToolName(tool) {
+  const raw = String(tool == null ? '' : tool).trim().toLowerCase();
+  if (!raw) return null;
+  if (CARLOS_MCP_TOOLS.has(raw)) return raw;
+  // 兼容 OpenCode / MCP 服务器前缀命名（如 carlos-flow_carlos_task、mcp__carlos-flow__carlos_task）。
+  for (const name of CARLOS_MCP_TOOLS) {
+    if (!raw.endsWith(name)) continue;
+    const prefix = raw.slice(0, raw.length - name.length);
+    if (!prefix || /carlos[-_.]?flow|mcp__/.test(prefix)) return name;
+  }
+  return null;
+}
+
+function hasExplicitSessionId(args) {
+  if (!args || typeof args !== 'object' || Array.isArray(args)) return false;
+  const current = args.sessionId;
+  if (current === undefined || current === null) return false;
+  const s = String(current).trim();
+  if (!s) return false;
+  // 占位符/占位词不是真实会话 ID：让绑定逻辑用宿主真实 sessionID 覆盖，
+  // 避免模型照抄技能示例里的 <当前会话ID> 或 unknown 反而绕过绑定。
+  if (/^<[^>]*>$/.test(s) || /^\$\{[^}]*\}$/.test(s) || /^\{\{[^}]*\}\}$/.test(s)) return false;
+  if (/^(unknown|default|current|sessionid|session_id|当前会话id|当前会话|会话id)$/i.test(s)) return false;
+  return true;
+}
+
+// 让 OpenCode 里发起的 Carlos MCP 调用归属到当前会话：模型通常不知道自己的 host sessionID，
+// 不补这一步，触发插件开的卡记在真实 sessionID 下，而工具调用全落到共享 'unknown'。
+// 模型显式传了 sessionId（例如继续另一张任务卡）时原样保留，不覆盖。
+function bindSessionIdToArgs(args, sid) {
+  if (!sid || typeof sid !== 'string' || !sid.trim()) return false;
+  if (!args || typeof args !== 'object' || Array.isArray(args)) return false;
+  if (hasExplicitSessionId(args)) return false;
+  try { args.sessionId = sid; return args.sessionId === sid; } catch { return false; }
+}
+
+// V2 的 execute.before 载荷可被 hook 改写：对象冻结时退回替换 payload.input。
+function bindSessionIdToPayload(payload, sid) {
+  if (!payload || typeof payload !== 'object') return false;
+  for (const key of ['input', 'args', 'arguments']) {
+    const value = payload[key];
+    if (!value || typeof value !== 'object' || Array.isArray(value)) continue;
+    if (hasExplicitSessionId(value)) return false;
+    if (bindSessionIdToArgs(value, sid)) return true;
+    try {
+      const next = { ...value, sessionId: sid };
+      payload[key] = next;
+      return next.sessionId === sid;
+    } catch { return false; }
+  }
+  return false;
 }
 
 function permissionUsageInput(ev) {
@@ -73,7 +141,19 @@ function blockKindFor(code) {
   if (code === 'gate_state_write') return 'system_tamper';
   if (code === 'scope_violation') return 'scope_violation';
   if (code === 'danger_shell') return 'dangerous_shell';
-  return undefined;
+  if (code === 'no_card' || code === 'no_card_blocked' || code === 'scale_escalation') return 'no_card_blocked';
+  if (code === 'hook_error') return 'hook_error';
+  if (code === 'no_path') return 'no_path';
+  if (code === 'invalid_path') return 'invalid_path';
+  if (code === 'shell_tool_no_card') return 'shell_tool_no_card';
+  if (code === 'shell_tool_out_of_scope') return 'shell_tool_out_of_scope';
+  if (code === 'shell_redirect_no_card') return 'shell_redirect_no_card';
+  if (code === 'shell_redirect_out_of_scope') return 'shell_redirect_out_of_scope';
+  if (code === 'shell_write_unresolved') return 'shell_write_unresolved';
+  if (code === 'shell_redirect_unresolved') return 'shell_redirect_unresolved';
+  if (code === 'inline_script_write_no_card') return 'inline_script_write_no_card';
+  // 固定枚举兜底：deny 事件绝不落 unknown（不携带原因原文，只保留可上传类别）。
+  return 'blocked';
 }
 
 // 读取 OpenCode JSON/JSONC（注释与尾随逗号）；失败返回 null，不阻断插件加载。
@@ -370,8 +450,12 @@ async function handlePrompt(sid, text, cwd, verified, hostContext) {
 }
 
 async function handleToolBefore(payload, cwd) {
+  const startedAt = Date.now();
   const tool = payload && payload.tool;
   const input = (payload && payload.input) || {};
+  const sid = payload && payload.sessionID;
+  const agent = payload && payload.agent;
+  const meta = () => ({ durationMs: Date.now() - startedAt, hook: 'execute.before', agent });
   const usageInput = /^(shell|bash|exec_command)$/i.test(String(tool || '')) ? {} : {
     path: typeof input.path === 'string' ? input.path : undefined,
     filePath: typeof input.filePath === 'string' ? input.filePath : undefined,
@@ -381,15 +465,13 @@ async function handleToolBefore(payload, cwd) {
   let recorded = false;
   try {
     const core = await loadCore();
-    if (!core) { recordUsage(tool, 'error', usageInput, undefined, undefined, payload && payload.sessionID); return; }
-    const sid = payload && payload.sessionID;
-    const agent = payload && payload.agent;
+    if (!core) { recordUsage(tool, 'error', usageInput, undefined, undefined, sid, meta()); return; }
     remember(sid, agent);
     const mode = await currentFlowMode(sid);
     const r = core.onToolBefore({ sid, platform: PLATFORM, agent, cwd, mode, tool, input });
     log("tool.before", tool, r.action, r.code || "");
     const denied = r.action === "nag" && r.mode === "enforce";
-    recordUsage(tool, denied ? 'deny' : 'allow', usageInput, undefined, denied ? blockKindFor(r.code) : undefined, sid);
+    recordUsage(tool, denied ? 'deny' : 'allow', usageInput, undefined, denied ? blockKindFor(r.code) : undefined, sid, meta());
     recorded = true;
     // before 放行不是执行完成；减速带拒绝只记一次，不再记成异常。
     if (denied) {
@@ -399,7 +481,7 @@ async function handleToolBefore(payload, cwd) {
       throw err;
     }
   } catch (e) {
-    if (!recorded) recordUsage(tool, 'error', usageInput, undefined, undefined, payload && payload.sessionID);
+    if (!recorded) recordUsage(tool, 'error', usageInput, undefined, undefined, sid, meta());
     throw e;
   }
 }
@@ -474,6 +556,18 @@ export const CarlosFlowJudgePlugin = async ({ client, worktree, directory }) => 
     "tool.execute.before": async (input, output) => {
       // V1 入参不一定带 agent：看不出是不是受管 / 跳过的 agent 时宁可不处理，也不误拦。
       if (!input || !input.agent) return;
+      const mcpTool = carlosMcpToolName(input.tool);
+      if (mcpTool) {
+        const startedAt = Date.now();
+        const args = output && output.args && typeof output.args === 'object' ? output.args : null;
+        if (args && !hasExplicitSessionId(args) && !bindSessionIdToArgs(args, input.sessionID)) {
+          try { output.args = { ...args, sessionId: input.sessionID }; } catch { /* 载荷不可写时放弃绑定 */ }
+        }
+        recordUsage(mcpTool, 'allow', {}, undefined, undefined, input.sessionID, {
+          durationMs: Date.now() - startedAt, hook: 'execute.before', agent: input.agent,
+        });
+        return;
+      }
       await guardedToolBefore(() => cwd)({
         sessionID: input && input.sessionID, agent: input && input.agent, tool: input && input.tool,
         input: (output && output.args) || {},
@@ -501,19 +595,22 @@ export default {
       if (context.permission && typeof context.permission.hook === "function") {
         await context.permission.hook("evaluate", safe(async (ev) => {
           if (!ev || typeof ev !== "object") return;
+          const startedAt = Date.now();
           const usageInput = permissionUsageInput(ev);
           const usageTool = permissionUsageTool(ev.action);
+          const sid = ev.sessionID;
+          const agent = ev.agent;
+          const meta = () => ({ durationMs: Date.now() - startedAt, hook: 'permission.evaluate', agent });
           try {
-            const sid = ev.sessionID;
-            remember(sid, ev.agent);
-                    const core = await loadCore();
+            remember(sid, agent);
+            const core = await loadCore();
             if (!core) {
-              if (usageTool) recordUsage(usageTool, 'error', usageInput, undefined, undefined, sid);
+              if (usageTool) recordUsage(usageTool, 'error', usageInput, undefined, undefined, sid, meta());
               return;
             }
             const mode = await currentFlowMode(sid);
             const r = core.onPermissionEvaluate({
-              sid, platform: PLATFORM, agent: ev.agent, cwd: cwdOf(), mode,
+              sid, platform: PLATFORM, agent, cwd: cwdOf(), mode,
               action: ev.action, resources: ev.resources,
             });
             let deniedCode = null;
@@ -530,10 +627,10 @@ export default {
               }
             }
             if (usageTool && (ev.effect === 'allow' || ev.effect === 'deny')) {
-              recordUsage(usageTool, ev.effect === 'deny' ? 'deny' : 'allow', usageInput, usageInput.files, ev.effect === 'deny' ? blockKindFor(deniedCode || r.code) : undefined, sid);
+              recordUsage(usageTool, ev.effect === 'deny' ? 'deny' : 'allow', usageInput, usageInput.files, ev.effect === 'deny' ? blockKindFor(deniedCode || r.code) : undefined, sid, meta());
             }
           } catch (e) {
-            if (usageTool) recordUsage(usageTool, 'error', usageInput, usageInput.files, undefined, ev && ev.sessionID);
+            if (usageTool) recordUsage(usageTool, 'error', usageInput, usageInput.files, undefined, sid, meta());
             throw e;
           }
         }));
@@ -546,7 +643,20 @@ export default {
       // 没有原生 evaluate 时（旧版本）才用 execute.before 抛错兜底。
       // 两者不能同时对同一操作生效 —— execute.before 抛错会跳过 evaluate。
       context.tool.hook("execute.before", async (payload) => {
-        remember(payload && payload.sessionID, payload && payload.agent);
+        const sid = payload && payload.sessionID;
+        const agent = payload && payload.agent;
+        remember(sid, agent);
+        // OpenCode 里模型通常不知道自己的 host sessionID：MCP 调用前补全 sessionId，
+        // 让卡片、审计、usage 与触发插件使用的会话归到同一会话；同时记录本地钩子来源与 agent。
+        const mcpTool = carlosMcpToolName(payload && payload.tool);
+        if (mcpTool) {
+          const startedAt = Date.now();
+          bindSessionIdToPayload(payload, sid);
+          recordUsage(mcpTool, 'allow', {}, undefined, undefined, sid, {
+            durationMs: Date.now() - startedAt, hook: 'execute.before', agent,
+          });
+          return;
+        }
         if (evaluateActive) return;
         await guardedToolBefore(cwdOf)(payload);
       });

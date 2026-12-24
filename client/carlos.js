@@ -103,10 +103,74 @@ function relativeInside(child, root) {
 
 // 备份/退休物命名识别：只认带 carlos 指纹的 bak 名，避免误伤用户自己的文件。
 function isCarlosBackupName(name) {
-  return /bak-carlos/i.test(name) || (/carlos/i.test(name) && /\.bak(?:[._-]|$)/i.test(name));
+  return /bak-carlos/i.test(name) || (/carlos|requirement-gate/i.test(name) && /\.bak(?:[._-]|$)/i.test(name));
 }
 
-// 工具会扫描的目录里残留的 Carlos 备份：插件备份 + 技能备份。
+// carlos-gate 技能：安装到 OpenCode 全局技能目录，让默认 agent（build 等）也能发现门禁流程。
+function carlosSkillPackagePath() {
+  return join(ROOT_ABS, 'skills', 'carlos-gate', 'SKILL.md');
+}
+
+function inspectCarlosSkill(ocDir) {
+  const target = join(ocDir, 'skills', 'carlos-gate', 'SKILL.md');
+  const packageSha = sha256File(carlosSkillPackagePath());
+  let present = false;
+  let safe = true;
+  let installedSha = null;
+  try {
+    const st = lstatSync(target);
+    present = true;
+    if (st.isSymbolicLink() || !st.isFile()) safe = false;
+    else installedSha = sha256File(target);
+  } catch { /* 不存在 */ }
+  return {
+    path: target,
+    present,
+    safe,
+    package_sha256: packageSha,
+    installed_sha256: installedSha,
+    managed: Boolean(present && safe && packageSha && installedSha === packageSha),
+  };
+}
+
+// OpenCode 运行时证据：读取 gate-usage 中 platform=opencode 的本地记录，证明钩子确实运行过。
+// 文件存在/哈希一致只能证明“已安装”；没有真实记录时继续返回未验证，不宣称生效。
+function readOpenCodeRuntimeEvidence(homeDir) {
+  const dir = join(flowHomeOf(homeDir), 'gate-usage');
+  let names = [];
+  try { names = readdirSync(dir).filter((n) => /\.jsonl(?:\.\d+)?$/.test(n)); } catch { /* 无记录 */ }
+  const out = {
+    observed: false,
+    records: 0,
+    last_seen: null,
+    with_session_ref: 0,
+    with_decision_ms: 0,
+    with_tool_raw: 0,
+    with_hook: 0,
+    carlos_tool_records: 0,
+  };
+  for (const name of names) {
+    let text = '';
+    try { text = readFileSync(join(dir, name), 'utf8'); } catch { continue; }
+    for (const line of text.split('\n')) {
+      if (!line) continue;
+      let rec;
+      try { rec = JSON.parse(line); } catch { continue; }
+      if (!rec || rec.type !== 'usage_observation' || rec.platform !== 'opencode') continue;
+      out.records++;
+      if (typeof rec.session_ref === 'string') out.with_session_ref++;
+      if (typeof rec.decision_ms === 'number') out.with_decision_ms++;
+      if (typeof rec.tool_raw === 'string') out.with_tool_raw++;
+      if (typeof rec.hook === 'string') out.with_hook++;
+      if (/^(?:carlos_|flow_)/.test(String(rec.tool || ''))) out.carlos_tool_records++;
+      if (typeof rec.ts === 'string' && (!out.last_seen || rec.ts > out.last_seen)) out.last_seen = rec.ts;
+    }
+  }
+  out.observed = out.records > 0;
+  return out;
+}
+
+// 工具会扫描的目录里残留的 Carlos 备份：插件备份 + 技能备份 + OpenCode 配置根目录下的 Carlos 配置备份。
 function collectBackupArtifacts(homeDir, ocDir) {
   const found = [];
   const scan = (dir, kind) => {
@@ -132,7 +196,24 @@ function collectBackupArtifacts(homeDir, ocDir) {
     join(homeDir, '.claude', 'skills'),
     join(homeDir, '.opencode', 'skills'),
   ]) scan(dir, 'skill_backup');
+  // OpenCode 配置根目录里也常残留自己写入的 *.bak-carlos-* / requirement-gate*.bak-*；
+  // 只认 Carlos 指纹，用户自己的备份（AGENTS.md.bak 等）不列入可搬移清单。
+  scan(ocDir, 'config_backup');
   return found;
+}
+
+// OpenCode 配置根目录下全部 .bak* 备份（含非 Carlos 命名），仅只读展示，不列入自动搬移。
+function collectOtherRootBackupFiles(ocDir) {
+  let names = [];
+  try { names = readdirSync(ocDir); } catch { return []; }
+  const out = [];
+  for (const name of names.sort()) {
+    if (!/\.bak/i.test(name) || isCarlosBackupName(name)) continue;
+    let st;
+    try { st = lstatSync(join(ocDir, name)); } catch { continue; }
+    out.push({ name, type: st.isSymbolicLink() ? 'symlink' : st.isFile() ? 'file' : st.isDirectory() ? 'dir' : 'other' });
+  }
+  return out;
 }
 
 // 计算要搬移的文件/目录树内容摘要；任何符号链接/非普通文件都拒绝搬移（fail-closed）。
@@ -561,7 +642,7 @@ if (toolName === "refresh") {
   }
 }
 
-// ===== usage-metrics 命令：统计 OpenCode 流程采纳（7/30 天窗口，只读本地匿名记录）=====
+// ===== usage-metrics 命令：统计流程采纳（7/30 天窗口，只读本地匿名记录；支持 --platform 分平台与覆盖率）=====
 if (toolName === "usage-metrics") {
   try {
     const home = resolve(os.homedir());
@@ -573,6 +654,34 @@ if (toolName === "usage-metrics") {
       if (!key || key.length < 32 || typeof sid !== 'string' || !sid.trim()) return null;
       return createHmac('sha256', key).update(sid).digest('hex').slice(0, 12);
     };
+    const normalizePlatform = (value) => {
+      const v = String(value || '').trim().toLowerCase();
+      if (!v) return '';
+      if (['opencode', 'opencode-ai', 'opencode-desktop', 'opencode.cli'].includes(v)) return 'opencode';
+      if (['claude', 'claude-code', 'claude_code', 'claudecode', 'claude-compat', 'claude code'].includes(v)) return 'claude';
+      if (['cindy', 'cindy-cli'].includes(v)) return 'cindy';
+      if (['codex', 'codex-cli', 'codex_cli', 'codex-mcp-client'].includes(v)) return 'codex';
+      if (['kimi', 'kimi-code', 'kimi-cli', 'kimi_code'].includes(v)) return 'kimi';
+      if (['workbuddy'].includes(v)) return 'workbuddy';
+      return v;
+    };
+    const argv = process.argv.slice(3);
+    let platformFilter = null;
+    for (let i = 0; i < argv.length; i++) {
+      const arg = argv[i];
+      if (arg === '--platform') {
+        const value = argv[++i];
+        if (!value || value.startsWith('--')) throw new Error('--platform 需要平台名（如 opencode）');
+        platformFilter = normalizePlatform(value) || null;
+      } else if (arg.startsWith('--platform=')) {
+        platformFilter = normalizePlatform(arg.slice('--platform='.length)) || null;
+      } else if (arg === '--json' || arg === '{}') {
+        // 可选 JSON 输出本来就是 JSON；兼容旧调用传入的空参数占位。
+      } else {
+        throw new Error('未知参数：' + arg + '（用法：carlos-flow usage-metrics [--platform opencode]）');
+      }
+    }
+    if (platformFilter === 'all') platformFilter = null;
     const writeTools = new Set(['edit', 'write', 'apply_patch', 'str_replace', 'str_replace_editor', 'multiedit']);
     const readLines = (file) => { try { return readFileSync(file, 'utf8').split('\n').filter(Boolean).map((line) => { try { return JSON.parse(line); } catch { return null; } }).filter(Boolean); } catch { /* 可吞：读不到的文件不计入 */ return []; } };
     const usageDir = join(flowHome, 'gate-usage');
@@ -583,12 +692,29 @@ if (toolName === "usage-metrics") {
     let auditNames = [];
     try { auditNames = readdirSync(auditDir); } catch { /* 可吞：无审计记录 */ }
     const audit = auditNames.filter((n) => /\.jsonl$/.test(n)).flatMap((n) => readLines(join(auditDir, n)));
-    const windows = {};
-    for (const days of [7, 30]) {
+
+    // 审计事件的平台归属：优先用事件自身的 platform；缺失时按同会话在 usage 里的平台归属（仅唯一归属可判定）。
+    const sessionPlatforms = new Map();
+    for (const rec of usage) {
+      if (!rec || rec.type !== 'usage_observation' || typeof rec.session_ref !== 'string') continue;
+      const p = normalizePlatform(rec.platform) || 'unknown';
+      if (!sessionPlatforms.has(rec.session_ref)) sessionPlatforms.set(rec.session_ref, new Set());
+      sessionPlatforms.get(rec.session_ref).add(p);
+    }
+    const platformOfAudit = (rec, ref) => {
+      const own = normalizePlatform(rec.platform);
+      if (own) return own;
+      const set = sessionPlatforms.get(ref);
+      return set && set.size === 1 ? [...set][0] : null;
+    };
+    const ratio = (num, den) => (den > 0 ? Number((num / den).toFixed(4)) : null);
+
+    const windowMetrics = (days, platform) => {
       const start = now - days * 86400000;
       const editRefs = new Set();
       for (const rec of usage) {
         if (!rec || rec.type !== 'usage_observation') continue;
+        if (platform && (normalizePlatform(rec.platform) || 'unknown') !== platform) continue;
         const ts = Date.parse(rec.ts || '');
         if (!Number.isFinite(ts) || ts < start) continue;
         const tool = String(rec.tool || '').toLowerCase();
@@ -603,13 +729,13 @@ if (toolName === "usage-metrics") {
         if (!Number.isFinite(ts) || ts < start) continue;
         const ref = refOf(rec.sessionID);
         if (!ref) continue;
+        if (platform && platformOfAudit(rec, ref) !== platform) continue;
         if (rec.kind === 'record') cardRefs.add(ref);
         else if (rec.kind === 'verify_result') verifyRefs.add(ref);
       }
-      const ratio = (num, den) => (den > 0 ? Number((num / den).toFixed(4)) : null);
       const editWithCard = [...editRefs].filter((r) => cardRefs.has(r)).length;
       const cardWithVerify = [...cardRefs].filter((r) => verifyRefs.has(r)).length;
-      windows[days + 'd'] = {
+      return {
         edit_sessions: editRefs.size,
         edit_with_card: editWithCard,
         card_rate: ratio(editWithCard, editRefs.size),
@@ -617,8 +743,64 @@ if (toolName === "usage-metrics") {
         card_with_verify: cardWithVerify,
         verify_rate: ratio(cardWithVerify, cardRefs.size),
       };
+    };
+
+    const coverageFor = (days, platform) => {
+      const start = now - days * 86400000;
+      const rows = usage.filter((rec) => {
+        if (!rec || rec.type !== 'usage_observation') return false;
+        if (platform && (normalizePlatform(rec.platform) || 'unknown') !== platform) return false;
+        const ts = Date.parse(rec.ts || '');
+        return Number.isFinite(ts) && ts >= start;
+      });
+      const count = (fn) => rows.filter(fn).length;
+      const withSession = count((r) => typeof r.session_ref === 'string');
+      const withToolRaw = count((r) => typeof r.tool_raw === 'string' && r.tool_raw.length > 0);
+      const withDecision = count((r) => typeof r.decision_ms === 'number' && Number.isFinite(r.decision_ms));
+      const withHook = count((r) => typeof r.hook === 'string' && r.hook.length > 0);
+      const samples = rows.map((r) => r.decision_ms).filter((v) => typeof v === 'number' && Number.isFinite(v)).sort((a, b) => a - b);
+      const pct = (arr, q) => (arr.length ? arr[Math.min(arr.length - 1, Math.max(0, Math.ceil(arr.length * q) - 1))] : null);
+      return {
+        usage_records: rows.length,
+        with_session_ref: withSession,
+        session_ref_coverage: ratio(withSession, rows.length),
+        with_tool_raw: withToolRaw,
+        tool_raw_coverage: ratio(withToolRaw, rows.length),
+        with_decision_ms: withDecision,
+        decision_ms_coverage: ratio(withDecision, rows.length),
+        with_hook: withHook,
+        hook_coverage: ratio(withHook, rows.length),
+        decision_ms_p50: pct(samples, 0.5),
+        decision_ms_p90: pct(samples, 0.9),
+        carlos_tool_records: count((r) => /^(?:carlos_|flow_)/.test(String(r.tool || ''))),
+      };
+    };
+
+    const platforms = [...new Set(usage
+      .filter((r) => r && r.type === 'usage_observation' && typeof r.platform === 'string' && normalizePlatform(r.platform))
+      .map((r) => normalizePlatform(r.platform)))].sort();
+    const byPlatform = {};
+    for (const p of platforms) byPlatform[p] = { '7d': windowMetrics(7, p), '30d': windowMetrics(30, p) };
+    let firstSessionTrackedAt = null;
+    for (const rec of usage) {
+      if (!rec || rec.type !== 'usage_observation' || typeof rec.session_ref !== 'string') continue;
+      const ts = typeof rec.ts === 'string' ? rec.ts : null;
+      if (ts && (!firstSessionTrackedAt || ts < firstSessionTrackedAt)) firstSessionTrackedAt = ts;
     }
-    console.log(JSON.stringify({ generated_at: new Date().toISOString(), flow_home: flowHome, windows }, null, 2));
+    console.log(JSON.stringify({
+      generated_at: new Date().toISOString(),
+      flow_home: flowHome,
+      platform_filter: platformFilter,
+      windows: { '7d': windowMetrics(7, platformFilter), '30d': windowMetrics(30, platformFilter) },
+      by_platform: byPlatform,
+      coverage: { '7d': coverageFor(7, platformFilter), '30d': coverageFor(30, platformFilter) },
+      tracking: {
+        usage_session_key_present: Boolean(key && key.length >= 32),
+        first_session_tracked_at: firstSessionTrackedAt,
+        platforms,
+        note: 'session_ref/tool_raw/decision_ms/hook 为仅本地字段（不上传）；历史记录缺字段不回填。',
+      },
+    }, null, 2));
     process.exit(0);
   } catch (error) {
     console.error('usage-metrics 失败：' + (error && error.message ? error.message : error));
@@ -823,14 +1005,20 @@ if (toolName === "doctor") {
     pluginSync.marker_version = markerVersion;
     pluginSync.marker_matches = markerVersion === report.package_version;
     const legacy = collectLegacyOpenCode(ocDir, home);
+    const runtimeEvidence = readOpenCodeRuntimeEvidence(home);
+    const runtimeObserved = runtimeEvidence.observed === true;
     const baseReport = {
       configured: !!mcpEntry || hookInfo.hook_count > 0 || hookInfo.declared_hook_count > 0,
       // 文件存在且可读只证明可能已安装；没有实际加载/拦截证据时标记未验证，不宣称生效。
-      effective: judgePresent ? null : false,
-      effective_status: judgePresent ? 'unverified' : 'missing_judge_hook',
-      effective_note: judgePresent
-        ? '仅确认 judge 插件文件存在且可读；实际加载与写前拦截需宿主运行验证'
-        : '未找到可读的 Carlos judge hook 插件；仅 MCP 连接、trigger 插件或失效声明不代表写前拦截生效',
+      // 读到该平台真实 usage 记录时，说明钩子已在宿主中运行，给出运行时证据。
+      effective: judgePresent ? (runtimeObserved ? true : null) : false,
+      effective_status: !judgePresent ? 'missing_judge_hook' : runtimeObserved ? 'runtime_observed' : 'unverified',
+      effective_note: !judgePresent
+        ? '未找到可读的 Carlos judge hook 插件；仅 MCP 连接、trigger 插件或失效声明不代表写前拦截生效'
+        : runtimeObserved
+          ? '已观测到 OpenCode 钩子写入的本地 usage 记录（运行时生效有证据）'
+          : '仅确认 judge 插件文件存在且可读；尚无运行时 usage 记录，实际加载与写前拦截需宿主运行验证',
+      runtime_evidence: runtimeEvidence,
       config_path: configPath,
       config_format: ocJsonPresent ? (primary.format || 'json') : 'jsonc',
       config_paths: [ocJsonPresent ? ocConfig : null, ocJsoncPresent ? ocJsoncConfig : null].filter(Boolean),
@@ -847,7 +1035,9 @@ if (toolName === "doctor") {
       legacy_plugins: legacy.legacyPlugins,
       legacy_skills: legacy.legacySkills,
       backup_artifacts: collectBackupArtifacts(home, ocDir),
+      other_backup_files: collectOtherRootBackupFiles(ocDir),
       carlos_agent: inspectCarlosAgent(ocDir),
+      carlos_skill: inspectCarlosSkill(ocDir),
       commands: { carlos_report: ocReportCommand },
       ...(ocJsoncPresent ? { jsonc_note: dualPresent
         ? '同时检测到 opencode.jsonc 与 opencode.json，请确认实际生效配置并避免双配置；init 不会改写任一配置，但仍可刷新插件'
@@ -866,11 +1056,13 @@ if (toolName === "doctor") {
       declared_hook_count: 0, declared_hooks: [], has_judge_plugin: false, has_trigger_plugin: false,
       config_format: null, json_config_present: false,
       jsonc_config_present: false, jsonc_path: null, dual_config: false,
-      has_judge_plugin: false, has_trigger_plugin: false,
       plugin_sync: pluginSync,
       legacy_plugins: legacy.legacyPlugins,
       legacy_skills: legacy.legacySkills,
       backup_artifacts: collectBackupArtifacts(home, ocDir),
+      other_backup_files: collectOtherRootBackupFiles(ocDir),
+      carlos_skill: inspectCarlosSkill(ocDir),
+      runtime_evidence: readOpenCodeRuntimeEvidence(home),
       installed_marker: null,
       commands: { carlos_report: ocReportCommand }
     };
@@ -1066,6 +1258,12 @@ if (toolName === "doctor") {
         "请重新执行 carlos-flow init --target opencode 并重启 OpenCode。",
     );
   }
+  const ocSkill = report.hosts.opencode?.carlos_skill;
+  if (report.hosts.opencode?.configured && ocSkill && !ocSkill.managed) {
+    report.warnings.push(ocSkill.present
+      ? `OpenCode carlos-gate 技能与当前包不一致：${ocSkill.path}；请重新执行 carlos-flow init --target opencode 并重启 OpenCode。`
+      : `OpenCode 未安装 carlos-gate 技能（${ocSkill.path}）：默认 agent 可能看不到门禁引导；请执行 carlos-flow init --target opencode 并重启 OpenCode。`);
+  }
   for (const item of report.hosts.opencode?.legacy_plugins || []) {
     report.warnings.push(
       `检测到未受管理的旧 Carlos 插件：${item.path}（${item.reason}）；它可能重复注册 hook 并与当前 judge 冲突。` +
@@ -1081,6 +1279,13 @@ if (toolName === "doctor") {
     report.warnings.push(
       `检测到 Carlos 备份留在工具扫描目录：${item.path}（${item.kind}）；可能被当成插件/技能加载。` +
         "请运行 carlos-flow init --target opencode --retire-legacy 将其移出到 Carlos 备份目录（附清单，可用 carlos-flow restore 还原）。"
+    );
+  }
+  const otherRootBaks = report.hosts.opencode?.other_backup_files || [];
+  if (report.hosts.opencode?.configured && otherRootBaks.length > 0) {
+    report.warnings.push(
+      `OpenCode 配置根目录还有 ${otherRootBaks.length} 个非 Carlos 命名的 .bak* 备份文件（示例：${otherRootBaks.slice(0, 3).map((x) => x.name).join('、')}）；` +
+        "doctor 只读列出，不会自动搬移，请自行核对是否需要清理。"
     );
   }
 
@@ -2186,6 +2391,22 @@ async function runInit() {
       if (publishIfChanged(join(pluginsDir, name), src)) copied.push(name);
     }
 
+    // 4b) carlos-gate 技能：安装到 OpenCode 技能目录，让默认 agent 也能发现门禁流程（与包内字节同步、幂等）
+    const skillPath = join(ocDir, 'skills', 'carlos-gate', 'SKILL.md');
+    const skillSource = carlosSkillPackagePath();
+    let skillStatus = 'missing_source';
+    let skillChanged = false;
+    if (existsSync(skillSource)) {
+      const existedSkill = existsSync(skillPath);
+      const skillBytes = readFileSync(skillSource);
+      if (publishIfChanged(skillPath, skillBytes)) {
+        skillChanged = true;
+        skillStatus = existedSkill ? 'updated' : 'created';
+      } else {
+        skillStatus = 'unchanged';
+      }
+    }
+
     // 5) 安装标记（确定性内容，便于升级核对；哈希以实际插件文件比对为准）
     const effectiveConfig = configSkipped ? jsoncPath : cfgPath;
     const marker = JSON.stringify({
@@ -2244,6 +2465,7 @@ async function runInit() {
       ...(retired ? { retired_legacy: retired } : {}),
       command: command.path, command_status: command.status, command_changed: command.changed,
       carlos_agent: { path: agentPath, status: agentStatus, changed: agentChanged },
+      carlos_skill: { path: skillPath, status: skillStatus, changed: skillChanged },
     };
     if (configSkipped) console.error('⚠️ ' + result.note);
     return result;
