@@ -1,3 +1,12 @@
+## [3.24.0] - 2026-12-24 — OpenCode 会话绑定与观测、遥测看板口径升级与事件时间时段
+
+- **遥测时段按事件发生时间**：上传器按 `usage_observation` 记录自身发生时间在本机时区聚合 `local_usage_hour`；Worker 检测到客户端已上报该指标时直接接收，不再按上传时区重复生成，旧客户端继续走服务端兜底；离线补传或跨时区上传不再把历史调用挤进上传时段。
+- **有调用设备口径**：看板 DAU/WAU/MAU、平均活跃天数、7/30 日留存、平均存活时长与最近上报分布只统计在 `install_platforms` 有调用记录的设备；仅装包未调用（扫描器/镜像）单列，保留全部今日活跃数；新增有调用设备的版本分布与操作系统分布；累计升级事件改为统计 `install upgrade`；地区与渠道心跳标注为按上报批次计数；`raw~carlos-flow-trigger` 展示时归并到 OpenCode。
+- **核心流程漏斗**：新增开任务卡 → 认领 → 保存结果 → 运行验证 → 给出裁定漏斗，支持近 7 天 / 近 30 天切换；移除看板与接口中无展示的跨工具画像死代码。
+- **OpenCode 会话绑定与观测**：OpenCode 中发起的 Carlos MCP 调用自动绑定宿主真实 sessionID（显式传入有效 sessionId 时保留）；`usage-metrics` 支持 `--platform opencode` 分平台统计并输出 session_ref / decision_ms 覆盖率与判定耗时 p50/p90；`doctor` 核对 carlos-gate 技能、运行时观测与插件指纹；`init --target opencode` 同步安装 carlos-gate 技能；触发与检查点提示继续降噪。
+- **公共口径复用**：Carlos 工具白名单、MCP 前缀解析与拦截类别映射收敛到 `src/usage-events.cjs` 统一导出，OpenCode judge 插件复用同一份实现。
+- **测试**：遥测 Worker 与上传器回归 41/41 通过，含事件时间本地小时、扫描器分离、版本/系统分布、漏斗窗口、旧宿主归并与端到端上传；隐私过滤通过；三平台 Release 工作流执行全量测试与真实安装核验。
+
 ## [3.23.0] - 2026-12-24 — 遥测时段与拦截口径修复、OpenCode Agent 安装与配置备份还原
 
 - 发布结果（2026-12-24）：`main` 与 tag `v3.23.0` 已推送（发布提交 `a49b0dc`）；npm `carlos-flow@3.23.0`（`latest=3.23.0`）；GitHub Release `v3.23.0` 已发布；Release 工作流运行 `51508756533` 身份校验、三平台验证（含隐私过滤）、registry / 真实安装核验与发布全部成功；main CI 运行 `51508757070` 三平台全绿。

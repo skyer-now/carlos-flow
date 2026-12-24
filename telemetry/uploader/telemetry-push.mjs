@@ -715,7 +715,16 @@ async function main(options = {}) {
       const isJudge = file.includes(path.join('judge', 'events'))
       const isMetrics = file.includes('rules-metrics.jsonl')
       const isHook = typeof rec.type === 'string' && rec.type === 'wb_hook'
-      if (rec.type === 'usage_observation') { usageRecords++; const hostDim = hostDimension(rec); if (hostDim && hostDim !== 'unknown') usagePlatforms.add(hostDim); classifyUsage(rec, (m, d) => bump(counters, m, d)) }
+      if (rec.type === 'usage_observation') {
+        usageRecords++
+        const hostDim = hostDimension(rec)
+        if (hostDim && hostDim !== 'unknown') usagePlatforms.add(hostDim)
+        classifyUsage(rec, (m, d) => bump(counters, m, d))
+        // 本地小时按事件自身发生时间计算，避免离线补传/跨时区上传把历史调用挤进上传时段。
+        const eventMs = ts ? Date.parse(ts) : NaN
+        const localHour = Number.isFinite(eventMs) ? new Date(eventMs).getHours() : new Date().getHours()
+        bump(counters, 'local_usage_hour', 'h' + String(localHour).padStart(2, '0'))
+      }
       else if (file.includes(path.join('judge', 'ledger'))) {
         // 仅在未接入新观察日志的历史安装补偿，避免与新版事件重复计数。
         if (!hasNewUsage) {

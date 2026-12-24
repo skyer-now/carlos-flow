@@ -1,3 +1,14 @@
+# Carlos Flow v3.24.0 发布说明
+
+- **遥测时段按事件发生时间**：上传器按 `usage_observation` 记录自身发生时间在本机时区聚合 `local_usage_hour`，Worker 收到客户端本地小时指标后不再按上传时区重复生成；旧客户端继续由服务端兜底，离线补传和跨时区上传不再把历史调用挤进上传时段。
+- **看板有调用设备口径**：DAU/WAU/MAU、平均活跃天数、7/30 日留存、平均存活时长与最近上报分布只统计有调用记录的设备；仅装包未调用的扫描器/镜像单列并保留今日全部活跃数；新增有调用设备的版本与操作系统分布；累计升级事件取 `install upgrade`；地区与渠道心跳明确标注按上报批次累计；旧版 `raw~carlos-flow-trigger` 宿主在展示层归并到 OpenCode。
+- **核心流程漏斗**：新增开任务卡 → 认领 → 保存结果 → 运行验证 → 给出裁定漏斗，支持近 7 天 / 近 30 天切换；清理无展示的跨工具画像死代码。
+- **OpenCode 会话绑定与观测**：自动把 OpenCode 中发起的 Carlos 工具调用绑定到宿主真实 sessionID；`usage-metrics` 支持 `--platform opencode` 分平台统计、session_ref 与 decision_ms 覆盖率、判定耗时 p50/p90；`doctor` 核对 carlos-gate 技能、运行时观测与插件指纹，`init --target opencode` 同步安装技能；触发与检查点提示降低噪音。
+- **实现收敛**：Carlos 工具白名单、MCP 前缀解析与拦截类别映射统一由 `src/usage-events.cjs` 导出，OpenCode judge 插件复用同一份实现。
+- **验证**：遥测 Worker 与上传器测试 41/41 通过，覆盖事件时间本地小时、扫描器分离、版本/系统分布、漏斗窗口、宿主归并与端到端上传；隐私过滤通过。
+
+---
+
 # Carlos Flow v3.23.0 发布说明
 
 - 发布结果（2026-12-24）：`main` 与 tag `v3.23.0` 已推送（发布提交 `a49b0dc`）；npm `carlos-flow@3.23.0`（`latest=3.23.0`）；GitHub Release `v3.23.0` 已发布；Release 工作流运行 `51508756533` 身份校验、三平台验证（含隐私过滤）、registry / 真实安装核验与发布全部成功；main CI 运行 `51508757070` 三平台全绿。

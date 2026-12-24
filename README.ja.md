@@ -1,7 +1,7 @@
 # 🛡️ Carlos Flow
 
 [![Build Status](https://github.com/skyer-now/carlos-flow/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/skyer-now/carlos-flow/actions/workflows/ci.yml)
-[![Version](https://img.shields.io/badge/version-3.23.0-blue)](https://www.npmjs.com/package/carlos-flow)
+[![Version](https://img.shields.io/badge/version-3.24.0-blue)](https://www.npmjs.com/package/carlos-flow)
 [![npm downloads](https://img.shields.io/npm/dm/carlos-flow.svg)](https://www.npmjs.com/package/carlos-flow)
 [![Node.js](https://img.shields.io/badge/node-%3E%3D22.12.0-brightgreen.svg)](https://nodejs.org)
 [![MCP](https://img.shields.io/badge/MCP-1.29%2B-blue.svg)](https://modelcontextprotocol.io)
@@ -177,7 +177,14 @@ CI とリリースは `windows-latest`、`ubuntu-latest`、`macos-15-intel` で�
 
 ---
 
-## 🌟 主な機能とハイライト (v3.23.0)
+## 🌟 主な機能とハイライト (v3.24.0)
+
+### v3.24.0 アップデート内容：OpenCode のセッション紐付けと観測、テレメトリダッシュボード口径の強化、イベント時刻別の時間帯集計
+- **イベント発生時刻のローカル時間**：アップローダーは `usage_observation` 各記録の発生時刻を端末ローカルタイムゾーンで集計して `local_usage_hour` を送信し、Worker はクライアント申告の時間帯をそのまま採用してアップロード時刻での二重生成を行いません。旧クライアントはサーバー側フォールバックを継続し、オフライン補送でも履歴がアップロード時刻に偏りません。
+- **呼び出しのある端末を基準にした表示**：DAU/WAU/MAU、平均アクティブ日数、7/30 日リテンション、平均生存期間、最近の報告分布は呼び出し記録のある端末だけを集計します。インストールのみのスキャナ/ミラーは別枠にし、当日の全アクティブ数は保持します。呼び出し端末のバージョン分布・OS 分布を新設し、累計アップグレードは `install upgrade` を計上します。地域・チャネルハートビートはアップロードバッチ単位の集計と明記し、旧 `raw~carlos-flow-trigger` は表示上 OpenCode に統合します。
+- **コアフローのファネル**：タスク登録 → 担当引受 → 結果保存 → 検証実行 → 裁定のファネルを追加し、直近 7 日 / 30 日を切り替えられます。未使用のクロスツールプロファイル用デッドコードと API 項目を削除しました。
+- **OpenCode のセッション紐付けと観測**：OpenCode からの Carlos ツール呼び出しをホストの実 sessionID に自動紐付けします（有効な sessionId を明示した場合は保持）。`usage-metrics` は `--platform opencode` のプラットフォーム別集計、session_ref / decision_ms のカバレッジ、判定時間 p50/p90 を出力します。`doctor` は carlos-gate スキル、実行時観測、プラグインフィンガープリントを確認し、`init --target opencode` はスキルも導入します。トリガーとチェックポイントの通知ノイズも抑えます。
+- **共通契約の再利用**：Carlos ツールのホワイトリスト、MCP プレフィックス解析、ブロック種別マッピングを `src/usage-events.cjs` から統一エクスポートし、OpenCode judge プラグインが同じ実装を再利用します。
 
 ### v3.23.0 アップデート内容：テレメトリ時間帯・ブロック口径の修正、OpenCode エージェントと設定復元
 - リリース結果（2026-12-24）：`main` とタグ `v3.23.0` を push（リリースコミット `a49b0dc`）；npm `carlos-flow@3.23.0`（`latest=3.23.0`）；GitHub Release `v3.23.0` を公開；Release ワークフロー実行 `51508756533` は identity、3 プラットフォーム検証（プライバシーフィルタを含む）、registry / 実インストール検証、公開ジョブをすべて通過；main CI 実行 `51508757070` も 3 プラットフォームで全通過。

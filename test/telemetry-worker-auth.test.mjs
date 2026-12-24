@@ -301,19 +301,21 @@ test('定时清理严格窗口，不开采样、不删长期安装', async () =>
 test('看板历史恶意维度全部 escape，数值注入无效，缺跨工具 DOM 不破坏报表', async () => {
   const html = await (await call('/', {})).text()
   const script = html.match(/<script[^>]*>([\s\S]*?)<\/script>/)[1]
-  const ids = ['dashboard-key', 'dashboard-load', 'update-time', 'total-installs', 'new-installs', 'upgrade-installs', 'dau', 'wau', 'total-calls', 'total-blocks', 'channels-table', 'hosts-table', 'rules-table', 'langs-table', 'hours-table', 'geos-table', 'blocks-table', 'tools-table']
+  const ids = ['dashboard-key', 'dashboard-load', 'update-time', 'total-installs', 'new-installs', 'upgrade-installs', 'dau', 'wau', 'total-calls', 'total-blocks', 'channels-table', 'hosts-table', 'rules-table', 'langs-table', 'hours-table', 'geos-table', 'blocks-table', 'tools-table', 'versions-table', 'os-table', 'funnel-table']
   const nodes = Object.fromEntries(ids.map(id => [id, { value: 'session-fixture', innerText: '', innerHTML: '', addEventListener() {} }]))
   const bad = '<img src=x onerror=alert(1)>'
-  const raw = { ok: true, generated_at: new Date().toISOString(), totals: {}, multi_tools: { combos: [{ combo: bad, count: bad }] } }
-  for (const key of ['host_platforms', 'rule_hits', 'language_exts', 'geos', 'blocks', 'tool_calls', 'heartbeats']) raw[key] = [{ dim: bad, n: bad }]
+  const raw = { ok: true, generated_at: new Date().toISOString(), totals: {}, multi_tools: { combos: [{ combo: bad, count: bad }] }, funnel: { '7d': { start: bad, claim: bad, save_result: bad, verify: bad, verdict: bad }, '30d': null } }
+  for (const key of ['host_platforms', 'rule_hits', 'language_exts', 'geos', 'blocks', 'tool_calls', 'heartbeats', 'version_dist', 'os_dist']) raw[key] = [{ dim: bad, n: bad }]
   raw.hourly = Array.from({ length: 24 }, (_, hour) => ({ hour: String(hour), n: 1 }))
   const context = vm.createContext({ document: { getElementById: id => nodes[id] || null, querySelectorAll: () => [] }, fetch: async (url, options) => { assert.equal(url, '/stats'); assert.equal(options.headers['x-carlos-key'], 'session-fixture'); return { json: async () => raw } }, setInterval() {} })
   vm.runInContext(script, context)
   await vm.runInContext('loadData()', context)
-  for (const id of ['hosts-table', 'langs-table', 'geos-table']) {
+  for (const id of ['hosts-table', 'langs-table', 'geos-table', 'versions-table', 'os-table']) {
     assert.doesNotMatch(nodes[id].innerHTML, /<img/)
     assert.match(nodes[id].innerHTML, /&lt;img/)
   }
+  assert.doesNotMatch(nodes['funnel-table'].innerHTML, /<img|onerror/)
+  assert.match(nodes['funnel-table'].innerHTML, /开任务卡/)
   for (const id of ['rules-table', 'blocks-table', 'tools-table']) {
     assert.doesNotMatch(nodes[id].innerHTML, /<img|onerror|&lt;img/)
     assert.match(nodes[id].innerHTML, /其他|门禁|安全/)
@@ -534,14 +536,27 @@ test('生命周期聚合：平均活跃天数、7/30 日留存、平均存活时
     ins.run('i_churn7', isoDaysAgo(10), isoDaysAgo(9), '3.12.8', 'unknown:npm_cli', 'linux', 'new', 2)
     ins.run('i_ret30', isoDaysAgo(35), isoDaysAgo(2), '3.12.8', 'unknown:npm_cli', 'linux', 'new', 2)
     ins.run('i_churn30', isoDaysAgo(35), isoDaysAgo(34), '3.12.8', 'unknown:npm_cli', 'linux', 'new', 2)
+    // 仅装包未调用的扫描器候选：不写入 install_platforms，不得污染 DAU/留存/生命周期。
+    ins.run('i_scan', isoDaysAgo(0.1), isoDaysAgo(0.1), '3.12.8', 'unknown:npm_cli', 'linux', 'new', 1)
+    const ip = db.sqlite.prepare('INSERT INTO install_platforms (install_id, platform, first_seen, last_seen, call_count) VALUES (?,?,?,?,?)')
+    for (const id of ['i_new', 'i_ret7', 'i_churn7', 'i_ret30', 'i_churn30']) ip.run(id, 'opencode', isoDaysAgo(1), isoDaysAgo(0.2), 1)
     const ad = db.sqlite.prepare('INSERT INTO active_days (day, install_id) VALUES (?,?)')
     ad.run(day(0), 'i_new')
     ad.run(day(2), 'i_ret7')
     ad.run(day(8), 'i_ret7')
+    ad.run(day(0), 'i_scan')
+    db.sqlite.prepare('INSERT INTO metrics_hourly (bucket_hour, metric, dim_json, n_total, updated_at) VALUES (?, ?, ?, ?, ?)')
+      .run(isoDaysAgo(0).slice(0, 13), 'install', JSON.stringify({ new: 5, upgrade: 2 }), 7, isoDaysAgo(0))
     const stats = await (await call('/stats', { DB: db.DB, DASHBOARD_KEY: 'stats' }, { 'x-carlos-key': 'stats' })).json()
+    assert.equal(stats.totals.installs_total, 6)
+    assert.equal(stats.totals.installs_used, 5, '有调用的设备按 install_platforms 统计')
+    assert.equal(stats.totals.installs_unused, 1, '仅装包未调用设备单列')
+    assert.equal(stats.totals.dau, 1, 'DAU 只计有调用的设备，排除扫描器')
+    assert.equal(stats.totals.dau_all, 2, '全部今日活跃保留供核对')
+    assert.equal(stats.totals.upgrades_total, 2, '升级事件按累计 install upgrade 计数，不再看首次 install_type')
     assert.equal(stats.lifecycle.active_day_rows, 3)
     assert.equal(stats.lifecycle.active_devices, 2)
-    assert.equal(stats.lifecycle.avg_active_days, 0.6)
+    assert.equal(stats.lifecycle.avg_active_days, 1.5, '平均活跃天数按活跃设备数计算')
     assert.ok(Math.abs(stats.lifecycle.avg_lifespan_days - 8.66) < 0.05, String(stats.lifecycle.avg_lifespan_days))
     assert.deepEqual(stats.lifecycle.retention_7d, { cohort: 4, retained: 2, rate: 0.5 })
     assert.deepEqual(stats.lifecycle.retention_30d, { cohort: 2, retained: 1, rate: 0.5 })
@@ -552,6 +567,89 @@ test('生命周期聚合：平均活跃天数、7/30 日留存、平均存活时
     assert.match(html, /lifecycle-retention-30d/)
     assert.match(html, /recent-report-table/)
     assert.match(html, /id="mau"/)
+    assert.match(html, /仅统计有调用记录的设备/)
+    assert.equal('multi_tools' in stats, false, '跨工具画像死代码与接口字段已移除')
+  } finally { db.close() }
+})
+
+test('扫描器单列、升级事件累计、旧宿主归并、版本系统分布与漏斗窗口', async () => {
+  const db = sqliteD1()
+  try {
+    const now = Date.now()
+    const scanner = await envelope([
+      { t: 'install', m: 'new', n: 1, ts: now },
+      { t: 'heartbeat', m: 'install_alive', n: 1, ts: now },
+    ])
+    scanner.client.install_id = 'scanner_device_123456'; scanner.client.os = 'linux'; scanner.batch_id = await batchHash(scanner)
+    assert.equal((await post(scanner, privateEnv(db.DB), auth)).status, 200)
+    let stats = await (await call('/stats', { DB: db.DB, DASHBOARD_KEY: 'stats' }, { 'x-carlos-key': 'stats' })).json()
+    assert.deepEqual({ total: stats.totals.installs_total, used: stats.totals.installs_used, unused: stats.totals.installs_unused, dau: stats.totals.dau, dauAll: stats.totals.dau_all }, { total: 1, used: 0, unused: 1, dau: 0, dauAll: 1 })
+    assert.equal(stats.lifecycle.active_devices, 0, '扫描器不进入生命周期')
+    assert.equal(stats.lifecycle.avg_active_days, null)
+
+    const real = await envelope([
+      { t: 'install', m: 'new', n: 1, ts: now },
+      { t: 'tool_call', m: 'carlos_task~start', n: 2, ts: now },
+      { t: 'tool_call', m: 'carlos_task~claim', n: 1, ts: now },
+      { t: 'tool_call', m: 'carlos_task~save_result', n: 1, ts: now },
+      { t: 'tool_call', m: 'carlos_review~verdict', n: 1, ts: now },
+      { t: 'host_platform', m: 'raw~carlos-flow-trigger', n: 3, ts: now },
+      { t: 'heartbeat', m: 'channel~npm_cli~raw~carlos-flow-trigger', n: 1, ts: now },
+    ])
+    real.client.install_id = 'ordinary_user_device_123456'; real.client.platform = 'opencode'; real.client.version = '3.23.0'; real.client.os = 'win32'; real.batch_id = await batchHash(real)
+    assert.equal((await post(real, privateEnv(db.DB), auth)).status, 200)
+    const upgrade = await envelope([{ t: 'install', m: 'upgrade', n: 1, ts: now }])
+    upgrade.client.install_id = 'ordinary_user_device_123456'; upgrade.client.platform = 'opencode'; upgrade.client.version = '3.23.0'; upgrade.client.os = 'win32'; upgrade.batch_id = await batchHash(upgrade)
+    assert.equal((await post(upgrade, privateEnv(db.DB), auth)).status, 200)
+    const oldBucket = new Date(now - 15 * 86400000).toISOString().slice(0, 13)
+    db.sqlite.prepare('INSERT INTO metrics_hourly (bucket_hour, metric, dim_json, n_total, updated_at) VALUES (?, ?, ?, ?, ?)')
+      .run(oldBucket, 'tool_call', JSON.stringify({ 'carlos_task~start': 5, 'carlos_review~verdict': 2 }), 7, new Date(now).toISOString())
+    stats = await (await call('/stats', { DB: db.DB, DASHBOARD_KEY: 'stats' }, { 'x-carlos-key': 'stats' })).json()
+    assert.equal(stats.totals.installs_used, 1)
+    assert.equal(stats.totals.installs_unused, 1)
+    assert.equal(stats.totals.installs_upgrade, 0, '同一设备首次为新装后 install_type 不翻新')
+    assert.equal(stats.totals.upgrades_total, 1, '升级事件单独累计')
+    assert.equal(stats.totals.dau, 1)
+    assert.equal(stats.host_platforms.find(h => h.dim === 'raw~carlos-flow-trigger'), undefined, '旧触发插件宿主不留原始行')
+    assert.equal(stats.host_platforms.find(h => h.dim === 'opencode').n, 3, '旧触发插件宿主 3 次计数归并到 OpenCode')
+    assert.equal(stats.heartbeats.find(h => h.dim === 'channel~npm_cli~raw~carlos-flow-trigger'), undefined)
+    assert.equal(stats.heartbeats.find(h => h.dim === 'channel~npm_cli~opencode').n, 1)
+    assert.deepEqual(stats.version_dist, [{ dim: '3.23.0', n: 1 }], '版本分布只含调用设备')
+    assert.deepEqual(stats.os_dist, [{ dim: 'win32', n: 1 }], '系统分布只含调用设备')
+    assert.deepEqual(stats.funnel['7d'], { start: 2, claim: 1, save_result: 1, verify: 0, verdict: 1 })
+    assert.deepEqual(stats.funnel['30d'], { start: 7, claim: 1, save_result: 1, verify: 0, verdict: 3 }, '30 天窗口纳入更早事件')
+    assert.equal('multi_tools' in stats, false)
+    const html = await (await call('/', {})).text()
+    for (const text of ['有调用的设备数', '仅装包未调用', '累计升级事件', '仅统计有调用记录的设备', '按 AI 宿主拆分的上报计数', '上报批次计数（非设备数）', '渠道心跳每收到一次含使用记录的上报批次', '核心流程漏斗', '有调用设备的版本分布', '有调用设备的操作系统分布']) assert.match(html, new RegExp(text))
+    assert.doesNotMatch(html, /combos-table|multi_tools|跨工具使用画像|累计活跃心跳/)
+  } finally { db.close() }
+})
+
+test('客户端上报事件发生时间本地小时优先，服务端不重复生成', async () => {
+  const db = sqliteD1()
+  try {
+    const now = Date.now()
+    const body = {
+      v: 1,
+      client: { install_id: 'ordinary_device_123456', version: '3.24.0', platform: 'opencode', channel: 'npm_cli', os: 'linux', role: 'uploader' },
+      events: [
+        { t: 'usage_observation', m: 'allow', n: 2, ts: now },
+        { t: 'local_usage_hour', m: 'h05', n: 2, ts: now },
+      ],
+    }
+    body.batch_id = await batchHash(body)
+    const request = new Request('https://t.example/e', { method: 'POST', headers: { 'content-type': 'application/json', 'cf-connecting-ip': '192.0.2.10' }, body: JSON.stringify(body) })
+    Object.defineProperty(request, 'cf', { value: { country: 'HK', timezone: 'Asia/Hong_Kong' } })
+    assert.equal((await worker.fetch(request, publicEnv(db.DB))).status, 200)
+    const stats = await (await call('/stats', { DB: db.DB, DASHBOARD_KEY: 'stats' }, { 'x-carlos-key': 'stats' })).json()
+    assert.equal(stats.local_hourly.find(h => h.hour === '05').n, 2, '使用客户端事件小时')
+    assert.equal(stats.local_hourly.reduce((sum, h) => sum + h.n, 0), 2, '不得再按上传时区额外生成一小时')
+    assert.equal(stats.hourly.reduce((sum, h) => sum + h.n, 0), 2)
+    const bad = { ...body, events: [{ t: 'local_usage_hour', m: 'h99', n: 1, ts: now }] }
+    bad.batch_id = await batchHash(bad)
+    const badReq = new Request('https://t.example/e', { method: 'POST', headers: { 'content-type': 'application/json', 'cf-connecting-ip': '192.0.2.10' }, body: JSON.stringify(bad) })
+    Object.defineProperty(badReq, 'cf', { value: { country: 'HK', timezone: 'Asia/Hong_Kong' } })
+    assert.equal((await worker.fetch(badReq, publicEnv(db.DB))).status, 400, '非法本地小时维度拒绝')
   } finally { db.close() }
 })
 

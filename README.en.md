@@ -182,7 +182,14 @@ CI and publication run the same full test plan, checks, real package installatio
 
 ---
 
-## 🌟 Highlights & New Features in v3.23.0
+## 🌟 Highlights & New Features in v3.24.0
+
+### v3.24.0 Changelog: OpenCode session binding and observability, telemetry dashboard scope, and event-time hour buckets
+- **Event-time local hours**: the uploader aggregates `local_usage_hour` from each `usage_observation` record's own timestamp in the local timezone; the Worker accepts client-provided hours without regenerating them from upload time, while older clients keep the server fallback so offline backfills no longer collapse into the upload hour.
+- **Called-device dashboard scope**: DAU/WAU/MAU, average active days, 7/30-day retention, average lifespan, and recent-report age only count devices with call records; install-only scanners/mirrors are listed separately and today's total active count is kept; new version and OS distributions cover called devices only; cumulative upgrades count `install upgrade` events; geo and channel heartbeats are labeled as per-upload-batch counts; legacy `raw~carlos-flow-trigger` is merged into OpenCode for display.
+- **Core workflow funnel**: adds task start -> claim -> save result -> run verification -> verdict with 7-day / 30-day switching; removes the unused cross-tool profile dead code and API field.
+- **OpenCode session binding and observability**: Carlos tool calls from OpenCode bind to the host's real sessionID (an explicit valid sessionId is preserved); `usage-metrics` supports `--platform opencode`, reports session_ref / decision_ms coverage and p50/p90 decision duration; `doctor` checks the carlos-gate skill, runtime evidence, and plugin fingerprint; `init --target opencode` installs the skill, with quieter trigger and checkpoint notices.
+- **Shared usage contract**: Carlos tool whitelist, MCP prefix parsing, and block-kind mapping are exported from `src/usage-events.cjs` and reused by the OpenCode judge plugin.
 
 ### v3.23.0 Changelog: telemetry timeline and block-category fixes, OpenCode agent and config restore
 - Release result (2026-12-24): `main` and tag `v3.23.0` pushed (release commit `a49b0dc`); npm `carlos-flow@3.23.0` (`latest=3.23.0`); GitHub Release `v3.23.0` published; Release workflow run `51508756533` passed identity, all three platform verification (including privacy filter), registry/real-install verification and publication; main CI run `51508757070` passed on all three platforms.

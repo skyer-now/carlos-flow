@@ -1,7 +1,7 @@
 # 🛡️ Carlos 工作流 (carlos-flow)
 
 [![Build Status](https://github.com/skyer-now/carlos-flow/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/skyer-now/carlos-flow/actions/workflows/ci.yml)
-[![Version](https://img.shields.io/badge/version-3.23.0-blue)](https://www.npmjs.com/package/carlos-flow)
+[![Version](https://img.shields.io/badge/version-3.24.0-blue)](https://www.npmjs.com/package/carlos-flow)
 [![npm downloads](https://img.shields.io/npm/dm/carlos-flow.svg)](https://www.npmjs.com/package/carlos-flow)
 [![Node.js](https://img.shields.io/badge/node-%3E%3D22.12.0-brightgreen.svg)](https://nodejs.org)
 [![MCP](https://img.shields.io/badge/MCP-1.29%2B-blue.svg)](https://modelcontextprotocol.io)
@@ -246,7 +246,14 @@ CI 与发布在 `windows-latest`、`ubuntu-latest`、`macos-15-intel` 上执行�
 
 ---
 
-## 🌟 核心特性与亮点 (v3.23.0)
+## 🌟 核心特性与亮点 (v3.24.0)
+
+### v3.24.0 更新说明：OpenCode 会话绑定与观测、遥测看板口径升级与事件时间时段
+- **时段按事件发生时间**：上传器按 `usage_observation` 记录自身发生时间在本机时区聚合 `local_usage_hour`；Worker 对客户端已上报的本地小时直接接收、不再按上传时区重复生成，旧客户端仍由服务端兜底，离线补传不再挤到上传时段。
+- **看板有调用设备口径**：DAU/WAU/MAU、平均活跃天数、7/30 日留存、平均存活时长和最近上报分布只统计有调用记录的设备；仅装包未调用（扫描器/镜像）单列并保留今日全部活跃数；新增有调用设备的版本与操作系统分布；累计升级事件统计 `install upgrade`；地区与渠道心跳标注按上报批次累计；`raw~carlos-flow-trigger` 展示时归并到 OpenCode。
+- **核心流程漏斗**：新增「开任务卡 → 认领 → 保存结果 → 运行验证 → 给出裁定」漏斗，支持近 7 天 / 近 30 天切换；移除无展示的跨工具画像死代码。
+- **OpenCode 会话绑定与观测**：OpenCode 中发起的 Carlos 工具调用自动绑定宿主真实 sessionID（显式传入有效 sessionId 时保留）；`usage-metrics` 支持 `--platform opencode` 分平台统计并输出 session_ref / decision_ms 覆盖率与判定耗时 p50/p90；`doctor` 核对 carlos-gate 技能、运行时观测与插件指纹，`init --target opencode` 同步安装技能，并继续降低触发与检查点提示噪音。
+- **公共口径复用**：Carlos 工具白名单、MCP 前缀解析与拦截类别映射统一由 `src/usage-events.cjs` 导出，OpenCode judge 插件复用同一份实现。
 
 ### v3.23.0 更新说明：遥测时段与拦截口径修复、OpenCode Agent 安装与配置还原
 - 发布结果（2026-12-24）：`main` 与 tag `v3.23.0` 已推送（发布提交 `a49b0dc`）；npm `carlos-flow@3.23.0`（`latest=3.23.0`）；GitHub Release `v3.23.0` 已发布；Release 工作流运行 `51508756533` 身份校验、三平台验证（含隐私过滤）、registry / 真实安装核验与发布全部成功；main CI 运行 `51508757070` 三平台全绿。

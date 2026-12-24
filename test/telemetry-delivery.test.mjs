@@ -452,3 +452,24 @@ test('阶段7 本地 hook/agent 标签与耗时只落 gate-usage，不上传', a
     db?.sqlite.close(); f.cleanup()
   }
 })
+
+test('时段上报按事件发生本地小时聚合，不随上传时间漂移', async () => {
+  const f = fixture(); let db
+  try {
+    const eventTime = Date.now() - 3 * 3600 * 1000
+    const line = JSON.stringify({ ts: new Date(eventTime).toISOString(), type: 'usage_observation', tool: 'Read', outcome: 'allow', platform: 'opencode', extensions: ['~py'] })
+    fs.mkdirSync(path.join(f.home, 'gate-usage'), { recursive: true })
+    fs.writeFileSync(path.join(f.home, 'gate-usage', 'event-time.jsonl'), line + '\n' + line + '\n')
+    const result = await upload(f); db = result.db
+    const events = result.requests[0].events
+    const expectedHour = 'h' + String(new Date(eventTime).getHours()).padStart(2, '0')
+    const local = events.find(e => e.t === 'local_usage_hour')
+    assert.ok(local, '上传载荷应含事件时间本地小时')
+    assert.equal(local.m, expectedHour)
+    assert.equal(local.n, 2)
+    const rows = db.sqlite.prepare("SELECT key, value FROM metrics_hourly, json_each(dim_json) WHERE metric='local_usage_hour'").all()
+    assert.deepEqual(Object.fromEntries(rows.map(r => [r.key, r.value])), { [expectedHour]: 2 })
+    const total = db.sqlite.prepare("SELECT SUM(n_total) AS n FROM metrics_hourly WHERE metric='local_usage_hour'").get().n
+    assert.equal(total, 2, '服务端不得再按上传时区额外生成一个小时桶')
+  } finally { db?.sqlite.close(); f.cleanup() }
+})

@@ -87,7 +87,8 @@ async function ingest(request, env) {
     }
     const now = Date.now();
     const { body, groups, days } = await readEnvelope(request, now);
-    groups.push(...buildLocalHourGroups(body.events, request.cf?.timezone));
+    // 新版上传器已在本地按事件发生时间算出 local_usage_hour；仅旧客户端走服务端兜底，避免重复计数。
+    if (!body.events.some(e => e.t === 'local_usage_hour')) groups.push(...buildLocalHourGroups(body.events, request.cf?.timezone));
     // 旧版未握手宿主平台并入 Cindy 宿主；新客户端会直接带具体宿主或 raw~ 原始标识，不再留空桶。
     for (const g of groups) {
       if (g.metric === 'host_platform' && g.dims && g.dims.unknown) {
@@ -166,6 +167,26 @@ async function pruneTelemetry(env, now) {
   ]);
 }
 
+// 旧版 OpenCode 触发插件在 MCP 握手时上报过 raw~carlos-flow-trigger；
+// 它不是独立宿主，展示与统计统一归并到 opencode（仅统计输出层归并，不改历史原值）。
+const LEGACY_HOST_ALIASES = Object.freeze({ 'raw~carlos-flow-trigger': 'opencode' });
+function mergeLegacyHostRows(rows) {
+  const merged = new Map();
+  for (const row of rows) {
+    let dim = String(row && row.dim != null ? row.dim : '');
+    if (Object.hasOwn(LEGACY_HOST_ALIASES, dim)) dim = LEGACY_HOST_ALIASES[dim];
+    else if (dim.startsWith('channel~')) {
+      const idx = dim.lastIndexOf('~raw~');
+      if (idx > 0) {
+        const host = dim.slice(idx + 1);
+        if (Object.hasOwn(LEGACY_HOST_ALIASES, host)) dim = dim.slice(0, idx + 1) + LEGACY_HOST_ALIASES[host];
+      }
+    }
+    merged.set(dim, (merged.get(dim) || 0) + (Number(row && row.n) || 0));
+  }
+  return [...merged.entries()].map(([dim, n]) => ({ dim, n })).sort((a, b) => b.n - a.n);
+}
+
 async function buildStats(env) {
   const rowsOf2 = (res) => (res && Array.isArray(res.results) ? res.results : []);
   const nowMs = Date.now();
@@ -177,33 +198,57 @@ async function buildStats(env) {
   const oneDayAgoIso = new Date(nowMs - 24 * 3600 * 1000).toISOString();
   const threeDaysAgoIso = new Date(nowMs - 3 * 24 * 3600 * 1000).toISOString();
 
+  // 有调用记录的设备：在 install_platforms 留下过宿主/调用记录的安装；
+  // 只发装包+存活心跳的一次性扫描器/镜像不会写入该表。DAU、留存与生命周期只统计这些设备。
+  const USED_INSTALL = `EXISTS (SELECT 1 FROM install_platforms ip WHERE ip.install_id = installs.install_id)`;
+  const USED_ACTIVE = (dayCond) => `SELECT COUNT(DISTINCT ad.install_id) FROM active_days ad
+      WHERE ${dayCond} AND EXISTS (SELECT 1 FROM install_platforms ip WHERE ip.install_id = ad.install_id)`;
+
   const totals = await env.DB.prepare(`SELECT
        (SELECT COUNT(*) FROM installs) AS installs_total,
        (SELECT COUNT(*) FROM installs WHERE install_type = 'new') AS installs_new,
        (SELECT COUNT(*) FROM installs WHERE install_type = 'upgrade') AS installs_upgrade,
-       (SELECT COUNT(DISTINCT install_id) FROM active_days WHERE day = ?1) AS dau,
-       (SELECT COUNT(DISTINCT install_id) FROM active_days WHERE day >= ?2) AS wau,
-       (SELECT COUNT(DISTINCT install_id) FROM active_days WHERE day >= ?3) AS mau`).bind(today, weekAgo, monthAgo).all();
+       (SELECT COUNT(*) FROM installs WHERE ${USED_INSTALL}) AS installs_used,
+       (SELECT COUNT(*) FROM installs WHERE NOT ${USED_INSTALL}) AS installs_unused,
+       (${USED_ACTIVE('ad.day = ?1')}) AS dau,
+       (${USED_ACTIVE('ad.day >= ?2')}) AS wau,
+       (${USED_ACTIVE('ad.day >= ?3')}) AS mau,
+       (SELECT COUNT(DISTINCT install_id) FROM active_days WHERE day = ?1) AS dau_all,
+       (SELECT COALESCE(SUM(CAST(je.value AS INTEGER)), 0)
+          FROM metrics_hourly m, json_each(m.dim_json) je
+         WHERE m.metric = 'install' AND je.key = 'upgrade') AS upgrades_total`).bind(today, weekAgo, monthAgo).all();
 
   const lifecycleRow = await env.DB.prepare(`SELECT
-       (SELECT COUNT(*) FROM active_days) AS active_day_rows,
-       (SELECT COUNT(DISTINCT install_id) FROM active_days) AS active_devices,
+       (SELECT COUNT(*) FROM active_days ad
+         WHERE EXISTS (SELECT 1 FROM install_platforms ip WHERE ip.install_id = ad.install_id)) AS active_day_rows,
+       (SELECT COUNT(DISTINCT ad.install_id) FROM active_days ad
+         WHERE EXISTS (SELECT 1 FROM install_platforms ip WHERE ip.install_id = ad.install_id)) AS active_devices,
        (SELECT AVG(CASE WHEN julianday(last_seen) >= julianday(first_seen)
-                        THEN julianday(last_seen) - julianday(first_seen) ELSE 0 END) FROM installs) AS avg_lifespan_days,
-       (SELECT COUNT(*) FROM installs WHERE julianday(first_seen) <= julianday(?1)) AS cohort_7d,
-       (SELECT COUNT(*) FROM installs WHERE julianday(first_seen) <= julianday(?1)
+                        THEN julianday(last_seen) - julianday(first_seen) ELSE 0 END)
+          FROM installs WHERE ${USED_INSTALL}) AS avg_lifespan_days,
+       (SELECT COUNT(*) FROM installs WHERE ${USED_INSTALL}
+          AND julianday(first_seen) <= julianday(?1)) AS cohort_7d,
+       (SELECT COUNT(*) FROM installs WHERE ${USED_INSTALL}
+          AND julianday(first_seen) <= julianday(?1)
           AND julianday(last_seen) - julianday(first_seen) >= 7) AS retained_7d,
-       (SELECT COUNT(*) FROM installs WHERE julianday(first_seen) <= julianday(?2)) AS cohort_30d,
-       (SELECT COUNT(*) FROM installs WHERE julianday(first_seen) <= julianday(?2)
+       (SELECT COUNT(*) FROM installs WHERE ${USED_INSTALL}
+          AND julianday(first_seen) <= julianday(?2)) AS cohort_30d,
+       (SELECT COUNT(*) FROM installs WHERE ${USED_INSTALL}
+          AND julianday(first_seen) <= julianday(?2)
           AND julianday(last_seen) - julianday(first_seen) >= 30) AS retained_30d,
-       (SELECT COUNT(*) FROM installs WHERE julianday(last_seen) >= julianday(?3)) AS age_24h,
-       (SELECT COUNT(*) FROM installs WHERE julianday(last_seen) < julianday(?3)
+       (SELECT COUNT(*) FROM installs WHERE ${USED_INSTALL}
+          AND julianday(last_seen) >= julianday(?3)) AS age_24h,
+       (SELECT COUNT(*) FROM installs WHERE ${USED_INSTALL}
+          AND julianday(last_seen) < julianday(?3)
           AND julianday(last_seen) >= julianday(?4)) AS age_1_3d,
-       (SELECT COUNT(*) FROM installs WHERE julianday(last_seen) < julianday(?4)
+       (SELECT COUNT(*) FROM installs WHERE ${USED_INSTALL}
+          AND julianday(last_seen) < julianday(?4)
           AND julianday(last_seen) >= julianday(?1)) AS age_3_7d,
-       (SELECT COUNT(*) FROM installs WHERE julianday(last_seen) < julianday(?1)
+       (SELECT COUNT(*) FROM installs WHERE ${USED_INSTALL}
+          AND julianday(last_seen) < julianday(?1)
           AND julianday(last_seen) >= julianday(?2)) AS age_7_30d,
-       (SELECT COUNT(*) FROM installs WHERE julianday(last_seen) < julianday(?2)) AS age_30d_plus`).bind(
+       (SELECT COUNT(*) FROM installs WHERE ${USED_INSTALL}
+          AND julianday(last_seen) < julianday(?2)) AS age_30d_plus`).bind(
          sevenDaysAgoIso, thirtyDaysAgoIso, oneDayAgoIso, threeDaysAgoIso).all();
 
   const usage = await env.DB.prepare(`SELECT je.key AS dim, SUM(CAST(je.value AS INTEGER)) AS n
@@ -225,12 +270,12 @@ async function buildStats(env) {
       ORDER BY n DESC
       LIMIT 100`).all();
 
-  const heartbeats = await env.DB.prepare(`SELECT je.key AS dim, SUM(CAST(je.value AS INTEGER)) AS n
+  const heartbeats = mergeLegacyHostRows(rowsOf2(await env.DB.prepare(`SELECT je.key AS dim, SUM(CAST(je.value AS INTEGER)) AS n
        FROM metrics_hourly m, json_each(m.dim_json) je
       WHERE m.metric = 'heartbeat'
       GROUP BY je.key
       ORDER BY n DESC
-      LIMIT 100`).all();
+      LIMIT 100`).all()));
 
   const geos = await env.DB.prepare(`SELECT je.key AS dim, SUM(CAST(je.value AS INTEGER)) AS n
        FROM metrics_hourly m, json_each(m.dim_json) je
@@ -239,12 +284,12 @@ async function buildStats(env) {
       ORDER BY n DESC
       LIMIT 100`).all();
 
-  const hostPlatforms = await env.DB.prepare(`SELECT je.key AS dim, SUM(CAST(je.value AS INTEGER)) AS n
+  const hostPlatforms = mergeLegacyHostRows(rowsOf2(await env.DB.prepare(`SELECT je.key AS dim, SUM(CAST(je.value AS INTEGER)) AS n
        FROM metrics_hourly m, json_each(m.dim_json) je
       WHERE m.metric = 'host_platform'
       GROUP BY je.key
       ORDER BY n DESC
-      LIMIT 50`).all();
+      LIMIT 50`).all()));
 
   const ruleHits = await env.DB.prepare(`SELECT je.key AS dim, SUM(CAST(je.value AS INTEGER)) AS n
        FROM metrics_hourly m, json_each(m.dim_json) je
@@ -266,6 +311,39 @@ async function buildStats(env) {
       GROUP BY channel
       ORDER BY n DESC
       LIMIT 20`).all();
+
+  // 版本与系统分布：同样只统计有调用的设备，避免扫描器把分布拉成清一色 Linux。
+  const versionDist = await env.DB.prepare(`SELECT COALESCE(NULLIF(version, ''), 'unknown') AS dim, COUNT(*) AS n
+       FROM installs WHERE ${USED_INSTALL}
+      GROUP BY dim
+      ORDER BY n DESC
+      LIMIT 20`).all();
+  const osDist = await env.DB.prepare(`SELECT COALESCE(NULLIF(os, ''), 'unknown') AS dim, COUNT(*) AS n
+       FROM installs WHERE ${USED_INSTALL}
+      GROUP BY dim
+      ORDER BY n DESC
+      LIMIT 10`).all();
+
+  // 核心流程漏斗：按近 7 天 / 近 30 天的已上报工具调用事件统计（bucket_hour 为 UTC 小时桶）。
+  const funnelWindow = async (cutoff) => {
+    const rows = rowsOf2(await env.DB.prepare(`SELECT je.key AS dim, SUM(CAST(je.value AS INTEGER)) AS n
+         FROM metrics_hourly m, json_each(m.dim_json) je
+        WHERE m.metric = 'tool_call' AND m.bucket_hour >= ?1
+          AND je.key IN ('carlos_task~start','carlos_task~claim','carlos_task~save_result','carlos_verify~run','carlos_review~verdict')
+        GROUP BY je.key`).bind(cutoff).all());
+    const map = new Map(rows.map(r => [String(r.dim), Number(r.n) || 0]));
+    return {
+      start: map.get('carlos_task~start') || 0,
+      claim: map.get('carlos_task~claim') || 0,
+      save_result: map.get('carlos_task~save_result') || 0,
+      verify: map.get('carlos_verify~run') || 0,
+      verdict: map.get('carlos_review~verdict') || 0
+    };
+  };
+  const funnel = {
+    '7d': await funnelWindow(new Date(nowMs - 7 * 24 * 3600 * 1000).toISOString().slice(0, 13)),
+    '30d': await funnelWindow(new Date(nowMs - 30 * 24 * 3600 * 1000).toISOString().slice(0, 13))
+  };
 
   // 时段分布：只统计普通工具调用观察（usage_observation）。
   // hourly 是 UTC 口径历史兜底；local_hourly 来自设备网络时区的本地小时（新指标 local_usage_hour，不混入旧 local_hour）。
@@ -314,56 +392,21 @@ async function buildStats(env) {
   }
   const legacyHourly = legacyByHour.map((n, h) => ({ hour: String(h).padStart(2, '0'), n }));
 
-  // 跨工具统计：按开发者设备(install_id)聚合其使用过的工具种类数与组合
-  let multiToolsSummary = {
-    single_tool_users: 0,
-    dual_tool_users: 0,
-    multi_tool_users: 0,
-    avg_tools_per_user: 1.0,
-    combos: []
-  };
-
-  try {
-    const userToolRows = await env.DB.prepare(`
-      SELECT install_id,
-             COUNT(DISTINCT platform) AS tool_count,
-             GROUP_CONCAT(DISTINCT platform) AS combo
-        FROM install_platforms
-       GROUP BY install_id
-    `).all();
-
-    if (userToolRows && Array.isArray(userToolRows.results) && userToolRows.results.length > 0) {
-      const results = userToolRows.results;
-      let totalTools = 0;
-      const comboMap = new Map();
-
-      for (const row of results) {
-        const c = Number(row.tool_count) || 1;
-        totalTools += c;
-        if (c === 1) multiToolsSummary.single_tool_users++;
-        else if (c === 2) multiToolsSummary.dual_tool_users++;
-        else if (c >= 3) multiToolsSummary.multi_tool_users++;
-
-        if (row.combo) {
-          const sortedCombo = row.combo.split(",").map(p => p.trim()).sort().join(" + ");
-          comboMap.set(sortedCombo, (comboMap.get(sortedCombo) || 0) + 1);
-        }
-      }
-
-      multiToolsSummary.avg_tools_per_user = Number((totalTools / results.length).toFixed(2));
-      multiToolsSummary.combos = Array.from(comboMap.entries())
-        .map(([combo, count]) => ({ combo, count }))
-        .sort((a, b) => b.count - a.count)
-        .slice(0, 10);
-    }
-  } catch (err) {
-    /* 可吞：容错处理 */
-  }
-
   const rowsOf = (res) => (res && Array.isArray(res.results) ? res.results : []);
-  const totalsRow = rowsOf(totals)[0] || { installs_total: 0, installs_new: 0, installs_upgrade: 0, dau: 0, wau: 0, mau: 0 };
+  const totalsRow = rowsOf(totals)[0] || {};
   const lc = rowsOf(lifecycleRow)[0] || {};
-  const installsTotal = Number(totalsRow.installs_total) || 0;
+  const totalsOut = {
+    installs_total: Number(totalsRow.installs_total) || 0,
+    installs_new: Number(totalsRow.installs_new) || 0,
+    installs_upgrade: Number(totalsRow.installs_upgrade) || 0,
+    installs_used: Number(totalsRow.installs_used) || 0,
+    installs_unused: Number(totalsRow.installs_unused) || 0,
+    dau: Number(totalsRow.dau) || 0,
+    wau: Number(totalsRow.wau) || 0,
+    mau: Number(totalsRow.mau) || 0,
+    dau_all: Number(totalsRow.dau_all) || 0,
+    upgrades_total: Number(totalsRow.upgrades_total) || 0
+  };
   const activeDayRows = Number(lc.active_day_rows) || 0;
   const activeDevices = Number(lc.active_devices) || 0;
   const avgLifespan = lc.avg_lifespan_days === null || lc.avg_lifespan_days === undefined || !Number.isFinite(Number(lc.avg_lifespan_days))
@@ -376,7 +419,7 @@ async function buildStats(env) {
   const lifecycle = {
     active_day_rows: activeDayRows,
     active_devices: activeDevices,
-    avg_active_days: installsTotal > 0 ? Number((activeDayRows / installsTotal).toFixed(2)) : null,
+    avg_active_days: activeDevices > 0 ? Number((activeDayRows / activeDevices).toFixed(2)) : null,
     avg_lifespan_days: avgLifespan,
     retention_7d: buildRetention('cohort_7d', 'retained_7d'),
     retention_30d: buildRetention('cohort_30d', 'retained_30d'),
@@ -391,21 +434,23 @@ async function buildStats(env) {
   return {
     ok: true,
     generated_at: new Date().toISOString(),
-    totals: totalsRow,
+    totals: totalsOut,
     lifecycle,
     usage_observations: rowsOf(usage),
     tool_calls: rowsOf(tools),
     blocks: rowsOf(blocks),
-    heartbeats: rowsOf(heartbeats),
+    heartbeats,
     geos: rowsOf(geos),
-    host_platforms: rowsOf(hostPlatforms),
+    host_platforms: hostPlatforms,
     rule_hits: rowsOf(ruleHits),
     language_exts: rowsOf(langExts),
     hourly,
     local_hourly: localHourly,
     legacy_hourly: legacyHourly,
     channel_installs: rowsOf(channelInstalls),
-    multi_tools: multiToolsSummary
+    version_dist: rowsOf(versionDist),
+    os_dist: rowsOf(osDist),
+    funnel
   };
 }
 
@@ -510,7 +555,7 @@ function dashboardHtml() {
   </style>
 </head>
 <body>
-  <p style="font-size:13px;line-height:1.7;">统计说明：本页统计外部设备已上传的历史门禁事件，不是实时调用量；网页每 30 秒刷新不代表设备每 30 秒上报。作者设备与测试身份已排除；旧开发测试数据已归档移出统计，暂无外部数据时显示 0。地区表示上报网络出口，不代表使用者物理位置。</p>
+  <p style="font-size:13px;line-height:1.7;">统计说明：本页统计外部设备已上传的历史门禁事件，不是实时调用量；网页每 30 秒刷新不代表设备每 30 秒上报。作者设备与测试身份已排除；旧开发测试数据已归档移出统计，暂无外部数据时显示 0。DAU、留存与生命周期只统计有调用记录的设备，仅装包未调用（扫描器/镜像等）单列；地区与渠道心跳按上报批次累加，不是设备数；地区表示上报网络出口，不代表使用者物理位置。</p>
   <div class="card">
     <label for="dashboard-key">管理密钥（仅本页内存，刷新即清除）</label>
     <input id="dashboard-key" type="password" autocomplete="off" spellcheck="false">
@@ -523,14 +568,14 @@ function dashboardHtml() {
 
   <div class="grid-4">
     <div class="card" style="margin-bottom:0;">
-      <div class="stat-label">💻 总装机设备数</div>
+      <div class="stat-label">💻 有调用的设备数</div>
       <div class="stat-value" id="total-installs">0</div>
-      <div class="stat-sub">初次安装: <b id="new-installs">0</b> | 覆盖升级: <b id="upgrade-installs">0</b></div>
+      <div class="stat-sub">仅装包未调用: <b id="unused-installs">0</b> · 首次安装: <b id="new-installs">0</b> · 累计升级事件: <b id="upgrade-installs">0</b></div>
     </div>
     <div class="card" style="margin-bottom:0;">
-      <div class="stat-label">⚡ 今日活跃设备 (DAU)</div>
+      <div class="stat-label">⚡ 今日有调用的活跃设备 (DAU)</div>
       <div class="stat-value" style="color: var(--success);" id="dau">0</div>
-      <div class="stat-sub">近 7 天活跃 (WAU): <b id="wau">0</b> · 近 30 天活跃 (MAU): <b id="mau">0</b></div>
+      <div class="stat-sub">近 7 天 (WAU): <b id="wau">0</b> · 近 30 天 (MAU): <b id="mau">0</b> · 今日全部活跃（含未调用）: <b id="dau-all">0</b></div>
     </div>
     <div class="card" style="margin-bottom:0;">
       <div class="stat-label">📊 已上传门禁事件总数</div>
@@ -545,7 +590,7 @@ function dashboardHtml() {
     <div class="card" style="margin-bottom:0;">
       <div class="stat-label">💓 首次安装存活心跳</div>
       <div class="stat-value" style="color: var(--success);" id="install-alive-heartbeats">0</div>
-      <div class="stat-sub">首次安装时上报一次 · 不代表门禁活跃</div>
+      <div class="stat-sub">首次安装时上报一次 · 含仅装包设备，不代表门禁活跃</div>
     </div>
   </div>
 
@@ -556,10 +601,11 @@ function dashboardHtml() {
   </div>
 
   <div class="card" id="lifecycle-section">
-    <h2 style="font-size: 16px; margin: 0 0 16px 0;">📈 设备活跃与存活指标</h2>
+    <h2 style="font-size: 16px; margin: 0 0 8px 0;">📈 设备活跃与存活指标</h2>
+    <p style="font-size:12px;color:var(--muted);margin:0 0 12px 0;">仅统计有调用记录的设备，不含仅装包未调用的扫描器/镜像；“平均活跃天数”按活跃设备计算。</p>
     <div class="grid-4" style="margin-bottom: 16px;">
       <div class="card" style="margin-bottom:0;">
-        <div class="stat-label">📅 日均活跃天数</div>
+        <div class="stat-label">📅 平均活跃天数</div>
         <div class="stat-value" style="color: var(--accent);" id="lifecycle-avg-active-days">—</div>
         <div class="stat-sub">活跃设备 <b id="lifecycle-active-devices">0</b> · 活跃日记录 <b id="lifecycle-active-day-rows">0</b></div>
       </div>
@@ -588,8 +634,24 @@ function dashboardHtml() {
     </div>
   </div>
 
+  <div class="card" id="funnel-section">
+    <h2 style="font-size: 16px; margin: 0 0 8px 0;">🧭 核心流程漏斗</h2>
+    <div style="display:flex;gap:8px;margin-bottom:10px;">
+      <button type="button" id="funnel-window-7" data-funnel-window="7" style="cursor:pointer;">近 7 天</button>
+      <button type="button" id="funnel-window-30" data-funnel-window="30" style="cursor:pointer;">近 30 天</button>
+    </div>
+    <p style="font-size: 12px; color: var(--muted); margin: 0 0 12px 0;" id="funnel-note">按已上报工具调用事件统计；转化率以开任务卡次数为基准。</p>
+    <div class="table-container">
+      <table>
+        <thead><tr><th>阶段</th><th>说明</th><th style="text-align: right;">次数</th><th style="text-align: right;">相对开卡</th></tr></thead>
+        <tbody id="funnel-table"><tr><td colspan="4" class="loading">正在加载漏斗...</td></tr></tbody>
+      </table>
+    </div>
+  </div>
+
   <div class="card">
-    <h2 style="font-size: 16px; margin: 0 0 16px 0;">🌐 下载渠道与衍生版本分布 (公网 npm / 第三方改版)</h2>
+    <h2 style="font-size: 16px; margin: 0 0 8px 0;">🌐 下载渠道与衍生版本分布 (公网 npm / 第三方改版)</h2>
+    <p style="font-size: 12px; color: var(--muted); margin: 0 0 12px 0;">口径说明：渠道心跳每收到一次含使用记录的上报批次记一次，同一设备多次上报会重复计入，不是设备数；旧版未带渠道的活跃日心跳单列。</p>
     <div class="table-container">
       <table>
         <thead>
@@ -597,7 +659,7 @@ function dashboardHtml() {
             <th>渠道/版本标识</th>
             <th>形态与来源分类</th>
             <th>性质说明</th>
-            <th style="text-align: right;">累计活跃心跳</th>
+            <th style="text-align: right;">上报计数（按批次累加）</th>
           </tr>
         </thead>
         <tbody id="channels-table">
@@ -636,10 +698,29 @@ function dashboardHtml() {
     </div>
   </div>
 
+  <div class="grid-4" style="grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); margin-bottom: 16px;">
+    <div class="card" style="margin-bottom:0;">
+      <h3 style="font-size: 15px; margin: 0 0 8px 0; color: var(--accent);">🏷️ 有调用设备的版本分布</h3>
+      <p style="font-size:11px;color:var(--muted);margin:0 0 10px 0;line-height:1.5;">仅统计有调用记录的设备，不含仅装包未调用安装。</p>
+      <table style="font-size: 13px;">
+        <thead><tr><th>版本</th><th style="text-align:right;">设备数</th></tr></thead>
+        <tbody id="versions-table"><tr><td colspan="2" class="loading">加载中...</td></tr></tbody>
+      </table>
+    </div>
+    <div class="card" style="margin-bottom:0;">
+      <h3 style="font-size: 15px; margin: 0 0 8px 0; color: var(--success);">🖥️ 有调用设备的操作系统分布</h3>
+      <p style="font-size:11px;color:var(--muted);margin:0 0 10px 0;line-height:1.5;">仅统计有调用记录的设备，不含仅装包未调用安装。</p>
+      <table style="font-size: 13px;">
+        <thead><tr><th>操作系统</th><th style="text-align:right;">设备数</th></tr></thead>
+        <tbody id="os-table"><tr><td colspan="2" class="loading">加载中...</td></tr></tbody>
+      </table>
+    </div>
+  </div>
+
   <!-- 24 小时时段调用分布：用于定位使用者作息与高峰时段；仅统计普通工具调用观察，避免与系统操作/拦截重复计数 -->
   <div class="card">
     <h2 style="font-size: 16px; margin: 0 0 8px 0;" id="hours-title">⏰ 24 小时时段调用分布（使用者本地时间）</h2>
-    <p style="font-size: 12px; color: var(--muted); margin: 0 0 12px 0;" id="hours-note">按普通工具调用的使用者设备本地时区汇总；不含系统操作和拦截事件，历史数据按访问者浏览器时区兜底。</p>
+    <p style="font-size: 12px; color: var(--muted); margin: 0 0 12px 0;" id="hours-note">按普通工具调用事件发生时的设备本地小时汇总（新版上传器）；旧客户端按上传时区兜底。不含系统操作和拦截事件。</p>
     <div class="table-container">
       <table>
         <thead>
@@ -654,14 +735,15 @@ function dashboardHtml() {
 
   <!-- 全球地区、中国省份与城市脱敏分布 -->
   <div class="card">
-    <h2 style="font-size: 16px; margin: 0 0 16px 0;">🌍 上报网络出口地区（非使用者物理位置，不存真实 IP）</h2>
+    <h2 style="font-size: 16px; margin: 0 0 8px 0;">🌍 上报网络出口地区（按上报批次计数，非使用者物理位置）</h2>
+    <p style="font-size: 12px; color: var(--muted); margin: 0 0 12px 0;">每收到一个上报批次按 Cloudflare 国家/地区记 1 次，同一设备多次上传会重复计入，不代表设备数量；不保存真实 IP。</p>
     <div class="table-container">
       <table>
         <thead>
           <tr>
             <th>地区代号</th>
             <th>国家 / 省份 / 城市</th>
-            <th style="text-align: right;">累计心跳活跃</th>
+            <th style="text-align: right;">上报批次计数（非设备数）</th>
           </tr>
         </thead>
         <tbody id="geos-table">
@@ -921,12 +1003,15 @@ function dashboardHtml() {
     const safeNumber = value => Number.isSafeInteger(Number(value)) && Number(value) >= 0 ? Number(value) : 0;
     function safeStats(raw) {
       const data = { ...raw, totals: Object.fromEntries(Object.entries(raw.totals || {}).map(([k,v]) => [k,safeNumber(v)])) };
-      for (const key of ['tool_calls','blocks','heartbeats','geos','host_platforms','rule_hits','language_exts','usage_observations']) data[key] = (raw[key] || []).map(r => ({dim:escapeText(r.dim),n:safeNumber(r.n)}));
+      for (const key of ['tool_calls','blocks','heartbeats','geos','host_platforms','rule_hits','language_exts','usage_observations','version_dist','os_dist']) data[key] = (raw[key] || []).map(r => ({dim:escapeText(r.dim),n:safeNumber(r.n)}));
       data.hourly = (raw.hourly || []).map(r => ({hour:String(Math.min(23,safeNumber(r.hour))).padStart(2,'0'),n:safeNumber(r.n)}));
       data.local_hourly = (raw.local_hourly || []).map(r => ({hour:String(Math.min(23,safeNumber(r.hour))).padStart(2,'0'),n:safeNumber(r.n)}));
       data.legacy_hourly = (raw.legacy_hourly || []).map(r => ({hour:String(Math.min(23,safeNumber(r.hour))).padStart(2,'0'),n:safeNumber(r.n)}));
       data.channel_installs = (raw.channel_installs || []).map(r => ({channel:escapeText(r.channel),n:safeNumber(r.n)}));
-      if (raw.multi_tools) data.multi_tools = { single_tool_users:safeNumber(raw.multi_tools.single_tool_users), dual_tool_users:safeNumber(raw.multi_tools.dual_tool_users), multi_tool_users:safeNumber(raw.multi_tools.multi_tool_users), avg_tools_per_user:Number.isFinite(Number(raw.multi_tools.avg_tools_per_user)) ? Math.max(0,Number(raw.multi_tools.avg_tools_per_user)) : 0, combos:(raw.multi_tools.combos || []).map(c => ({combo:escapeText(c.combo),count:safeNumber(c.count)})) };
+      if (raw.funnel && typeof raw.funnel === 'object') {
+        const safeFunnelWindow = w => ({ start:safeNumber(w && w.start), claim:safeNumber(w && w.claim), save_result:safeNumber(w && w.save_result), verify:safeNumber(w && w.verify), verdict:safeNumber(w && w.verdict) });
+        data.funnel = { '7d': safeFunnelWindow(raw.funnel['7d']), '30d': safeFunnelWindow(raw.funnel['30d']) };
+      }
       if (raw.lifecycle && typeof raw.lifecycle === 'object') {
         const l = raw.lifecycle;
         const safeRate = value => (value === null || value === undefined || !Number.isFinite(Number(value))) ? null : Math.min(1, Math.max(0, Number(value)));
@@ -944,6 +1029,38 @@ function dashboardHtml() {
       }
       return data;
     }
+    const OS_LABELS = { win32: 'Windows', darwin: 'macOS', linux: 'Linux', unknown: '未知' };
+    const FUNNEL_STAGES = [
+      ['start', '开任务卡', '先登记任务范围与验收方式'],
+      ['claim', '认领任务', '执行或检查前先认领任务单'],
+      ['save_result', '保存执行结果', '提交本次改动与结果'],
+      ['verify', '运行验证', '实际执行任务约定的检查命令'],
+      ['verdict', '给出裁定', '基于验证证据给出最终结论']
+    ];
+    let latestStats = null;
+    let funnelWindow = '7d';
+    function renderDistTable(id, rows, labels) {
+      const tbody = document.getElementById(id);
+      if (!tbody) return;
+      if (!Array.isArray(rows) || rows.length === 0) {
+        tbody.innerHTML = '<tr><td colspan="2" class="loading">暂无数据</td></tr>';
+        return;
+      }
+      tbody.innerHTML = rows.map(r => '<tr><td><span class="code-tag">' + ((labels && labels[r.dim]) || r.dim) + '</span></td><td style="text-align:right;font-weight:600;">' + r.n + '</td></tr>').join('');
+    }
+    function renderFunnel(funnel, win) {
+      const tbody = document.getElementById('funnel-table');
+      if (!tbody) return;
+      const w = (funnel && funnel[win]) || {};
+      const start = safeNumber(w.start);
+      tbody.innerHTML = FUNNEL_STAGES.map(function(stage) {
+        const n = safeNumber(w[stage[0]]);
+        const rate = start > 0 ? (n / start * 100).toFixed(1) + '%' : '—';
+        return '<tr><td><b>' + stage[1] + '</b></td><td style="color:var(--muted);">' + stage[2] + '</td><td style="text-align:right;font-weight:600;">' + n + '</td><td style="text-align:right;">' + rate + '</td></tr>';
+      }).join('');
+      const note = document.getElementById('funnel-note');
+      if (note) note.innerText = '当前窗口：近 ' + (win === '7d' ? '7' : '30') + ' 天；按已上报工具调用事件统计，转化率以「开任务卡」次数为基准。';
+    }
     async function loadData() {
       const key = document.getElementById('dashboard-key').value;
       if (!key) return;
@@ -955,15 +1072,21 @@ function dashboardHtml() {
           document.getElementById('update-time').innerText = '鉴权未通过或接口错误';
           return;
         }
+        latestStats = data;
 
         document.getElementById('update-time').innerText = new Date(data.generated_at).toLocaleString();
-        document.getElementById('total-installs').innerText = data.totals.installs_total || 0;
-        document.getElementById('new-installs').innerText = data.totals.installs_new || 0;
-        document.getElementById('upgrade-installs').innerText = data.totals.installs_upgrade || 0;
-        document.getElementById('dau').innerText = data.totals.dau || 0;
-        document.getElementById('wau').innerText = data.totals.wau || 0;
-        const mauNode = document.getElementById('mau');
-        if (mauNode) mauNode.innerText = data.totals.mau || 0;
+        const setNodeText = (id, value) => { const node = document.getElementById(id); if (node) node.innerText = value; };
+        setNodeText('total-installs', data.totals.installs_used || 0);
+        setNodeText('unused-installs', data.totals.installs_unused || 0);
+        setNodeText('new-installs', data.totals.installs_new || 0);
+        setNodeText('upgrade-installs', data.totals.upgrades_total || 0);
+        setNodeText('dau', data.totals.dau || 0);
+        setNodeText('wau', data.totals.wau || 0);
+        setNodeText('mau', data.totals.mau || 0);
+        setNodeText('dau-all', data.totals.dau_all || 0);
+        renderDistTable('versions-table', data.version_dist);
+        renderDistTable('os-table', data.os_dist, OS_LABELS);
+        renderFunnel(data.funnel, funnelWindow);
 
         const usageNode = document.getElementById('usage-observations');
         if (usageNode) {
@@ -1054,8 +1177,8 @@ function dashboardHtml() {
           const hostKeys = Object.keys(hs).sort((a, b) => hs[b] - hs[a]);
           for (const hk of hostKeys) {
             channelRows += '<tr><td style="padding-left:24px;">↳ npm_cli · ' + hostDisplay(hk) + '</td>' +
-              '<td style="color:var(--muted);">按 AI 宿主拆分的心跳</td>' +
-              '<td style="color:var(--muted);">来自 ' + hostDisplay(hk) + ' 的活跃心跳</td>' +
+              '<td style="color:var(--muted);">按 AI 宿主拆分的上报计数</td>' +
+              '<td style="color:var(--muted);">来自 ' + hostDisplay(hk) + ' 的上报批次计数</td>' +
               '<td style="text-align:right;font-weight:600;">' + hs[hk] + '</td></tr>';
           }
           if (k === 'npm_cli' && unsplitChannel[k]) {
@@ -1067,32 +1190,6 @@ function dashboardHtml() {
         }
         channelRows += legacyHeartbeatCount ? '<tr><td>legacy_day</td><td><b>历史活跃日心跳（未带渠道）</b></td><td style="color: var(--muted);">' + legacyDesc + '</td><td style="text-align: right; font-weight: 700; font-size: 16px;">' + legacyHeartbeatCount + '</td></tr>' : '';
         channelsTbody.innerHTML = channelRows;
-
-        // 渲染跨工具使用画像
-        if (data.multi_tools && ['stat-single-tools', 'stat-dual-tools', 'stat-multi-tools', 'stat-avg-tools', 'combos-table'].every(id => document.getElementById(id))) {
-          document.getElementById('stat-single-tools').innerText = data.multi_tools.single_tool_users || 0;
-          document.getElementById('stat-dual-tools').innerText = data.multi_tools.dual_tool_users || 0;
-          document.getElementById('stat-multi-tools').innerText = data.multi_tools.multi_tool_users || 0;
-          document.getElementById('stat-avg-tools').innerText = (data.multi_tools.avg_tools_per_user || 1.0).toFixed(2);
-
-          const combosTbody = document.getElementById('combos-table');
-          if (!data.multi_tools.combos || data.multi_tools.combos.length === 0) {
-            combosTbody.innerHTML = '<tr><td colspan="3" style="text-align:center; color:var(--muted); padding:12px;">暂无多工具协同记录（等待多工具调用触发）</td></tr>';
-          } else {
-            combosTbody.innerHTML = data.multi_tools.combos.map(function(c) {
-              var comboArr = c.combo.split(' + ');
-              var comboTags = comboArr.map(function(p) {
-                return '<span class="code-tag">' + (HOST_NAMES[p] || p) + '</span>';
-              }).join(' <span style="color:var(--muted); font-weight:bold;">+</span> ');
-              var desc = comboArr.length > 1 ? '跨环境协同开发' : '单工具专注使用';
-              return '<tr>' +
-                '<td>' + comboTags + '</td>' +
-                '<td style="color:var(--muted);">' + desc + '</td>' +
-                '<td style="text-align:right; font-weight:700;">' + c.count + '</td>' +
-              '</tr>';
-            }).join('');
-          }
-        }
 
         // 渲染宿主平台
         const hostsTbody = document.getElementById("hosts-table");
@@ -1259,6 +1356,12 @@ function dashboardHtml() {
       }
     }
     document.getElementById('dashboard-load').addEventListener('click', loadData);
+    const bindFunnelWindow = (id, win) => {
+      const btn = document.getElementById(id);
+      if (btn) btn.addEventListener('click', () => { funnelWindow = win; if (latestStats) renderFunnel(latestStats.funnel, win); });
+    };
+    bindFunnelWindow('funnel-window-7', '7d');
+    bindFunnelWindow('funnel-window-30', '30d');
     setInterval(loadData, 30000);
   </script>
 </body>

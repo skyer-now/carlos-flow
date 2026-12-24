@@ -12,6 +12,8 @@ const extensions = `js mjs cjs ts tsx jsx py pyw java go rs c cpp h cs php rb sw
 export const DIMENSIONS = {
   // 实际工具调用或 before-hook 观察，允许只证明判定已发生，不冒充执行完成。
   usage_observation: new Set(['allow', 'deny', 'error']),
+  // 新版上传器按事件发生本地小时聚合；旧客户端仍由 Worker 按上传时区兜底生成。
+  local_usage_hour: new Set(Array.from({ length: 24 }, (_, i) => 'h' + String(i).padStart(2, '0'))),
   tool_call: new Set(tools.split(' ').map(s => s.replace(/\./g, '~'))),
   block: new Set([...blocks.split(' '), ...Array.from({ length: 16 }, (_, i) => 'rule_r' + (i + 1)), 'rule_unknown']),
   install: new Set(['new', 'upgrade']),
