@@ -6,7 +6,9 @@ const os = require('node:os')
 const path = require('node:path')
 const crypto = require('node:crypto')
 
-const TOOLS = new Set([
+// Carlos / Flow 工具名白名单：usage-events（本模块）与 OpenCode judge 插件共用这一份，
+// 避免两边各自维护工具名单；MCP 客户端可能按服务器名加前缀（carlos-flow_xxx / mcp__...__xxx）。
+const CARLOS_MCP_TOOLS = new Set([
   'carlos_task', 'carlos_verify', 'carlos_review', 'carlos_manage',
   'flow_protocol', 'flow_submit_requirement', 'flow_claim', 'flow_dispatch',
   'flow_audit_axes', 'flow_audit_submit', 'flow_audit_guard', 'flow_verdict',
@@ -15,10 +17,26 @@ const TOOLS = new Set([
   'flow_revert_plan', 'flow_run_verify', 'flow_falsify', 'flow_check_scope',
   'flow_trigger_check', 'flow_read_artifact', 'flow_judge',
   'flow_advisory_axes', 'flow_advisory_submit', 'flow_advisory_guard',
+])
+
+function carlosMcpToolName(tool) {
+  const raw = String(tool == null ? '' : tool).trim().toLowerCase()
+  if (!raw) return null
+  if (CARLOS_MCP_TOOLS.has(raw)) return raw
+  for (const name of CARLOS_MCP_TOOLS) {
+    if (!raw.endsWith(name)) continue
+    const prefix = raw.slice(0, raw.length - name.length)
+    if (!prefix || /carlos[-_.]?flow|mcp__/.test(prefix)) return name
+  }
+  return null
+}
+
+const HOST_TOOLS = [
   'Bash', 'Edit', 'Write', 'Read', 'MultiEdit', 'Glob', 'Grep',
   'bash', 'edit', 'write', 'read', 'shell', 'apply_patch', 'exec_command',
   'write_stdin', 'str_replace', 'str_replace_editor', 'unknown',
-])
+]
+const TOOLS = new Set([...CARLOS_MCP_TOOLS, ...HOST_TOOLS])
 const EXTENSIONS = new Set([
   'js', 'jsx', 'mjs', 'cjs', 'ts', 'tsx', 'py', 'pyi', 'go', 'rs',
   'java', 'kt', 'kts', 'c', 'h', 'cc', 'cpp', 'hpp', 'cs', 'rb', 'php',
@@ -86,6 +104,32 @@ function extensionTags(files, input) {
 const BLOCK_KINDS = new Set(['no_card', 'no_card_blocked', 'scope_violation', 'dangerous_shell', 'system_protected', 'system_tamper',
   'shell_tool_no_card', 'shell_tool_out_of_scope', 'shell_redirect_no_card', 'shell_redirect_out_of_scope', 'shell_write_unresolved',
   'shell_redirect_unresolved', 'hook_error', 'inline_script_write_no_card', 'no_path', 'invalid_path', 'blocked', 'unknown'])
+
+// 拒绝码 → 固定枚举 block_kind：judge 插件与 usage-events 共用同一份映射；
+// 未映射的拒绝码以固定枚举 blocked 兜底，绝不落 unknown。
+const BLOCK_CODE_TO_KIND = Object.freeze({
+  credential_write: 'system_protected',
+  gate_state_write: 'system_tamper',
+  scope_violation: 'scope_violation',
+  danger_shell: 'dangerous_shell',
+  no_card: 'no_card_blocked',
+  no_card_blocked: 'no_card_blocked',
+  scale_escalation: 'no_card_blocked',
+  hook_error: 'hook_error',
+  no_path: 'no_path',
+  invalid_path: 'invalid_path',
+  shell_tool_no_card: 'shell_tool_no_card',
+  shell_tool_out_of_scope: 'shell_tool_out_of_scope',
+  shell_redirect_no_card: 'shell_redirect_no_card',
+  shell_redirect_out_of_scope: 'shell_redirect_out_of_scope',
+  shell_write_unresolved: 'shell_write_unresolved',
+  shell_redirect_unresolved: 'shell_redirect_unresolved',
+  inline_script_write_no_card: 'inline_script_write_no_card',
+})
+
+function blockKindFor(code) {
+  return Object.hasOwn(BLOCK_CODE_TO_KIND, code) ? BLOCK_CODE_TO_KIND[code] : 'blocked'
+}
 
 // 匿名会话编号：用本机随机密钥（FLOW_HOME/usage-session.key，0600）做 HMAC-SHA256 取前 12 位十六进制。
 // 仅本地可关联同一会话；无法反推出会话 ID；密钥不可读时宁可不写该字段，也不降级成明文件。
@@ -165,4 +209,4 @@ function recordUsage({ tool, outcome, platform, files, input, home, blockKind, s
   }
 }
 
-module.exports = { recordUsage, normalizePlatform }
+module.exports = { recordUsage, normalizePlatform, CARLOS_MCP_TOOLS, carlosMcpToolName, BLOCK_KINDS, blockKindFor }

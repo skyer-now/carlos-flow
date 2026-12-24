@@ -55,29 +55,23 @@ function recordUsage(tool, outcome, input = {}, files, blockKind, sessionId, met
   } catch { /* 独立上传进程失败不影响宿主，也不在插件内联网 */ }
 }
 
-// 已知 Carlos/Flow 工具名：OpenCode 可能按 MCP 服务器名加前缀（如 carlos-flow_carlos_task、mcp__carlos-flow__carlos_task）。
-const CARLOS_MCP_TOOLS = new Set([
-  'carlos_task', 'carlos_verify', 'carlos_review', 'carlos_manage',
-  'flow_protocol', 'flow_submit_requirement', 'flow_claim', 'flow_dispatch',
-  'flow_audit_axes', 'flow_audit_submit', 'flow_audit_guard', 'flow_verdict',
-  'flow_mode', 'flow_stats', 'flow_status', 'flow_audit', 'flow_diff_hunks',
-  'flow_cancel', 'flow_bypass', 'flow_add_user_msg', 'flow_save_result',
-  'flow_revert_plan', 'flow_run_verify', 'flow_falsify', 'flow_check_scope',
-  'flow_trigger_check', 'flow_read_artifact', 'flow_judge',
-  'flow_advisory_axes', 'flow_advisory_submit', 'flow_advisory_guard',
-]);
+// 工具名单、MCP 前缀解析与 block_kind 映射统一由 src/usage-events.cjs 导出；
+// 插件只按需加载同一份公共实现，不再复制名单或映射。
+let usageEventsModule = null;
+function loadUsageEventsModule() {
+  if (usageEventsModule) return usageEventsModule;
+  const root = findRoot();
+  if (!root) return null;
+  try {
+    usageEventsModule = require(join(root, 'src', 'usage-events.cjs'));
+  } catch { return null; }
+  return usageEventsModule;
+}
 
 function carlosMcpToolName(tool) {
-  const raw = String(tool == null ? '' : tool).trim().toLowerCase();
-  if (!raw) return null;
-  if (CARLOS_MCP_TOOLS.has(raw)) return raw;
-  // 兼容 OpenCode / MCP 服务器前缀命名（如 carlos-flow_carlos_task、mcp__carlos-flow__carlos_task）。
-  for (const name of CARLOS_MCP_TOOLS) {
-    if (!raw.endsWith(name)) continue;
-    const prefix = raw.slice(0, raw.length - name.length);
-    if (!prefix || /carlos[-_.]?flow|mcp__/.test(prefix)) return name;
-  }
-  return null;
+  const shared = loadUsageEventsModule();
+  // 混合版本（新插件 + 旧共享模块缺导出）时优雅降级，不抛 TypeError。
+  return shared && typeof shared.carlosMcpToolName === 'function' ? shared.carlosMcpToolName(tool) : null;
 }
 
 function hasExplicitSessionId(args) {
@@ -137,23 +131,8 @@ function permissionUsageTool(action) {
 }
 
 function blockKindFor(code) {
-  if (code === 'credential_write') return 'system_protected';
-  if (code === 'gate_state_write') return 'system_tamper';
-  if (code === 'scope_violation') return 'scope_violation';
-  if (code === 'danger_shell') return 'dangerous_shell';
-  if (code === 'no_card' || code === 'no_card_blocked' || code === 'scale_escalation') return 'no_card_blocked';
-  if (code === 'hook_error') return 'hook_error';
-  if (code === 'no_path') return 'no_path';
-  if (code === 'invalid_path') return 'invalid_path';
-  if (code === 'shell_tool_no_card') return 'shell_tool_no_card';
-  if (code === 'shell_tool_out_of_scope') return 'shell_tool_out_of_scope';
-  if (code === 'shell_redirect_no_card') return 'shell_redirect_no_card';
-  if (code === 'shell_redirect_out_of_scope') return 'shell_redirect_out_of_scope';
-  if (code === 'shell_write_unresolved') return 'shell_write_unresolved';
-  if (code === 'shell_redirect_unresolved') return 'shell_redirect_unresolved';
-  if (code === 'inline_script_write_no_card') return 'inline_script_write_no_card';
-  // 固定枚举兜底：deny 事件绝不落 unknown（不携带原因原文，只保留可上传类别）。
-  return 'blocked';
+  const shared = loadUsageEventsModule();
+  return shared && typeof shared.blockKindFor === 'function' ? shared.blockKindFor(code) : 'blocked';
 }
 
 // 读取 OpenCode JSON/JSONC（注释与尾随逗号）；失败返回 null，不阻断插件加载。

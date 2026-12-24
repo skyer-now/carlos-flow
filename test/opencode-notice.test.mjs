@@ -1047,3 +1047,33 @@ test('OpenCode 权限 deny 兜底固定枚举 blocked，不再落 unknown', asyn
   assert.equal(denyRow.block_kind, 'blocked', '未映射拒绝码必须以固定枚举 blocked 兜底')
   assert.notEqual(denyRow.block_kind, 'unknown', '拒绝原因不得再落 unknown')
 })
+
+test('公共出口：usage-events 统一导出 Carlos 工具名单/MCP 前缀解析与 block_kind 映射，插件不再复制', async () => {
+  const imported = await import('../src/usage-events.cjs')
+  const api = imported.default || imported
+  assert.equal(api.CARLOS_MCP_TOOLS instanceof Set, true, '应导出公共工具名单集合')
+  for (const name of ['carlos_task', 'carlos_verify', 'carlos_review', 'carlos_manage', 'flow_status', 'flow_advisory_guard']) {
+    assert.equal(api.CARLOS_MCP_TOOLS.has(name), true, `公共名单应包含 ${name}`)
+  }
+  assert.equal(api.carlosMcpToolName('carlos-flow_carlos_task'), 'carlos_task')
+  assert.equal(api.carlosMcpToolName('mcp__carlos-flow__carlos_manage'), 'carlos_manage')
+  assert.equal(api.carlosMcpToolName('write'), null)
+  assert.equal(api.BLOCK_KINDS instanceof Set, true, '应导出公共拦截类别集合')
+  assert.equal(api.blockKindFor('credential_write'), 'system_protected')
+  assert.equal(api.blockKindFor('gate_state_write'), 'system_tamper')
+  assert.equal(api.blockKindFor('scope_violation'), 'scope_violation')
+  assert.equal(api.blockKindFor('danger_shell'), 'dangerous_shell')
+  assert.equal(api.blockKindFor('scale_escalation'), 'no_card_blocked')
+  assert.equal(api.blockKindFor('not_mapped_code'), 'blocked')
+  assert.equal(api.blockKindFor(undefined), 'blocked')
+  assert.equal(api.blockKindFor('toString'), 'blocked', '原型链键不得泄漏函数/对象，必须兜底 blocked')
+  assert.equal(api.blockKindFor('constructor'), 'blocked')
+  assert.equal(api.blockKindFor('__proto__'), 'blocked')
+  assert.equal(api.blockKindFor('hasOwnProperty'), 'blocked')
+
+  const judgeSrc = fs.readFileSync(path.join(ROOT, 'plugins', 'carlos-flow-judge.js'), 'utf8')
+  assert.equal(judgeSrc.includes('const CARLOS_MCP_TOOLS'), false, '插件不得再复制工具名单')
+  assert.equal(judgeSrc.includes('flow_advisory_guard'), false, '插件不得再内联 flow 工具名称清单')
+  assert.equal(judgeSrc.includes('function blockKindFor(code) {'), true, '插件保留 blockKindFor 包装入口')
+  assert.equal(judgeSrc.includes('usage-events.cjs'), true, '插件通过公共 usage-events 模块复用实现')
+})
