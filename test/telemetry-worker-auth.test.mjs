@@ -432,6 +432,7 @@ test('本地时段按设备时区聚合，其他后缀/原始宿主/活跃日渠
       client: { install_id: 'ordinary_device_123456', version: '3.17.0', platform: 'opencode', channel: 'npm_cli', os: 'linux', role: 'uploader' },
       events: [
         { t: 'tool_call', m: 'carlos_task~start', n: 2, ts: now },
+        { t: 'usage_observation', m: 'allow', n: 3, ts: now },
         { t: 'host_platform', m: 'opencode', n: 2, ts: now },
         { t: 'host_platform', m: 'raw~myhost', n: 1, ts: now },
         { t: 'language_ext', m: '~ext_go', n: 1, ts: now },
@@ -451,8 +452,8 @@ test('本地时段按设备时区聚合，其他后缀/原始宿主/活跃日渠
     const stats = await (await call('/stats', { DB: db.DB, DASHBOARD_KEY: 'stats' }, { 'x-carlos-key': 'stats' })).json()
     const utcHour = String(new Date(now).getUTCHours()).padStart(2, '0')
     const localHour = String((new Date(now).getUTCHours() + 8) % 24).padStart(2, '0')
-    assert.equal(stats.hourly.find(h => h.hour === utcHour).n, 2)
-    assert.equal(stats.local_hourly.find(h => h.hour === localHour).n, 2)
+    assert.equal(stats.hourly.find(h => h.hour === utcHour).n, 3, '时段只统计普通调用观察，不含 tool_call')
+    assert.equal(stats.local_hourly.find(h => h.hour === localHour).n, 3, '本地时段只统计普通调用观察')
     assert.equal(stats.legacy_hourly.find(h => h.hour === utcHour).n, 0)
     assert.equal(stats.host_platforms.find(h => h.dim === 'raw~myhost').n, 1)
     assert.equal(stats.language_exts.find(h => h.dim === '~ext_go').n, 1)
@@ -461,7 +462,38 @@ test('本地时段按设备时区聚合，其他后缀/原始宿主/活跃日渠
     assert.equal(stats.channel_installs.find(c => c.channel === 'npm_cli').n, 1)
     const html = await (await call('/', {})).text()
     assert.match(html, /使用者本地时间/)
+    assert.match(html, /普通工具调用/)
+    assert.match(html, /只统计门禁审计与系统检查点事件/)
     assert.doesNotMatch(html, /channel-cindy|Cindy 官方插件版/)
+  } finally { db.close() }
+})
+
+test('时段分布独立存储普通调用本地小时，历史 UTC 回填不混入旧指标', async () => {
+  const db = sqliteD1()
+  try {
+    const now = Date.now()
+    const iso = new Date(now).toISOString()
+    const oldBucket = new Date(now - 2 * 3600 * 1000).toISOString().slice(0, 13)
+    const curBucket = new Date(now).toISOString().slice(0, 13)
+    const insert = db.sqlite.prepare('INSERT INTO metrics_hourly (bucket_hour, metric, dim_json, n_total, updated_at) VALUES (?, ?, ?, ?, ?)')
+    insert.run(oldBucket, 'usage_observation', '{"allow":5}', 5, iso)
+    insert.run(oldBucket, 'local_hour', '{"h01":5}', 5, iso)
+    insert.run(oldBucket, 'tool_call', '{"carlos_task~start":4}', 4, iso)
+    insert.run(oldBucket, 'block', '{"dangerous_shell":3}', 3, iso)
+    insert.run(curBucket, 'usage_observation', '{"allow":2}', 2, iso)
+    insert.run(curBucket, 'local_usage_hour', '{"h14":2}', 2, iso)
+    insert.run(curBucket, 'local_hour', '{"h15":99}', 99, iso)
+    const stats = await (await call('/stats', { DB: db.DB, DASHBOARD_KEY: 'stats' }, { 'x-carlos-key': 'stats' })).json()
+    const oldHour = Number(oldBucket.slice(11, 13))
+    assert.equal(stats.hourly[oldHour].n, 5, '历史 UTC 只来自普通调用')
+    assert.equal(stats.legacy_hourly[oldHour].n, 5, '历史普通调用进入北京时间兜底余量')
+    assert.equal(stats.hourly.reduce((sum, h) => sum + h.n, 0), 7, '旧 tool_call/block 不混入时段')
+    const localTotal = stats.local_hourly.reduce((sum, h) => sum + h.n, 0)
+    const legacyTotal = stats.legacy_hourly.reduce((sum, h) => sum + h.n, 0)
+    const localHour14 = stats.local_hourly.find(h => h.hour === '14').n
+    assert.equal(localTotal, 2, '旧 local_hour 不混入新本地时段')
+    assert.equal(localHour14, 2)
+    assert.equal(legacyTotal, 5)
   } finally { db.close() }
 })
 

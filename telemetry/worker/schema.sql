@@ -15,7 +15,7 @@
 -- ---------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS metrics_hourly (
   bucket_hour TEXT NOT NULL,            -- UTC 小时桶，形如 2026-05-10T13
-  metric     TEXT NOT NULL,             -- tool_call | block | install | heartbeat
+  metric     TEXT NOT NULL,             -- usage_observation | local_usage_hour | tool_call | block | install | heartbeat | ...
   dim_json   TEXT NOT NULL DEFAULT '{}',-- {"carlos_task~start": 12, ...}
   n_total    INTEGER NOT NULL DEFAULT 0,-- 该桶该指标的总计数（快查用）
   updated_at TEXT NOT NULL,

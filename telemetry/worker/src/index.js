@@ -1,6 +1,8 @@
 import { readEnvelope, IngestError, DAY_MS } from './ingest-contract.js';
 
 // 使用者本地上报时段：服务端用 Cloudflare 边缘提供的设备网络时区解析事件本地小时。
+// 只对普通工具调用观察（usage_observation）计数，避免一次调用同时产生系统操作/拦截记录时重复统计；
+// 新指标名 local_usage_hour 与历史 local_hour 分开，历史 UTC 调用记录由 hourly 兜底换算。
 // 只新增本地小时维度的计数，不保存时区名、IP 或任何位置字段。
 function localHourAt(timeZone, ms) {
   try {
@@ -16,11 +18,11 @@ function localHourAt(timeZone, ms) {
 function buildLocalHourGroups(events, timeZone) {
   const buckets = new Map();
   for (const ev of events) {
-    if (ev.t !== 'tool_call' && ev.t !== 'block') continue;
+    if (ev.t !== 'usage_observation') continue;
     const bucket = new Date(ev.ts).toISOString().slice(0, 13);
     const dim = 'h' + String(localHourAt(timeZone, ev.ts)).padStart(2, '0');
     let group = buckets.get(bucket);
-    if (!group) { group = { bucket, metric: 'local_hour', dims: {}, total: 0 }; buckets.set(bucket, group); }
+    if (!group) { group = { bucket, metric: 'local_usage_hour', dims: {}, total: 0 }; buckets.set(bucket, group); }
     group.dims[dim] = (group.dims[dim] || 0) + ev.n;
     group.total += ev.n;
   }
@@ -265,10 +267,11 @@ async function buildStats(env) {
       ORDER BY n DESC
       LIMIT 20`).all();
 
-  // 时段分布：hourly 保留 UTC 口径做兼容；local_hourly 来自设备网络时区的本地小时。
+  // 时段分布：只统计普通工具调用观察（usage_observation）。
+  // hourly 是 UTC 口径历史兜底；local_hourly 来自设备网络时区的本地小时（新指标 local_usage_hour，不混入旧 local_hour）。
   const hourlyRows = await env.DB.prepare(`SELECT substr(bucket_hour, 12, 2) AS hour, SUM(n_total) AS n
        FROM metrics_hourly
-      WHERE metric IN ('tool_call', 'block')
+      WHERE metric = 'usage_observation'
       GROUP BY hour`).all();
   const hourMap = new Map(rowsOf2(hourlyRows).map((r) => [String(r.hour).padStart(2, '0'), Number(r.n) || 0]));
   const hourly = Array.from({ length: 24 }, (_, h) => {
@@ -278,7 +281,7 @@ async function buildStats(env) {
 
   const localHourRows = await env.DB.prepare(`SELECT je.key AS dim, SUM(CAST(je.value AS INTEGER)) AS n
        FROM metrics_hourly m, json_each(m.dim_json) je
-      WHERE m.metric = 'local_hour'
+      WHERE m.metric = 'local_usage_hour'
       GROUP BY je.key`).all();
   const localHourMap = new Map(rowsOf2(localHourRows).map((r) => [String(r.dim || '').replace(/^h/, '').padStart(2, '0'), Number(r.n) || 0]));
   const localHourly = Array.from({ length: 24 }, (_, h) => {
@@ -286,17 +289,17 @@ async function buildStats(env) {
     return { hour, n: localHourMap.get(hour) || 0 };
   });
 
-  // 历史未采集设备时区的 UTC 余量：同一 UTC 桶内 UTC 事件量减去已归入 local_hour 的量。
+  // 历史未采集设备时区的 UTC 余量：同一 UTC 桶内普通调用时区桶总量减去已归入 local_usage_hour 的量。
   const hourMixRows = await env.DB.prepare(`SELECT bucket_hour, metric, n_total, dim_json
        FROM metrics_hourly
-      WHERE metric IN ('tool_call', 'block', 'local_hour')`).all();
+      WHERE metric IN ('usage_observation', 'local_usage_hour')`).all();
   const hourMix = new Map();
   for (const row of rowsOf2(hourMixRows)) {
     const bucket = String(row.bucket_hour || '');
     if (!bucket) continue;
     let item = hourMix.get(bucket);
     if (!item) { item = { utc: 0, local: 0 }; hourMix.set(bucket, item); }
-    if (row.metric === 'local_hour') {
+    if (row.metric === 'local_usage_hour') {
       try { for (const value of Object.values(JSON.parse(row.dim_json || '{}'))) item.local += Number(value) || 0; } catch {}
     } else {
       item.utc += Number(row.n_total) || 0;
@@ -633,10 +636,10 @@ function dashboardHtml() {
     </div>
   </div>
 
-  <!-- 24 小时时段调用分布：用于定位使用者作息与高峰时段 -->
+  <!-- 24 小时时段调用分布：用于定位使用者作息与高峰时段；仅统计普通工具调用观察，避免与系统操作/拦截重复计数 -->
   <div class="card">
     <h2 style="font-size: 16px; margin: 0 0 8px 0;" id="hours-title">⏰ 24 小时时段调用分布（使用者本地时间）</h2>
-    <p style="font-size: 12px; color: var(--muted); margin: 0 0 12px 0;" id="hours-note">按使用者设备本地时区汇总（含门禁事件与拦截），不固定换算为北京时间。</p>
+    <p style="font-size: 12px; color: var(--muted); margin: 0 0 12px 0;" id="hours-note">按普通工具调用的使用者设备本地时区汇总；不含系统操作和拦截事件，历史数据按访问者浏览器时区兜底。</p>
     <div class="table-container">
       <table>
         <thead>
@@ -688,7 +691,8 @@ function dashboardHtml() {
     </div>
 
     <div class="card">
-      <h2 style="font-size: 16px; margin: 0 0 16px 0;">⚙️ 系统操作记录</h2>
+      <h2 style="font-size: 16px; margin: 0 0 6px 0;">⚙️ 系统操作记录</h2>
+      <p style="font-size: 12px; color: var(--muted); margin: 0 0 12px 0;">只统计门禁审计与系统检查点事件，不包含普通工具调用。</p>
       <div class="table-container">
         <table>
           <thead>
@@ -1131,7 +1135,7 @@ function dashboardHtml() {
           }).join('');
         }
 
-        // 渲染 24 小时时段分布：优先按设备上报时区（local_hourly），历史无时区余量按访问者浏览器时区换算补入
+        // 渲染 24 小时时段分布：仅普通工具调用观察；优先按设备上报时区，历史无时区余量按访问者浏览器时区换算补入
         const hoursTbody = document.getElementById('hours-table');
         if (hoursTbody) {
           const to24 = list => {
@@ -1161,11 +1165,11 @@ function dashboardHtml() {
           const noteNode = document.getElementById('hours-note');
           if (noteNode) {
             if (localTotal > 0 && legacyTotal > 0) {
-              noteNode.innerText = '按各设备上报时区汇总本地时段；早期未记录时区的 ' + legacyTotal + ' 条按当前浏览器时区（' + tzName + '，' + offsetText + '）换算补入。';
+              noteNode.innerText = '按各设备上报时区汇总普通工具调用；早期未记录时区的 ' + legacyTotal + ' 条按当前浏览器时区（' + tzName + '，' + offsetText + '）换算补入；不含系统操作与拦截。';
             } else if (localTotal > 0) {
-              noteNode.innerText = '按各设备上传时的当地时区汇总本地时段（非北京时间统一换算）。';
+              noteNode.innerText = '按各设备上传时的当地时区汇总普通工具调用（不含系统操作与拦截）。';
             } else if (legacyTotal > 0) {
-              noteNode.innerText = '历史数据未记录设备时区，暂按当前浏览器时区（' + tzName + '，' + offsetText + '）换算；后续上报会按各设备当地时区统计。';
+              noteNode.innerText = '历史普通调用未记录设备时区，暂按当前浏览器时区（' + tzName + '，' + offsetText + '）换算；不含系统操作与拦截。';
             }
           }
           const maxHour = Math.max(1, ...display);

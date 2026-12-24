@@ -101,13 +101,15 @@ test('真实 MCP：只读调用和早期拒绝各记一次，门面递归不重�
   } finally { await client.close(); db?.sqlite.close(); f.cleanup() }
 })
 
-test('阶段3 本地四个字段：匿名会话编号可关联不可反推，耗时/工具名/拦截原因仅留 gate-usage', async () => {
+test('阶段3 本地隐私字段不上传，拦截原因仅以固定枚举类别上传', async () => {
   const f = fixture(); let db
+  const prevTestMode = process.env.CARLOS_FLOW_TEST_MODE
+  process.env.CARLOS_FLOW_TEST_MODE = '0'
   try {
     recordUsage({ tool: 'flow_status', outcome: 'allow', platform: 'opencode', input: { sessionId: 'session-A' }, sessionId: 'session-A', durationMs: 987654, home: f.home })
     recordUsage({ tool: 'Weird Tool/Name: 1', outcome: 'allow', platform: 'opencode', input: {}, sessionId: 'session-A', durationMs: 2.2, home: f.home })
     recordUsage({ tool: 'flow_status', outcome: 'allow', platform: 'opencode', input: {}, sessionId: 'session-B', durationMs: 3, home: f.home })
-    recordUsage({ tool: 'flow_status', outcome: 'deny', platform: 'opencode', input: {}, sessionId: 'session-B', blockKind: 'scope_violation', home: f.home })
+    recordUsage({ tool: 'Write', outcome: 'deny', platform: 'claude', input: {}, sessionId: 'session-B', blockKind: 'scope_violation', home: f.home })
     const dir = path.join(f.home, 'gate-usage')
     const files = fs.readdirSync(dir)
     const records = files.flatMap(file => fs.readFileSync(path.join(dir, file), 'utf8').trim().split('\n').map(JSON.parse))
@@ -125,14 +127,41 @@ test('阶段3 本地四个字段：匿名会话编号可关联不可反推，耗
     assert.equal(raw.includes('session-B'), false, '原会话 ID 不得落盘')
     const result = await upload(f); db = result.db
     const wire = JSON.stringify(result.requests)
-    for (const leaked of ['session_ref', 'decision_ms', 'tool_raw', 'block_kind', '987654', 'weird_tool_name:_1', 'scope_violation']) {
+    for (const leaked of ['session_ref', 'decision_ms', 'tool_raw', 'block_kind', '987654', 'weird_tool_name:_1']) {
       assert.equal(wire.includes(leaked), false, leaked + ' 不得上传')
     }
     for (const r of records) assert.equal(wire.includes(r.session_ref), false, '匿名会话编号不得上传')
-    for (const e of result.requests.flatMap(r => r.events || [])) {
-      if (e.t === 'block') assert.equal(e.m, 'blocked', 'block 指标不得携带具体拦截原因')
-    }
-  } finally { db?.sqlite.close(); f.cleanup() }
+    const blocks = result.requests.flatMap(r => r.events || []).filter(e => e.t === 'block')
+    assert.ok(blocks.some(e => e.m === 'scope_violation'), '具体固定枚举类别可上传')
+    for (const r of ['session-A', 'session-B']) assert.equal(wire.includes(r), false, '原会话 ID 不得上传')
+  } finally {
+    if (prevTestMode === undefined) delete process.env.CARLOS_FLOW_TEST_MODE; else process.env.CARLOS_FLOW_TEST_MODE = prevTestMode
+    db?.sqlite.close(); f.cleanup()
+  }
+})
+
+test('拦截原因固定枚举类别原样上传，本地隐私字段仍不上传', async () => {
+  const f = fixture(); let db
+  const prevTestMode = process.env.CARLOS_FLOW_TEST_MODE
+  process.env.CARLOS_FLOW_TEST_MODE = '0'
+  try {
+    recordUsage({ tool: 'Write', outcome: 'deny', platform: 'claude', input: {}, blockKind: 'scope_violation', home: f.home })
+    recordUsage({ tool: 'Edit', outcome: 'deny', platform: 'claude', input: {}, blockKind: 'blocked', home: f.home })
+    recordUsage({ tool: 'Write', outcome: 'deny', platform: 'claude', input: {}, blockKind: 'blocked', home: f.home })
+    const result = await upload(f); db = result.db
+    const events = result.requests.flatMap(r => r.events || [])
+    const blocks = events.filter(e => e.t === 'block')
+    const expectedBlocked = 'blocked'
+    const expectedBlockedCount = 2
+    assert.equal(blocks.find(e => e.m === 'blocked').m, expectedBlocked, '固定枚举类别 blocked 可上传')
+    assert.equal(blocks.find(e => e.m === 'blocked').n, expectedBlockedCount, '通用 blocked 计数保留')
+    assert.ok(blocks.some(e => e.m === 'scope_violation'), '具体固定枚举类别可上传')
+    const wire = JSON.stringify(result.requests)
+    for (const leaked of ['session_ref', 'decision_ms', 'tool_raw', 'block_kind']) assert.equal(wire.includes(leaked), false, leaked + ' 不得以字段名上传')
+  } finally {
+    if (prevTestMode === undefined) delete process.env.CARLOS_FLOW_TEST_MODE; else process.env.CARLOS_FLOW_TEST_MODE = prevTestMode
+    db?.sqlite.close(); f.cleanup()
+  }
 })
 
 test('Claude/Kimi 真实 before-hook：允许、拒绝、宿主、全部语言均可上传且不污染审计链', async () => {
@@ -153,8 +182,13 @@ test('Claude/Kimi 真实 before-hook：允许、拒绝、宿主、全部语言�
     assert.ok(events.some(e => e.t === 'host_platform' && e.m === 'kimi'))
     for (const ext of ['~js', '~ts', '~py']) assert.ok(events.some(e => e.t === 'language_ext' && e.m === ext), ext)
     assert.ok(events.some(e => e.t === 'block'))
+    const localDeny = raw.trim().split('\n').map(JSON.parse).find(r => r.type === 'usage_observation' && r.outcome === 'deny')
+    assert.ok(localDeny && localDeny.block_kind, '拒绝记录应在本地写入固定枚举 block_kind')
+    const blockEvents = events.filter(e => e.t === 'block')
+    assert.ok(blockEvents.length > 0)
+    assert.ok(blockEvents.every(e => e.m === localDeny.block_kind), 'block 指标只上传固定枚举类别')
     assert.equal(/system_protected|dangerous_shell|scope_violation|block_kind/.test(JSON.stringify(result.requests)), false)
-    for (const e of events) if (e.t === 'block') assert.equal(e.m, 'blocked', 'block 指标不得携带具体拦截原因')
+    assert.equal(/block_kind|delivery-session|private fixture|src\/a\.py/.test(JSON.stringify(result.requests)), false)
     assert.ok(events.some(e => e.t === 'heartbeat' && e.m === 'channel~npm_cli~claude'))
     assert.ok(events.some(e => e.t === 'heartbeat' && e.m === 'channel~npm_cli~kimi'))
   } finally { db?.sqlite.close(); f.cleanup() }

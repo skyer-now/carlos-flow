@@ -1,7 +1,7 @@
 # 🛡️ Carlos Flow
 
 [![Build Status](https://github.com/skyer-now/carlos-flow/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/skyer-now/carlos-flow/actions/workflows/ci.yml)
-[![Version](https://img.shields.io/badge/version-3.22.1-blue)](https://www.npmjs.com/package/carlos-flow)
+[![Version](https://img.shields.io/badge/version-3.23.0-blue)](https://www.npmjs.com/package/carlos-flow)
 [![npm downloads](https://img.shields.io/npm/dm/carlos-flow.svg)](https://www.npmjs.com/package/carlos-flow)
 [![Node.js](https://img.shields.io/badge/node-%3E%3D22.12.0-brightgreen.svg)](https://nodejs.org)
 [![MCP](https://img.shields.io/badge/MCP-1.29%2B-blue.svg)](https://modelcontextprotocol.io)
@@ -177,7 +177,16 @@ CI とリリースは `windows-latest`、`ubuntu-latest`、`macos-15-intel` で�
 
 ---
 
-## 🌟 主な機能とハイライト (v3.22.1)
+## 🌟 主な機能とハイライト (v3.23.0)
+
+### v3.23.0 アップデート内容：テレメトリ時間帯・ブロック口径の修正、OpenCode エージェントと設定復元
+
+### v3.23.0 アップデート内容：テレメトリ時間帯・ブロック口径の修正、OpenCode エージェントと設定復元
+- テレメトリの 24 時間分布は通常のツール呼び出し観測（`usage_observation`）だけを集計します。新しい `local_usage_hour` 指標を独立保存し、履歴の UTC データは閲覧者のブラウザ時タイムゾーンで補完して、システム操作・ブロックとの二重計上を防ぎます。
+- ブロック理由は固定の列挙カテゴリ（パス・コマンド・原文を含まない）としてアップロードする形に戻し、匿名セッション参照・判定時間・サニタイズ済みツール名はローカルのみに保持します。「システム操作記録」はゲート監査とシステムチェックポイントのみを集計することを明記しました。
+- `init --target opencode` は管理対象の Carlos メインエージェントを `agents/` に簡潔なガイド付きで導入し、ユーザーの非管理ファイルを上書きしません。新規 `usage-metrics` は 7 日 / 30 日のフロー採用率を読み取り専用で集計します。
+- 新規 `refresh` は設定済みホストを更新前にバックアップして更新し、`restore-configs <manifest>` はマニフェストの SHA-256 を検証して復元します。`doctor` は各ホストの実バージョンを報告し、不一致を通知します。
+- バックアップに容量上限を追加し、残留プラグイン・スキルのバックアップをホストの走査ディレクトリ外へ移してマニフェストを書き出し、`restore <manifest>` で検証復元できます。テストセッションはタグ付けし、長期未結論セッションは削除せずアーカイブして復元可能にしました。MCP stdio は既定で stderr を静かにし、壊れた末尾行は構造化診断を記録します。
 
 ### v3.22.1 アップデート内容：macOS リリース検証の修正と v3.22.0 の OpenCode 変更を含む
 - リリース結果（2026-12-23）：`main` とタグ `v3.22.1` を push（リリースコミット `bf03074`）；npm `carlos-flow@3.22.1`（`latest=3.22.1`）；GitHub Release `v3.22.1` を公開；Release ワークフロー実行 `51267927853` は identity、3 プラットフォーム検証（macOS のシンボリックリンク経路修正後の全テストを含む）、registry/実インストール検証、公開ジョブをすべて通過；main CI 実行 `51267927770` も 3 プラットフォームで全通過。

@@ -182,7 +182,16 @@ CI and publication run the same full test plan, checks, real package installatio
 
 ---
 
-## 🌟 Highlights & New Features in v3.22.1
+## 🌟 Highlights & New Features in v3.23.0
+
+### v3.23.0 Changelog: telemetry timeline and block-category fixes, OpenCode agent and config restore
+
+### v3.23.0 Changelog: telemetry timeline and block-category fixes, OpenCode agent and config restore
+- Telemetry's 24-hour distribution now counts only ordinary tool-call observations (`usage_observation`); the separate `local_usage_hour` metric stores device-local buckets, while historical UTC data falls back to the viewer's browser timezone and is no longer mixed with system operations or blocks.
+- Block reasons return to upload as fixed enum categories (no paths, commands, or raw text); anonymous session refs, decision durations, and sanitized tool names stay local. The System Operations panel now states it covers gate audit and system checkpoint events only.
+- `init --target opencode` installs the managed Carlos agent under `agents/` with concise guidance and never overwrites unmanaged user files; new `usage-metrics` reports read-only 7-day / 30-day workflow adoption ratios.
+- New `refresh` backs up then refreshes configured host entries with a manifest; new `restore-configs <manifest>` verifies SHA-256 before restoring; `doctor` reports actual host versions and mismatch hints.
+- Backups gain a size cap; retired plugin/skill backups move out of host scan directories with a manifest and can be restored via `restore <manifest>`; test sessions are tagged, long inconclusive sessions archive without deletion and remain restorable; MCP stdio is quiet by default and malformed audit tail lines write structured diagnostics.
 
 ### v3.22.1 Changelog: macOS release-validation fix plus the v3.22.0 OpenCode changes
 - Release result (2026-12-23): `main` and tag `v3.22.1` pushed (release commit `bf03074`); npm `carlos-flow@3.22.1` (`latest=3.22.1`); GitHub Release `v3.22.1` published; Release workflow run `51267927853` passed identity, all three platform verification (including the full tests after the macOS symlink-path fix), registry/real-install verification and publication; main CI run `51267927770` passed on all three platforms.

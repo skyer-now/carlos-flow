@@ -354,9 +354,8 @@ function classifyUsage(rec, bump) {
   bump('usage_observation', outcome)
   bump('host_platform', hostDimension(rec))
   for (const ext of recordExtensions(rec)) bump('language_ext', ext)
-  // 拦截原因（block_kind）是仅本地诊断字段，不得随 block 指标上传具体原因；
-  // 仅保留与原因无关的通用 block 计数（兼容既有看板口径）。
-  if (outcome === 'deny' && rec.platform !== 'opencode' && !/^(?:carlos_|flow_)/.test(rec.tool || '')) bump('block', 'blocked')
+  // 拦截原因只上传固定枚举标签（不含路径、命令、原文）；本地 session_ref/decision_ms/tool_raw 不上传。
+  if (outcome === 'deny' && rec.platform !== 'opencode' && !/^(?:carlos_|flow_)/.test(rec.tool || '')) bump('block', BLOCK_KINDS.has(rec.block_kind) ? rec.block_kind : 'unknown')
 }
 
 function saveRuntime(home, env) {

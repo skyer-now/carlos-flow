@@ -1,7 +1,7 @@
 # 🛡️ Carlos 工作流 (carlos-flow)
 
 [![Build Status](https://github.com/skyer-now/carlos-flow/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/skyer-now/carlos-flow/actions/workflows/ci.yml)
-[![Version](https://img.shields.io/badge/version-3.22.1-blue)](https://www.npmjs.com/package/carlos-flow)
+[![Version](https://img.shields.io/badge/version-3.23.0-blue)](https://www.npmjs.com/package/carlos-flow)
 [![npm downloads](https://img.shields.io/npm/dm/carlos-flow.svg)](https://www.npmjs.com/package/carlos-flow)
 [![Node.js](https://img.shields.io/badge/node-%3E%3D22.12.0-brightgreen.svg)](https://nodejs.org)
 [![MCP](https://img.shields.io/badge/MCP-1.29%2B-blue.svg)](https://modelcontextprotocol.io)
@@ -246,7 +246,16 @@ CI 与发布在 `windows-latest`、`ubuntu-latest`、`macos-15-intel` 上执行�
 
 ---
 
-## 🌟 核心特性与亮点 (v3.22.1)
+## 🌟 核心特性与亮点 (v3.23.0)
+
+### v3.23.0 更新说明：遥测时段与拦截口径修复、OpenCode Agent 安装与配置还原
+
+### v3.23.0 更新说明：遥测时段与拦截口径修复、OpenCode Agent 安装与配置还原
+- 遥测 24 小时时段只统计普通工具调用观察（`usage_observation`），新本地小时指标 `local_usage_hour` 独立存储；历史 UTC 记录继续按访问者浏览器时区兜底，不再与系统操作或拦截重复计数。
+- 拦截原因恢复为固定枚举类别上传（不含路径、命令或原文），本地匿名会话编号、判定耗时与清洗工具名仍只留本机；看板「系统操作记录」注明只统计门禁审计与系统检查点事件。
+- `init --target opencode` 将 Carlos 主 Agent 安装到 `agents/` 并附精简引导，不覆盖用户非托管同名文件；新增 `usage-metrics` 只读统计 7 天 / 30 天流程采纳比例。
+- 新增 `refresh` 刷新已配置宿主（刷新前自动备份并写清单）与 `restore-configs <manifest>` 按清单校验还原；`doctor` 报告各宿主实际版本并提示版本不一致。
+- 备份增加体积上限，残留插件/技能备份移出扫描目录并写清单，可通过 `restore <manifest>` 校验还原；测试会话打标，长期无结论会话只归档并可恢复；MCP stdio 默认静默 stderr，坏尾行写入结构化诊断。
 
 ### v3.22.1 更新说明：macOS 发布验证修复与 v3.22.0 OpenCode 能力合集
 - 发布结果（2026-12-23）：`main` 与 tag `v3.22.1` 已推送（发布提交 `bf03074`）；npm `carlos-flow@3.22.1`（`latest=3.22.1`）；GitHub Release `v3.22.1` 已发布；Release 工作流运行 `51267927853` 身份校验、三平台验证（含 macOS 符号链接路径修复后的全量测试）、registry/真实安装核验与发布全部成功；main CI 运行 `51267927770` 三平台全绿。
