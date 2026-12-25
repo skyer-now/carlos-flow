@@ -1,5 +1,7 @@
 ## [3.24.0] - 2026-12-24 — OpenCode 会话绑定与观测、遥测看板口径升级与事件时间时段
 
+- **OpenCode 项目根配置清理**：移除仓库根 `opencode.json`，`package.json` 的 `./opencode` 导出现在指向标准 JSON 模板 `templates/opencode/mcp.json`；同步构建插件文件清单、仓库一致性/完整审计检查与包级端到端断言，避免 OpenCode 在仓库目录把未渲染的 `__ROOT__` 占位配置当作项目 MCP 配置加载。
+
 - 发布结果（2026-12-24）：`main` 与 tag `v3.24.0` 已推送（发布提交 `17fc99d`）；npm `carlos-flow@3.24.0`（`latest=3.24.0`）；GitHub Release `v3.24.0` 已发布；Release 工作流运行 `51574198019` 身份校验、三平台验证、registry / 真实安装核验与发布全部成功；main CI 运行 `51574129182` 三平台通过。
 
 - **遥测时段按事件发生时间**：上传器按 `usage_observation` 记录自身发生时间在本机时区聚合 `local_usage_hour`；Worker 检测到客户端已上报该指标时直接接收，不再按上传时区重复生成，旧客户端继续走服务端兜底；离线补传或跨时区上传不再把历史调用挤进上传时段。

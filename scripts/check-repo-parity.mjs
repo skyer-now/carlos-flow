@@ -229,7 +229,6 @@ const REQUIRED_FILES = [
   "bridge/mcp-bridge.js",
   "plugins/carlos-flow-trigger.js",
   "ghost.json",
-  "opencode.json",
   "opencode.json.template",
   ".mcprc.template",
   "trigger-config.usable.json",
@@ -237,6 +236,7 @@ const REQUIRED_FILES = [
   "templates/cline/mcp.json",
   "templates/vscode/mcp.json",
   "templates/claude/claude_desktop_config.json",
+  "templates/opencode/mcp.json",
   "README.md",
   "README.zh.md",
   "README.en.md",
@@ -250,6 +250,15 @@ const REQUIRED_FILES = [
 for (const f of REQUIRED_FILES) {
   if (existsSync(join(ROOT, f))) pass(f);
   else fail(`缺少 ${f}`);
+}
+
+// 仓库根不再保留可被 OpenCode 项目级自动加载的 opencode.json；导出指向模板文件。
+if (!existsSync(join(ROOT, "templates/opencode/mcp.json"))) fail("缺少 templates/opencode/mcp.json（./opencode 导出目标）");
+if (existsSync(join(ROOT, "opencode.json"))) fail("仓库根不应保留 opencode.json（会导致 __ROOT__ 未渲染就被 OpenCode 加载）");
+if (pkg && pkg.exports?.["./opencode"] !== "./templates/opencode/mcp.json") {
+  fail(`package.json exports["./opencode"] 必须指向 ./templates/opencode/mcp.json（当前 ${pkg.exports?.["./opencode"] || "(缺失)"}）`);
+} else if (pkg) {
+  pass('package.json exports["./opencode"] 指向 templates/opencode/mcp.json');
 }
 
 // ---- 4b. bin 入口必须有 shebang ----
@@ -277,11 +286,12 @@ for (const [name, rel] of Object.entries(binEntries)) {
 section("模板合法性（必须是合法 JSON，不能带注释）");
 const JSON_FILES = [
   "ghost.json",
-  "opencode.json",
+  "opencode.json.template",
   "templates/cursor/mcp.json",
   "templates/cline/mcp.json",
   "templates/vscode/mcp.json",
   "templates/claude/claude_desktop_config.json",
+  "templates/opencode/mcp.json",
   "trigger-config.usable.json",
 ];
 for (const f of JSON_FILES) {

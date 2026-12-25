@@ -13,7 +13,7 @@
   "exports": {
     ".": "./src/index.js",
     "./cindy": "./ghost.json",
-    "./opencode": "./opencode.json",
+    "./opencode": "./templates/opencode/mcp.json",
     "./trigger-config": "./trigger-config.usable.json"
   },
   "scripts": {
@@ -178,7 +178,6 @@
     "telemetry/uploader/",
     "telemetry/worker/src/ingest-contract.js",
     "ghost.json",
-    "opencode.json",
     "opencode.json.template",
     ".mcprc.template",
     "trigger-config.usable.json",

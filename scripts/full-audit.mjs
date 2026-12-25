@@ -193,10 +193,10 @@ const add = (rel) => {
 for (const f of pkg?.files || []) add(f);
 const MUST_IN_PKG = [
   "client/carlos.js", "src/index.js", "src/trigger.js", "src/state.js", "src/protocol.js",
-  "bridge/mcp-bridge.js", "plugins/carlos-flow-trigger.js", "ghost.json", "opencode.json",
+  "bridge/mcp-bridge.js", "plugins/carlos-flow-trigger.js", "ghost.json",
   "opencode.json.template", ".mcprc.template", "trigger-config.usable.json",
   "templates/cursor/mcp.json", "templates/cline/mcp.json", "templates/vscode/mcp.json",
-  "templates/claude/claude_desktop_config.json",
+  "templates/claude/claude_desktop_config.json", "templates/opencode/mcp.json",
   "README.md", "README.zh.md", "README.en.md", "README.ja.md", "README.ru.md", "TRIGGER_GUIDE.md", "MIGRATION.md",
   "CHANGELOG.md", "LICENSE",
 ];
@@ -206,7 +206,7 @@ for (const f of published) if (FORBIDDEN.some((re) => re.test(f))) P("包内容"
 
 // ========== 6. 模板 ==========
 console.log("▶ 5. 模板占位符与合法性");
-for (const tpl of ["ghost.json", "opencode.json", "templates/cursor/mcp.json", "templates/cline/mcp.json", "templates/vscode/mcp.json", "templates/claude/claude_desktop_config.json", "trigger-config.usable.json"]) {
+for (const tpl of ["ghost.json", "opencode.json.template", "templates/cursor/mcp.json", "templates/cline/mcp.json", "templates/vscode/mcp.json", "templates/claude/claude_desktop_config.json", "templates/opencode/mcp.json", "trigger-config.usable.json"]) {
   const j = readJson(tpl);
   if (!j) P("模板", `${tpl} 缺失`);
   else if (j.__error) P("模板", `${tpl} 不是合法 JSON：${j.__error}`);
@@ -215,10 +215,11 @@ for (const tpl of ["ghost.json", "opencode.json", "templates/cursor/mcp.json", "
 const mcprc = read(".mcprc.template") || "";
 if (!mcprc.includes("carlos-flow")) P("模板", ".mcprc.template 未声明 carlos-flow");
 if (!mcprc.includes("__ROOT__")) P("模板", ".mcprc.template 缺少 __ROOT__ 占位符");
-for (const tpl of ["opencode.json"]) {
+for (const tpl of ["opencode.json.template", "templates/opencode/mcp.json"]) {
   const t = read(tpl) || "";
   if (!t.includes("__ROOT__")) P("模板", `${tpl} 缺少 __ROOT__ 占位符（init 渲染不到实际路径）`);
 }
+if (existsSync(join(ROOT, "opencode.json"))) P("模板", "仓库根不应保留 opencode.json（应由 templates/opencode/mcp.json 导出/渲染）");
 // ghost.json 是**插件包清单**：chip 形态下 entry / node.entry 都是包内相对路径，
 // 由 client/carlos.js 的 renderRelativeEntries 在 `init --target cindy` 时渲染成绝对路径。
 // 因此它两种形态都合法，但必须自洽：
@@ -255,6 +256,7 @@ if (pkg) {
   if (!pkg.homepage?.includes("carlos-flow")) P("package.json", "homepage 不指向新仓库");
   if (!pkg.exports?.["./cindy"]) P("package.json", "exports 缺 ./cindy");
   if (!pkg.exports?.["./opencode"]) P("package.json", "exports 缺 ./opencode");
+  if (pkg.exports?.["./opencode"] !== "./templates/opencode/mcp.json") P("package.json", "exports[\"./opencode\"] 必须指向 ./templates/opencode/mcp.json");
   for (const s of ["check:lang", "test:lang", "check:identity", "check:anchors", "test:all"]) {
     if (!pkg.scripts?.[s]) P("package.json", `scripts 缺 ${s}`);
   }

@@ -50,6 +50,7 @@ console.log("▶ JSON 模板：Windows 路径渲染后必须可解析且路径�
 const jsonTemplates = [
   ["opencode.json.template", (t) => t.replace(/__ROOT__/g, rootJson)],
   ["templates/cursor/mcp.json", (t) => t.replace(/__ROOT__/g, rootJson)],
+  ["templates/opencode/mcp.json", (t) => t.replace(/__ROOT__/g, rootJson)],
   ["templates/cline/mcp.json", (t) => t.replace(/__ROOT__/g, rootJson)],
   ["templates/vscode/mcp.json", (t) => t.replace(/__ROOT__/g, rootJson)],
   ["templates/claude/claude_desktop_config.json", (t) => t.replace(/__ROOT__/g, rootJson)],

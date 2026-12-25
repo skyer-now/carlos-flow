@@ -21,7 +21,7 @@ import { installedPackageEnv, smokeInstalledPackage } from '../scripts/verify-re
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync, readdirSync, statSync, mkdirSync, copyFileSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve, dirname } from "node:path";
+import { join, resolve, dirname, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -131,7 +131,7 @@ try {
   console.log("▶ ③ 包内关键文件");
   const MUST = [
     "client/carlos.js", "src/index.js", "src/trigger.js", "src/state.js", "src/protocol.js",
-    "bridge/mcp-bridge.js", "plugins/carlos-flow-trigger.js", "ghost.json", "opencode.json",
+    "bridge/mcp-bridge.js", "plugins/carlos-flow-trigger.js", "ghost.json",
     "opencode.json.template", ".mcprc.template", "trigger-config.usable.json",
     "templates/cursor/mcp.json", "templates/cline/mcp.json", "templates/vscode/mcp.json",
     "templates/claude/claude_desktop_config.json",
@@ -146,6 +146,12 @@ try {
     check(`安装资源与源码逐字节一致 ${resource}`, existsSync(join(pkgRoot, resource)) &&
       createHash('sha256').update(readFileSync(join(pkgRoot, resource))).digest('hex') === createHash('sha256').update(readFileSync(join(ROOT, resource))).digest('hex'));
   }
+  const rootPkgForA4 = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8'));
+  check('仓库根已移除 opencode.json 且 ./opencode 导出指向模板', !existsSync(join(ROOT, 'opencode.json')) && rootPkgForA4.exports?.['./opencode'] === './templates/opencode/mcp.json');
+  let resolvedOpencodeExport = '';
+  try { resolvedOpencodeExport = fileURLToPath(import.meta.resolve('carlos-flow/opencode')); } catch { /* 由下方检查报错 */ }
+  check('carlos-flow/opencode 可解析到 templates/opencode/mcp.json', resolvedOpencodeExport.endsWith(['templates', 'opencode', 'mcp.json'].join(sep)) && existsSync(resolvedOpencodeExport));
+  check('安装包内保留 templates/opencode/mcp.json，不含根 opencode.json', !existsSync(join(pkgRoot, 'opencode.json')) && existsSync(join(pkgRoot, 'templates', 'opencode', 'mcp.json')));
   const packagedGhost = JSON.parse(readFileSync(join(pkgRoot, 'ghost.json'), 'utf8'));
   check('运行包明确声明固定哈希子入口权限', packagedGhost.node?.childSpawn === true && JSON.stringify(packagedGhost.node.entries) === JSON.stringify(['src/state.js']))
   const hashOutput = execFileSync(process.execPath, [join(pkgRoot, 'src/state.js'), '--hash-child'], {
