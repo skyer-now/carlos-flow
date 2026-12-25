@@ -23,6 +23,8 @@ import {
   readHardDenyFalsifyInvalidation,
   readFalsifyInvalidationFailure,
   spawnSync,
+  readFileSync,
+  statSync,
   checkGitDiffRules,
   generateQASheet,
   observeDocAcceptance,
@@ -41,6 +43,7 @@ import {
   FLOW_HOME,
 } from './shared.js'
 import { autoRuleDecision } from '../judge/rule-verdict.js'
+import { isTestLikePath } from '../rules.js'
 import { requestDigest, userAuthorized, takeGrant, verifiedTurnTexts, directModeTrustsAgent } from '../user-grants.js'
 import { attachConfirmRequest, isConfirmRelated } from './user-auth.js'
 import { loadProjectSensitiveConfig } from '../protocol.js'
@@ -530,23 +533,65 @@ const TOOLS = [
             }
           }
 
-          // 15条通用防撞规则：R11 降级断言 / R13 格式污染检查
+          // 15条通用防撞规则：R11 降级断言 / R13 格式污染检查。
+          // 仅检查当前任务卡授权文件（scope + new_files），不把仓库其他改动算到本任务头上；
+          // 未跟踪的新测试文件单独扫描新增 skip。
           try {
-            const diffProc = spawnSync('git', ['diff', 'HEAD'], { cwd: scopeRootNow, encoding: 'utf8', windowsHide: true })
-            if (diffProc.status === 0 && diffProc.stdout) {
-              const diffRules = checkGitDiffRules(diffProc.stdout)
-              const r13 = diffRules.violations.filter((v) => v.rule === 'R13')
-              if (r13.length) {
-                insightOptions.r13_violations = r13.map((v) => ({
-                  file: v.file || '',
-                  message: v.message,
-                }))
+            const rawTargets = [
+              ...(Array.isArray(state.card && state.card.scope) ? state.card.scope : []),
+              ...(Array.isArray(state.card && state.card.new_files) ? state.card.new_files : []),
+            ]
+            const r11Targets = [...new Set(
+              rawTargets
+                .filter((p) => typeof p === 'string' && p.trim())
+                .map((p) => {
+                  const s = p.trim().replace(/\\/g, '/')
+                  const hashIdx = s.indexOf('#')
+                  return hashIdx > 0 ? s.slice(0, hashIdx).trim() : s
+                })
+                .filter(Boolean),
+            )]
+            if (r11Targets.length > 0) {
+              const diffProc = spawnSync('git', ['diff', 'HEAD', '--', ...r11Targets], { cwd: scopeRootNow, encoding: 'utf8', windowsHide: true })
+              const untrackedTestFiles = []
+              const untrackedProc = spawnSync('git', ['ls-files', '--others', '--exclude-standard', '-z', '--', ...r11Targets], { cwd: scopeRootNow, encoding: 'utf8', windowsHide: true })
+              if (untrackedProc.status === 0 && untrackedProc.stdout) {
+                for (const rel of String(untrackedProc.stdout).split('\0').map((x) => x.trim()).filter(Boolean)) {
+                  if (!isTestLikePath(rel)) continue
+                  try {
+                    const abs = path.resolve(scopeRootNow, rel)
+                    const st = statSync(abs)
+                    if (!st.isFile()) continue
+                    // 超过 1MB 的未跟踪测试文件：分块流式读取或只读前 2MB，不能因文件大直接漏检
+                    const fd = fs.openSync(abs, 'r')
+                    const buf = Buffer.alloc(Math.min(st.size, 2 * 1024 * 1024))
+                    fs.readSync(fd, buf, 0, buf.length, 0)
+                    fs.closeSync(fd)
+                    untrackedTestFiles.push({ path: rel, content: buf.toString('utf8') })
+                  } catch (e) {
+                    // 读取失败记入告警，不静默放行
+                    log(`R11 读取未跟踪测试文件失败：${rel} (${e && e.message ? e.message : e})`)
+                  }
+                }
               }
-              if (!diffRules.ok) {
-                const failV = diffRules.violations.find((v) => v.level === 'FAIL')
-                if (failV) {
-                  audit('decision', sessionId, { kind: 'verdict_denied', rule: failV.rule, reason: failV.message })
-                  return fail(`${failV.message}\n💡 提示：${failV.hint}`)
+              if (diffProc.status === 0 && (diffProc.stdout || untrackedTestFiles.length)) {
+                const diffRules = checkGitDiffRules(diffProc.stdout || '', 100, { paths: r11Targets, untrackedTestFiles })
+                const r13 = diffRules.violations.filter((v) => v.rule === 'R13')
+                if (r13.length) {
+                  insightOptions.r13_violations = r13.map((v) => ({
+                    file: v.file || '',
+                    message: v.message,
+                  }))
+                }
+                if (!diffRules.ok) {
+                  const failV = diffRules.violations.find((v) => v.level === 'FAIL')
+                  if (failV) {
+                    audit('decision', sessionId, { kind: 'verdict_denied', rule: failV.rule, reason: failV.message, evidence: failV.evidence })
+                    const detail = Array.isArray(failV.evidence) && failV.evidence.length
+                      ? '\n命中：' + failV.evidence.flatMap((e) => e.lines || []).slice(0, 5).join('；')
+                      : ''
+                    return fail(`${failV.message}${detail}\n💡 提示：${failV.hint}`)
+                  }
                 }
               }
             }

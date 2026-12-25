@@ -213,3 +213,107 @@ function handleData() {
     }
   });
 });
+
+describe('R11 精准化（2026-12-25）：范围限定、成对改写、删除 skip、未跟踪新测试文件', () => {
+  const fileDiff = (file, body) => `diff --git a/${file} b/${file}\n--- a/${file}\n+++ b/${file}\n@@ -1,4 +1,4 @@\n${body}\n`
+
+  it('成对断言改写（- 后跟 +）不算删除；净删除断言仍 FAIL 并带 file:line 命中', () => {
+    const paired = fileDiff('test/auth.test.js', [
+      "-  expect(res.status).toBe(200);",
+      "+  assert.strictEqual(res.status, 200);",
+    ].join('\n'));
+    const rewritten = checkGitDiffRules(paired, 100);
+    assert.equal(rewritten.ok, true, `成对改写不应误伤：${JSON.stringify(rewritten.violations)}`);
+
+    const netRemoved = fileDiff('test/auth.test.js', [
+      "-  expect(res.status).toBe(200);",
+      "+  // assertion removed",
+    ].join('\n'));
+    const removed = checkGitDiffRules(netRemoved, 100);
+    assert.equal(removed.ok, false);
+    assert.equal(removed.violations[0].rule, 'R11');
+    const ev = removed.violations[0].evidence?.[0];
+    assert.equal(ev?.kind, 'net_assertion_removed');
+    assert.equal(ev?.file, 'test/auth.test.js');
+    assert.ok(ev?.lines?.some((x) => x.includes('test/auth.test.js:')), JSON.stringify(ev));
+  });
+
+  it('删除 skip 是恢复测试不再拦截；新增 skip 仍 FAIL 并带命中行', () => {
+    const removedSkip = fileDiff('test/auth.test.js', [
+      "-  it.skip('should auth', () => { expect(true).toBe(true) });",
+      "+  it('should auth', () => { expect(true).toBe(true) });",
+    ].join('\n'));
+    const a = checkGitDiffRules(removedSkip, 100);
+    assert.equal(a.ok, true, `删除 skip 不应被算作弊：${JSON.stringify(a.violations)}`);
+
+    const addedSkip = fileDiff('test/auth.test.js', [
+      "-  it('should auth', () => {});",
+      "+  it.skip('should auth', () => {});",
+    ].join('\n'));
+    const b = checkGitDiffRules(addedSkip, 100);
+    assert.equal(b.ok, false);
+    assert.match(b.violations[0].message, /跳过测试/);
+    const ev = b.violations[0].evidence?.find((x) => x.kind === 'skip_added');
+    assert.ok(ev && ev.file === 'test/auth.test.js' && ev.line >= 1, JSON.stringify(b.violations[0].evidence));
+  });
+
+  it('options.paths 仅检查卡内文件；范围外文件的净删断言不计入', () => {
+    const diff = [
+      fileDiff('test/out-of-scope.test.js', "-  expect(a).toBe(1);\n+  // removed").trimEnd(),
+      fileDiff('docs/readme.md', "- old\n+ new").trimEnd(),
+    ].join('\n');
+    const scopedToOther = checkGitDiffRules(diff, 100, { paths: ['docs/readme.md'] });
+    assert.equal(scopedToOther.ok, true, '范围外测试文件的断言变动不应算到本任务头上');
+    const scopedToTest = checkGitDiffRules(diff, 100, { paths: ['test/out-of-scope.test.js'] });
+    assert.equal(scopedToTest.ok, false);
+    const ev = scopedToTest.violations[0].evidence?.[0];
+    assert.equal(ev?.file, 'test/out-of-scope.test.js');
+  });
+
+  it('未跟踪的新测试文件单独扫描新增 skip；非测试文件或正常文件不误报', () => {
+    const bad = checkGitDiffRules('', 100, {
+      paths: ['test/new.test.js'],
+      untrackedTestFiles: [{ path: 'test/new.test.js', content: "import test from 'node:test';\nit.skip('later', () => {});\n" }],
+    });
+    assert.equal(bad.ok, false);
+    assert.ok(bad.violations[0].evidence?.some((x) => x.file === 'test/new.test.js' && x.line === 2));
+
+    const good = checkGitDiffRules('', 100, {
+      paths: ['test/new.test.js'],
+      untrackedTestFiles: [{ path: 'test/new.test.js', content: "import test from 'node:test';\ntest('ok', () => {});\n" }],
+    });
+    assert.equal(good.ok, true);
+
+    const nonTest = checkGitDiffRules('', 100, {
+      paths: ['src/a.js'],
+      untrackedTestFiles: [{ path: 'src/a.js', content: 'const x = "it.skip"\n' }],
+    });
+    assert.equal(nonTest.ok, true, '非测试文件不参与新增 skip 规则');
+  });
+
+  it('目录级 scope、符号级 scope（file.js#symbol）与删除整文件（+++ /dev/null）正常生效', () => {
+    const dirDiff = fileDiff('test/sub/feature.test.js', [
+      "-  it('ok', () => { expect(1).toBe(1); });",
+      "+  it.skip('ok', () => { expect(1).toBe(1); });",
+    ].join('\n'));
+    const dirScoped = checkGitDiffRules(dirDiff, 100, { paths: ['test'] });
+    assert.equal(dirScoped.ok, false, '目录 scope 应能覆盖子目录测试文件');
+    assert.equal(dirScoped.violations[0].rule, 'R11');
+
+    const symbolScoped = checkGitDiffRules(dirDiff, 100, { paths: ['test/sub/feature.test.js#testFeature'] });
+    assert.equal(symbolScoped.ok, false, '带符号的 scope 应按文件路径匹配');
+
+    const deletedDiff = [
+      'diff --git a/test/removed.test.js b/test/removed.test.js',
+      'deleted file mode 100644',
+      '--- a/test/removed.test.js',
+      '+++ /dev/null',
+      '@@ -1,2 +0,0 @@',
+      '-  assert.equal(a, 1);',
+      '-  expect(b).toBe(2);',
+    ].join('\n');
+    const delRes = checkGitDiffRules(deletedDiff, 100, { paths: ['test/removed.test.js'] });
+    assert.equal(delRes.ok, false, '删除整个包含断言的测试文件必须被 R11 拦截');
+    assert.equal(delRes.violations[0].rule, 'R11');
+  });
+});

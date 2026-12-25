@@ -490,21 +490,179 @@ export function checkCommandRules(cmdText = '') {
 
 /**
  * 检查 Git Diff 变动特征 (R11 降级断言, R13 格式污染)
+ *
+ * R11 口径（2026-12-25 修正）：
+ *   · 新增 skip → FAIL；删除 skip 是恢复测试，不算作弊；
+ *   · 断言行按文件统计「删除数 − 新增数」，只有净减少才 FAIL（成对改写不误伤）；
+ *   · options.paths 可限定只检查任务卡授权文件；options.untrackedTestFiles 检查未跟踪新测试文件的新增 skip。
  */
-export function checkGitDiffRules(diffText = '', totalOriginalLines = 100) {
+export function isTestLikePath(value) {
+  const p = String(value || '').replace(/\\/g, '/').toLowerCase()
+  if (!p) return false
+  return /(^|\/)(test|tests|__tests__|spec|specs)\//.test(p) ||
+    /\.(?:test|spec)\.[cm]?[jt]sx?$/.test(p) ||
+    /(^|\/)test_[^/]+\.py$/.test(p) || /_test\.py$/.test(p)
+}
+
+const R11_ASSERT_LINE_RE = /^\s*(?:expect\(|assert\.|assert\(|self\.assert)/
+const R11_SKIP_LINE_RE = /^\s*(?:it\.skip\b|describe\.skip\b|test\.skip\b|@pytest\.mark\.skip\b)/
+
+function normalizeDiffPath(p) {
+  const raw = String(p || '').replace(/\\/g, '/').replace(/^\.\//, '')
+  const hashIdx = raw.indexOf('#')
+  return hashIdx > 0 ? raw.slice(0, hashIdx).trim() : raw
+}
+
+function pathMatchesScope(p, allowed) {
+  const normP = normalizeDiffPath(p)
+  if (!normP) return false
+  for (const item of allowed) {
+    const normAllowed = normalizeDiffPath(item)
+    if (!normAllowed) continue
+    if (normP === normAllowed) return true
+    if (normP.startsWith(normAllowed + '/')) return true
+  }
+  return false
+}
+
+function diffHeaderPath(line) {
+  const raw = String(line || '').slice(4).split('\t')[0].trim()
+  if (!raw || raw === '/dev/null') return null
+  return normalizeDiffPath(raw.replace(/^b\//, ''))
+}
+
+function parseUnifiedDiff(diffText) {
+  const files = new Map()
+  const lines = String(diffText || '').split('\n')
+  let current = null
+  let oldLine = 0
+  let newLine = 0
+  let pendingOldPath = null
+  const tracks = (line) => line.startsWith('+++ ') || line.startsWith('--- ')
+  // 兼容测试直接传片段（无文件头）：按单个合成文件解析。
+  if (!lines.some(tracks)) {
+    const synthetic = { path: '(diff)', added: [], removed: [] }
+    oldLine = 1
+    newLine = 1
+    for (const line of lines) {
+      if (line.startsWith('-') && !line.startsWith('---')) {
+        synthetic.removed.push({ line: oldLine++, text: line.slice(1) })
+      } else if (line.startsWith('+') && !line.startsWith('+++')) {
+        synthetic.added.push({ line: newLine++, text: line.slice(1) })
+      } else if (line && !line.startsWith('\\')) {
+        oldLine++
+        newLine++
+      }
+    }
+    if (synthetic.added.length || synthetic.removed.length) files.set(synthetic.path, synthetic)
+    return files
+  }
+  for (const line of lines) {
+    if (line.startsWith('--- ')) {
+      const p = String(line).slice(4).split('\t')[0].trim()
+      pendingOldPath = p && p !== '/dev/null' ? normalizeDiffPath(p.replace(/^a\//, '')) : null
+      continue
+    }
+    if (line.startsWith('+++ ')) {
+      let p = diffHeaderPath(line)
+      if (!p && pendingOldPath) {
+        // 文件被删除（+++ /dev/null），以旧路径作为目标文件
+        p = pendingOldPath
+      }
+      if (!p) {
+        current = null
+      } else {
+        current = files.get(p) || { path: p, added: [], removed: [] }
+        files.set(p, current)
+      }
+      pendingOldPath = null
+      continue
+    }
+    const hunk = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(line)
+    if (hunk) {
+      oldLine = Number(hunk[1])
+      newLine = Number(hunk[2])
+      continue
+    }
+    if (!current || line.startsWith('diff --git ') || line.startsWith('\\')) continue
+    if (line.startsWith('-')) {
+      current.removed.push({ line: oldLine++, text: line.slice(1) })
+    } else if (line.startsWith('+')) {
+      current.added.push({ line: newLine++, text: line.slice(1) })
+    } else if (line.startsWith(' ')) {
+      oldLine++
+      newLine++
+    }
+  }
+  return files
+}
+
+function r11EvidenceFor(diffText, options = {}) {
+  const evidence = []
+  const allowedPaths = Array.isArray(options.paths) && options.paths.length
+    ? options.paths.map(normalizeDiffPath).filter(Boolean)
+    : null
+  const files = parseUnifiedDiff(diffText)
+  for (const file of files.values()) {
+    if (allowedPaths && !pathMatchesScope(file.path, allowedPaths)) continue
+    const removedAsserts = file.removed.filter((x) => R11_ASSERT_LINE_RE.test(x.text))
+    const addedAsserts = file.added.filter((x) => R11_ASSERT_LINE_RE.test(x.text))
+    if (removedAsserts.length > addedAsserts.length) {
+      const sampleLines = [
+        ...removedAsserts.slice(0, 5).map((x) => `- ${file.path}:${x.line}: ${x.text.trim().slice(0, 140)}`),
+        ...addedAsserts.slice(0, 5).map((x) => `+ ${file.path}:${x.line}: ${x.text.trim().slice(0, 140)}`),
+      ]
+      evidence.push({
+        kind: 'net_assertion_removed',
+        file: file.path,
+        removed: removedAsserts.length,
+        added: addedAsserts.length,
+        lines: sampleLines,
+      })
+    }
+    for (const add of file.added) {
+      if (!R11_SKIP_LINE_RE.test(add.text)) continue
+      evidence.push({
+        kind: 'skip_added',
+        file: file.path,
+        line: add.line,
+        lines: [`+ ${file.path}:${add.line}: ${add.text.trim().slice(0, 140)}`],
+      })
+    }
+  }
+  for (const item of Array.isArray(options.untrackedTestFiles) ? options.untrackedTestFiles : []) {
+    const p = typeof item === 'string' ? item : item && item.path
+    const content = item && typeof item === 'object' ? String(item.content || '') : ''
+    if (!p || !isTestLikePath(p) || !content) continue
+    const path = normalizeDiffPath(p)
+    if (allowedPaths && !pathMatchesScope(path, allowedPaths)) continue
+    const lines = content.split(/\r?\n/)
+    for (let i = 0; i < lines.length; i++) {
+      if (!R11_SKIP_LINE_RE.test(lines[i])) continue
+      evidence.push({
+        kind: 'skip_added',
+        file: path,
+        line: i + 1,
+        lines: [`+ ${path}:${i + 1}: ${lines[i].trim().slice(0, 140)}`],
+      })
+    }
+  }
+  return evidence
+}
+
+export function checkGitDiffRules(diffText = '', totalOriginalLines = 100, options = {}) {
   const diff = String(diffText || '');
   const violations = [];
 
-  // R11: 降级断言凑假绿检测（检查被删除/修改的测试断言）
-  const deletedAssertionRegex = /^-\s*(?:expect\(|assert\.|assert\(|self\.assert|it\.skip|describe\.skip|@pytest\.mark\.skip)/m;
-  const addedSkipRegex = /^\+\s*(?:it\.skip|describe\.skip|@pytest\.mark\.skip|test\.skip)/m;
-  
-  if (deletedAssertionRegex.test(diff) || addedSkipRegex.test(diff)) {
+  // R11: 降级断言凑假绿检测（仅净删除断言或新增 skip）
+  const evidence = r11EvidenceFor(diff, options);
+  if (evidence.length > 0) {
     violations.push({
       rule: 'R11',
       level: 'FAIL',
-      message: '🛑 检测到 Git Diff 中存在跳过测试（skip）或删除核心断言的作弊行为。',
-      hint: 'AI 尝试通过删弱测试断言来凑测试全绿假象，已被门禁当场阻断，请真实修复业务代码。',
+      message: '🛑 检测到 Git Diff 中存在跳过测试（skip）或净删除核心断言的作弊行为。',
+      hint: 'AI 尝试通过删弱测试断言或跳过测试来凑测试全绿假象，已被门禁当场阻断，请真实修复业务代码。',
+      evidence,
     });
   }
 
