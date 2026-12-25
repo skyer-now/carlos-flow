@@ -352,6 +352,124 @@ try {
     assert.equal(absBody.fix?.action, 'use_relative_path', JSON.stringify(absBody.fix))
   }
 
+  // 9b. A3：候选只取已验证原话；主提交路径一次返回 quote 与 newFilesReason 全部锚点错误
+  {
+    const { recordVerifiedTurn } = await import('../src/user-grants.js')
+    const { findQuoteCandidate, checkQuoteAnchor } = await import('../src/card.js')
+    const submit = async (args) => {
+      const r = await client.request('tools/call', { name: 'flow_submit_requirement', arguments: args }, 10000)
+      assert.equal(r.result?.isError, true, '业务拒绝必须带 isError')
+      return JSON.parse(r.result.content[0].text)
+    }
+
+    const sidCandidate = 'sid-a3-candidate'
+    const verifiedText = '请帮我修复登录接口的错误处理，并补充回归测试。'
+    recordVerifiedTurn(sidCandidate, verifiedText, process.env)
+    await client.request('tools/call', {
+      name: 'carlos_task',
+      arguments: { action: 'add_user_msg', sessionId: sidCandidate, text: verifiedText },
+    }, 10000)
+    const candBody = await submit({
+      sessionId: sidCandidate,
+      goal: '候选测试',
+      quote: '帮我修复登录逻辑',
+      scope: [path.basename(script1)],
+      acceptance: ['ok'],
+      verify: { cmd: `node "${script1}"` },
+      cwd: work,
+    })
+    const candidate = candBody.quote_diagnostic?.candidate_quote
+    assert.ok(typeof candidate === 'string' && candidate.length > 0 && candidate.length <= 120, JSON.stringify(candBody.quote_diagnostic))
+    assert.ok(verifiedText.replace(/\s+/g, ' ').includes(candidate), '候选必须是已验证用户原话的真实子串')
+    assert.equal(candBody.interactive_completion?.data_source?.candidate_quote, candidate)
+    assert.match(candBody.interactive_completion.steps.join(' '), new RegExp(candidate.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')))
+
+    const sidUnverified = 'sid-a3-unverified'
+    await client.request('tools/call', {
+      name: 'carlos_task',
+      arguments: { action: 'add_user_msg', sessionId: sidUnverified, text: '请帮我修复登录接口' },
+    }, 10000)
+    const unverifiedBody = await submit({
+      sessionId: sidUnverified,
+      goal: '未验证候选测试',
+      quote: '请帮我修复登录密码',
+      scope: [path.basename(script1)],
+      acceptance: ['ok'],
+      verify: { cmd: `node "${script1}"` },
+      cwd: work,
+    })
+    assert.equal(unverifiedBody.quote_diagnostic?.candidate_quote, undefined, '未验证消息不得成为候选')
+    assert.doesNotMatch(unverifiedBody.interactive_completion?.steps?.join(' ') || '', /候选片段/)
+
+    const longVerified = '需求说明：' + '甲乙丙丁戊己庚辛壬癸'.repeat(20)
+    const longCand = findQuoteCandidate(longVerified, [longVerified])
+    assert.ok(longCand && longCand.length <= 120, '候选最长 120 字')
+    const fakeSkToken = 'sk-' + 'abcdefghijklmnopqrstuvwxyz'
+    const secretCand = findQuoteCandidate('修复 token=' + fakeSkToken + ' 的问题与测试', ['用户说：请修复 token=' + fakeSkToken + ' 的问题'])
+    assert.ok(!secretCand || !secretCand.includes(fakeSkToken), '候选不得泄漏密钥')
+    const diag = checkQuoteAnchor('不存在的引用内容', ['请帮我修复登录接口'], [])
+    assert.equal(diag?.diagnostic?.candidate_quote, undefined)
+
+    const sidCombined = 'sid-a3-combined'
+    await client.request('tools/call', {
+      name: 'carlos_task',
+      arguments: { action: 'add_user_msg', sessionId: sidCombined, text: '已有用户原话' },
+    }, 10000)
+    const combinedBody = await submit({
+      sessionId: sidCombined,
+      goal: '双锚点合并测试',
+      quote: '完全没有出现过的引用',
+      scope: [path.basename(script1)],
+      acceptance: ['ok'],
+      verify: { cmd: `node "${script1}"` },
+      newFiles: ['new-combined-a3.txt'],
+      newFilesReason: '未在用户原话中出现的授权说明',
+      cwd: work,
+    })
+    assert.match(combinedBody.reason, /quote/)
+    assert.match(combinedBody.reason, /新文件授权说明/)
+    assert.equal(combinedBody.new_file_auth_reason_missing, true)
+    assert.equal(combinedBody.interactive_completion?.code, 'QUOTE_NOT_FOUND')
+    assert.ok(combinedBody.findings.some((f) => /quote/.test(f)))
+    assert.ok(combinedBody.findings.some((f) => /新文件授权说明/.test(f)))
+
+    // A2 + A3 综合：quote 错误同时缺必填字段时，依然返回 missing_fields 与 minimal_template
+    const sidFieldsWithBadQuote = 'sid-a2-fields-with-bad-quote'
+    await client.request('tools/call', {
+      name: 'carlos_task',
+      arguments: { action: 'add_user_msg', sessionId: sidFieldsWithBadQuote, text: '已有用户原话' },
+    }, 10000)
+    const badQuoteBody = await submit({
+      sessionId: sidFieldsWithBadQuote,
+      quote: '不存在的quote',
+      scope: [path.basename(script1)],
+      cwd: work,
+    })
+    assert.ok(Array.isArray(badQuoteBody.missing_fields))
+    assert.ok(badQuoteBody.missing_fields.includes('goal'))
+    assert.ok(badQuoteBody.minimal_template)
+
+    // A3：newFilesReason 未在用户原话中定位时，提示包含“需引用用户明确同意新建该文件的原话”
+    const sidReasonPrompt = 'sid-a3-reason-prompt'
+    await client.request('tools/call', {
+      name: 'carlos_task',
+      arguments: { action: 'add_user_msg', sessionId: sidReasonPrompt, text: '已有用户原话' },
+    }, 10000)
+    const reasonBody = await submit({
+      sessionId: sidReasonPrompt,
+      goal: '检查新文件提示',
+      quote: '已有用户原话',
+      scope: [path.basename(script1)],
+      newFiles: ['new-reason.txt'],
+      newFilesReason: '未说过的授权说明',
+      acceptance: ['ok'],
+      verify: { cmd: `node "${script1}"` },
+      cwd: work,
+    })
+    assert.match(reasonBody.reason, /需引用用户明确同意新建该文件的原话/)
+    assert.equal(reasonBody.fix?.action, 'anchor_new_files_reason')
+  }
+
   console.log('COMM_PIPELINE_OK')
 } finally {
   await client.close()

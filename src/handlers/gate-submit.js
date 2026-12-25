@@ -49,6 +49,8 @@ import { normalizeUnverifiable } from '../unverifiable.js'
 import {
   CARD_KINDS,
   cardTier,
+  checkQuoteAnchor,
+  isAnchoredInUserWords,
   validateDocCardPaths,
   resolveAbsoluteScope,
   captureDocBaseline,
@@ -77,6 +79,9 @@ function quoteCompletionGuide(reason, diagnostic, sourceError) {
     ? (sourceError ? 'unavailable' : 'empty')
     : 'available'
   const count = Number(diagnostic && diagnostic.message_count) || 0
+  const candidate = diagnostic && typeof diagnostic.candidate_quote === 'string' && diagnostic.candidate_quote.trim()
+    ? diagnostic.candidate_quote.trim().slice(0, 120)
+    : null
   const steps = code === 'QUOTE_MISSING'
     ? sourceState === 'unavailable'
       ? [
@@ -90,6 +95,7 @@ function quoteCompletionGuide(reason, diagnostic, sourceError) {
         ]
     : [
         `已登记 ${count} 条用户原话，但都不包含当前 quote：请逐字复制其中与需求对应的片段，不要概括或改写。`,
+        ...(candidate ? [`可从已验证用户原话中逐字复制这段候选片段作为 quote：${candidate}`] : []),
         '如果用户还没有说出授权/需求原话，请先请用户明确说出，调用 flow_add_user_msg 登记后再试。',
         '用逐字原话替换 quote 后，原样重试 flow_submit_requirement（保留已填字段）。',
       ]
@@ -99,6 +105,7 @@ function quoteCompletionGuide(reason, diagnostic, sourceError) {
     data_source: {
       state: sourceState,
       message_count: count,
+      ...(candidate ? { candidate_quote: candidate } : {}),
       ...(sourceError ? { error: '用户原话数据源读取失败（未回显原始错误）' } : {}),
     },
     steps,
@@ -636,7 +643,8 @@ const TOOLS = [
         // 但**授权类**锚点（新文件授权说明）只认可验证来源：宿主钩子（Cindy will-user-message /
         // OpenCode prompt）登记的真实用户消息。flow_add_user_msg 是 Agent 可写的，不能作为授权依据。
         let messages = asStringArray(a.userMessages)
-        let authMessages = verifiedTurnTexts(sessionId)
+        const verifiedMessagesRaw = verifiedTurnTexts(sessionId)
+        let authMessages = verifiedMessagesRaw.slice()
         let messageSourceError = null
         try {
           const fetched = await getUserMessages(sessionId, 20)
@@ -756,8 +764,36 @@ const TOOLS = [
               docOnly: card.kind === 'doc',
             },
           )
-          if (!checkedNew.ok)
+          if (!checkedNew.ok) {
+            // A3：主提交路径一次返回 quote 与 newFilesReason 的全部锚点错误；
+            // 路径/敏感规则仍按既有优先级先拒绝（不改授权顺序），在授权说明未锚定或缺少说明时合并 quote 错误。
+            const newFilesAnchorFail =
+              /新文件授权说明无法在用户原话中定位/.test(String(checkedNew.reason || '')) ||
+              /新文件授权必须提供非空授权说明/.test(String(checkedNew.reason || ''))
+            const quoteAtSubmit = newFilesAnchorFail
+              ? checkQuoteAnchor(card.quote, messages, verifiedMessagesRaw)
+              : null
+            if (quoteAtSubmit) {
+              const findings = [...(checkedNew.findings || [])]
+              if (!findings.includes(quoteAtSubmit.finding)) findings.push(quoteAtSubmit.finding)
+              const reason = `${quoteAtSubmit.reason}；${checkedNew.reason}`
+              for (const f of findings)
+                audit('finding', sessionId, { kind: 'card_finding', detail: f, tier: tierNow })
+              audit('decision', sessionId, { kind: 'blocked', reason, tier: tierNow })
+              const completion = quoteCompletionGuide(quoteAtSubmit.reason, quoteAtSubmit.diagnostic, messageSourceError)
+              return reject({
+                ok: false,
+                reason,
+                findings,
+                tier: tierNow,
+                quote_diagnostic: quoteAtSubmit.diagnostic,
+                ...(completion ? { interactive_completion: completion } : {}),
+                ...(checkedNew.fix ? { fix: checkedNew.fix } : {}),
+                new_file_auth_reason_missing: true,
+              })
+            }
             return rejectNewFiles(checkedNew.reason, checkedNew.findings, checkedNew.fix)
+          }
           card.new_files = checkedNew.files
           // 授权说明随卡片落盘：卡片层复核时要求它存在（非空），
           // 事后审计也能看到「当时凭什么授权了这个新文件」。
@@ -770,6 +806,7 @@ const TOOLS = [
 
         const options = {
           userMessages: messages,
+          verifiedUserMessages: verifiedMessagesRaw,
           scopeExists: (p) => pathExists(scopeRoot, p),
           sensitiveAllowed: true,
           // new_files 的仓库边界由 card.js 的 validateNewFiles 统一判定（不再各写一份）
@@ -853,6 +890,7 @@ const TOOLS = [
               ? { missing_fields: missingFields, minimal_template: minimalCardTemplate(tier, card) }
               : {}),
             ...(fix ? { fix } : {}),
+            ...(result && result.quote_diagnostic ? { quote_diagnostic: result.quote_diagnostic } : {}),
             ...(completion ? { interactive_completion: completion } : {}),
           })
         }

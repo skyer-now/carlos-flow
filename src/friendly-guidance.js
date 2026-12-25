@@ -533,7 +533,7 @@ function nextSceneForMessage(msg) {
   if (/未指定验证命令|未指定\s*verify\.cmd|卡片未指定\s*verify|卡片未指定验证命令/i.test(s)) return 'verify_missing'
   if (/用户原话数据源为空|未登记.*(?:用户原话|用户消息)|没有任何用户原话/.test(s)) return 'quote_missing'
   if (/quote.*未出现在已登记|quote.*无法在用户原话中定位|quote.*均不包含|引用.*不是.*原话|quote.*定位不到/.test(s)) return 'quote_not_found'
-  if (/新文件授权说明.*(?:无法|未).*用户原话.*定位|new_files_reason.*无法.*定位/.test(s)) return 'new_file_anchor_missing'
+  if (/新文件授权说明.*(?:无法|未).*用户原话.*定位|new_files_reason.*无法.*定位|需引用用户明确同意新建该文件/.test(s)) return 'new_file_anchor_missing'
   if (/尚未做负对照|负对照未执行/.test(s)) return 'falsify_missing'
   if (/负对照未通过|负对照.*不成立/.test(s)) return 'falsify_failed'
   if (/PASS 裁定必须由已领取 auditor|必须由已领取 auditor 角色/.test(s)) return 'role_required'
@@ -588,7 +588,7 @@ const EXPLICIT_NEXT_HINTS = Object.freeze({
   report_failed: '请按报告错误的提示修正范围、格式或本地存储问题后重试。',
   quote_missing: '用户原话数据源为空：请先调用 flow_add_user_msg 登记用户原话，再重新提交任务卡。',
   quote_not_found: '已登记的用户原话中没有这段 quote：请逐字摘录用户原话片段后重新提交任务卡，不要改写或编造引用。',
-  new_file_anchor_missing: '新文件授权说明必须能在已登记的用户原话中逐字定位；请让用户明确说出并登记授权原话后，再重新提交或追加授权。',
+  new_file_anchor_missing: '新文件授权说明必须能在已登记的用户原话中逐字定位（需引用用户明确同意新建该文件的原话）；请让用户明确说出并登记授权原话后，再重新提交或追加授权。',
 })
 
 function sceneHint(scene) {

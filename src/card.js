@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import { createHash } from 'node:crypto';
 import { join, isAbsolute, resolve as pathResolve } from 'node:path';
 import { classifyDocPath } from './protocol.js';
+import { redact } from './redact.js';
 import { UNVERIFIABLE_MAX_ITEMS, UNVERIFIABLE_ITEM_MAX } from './unverifiable.js';
 
 export const CARD_MARKER = 'FLOW_CARD:';
@@ -327,6 +328,83 @@ function anchoredInUserWords(reason, userMessages) {
   return false;
 }
 
+/** 新文件授权说明锚定：与 quote 同一「用户原话归一化子串」口径。 */
+export function isAnchoredInUserWords(text, userMessages) {
+  return anchoredInUserWords(text, userMessages);
+}
+
+/**
+ * 从**已验证用户原话**中找 quote 最长公共片段，用作修复提示候选。
+ * 只读 verifiedUserMessages；不含敏感词；≤120 字；脱敏后仍须是原话真实子串，宁缺毋滥。
+ */
+export function findQuoteCandidate(quote, verifiedUserMessages) {
+  const needle = normalizeAnchor(quote).slice(0, 2000);
+  if (needle.length < 4) return null;
+  const msgs = (Array.isArray(verifiedUserMessages) ? verifiedUserMessages : [])
+    .map((m) => normalizeAnchor(m).slice(0, 8000))
+    .filter(Boolean);
+  let best = { len: 0, end: 0, hay: '' };
+  for (const hay of msgs) {
+    let prev = new Uint16Array(hay.length + 1);
+    let curr = new Uint16Array(hay.length + 1);
+    for (let i = 1; i <= needle.length; i++) {
+      const ch = needle[i - 1];
+      let rowMax = 0;
+      let rowEnd = 0;
+      for (let j = 1; j <= hay.length; j++) {
+        if (ch === hay[j - 1]) {
+          const v = prev[j - 1] + 1;
+          curr[j] = v;
+          if (v > rowMax) { rowMax = v; rowEnd = j; }
+        } else curr[j] = 0;
+      }
+      if (rowMax > best.len) best = { len: rowMax, end: rowEnd, hay };
+      const tmp = prev; prev = curr; curr = tmp;
+      curr.fill(0);
+    }
+  }
+  if (best.len < 4) return null;
+  const rawCandidate = best.hay.slice(best.end - best.len, best.end).trim();
+  const candidate = redact(rawCandidate).replace(/\s+/g, ' ').trim().slice(0, 120);
+  if (!candidate) return null;
+  const stillAnchored = msgs.some((m) => m.indexOf(candidate) !== -1);
+  return stillAnchored ? candidate : null;
+}
+
+/**
+ * quote 锚点检查（validateCard 与主提交预检共用）。
+ * 数据源为空/未命中时返回 reason / finding / diagnostic（含可选 candidate_quote）。
+ */
+export function checkQuoteAnchor(quote, userMessages, verifiedUserMessages = []) {
+  const qNorm = normalizeAnchor(quote);
+  if (!qNorm) return null;
+  const msgs = Array.isArray(userMessages) ? userMessages : [];
+  const nonEmptyMsgs = msgs.filter((m) => normalizeAnchor(m) !== '');
+  for (const m of msgs) {
+    if (normalizeAnchor(m).indexOf(qNorm) !== -1) return null;
+  }
+  const sourceEmpty = nonEmptyMsgs.length === 0;
+  const diagnostic = {
+    source: sourceEmpty ? 'empty' : 'not_found',
+    message_count: nonEmptyMsgs.length,
+    quote_chars: qNorm.length,
+  };
+  if (sourceEmpty) {
+    return {
+      reason: 'quote 锚点校验失败：用户原话数据源为空（未登记用户消息或读取失败），无法定位 quote；请先登记用户原话或由宿主注入后重新提交',
+      finding: 'quote 无法定位：用户原话数据源为空（未登记任何用户消息或读取失败）',
+      diagnostic,
+    };
+  }
+  const candidate = findQuoteCandidate(qNorm, verifiedUserMessages);
+  if (candidate) diagnostic.candidate_quote = candidate;
+  return {
+    reason: `quote 锚点校验失败：quote 未出现在已登记的 ${nonEmptyMsgs.length} 条用户原话中；请逐字摘录用户原话片段后重新提交`,
+    finding: `quote 无法在用户原话中定位（已登记 ${nonEmptyMsgs.length} 条用户原话，均不包含该片段）`,
+    diagnostic,
+  };
+}
+
 // new_files 授权：前置条件（确认 / 仓库根 / scope / 授权说明 / 数组形状）。
 //
 // 拆出来是为了让主流程 validateNewFiles 只剩「逐项路径规则 + 锚定」两件事。
@@ -404,6 +482,8 @@ function checkNewFileEntry(p, ctx, opts) {
   const useRelativeFix = () => ({ action: 'use_relative_path', path: String(p), hint: '改为仓库内相对路径（去掉盘符/仓库根前缀与开头的斜杠）；文件已存在则放进 scope' });
   const moveToScopeFix = () => ({ action: 'move_to_scope', path: String(p), hint: '该路径已存在，请从 new_files 移到 scope 再提交' });
   const removeDuplicateFix = () => ({ action: 'remove_duplicate', path: String(p), hint: '该路径与已有范围重复，请从 new_files 删除' });
+  const removeWildcardFix = () => ({ action: 'use_exact_path', path: String(p), hint: 'new_files 不支持通配符，请列出具体文件的相对路径' });
+  const removeOutsideFix = () => ({ action: 'remove_outside_path', path: String(p), hint: 'new_files 只能在仓库内新建，外部或符号链接逃逸路径请移除' });
 
   if (typeof p !== 'string' || !p.trim()) {
     return reject('新文件授权包含无效路径', '新文件授权包含无效路径');
@@ -414,7 +494,7 @@ function checkNewFileEntry(p, ctx, opts) {
   }
   // 与 scope 同一口径：授权只能列字面路径，不能把通配符变成全仓授权。
   if (/[*?]/.test(rel)) {
-    return reject('new_files 不支持通配符（* / ?）：' + p, '新文件授权包含通配符：' + p);
+    return reject('new_files 不支持通配符（* / ?）：' + p, '新文件授权包含通配符：' + p, removeWildcardFix());
   }
   if (isAbsoluteLikePath(rel)) {
     return reject(
@@ -449,14 +529,14 @@ function checkNewFileEntry(p, ctx, opts) {
   // 文档卡：每个新文件都要重新过文档白名单（后缀 + 路径保护 + 链接别名复核）。
   if (opts.docOnly === true) {
     const docBad = checkDocPathFs(ctx.rootNorm, rel, { mustExist: false });
-    if (docBad) return reject('文档卡新文件不合规：' + docBad, '文档卡新文件不合规：' + docBad);
+    if (docBad) return reject('文档卡新文件不合规：' + docBad, '文档卡新文件不合规：' + docBad, { action: 'use_doc_extension', path: String(p), hint: '文档卡仅限 .md / .txt / .rst / .adoc 等文档后缀' });
   }
 
   // 真实路径边界：父目录是符号链接 / junction 且指向仓库外时必须拒绝。
   // 只做词法比较不够 —— 「<root>/link/new.txt」里的 link 可能是仓库外的目录。
   const boundary = realBoundaryCheck(ctx.rootNorm, resolved);
   if (!boundary.ok) {
-    return reject(boundary.reason, boundary.reason);
+    return reject(boundary.reason, boundary.reason, removeOutsideFix());
   }
 
   // 磁盘状态只在**落卡时**检查：卡片层复核时文件可能已被执行者创建。
@@ -591,9 +671,13 @@ export function validateNewFiles(raw, scope, root, options) {
     findings.push('新文件授权说明未在用户原话中定位');
     return {
       ok: false,
-      reason: '新文件授权说明无法在用户原话中定位（与 quote 同级锚定），拒绝派发',
+      reason: '新文件授权说明无法在用户原话中定位（需引用用户明确同意新建该文件的原话），拒绝派发',
       findings: findings,
       files: [],
+      fix: {
+        action: 'anchor_new_files_reason',
+        hint: '新文件授权说明必须引用用户明确同意新建该文件的原话片段',
+      },
     };
   }
 
@@ -1241,42 +1325,10 @@ export function validateCard(card, options) {
   }
 
   const quote = card && typeof card.quote === 'string' ? card.quote : null;
-  const norm = (s) => (typeof s === 'string' ? s.replace(/\s+/g, ' ').trim() : '');
-  const qNorm = norm(quote);
-  if (qNorm) {
-    const msgs = Array.isArray(opts.userMessages) ? opts.userMessages : [];
-    const nonEmptyMsgs = msgs.filter((m) => norm(m) !== '');
-    let anchored = false;
-    for (const m of msgs) {
-      if (norm(m).indexOf(qNorm) !== -1) { anchored = true; break; }
-    }
-    if (!anchored) {
-      // 永不降级：数据源不可用时直接拒绝；区分「数据源为空/读取失败」与「quote 不在已有原话中」便于自纠。
-      const sourceEmpty = nonEmptyMsgs.length === 0;
-      const diagnostic = {
-        source: sourceEmpty ? 'empty' : 'not_found',
-        message_count: nonEmptyMsgs.length,
-        quote_chars: qNorm.length,
-      };
-      if (sourceEmpty) {
-        findings.push('quote 无法定位：用户原话数据源为空（未登记任何用户消息或读取失败）');
-        return {
-          ok: false,
-          reason: 'quote 锚点校验失败：用户原话数据源为空（未登记用户消息或读取失败），无法定位 quote；请先登记用户原话或由宿主注入后重新提交',
-          findings,
-          tier,
-          quote_diagnostic: diagnostic,
-        };
-      }
-      findings.push(`quote 无法在用户原话中定位（已登记 ${nonEmptyMsgs.length} 条用户原话，均不包含该片段）`);
-      return {
-        ok: false,
-        reason: `quote 锚点校验失败：quote 未出现在已登记的 ${nonEmptyMsgs.length} 条用户原话中；请逐字摘录用户原话片段后重新提交`,
-        findings,
-        tier,
-        quote_diagnostic: diagnostic,
-      };
-    }
+  const quoteCheck = checkQuoteAnchor(quote, Array.isArray(opts.userMessages) ? opts.userMessages : [], Array.isArray(opts.verifiedUserMessages) ? opts.verifiedUserMessages : []);
+  if (quoteCheck) {
+    // 永不降级：数据源不可用时直接拒绝；候选只来自已验证原话。
+    findings.push(quoteCheck.finding);
   }
 
   // 文本类数组字段：元素必须是可读文本。
@@ -1330,6 +1382,16 @@ export function validateCard(card, options) {
       missing = false;
     }
     if (missing) findings.push('缺少必填字段：' + f + '（风险档 ' + tier + '）');
+  }
+
+  if (quoteCheck) {
+    return {
+      ok: false,
+      reason: quoteCheck.reason,
+      findings,
+      tier,
+      quote_diagnostic: quoteCheck.diagnostic,
+    };
   }
 
   // ---- 卡级「无法机器验证」白名单（unverifiable_acceptance）----
