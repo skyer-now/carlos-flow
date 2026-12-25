@@ -844,3 +844,31 @@ test('兜底规则：认凭证文件与危险命令，不误伤普通文件', ()
   assert.equal(failsafe.matchesFailsafe('shell', ['git status']), false)
   assert.equal(failsafe.matchesFailsafe('read', ['.env']), false)
 })
+
+
+test('B1：checkpoint 事件补齐 turn / write_count / skipped（OpenCode 路径同口径）', async () => {
+  const { env } = mkEnv()
+  const proj = mkProject()
+  const fileJs = path.join(proj, 'cp-fields.js')
+  const fileTs = path.join(proj, 'cp-fields.ts')
+  const sid = 'cp-fields-opencode'
+  process.env.CARLOS_FLOW_HOME = env.CARLOS_FLOW_HOME
+  try {
+    core.onUserMessage({ env, sid, platform: 'opencode', text: '请修改这两个文件' })
+    const w1 = core.onToolBefore({ env, sid, platform: 'opencode', agent: 'build', tool: 'write', input: { path: fileJs }, cwd: proj })
+    assert.equal(w1.action, 'allow')
+    fs.writeFileSync(fileJs, 'const ok = 1\n')
+    const w2 = core.onToolBefore({ env, sid, platform: 'opencode', agent: 'build', tool: 'write', input: { path: fileTs }, cwd: proj })
+    assert.equal(w2.action, 'allow')
+    fs.writeFileSync(fileTs, 'export const ok = 1\n')
+    const r = await core.onIdle({ env, sid, platform: 'opencode', agent: 'build', cwd: proj })
+    assert.equal(r.ran, true)
+    const ev = ledger.readEvents(env).filter((e) => e.type === 'checkpoint' && e.sid === sid).pop()
+    assert.ok(ev, '必须写出 checkpoint 事件')
+    assert.equal(ev.turn, 1)
+    assert.equal(ev.write_count, 2)
+    assert.equal(ev.skipped, 1, '不支持的 .ts 文件应计入 skipped')
+  } finally {
+    delete process.env.CARLOS_FLOW_HOME
+  }
+})

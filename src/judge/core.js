@@ -484,6 +484,8 @@ export async function onIdle(ctx) {
     const card = files.length ? findCardScope(files[0].path, env) : null
     const turnNumberAtStart = st.turn.n
     const writeGenAtStart = st.writeGen || 0
+    const writeCountAtStart = Array.isArray(st.turn.writes) ? st.turn.writes.length : 0
+    const postureAtStart = st.posture.level
     const l1 = await runL1({
       sid: st.sid, turn: st.turn.n, files, cwd: id.cwd || st.cwd, card,
       verifyCmd: proj.verifyCmd, verifyTimeoutMs: cfg.verifyTimeoutMs, env,
@@ -512,7 +514,10 @@ export async function onIdle(ctx) {
     emitEvent('checkpoint', {
       sid: st.sid, platform: identityOf(ctx).platform, agent: id.agent || st.agent, mode, ok: l1.ok, injectable,
       files: l1.filesChecked, ms: l1.durationMs, reasons: out.reasons,
-      codes: l1.findings.map((f) => f.code), posture: st.posture.level,
+      codes: l1.findings.map((f) => f.code), posture: postureAtStart,
+      turn: turnNumberAtStart,
+      write_count: writeCountAtStart,
+      skipped: Array.isArray(l1.skippedFiles) ? l1.skippedFiles.length : 0,
     }, env)
 
     if (!injectable) {
