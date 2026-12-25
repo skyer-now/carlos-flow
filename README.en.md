@@ -185,6 +185,7 @@ CI and publication run the same full test plan, checks, real package installatio
 ## 🌟 Highlights & New Features in v3.24.1
 
 ### v3.24.1 Changelog: telemetry dashboard accuracy, performance and UX, plus workflow guidance and export fixes
+- Release result (2026-12-25): `main` and tag `v3.24.1` pushed (release commit `8014f7b`); npm `carlos-flow@3.24.1` (`latest=3.24.1`); GitHub Release `v3.24.1` published; Release workflow run `51796105198` passed identity, all three platform verification, registry/real-install verification and publication.
 - **Retention scope**: 7/30-day retention now uses active days (a device counts as retained when it has activity on/after day 7/30 from its first active day); the dashboard marks event metrics as a 90-day retention window, device/lifetime records as cumulative, and days as UTC.
 - **Trends and report health**: added a 14-day trend, last report time, and 24h report batch count; the funnel includes document task starts and states that it counts events without deduplication.
 - **Performance**: `/stats` runs independent queries in parallel, merges eight metric distributions into one grouped scan, caches timezone formatters, and adds a `metrics_hourly(metric, bucket_hour)` index; warm latency dropped from roughly 280–330ms to 85–95ms.
