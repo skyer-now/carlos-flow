@@ -121,7 +121,13 @@ const TOOLS = [
         latest.mode_ts = Date.now()
         nextMode = latest.mode
       })
-      audit('decision', sid, { kind: 'mode_on', mode: mode, reason: reason })
+      audit('decision', sid, {
+        kind: 'mode_on',
+        mode: mode,
+        from_mode: previousMode,
+        reason: reason,
+        source: 'flow_mode_tool',
+      })
       return ok(attachFlowCard({
         mode: nextMode,
         mode_label: modeLabel(nextMode, { locale }),

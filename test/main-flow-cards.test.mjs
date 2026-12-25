@@ -19,7 +19,7 @@ process.env.CARLOS_JUDGE = 'off'
 
 const flowCards = await import('../src/flow-cards.js')
 const { detectModeSwitchCommand } = await import('../src/user-grants.js')
-const { loadState } = await import('../src/state.js')
+const { loadState, readAudit } = await import('../src/state.js')
 
 const client = startMcpClient({
   entry: path.join(root, 'src', 'index.js'),
@@ -167,6 +167,30 @@ test('flow_mode 返回模式卡，flow_status 暴露当前模式', async () => {
   assert.equal(back.body.mode_switched, true)
   const bops = parseCard(back.body.cindy_ui_card, '专业模式卡')
   assert.ok(bops.some((o) => o.kind === 'button' && o.props.send === '开启小白模式'))
+})
+
+test('B3：mode_on 审计记录 from_mode 与 source（工具与已核实用户口令）及新旧格式链校验', async () => {
+  const sidTool = 'mode-audit-fields-tool'
+  await call('carlos_manage', { action: 'mode', sessionId: sidTool, mode: 'guide', reason: 'B3 工具切换' }, sidTool)
+  const toolRows = readAudit({ sessionId: sidTool }).filter((r) => r.kind === 'mode_on')
+  assert.equal(toolRows.length, 1)
+  assert.equal(toolRows[0].mode, 'guide')
+  assert.equal(toolRows[0].from_mode, 'pro')
+  assert.equal(toolRows[0].source, 'flow_mode_tool')
+
+  const sidUser = 'mode-audit-fields-user'
+  const res = await client.request('carlos/user-turn', { sessionId: sidUser, text: '开启小白模式' })
+  assert.equal(res.result.mode, 'guide')
+  const userRows = readAudit({ sessionId: sidUser }).filter((r) => r.kind === 'mode_on')
+  assert.equal(userRows.length, 1)
+  assert.equal(userRows[0].mode, 'guide')
+  assert.equal(userRows[0].from_mode, 'pro')
+  assert.equal(userRows[0].source, 'verified_user_message')
+
+  // 验证当前写出的审计日志哈希链完整性（包含新 mode_on 记录）
+  const { verifyAuditChain } = await import('../src/state.js')
+  const chainCheck = verifyAuditChain({ sessionId: sidTool })
+  assert.equal(chainCheck.ok, true, '新 mode_on 记录审计链必须校验通过')
 })
 
 test('开卡主流程回执自带任务卡卡片；首次自动激活回执自带激活卡', async () => {

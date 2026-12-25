@@ -29,6 +29,7 @@ export async function applyVerifiedModeSwitch(sid, text) {
       audit('decision', sid, {
         kind: 'mode_on',
         mode: nextMode,
+        from_mode: previous,
         reason: '用户模式口令（已核实用户消息）',
         source: 'verified_user_message',
       })
