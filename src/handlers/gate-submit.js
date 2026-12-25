@@ -107,6 +107,51 @@ function quoteCompletionGuide(reason, diagnostic, sourceError) {
   }
 }
 
+// A2：按风险档/卡类型给出最小可提交 JSON 模板；只用于缺必填字段的修复提示，不自动写入卡片。
+function minimalCardTemplate(tier, card) {
+  const isDoc = Boolean(card && card.kind === 'doc')
+  const scope = Array.isArray(card && card.scope) ? card.scope : []
+  const newFiles = Array.isArray(card && card.new_files) ? card.new_files : []
+  const isPureNewCode = !isDoc && scope.length === 0 && newFiles.length > 0
+  if (isDoc) {
+    return {
+      kind: 'doc',
+      goal: '<一句话目标>',
+      quote: '<逐字用户原话>',
+      scope: ['<仓库内已有文档路径>'],
+      acceptance: ['<可判定验收结果>'],
+    }
+  }
+  if (isPureNewCode) {
+    return {
+      goal: '<一句话目标>',
+      quote: '<逐字用户原话>',
+      scope: [],
+      newFiles: ['<仓库内相对新文件路径>'],
+      newFilesReason: '<用户原话中能逐字定位的授权说明>',
+      acceptance: ['<可判定验收结果>'],
+    }
+  }
+  const templates = {
+    read_only: { goal: '<一句话目标>', quote: '<逐字用户原话>' },
+    single_file: { goal: '<一句话目标>', quote: '<逐字用户原话>', scope: ['<仓库内已存在文件>'] },
+    cross_module: {
+      goal: '<一句话目标>',
+      quote: '<逐字用户原话>',
+      scope: ['<仓库内已存在文件1>', '<仓库内已存在文件2>'],
+      acceptance: ['<可判定验收结果>'],
+      files: [{ path: '<授权文件>', line: 1 }],
+    },
+    sensitive: {
+      goal: '<一句话目标>',
+      quote: '<逐字用户原话>',
+      scope: ['<仓库内已存在文件>'],
+      acceptance: ['<可判定验收结果>'],
+    },
+  }
+  return templates[tier] || templates.read_only
+}
+
 const TOOLS = [
 {
     name: 'flow_submit_requirement',
@@ -667,14 +712,23 @@ const TOOLS = [
         if (!autoSubmitCheck.ok) {
           const reason = autoSubmitCheck.reason
           audit('decision', sessionId, { kind: 'blocked', reason, tier: cardTier(card) })
-          return reject({ ok: false, reason, findings: [reason], tier: cardTier(card) })
+          let submitFix = autoSubmitCheck.fix
+          if (!submitFix && Array.isArray(newFilesInput)) {
+            const badAbs = newFilesInput.find((p) => {
+              if (typeof p !== 'string' || !p.trim()) return false
+              const norm = p.trim().replace(/\\/g, '/')
+              return path.isAbsolute(p) || /^[A-Za-z]:[\/]/.test(norm) || norm.startsWith('/') || norm.split('/').includes('..')
+            })
+            if (badAbs) submitFix = { action: 'use_relative_path', path: badAbs, hint: '改为仓库内相对路径（去掉盘符/仓库根前缀与开头的斜杠）；文件已存在则放进 scope' }
+          }
+          return reject({ ok: false, reason, findings: [reason], tier: cardTier(card), ...(submitFix ? { fix: submitFix } : {}) })
         }
         card.confirmed = false // 真实用户确认今后恒为 false
         card.confirmed_via = autoSubmitCheck.confirmed_via || 'auto_rule'
 
         if (newFilesInput) {
           const tierNow = cardTier(card)
-          const rejectNewFiles = (reason, findings) => {
+          const rejectNewFiles = (reason, findings, fix) => {
             for (const f of findings || [])
               audit('finding', sessionId, {
                 kind: 'card_finding',
@@ -686,7 +740,7 @@ const TOOLS = [
               reason,
               tier: tierNow,
             })
-            return reject({ ok: false, reason, findings: findings || [], tier: tierNow })
+            return reject({ ok: false, reason, findings: findings || [], tier: tierNow, ...(fix ? { fix } : {}) })
           }
           // 规则本体在 src/card.js 的 validateNewFiles（卡片层与提交层同一份）。
           // 这里只负责把上下文喂进去：仓库根 / scope / 授权说明。
@@ -703,7 +757,7 @@ const TOOLS = [
             },
           )
           if (!checkedNew.ok)
-            return rejectNewFiles(checkedNew.reason, checkedNew.findings)
+            return rejectNewFiles(checkedNew.reason, checkedNew.findings, checkedNew.fix)
           card.new_files = checkedNew.files
           // 授权说明随卡片落盘：卡片层复核时要求它存在（非空），
           // 事后审计也能看到「当时凭什么授权了这个新文件」。
@@ -783,8 +837,22 @@ const TOOLS = [
             })
           audit('decision', sessionId, { kind: 'blocked', reason, tier })
           const completion = quoteCompletionGuide(reason, result && result.quote_diagnostic, messageSourceError)
+          const missingFields = []
+          for (const f of findings) {
+            const m = /^缺少必填字段：([^（(\s]+)/.exec(String(f))
+            if (m && !missingFields.includes(m[1])) missingFields.push(m[1])
+          }
+          const fix = result && result.fix
+            ? result.fix
+            : missingFields.length
+              ? { action: 'complete_required_fields', fields: missingFields }
+              : undefined
           return reject({
             ok: false, reason, findings, tier,
+            ...(missingFields.length
+              ? { missing_fields: missingFields, minimal_template: minimalCardTemplate(tier, card) }
+              : {}),
+            ...(fix ? { fix } : {}),
             ...(completion ? { interactive_completion: completion } : {}),
           })
         }

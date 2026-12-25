@@ -400,7 +400,10 @@ function newFilesPreconditions(raw, scope, root, opts) {
 // 单个新文件路径的规则判定（词法越界 / 重复 / 真实路径边界 / 磁盘状态）。
 // 返回 null = 通过；否则返回 { reason, detail }。
 function checkNewFileEntry(p, ctx, opts) {
-  const reject = (reason, detail) => ({ reason: reason, detail: detail });
+  const reject = (reason, detail, fix) => ({ reason: reason, detail: detail, ...(fix ? { fix: fix } : {}) });
+  const useRelativeFix = () => ({ action: 'use_relative_path', path: String(p), hint: '改为仓库内相对路径（去掉盘符/仓库根前缀与开头的斜杠）；文件已存在则放进 scope' });
+  const moveToScopeFix = () => ({ action: 'move_to_scope', path: String(p), hint: '该路径已存在，请从 new_files 移到 scope 再提交' });
+  const removeDuplicateFix = () => ({ action: 'remove_duplicate', path: String(p), hint: '该路径与已有范围重复，请从 new_files 删除' });
 
   if (typeof p !== 'string' || !p.trim()) {
     return reject('新文件授权包含无效路径', '新文件授权包含无效路径');
@@ -417,12 +420,14 @@ function checkNewFileEntry(p, ctx, opts) {
     return reject(
       '新文件授权路径必须是仓库内相对路径：' + p,
       '新文件授权路径必须是仓库内相对路径：' + p,
+      useRelativeFix(),
     );
   }
   if (escapesRootPath(rel)) {
     return reject(
       '新文件授权路径越出仓库：' + p,
       '新文件授权路径越出仓库：' + p,
+      useRelativeFix(),
     );
   }
   const resolved = resolveRelUnderRoot(ctx.rootNorm, rel);
@@ -431,12 +436,14 @@ function checkNewFileEntry(p, ctx, opts) {
     return reject(
       '新文件授权路径越出仓库（必须是仓库内相对路径）：' + p,
       '新文件授权路径越出仓库：' + p,
+      useRelativeFix(),
     );
   }
   if (ctx.scopeKeys.has(key)) {
     return reject(
       '新文件授权路径与 scope 重复：' + p,
       '新文件授权路径与 scope 重复：' + p,
+      removeDuplicateFix(),
     );
   }
   // 文档卡：每个新文件都要重新过文档白名单（后缀 + 路径保护 + 链接别名复核）。
@@ -475,11 +482,13 @@ function checkNewFileEntry(p, ctx, opts) {
         return reject(
           '新文件授权路径已存在且是目录（目录请放入 scope）：' + p,
           '新文件授权路径已存在且是目录：' + p,
+          moveToScopeFix(),
         );
       }
       return reject(
         '新文件授权路径已存在（已存在文件请放入 scope）：' + p,
         '新文件授权路径已存在：' + p,
+        moveToScopeFix(),
       );
     }
     // 纯新项目：父目录可以尚不存在（写文件时随路径创建），
@@ -546,7 +555,7 @@ export function validateNewFiles(raw, scope, root, options) {
     const bad = checkNewFileEntry(p, ctx, opts);
     if (bad) {
       findings.push(bad.detail);
-      return { ok: false, reason: bad.reason, findings: findings, files: [] };
+      return { ok: false, reason: bad.reason, findings: findings, files: [], ...(bad.fix ? { fix: bad.fix } : {}) };
     }
     const rel = normalizeRelPath(p);
     // 同一份授权列表里出现**同一个路径**（写法不同也算同一个）：
@@ -559,7 +568,7 @@ export function validateNewFiles(raw, scope, root, options) {
     if (seen.has(key)) {
       const detail = '新文件授权里有重复路径：' + p;
       findings.push(detail);
-      return { ok: false, reason: detail, findings: findings, files: [] };
+      return { ok: false, reason: detail, findings: findings, files: [], fix: { action: 'remove_duplicate', path: String(p), hint: '同一路径重复授权，请从 new_files 删除重复项' } };
     }
     seen.add(key);
     files.push(rel);
@@ -1203,7 +1212,7 @@ export function validateCard(card, options) {
       });
       if (!checked.ok) {
         for (const f of checked.findings) findings.push(f);
-        return { ok: false, reason: checked.reason, findings: findings, tier: tier };
+        return { ok: false, reason: checked.reason, findings: findings, tier: tier, ...(checked.fix ? { fix: checked.fix } : {}) };
       }
     }
   }

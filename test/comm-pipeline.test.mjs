@@ -294,6 +294,64 @@ try {
   const rawText = axesDenied.result?.content?.[0]?.text || ''
   assert.match(rawText, /工作区未登记或不可用/)
 
+  // 9a. A2：缺必填字段模板与新文件路径修正动作
+  {
+    const { recordVerifiedTurn } = await import('../src/user-grants.js')
+    const script2 = path.join(work, 'task-pipeline-ok-2.mjs')
+    fs.writeFileSync(script2, 'console.log("OK2");')
+    const existing = path.join(work, 'existing-new-file.txt')
+    fs.writeFileSync(existing, 'already here\n')
+    const submit = async (args) => {
+      const r = await client.request('tools/call', { name: 'flow_submit_requirement', arguments: args }, 10000)
+      assert.equal(r.result?.isError, true, '业务拒绝必须带 isError')
+      return JSON.parse(r.result.content[0].text)
+    }
+
+    const sidMissing = 'sid-a2-missing-fields'
+    await client.request('tools/call', {
+      name: 'carlos_task',
+      arguments: { action: 'add_user_msg', sessionId: sidMissing, text: 'A2 缺失字段测试原话' },
+    }, 10000)
+    const missingBody = await submit({
+      sessionId: sidMissing,
+      goal: '补齐缺字段',
+      quote: 'A2 缺失字段测试原话',
+      scope: [path.basename(script1), path.basename(script2)],
+      cwd: work,
+    })
+    assert.equal(missingBody.ok, false)
+    assert.ok(Array.isArray(missingBody.missing_fields), '缺字段应返回 missing_fields 全集')
+    assert.ok(missingBody.missing_fields.includes('acceptance'), JSON.stringify(missingBody.missing_fields))
+    assert.ok(missingBody.missing_fields.includes('files'), JSON.stringify(missingBody.missing_fields))
+    assert.equal(missingBody.fix?.action, 'complete_required_fields')
+    assert.ok(Array.isArray(missingBody.minimal_template?.files), '跨模块模板应带 files 结构')
+    assert.ok(missingBody.minimal_template.files[0]?.line >= 1)
+
+    const sidPath = 'sid-a2-newfile-path'
+    const authText = '请新增文件，授权说明：A2 授权新增测试文件'
+    recordVerifiedTurn(sidPath, authText, process.env)
+    await client.request('tools/call', {
+      name: 'carlos_task',
+      arguments: { action: 'add_user_msg', sessionId: sidPath, text: authText },
+    }, 10000)
+    const baseArgs = {
+      sessionId: sidPath,
+      goal: 'A2 路径测试',
+      quote: authText,
+      scope: [path.basename(script1)],
+      acceptance: ['路径错误返回修正动作'],
+      verify: { cmd: `node "${script1}"` },
+      newFilesReason: 'A2 授权新增测试文件',
+      cwd: work,
+    }
+    const existsBody = await submit({ ...baseArgs, newFiles: ['existing-new-file.txt'] })
+    assert.equal(existsBody.fix?.action, 'move_to_scope', JSON.stringify(existsBody.fix))
+    const dupBody = await submit({ ...baseArgs, newFiles: [path.basename(script1)] })
+    assert.equal(dupBody.fix?.action, 'remove_duplicate', JSON.stringify(dupBody.fix))
+    const absBody = await submit({ ...baseArgs, newFiles: [path.join(work, 'abs-new-a2.txt')] })
+    assert.equal(absBody.fix?.action, 'use_relative_path', JSON.stringify(absBody.fix))
+  }
+
   console.log('COMM_PIPELINE_OK')
 } finally {
   await client.close()
