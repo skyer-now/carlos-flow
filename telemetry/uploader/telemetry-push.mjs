@@ -471,7 +471,7 @@ function objectToCounters(obj) {
   const counters = new Map()
   if (!obj || typeof obj !== 'object') return counters
   for (const [metric, dims] of Object.entries(obj)) {
-    if (!['tool_call', 'block', 'install', 'heartbeat', 'host_platform', 'rule_hit', 'language_ext', 'usage_observation'].includes(metric)) continue
+    if (!['tool_call', 'block', 'install', 'heartbeat', 'host_platform', 'rule_hit', 'language_ext', 'usage_observation', 'local_usage_hour'].includes(metric)) continue
     for (const [dim, n] of Object.entries(dims || {})) {
       const v = Math.max(0, Math.floor(Number(n) || 0))
       if (v > 0) bump(counters, metric, dim, v)

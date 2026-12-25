@@ -1,7 +1,7 @@
 # 🛡️ Carlos 工作流 (carlos-flow)
 
 [![Build Status](https://github.com/skyer-now/carlos-flow/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/skyer-now/carlos-flow/actions/workflows/ci.yml)
-[![Version](https://img.shields.io/badge/version-3.24.0-blue)](https://www.npmjs.com/package/carlos-flow)
+[![Version](https://img.shields.io/badge/version-3.24.1-blue)](https://www.npmjs.com/package/carlos-flow)
 [![npm downloads](https://img.shields.io/npm/dm/carlos-flow.svg)](https://www.npmjs.com/package/carlos-flow)
 [![Node.js](https://img.shields.io/badge/node-%3E%3D22.12.0-brightgreen.svg)](https://nodejs.org)
 [![MCP](https://img.shields.io/badge/MCP-1.29%2B-blue.svg)](https://modelcontextprotocol.io)
@@ -246,7 +246,14 @@ CI 与发布在 `windows-latest`、`ubuntu-latest`、`macos-15-intel` 上执行�
 
 ---
 
-## 🌟 核心特性与亮点 (v3.24.0)
+## 🌟 核心特性与亮点 (v3.24.1)
+
+### v3.24.1 更新说明：遥测看板口径与性能交互优化、流程提示与配置导出修复
+- **留存口径**：7/30 日留存改为按活跃日计算（首个活跃日满 7/30 天后仍有活跃记录）；看板明确事件类指标为 90 天留存窗口、设备/存活记录为累计、日界按 UTC。
+- **趋势与上报状态**：新增近 14 天趋势、最近一次上报时间与近 24h 上报批次；漏斗并入文档任务开卡并注明按事件次数统计、未去重。
+- **性能**：`/stats` 并行查询、8 类指标合并分组扫描、时区格式化器缓存，并新增 `metrics_hourly(metric, bucket_hour)` 索引；实测热请求约 280–330ms 降至 85–95ms。
+- **交互与移动端**：标题与刷新状态置顶、口径说明可折叠、密钥表单支持回车、暗色控件 44px 触控高度、加载态防重复请求、后台标签页暂停轮询、漏斗分段控件激活态与移动端两列 KPI。
+- **上传器与流程修复**：pending 计数恢复保留 `local_usage_hour`；QA 人工点验清单结构化与文案自动护栏；R11 仅检查任务卡授权文件并支持净删除/新增 skip 断言；提交缺必填字段返回全集与按风险档最小模板、quote 仅取已验证原话并脱敏限长；移除仓库根 `opencode.json` 并让 `./opencode` 导出指向模板；judge checkpoint 补 `turn`/`write_count`/`skipped`，falsify 凭据提示脱敏，`mode_on` 审计补 `from_mode`/`source`。
 
 ### v3.24.0 更新说明：OpenCode 会话绑定与观测、遥测看板口径升级与事件时间时段
 - 发布结果（2026-12-24）：`main` 与 tag `v3.24.0` 已推送（发布提交 `17fc99d`）；npm `carlos-flow@3.24.0`（`latest=3.24.0`）；GitHub Release `v3.24.0` 已发布；Release 工作流运行 `51574198019` 身份校验、三平台验证、registry / 真实安装核验与发布全部成功；main CI 运行 `51574129182` 三平台通过。

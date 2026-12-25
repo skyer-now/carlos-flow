@@ -544,6 +544,7 @@ test('生命周期聚合：平均活跃天数、7/30 日留存、平均存活时
     ad.run(day(0), 'i_new')
     ad.run(day(2), 'i_ret7')
     ad.run(day(8), 'i_ret7')
+    ad.run(day(2), 'i_ret30')
     ad.run(day(0), 'i_scan')
     db.sqlite.prepare('INSERT INTO metrics_hourly (bucket_hour, metric, dim_json, n_total, updated_at) VALUES (?, ?, ?, ?, ?)')
       .run(isoDaysAgo(0).slice(0, 13), 'install', JSON.stringify({ new: 5, upgrade: 2 }), 7, isoDaysAgo(0))
@@ -554,9 +555,9 @@ test('生命周期聚合：平均活跃天数、7/30 日留存、平均存活时
     assert.equal(stats.totals.dau, 1, 'DAU 只计有调用的设备，排除扫描器')
     assert.equal(stats.totals.dau_all, 2, '全部今日活跃保留供核对')
     assert.equal(stats.totals.upgrades_total, 2, '升级事件按累计 install upgrade 计数，不再看首次 install_type')
-    assert.equal(stats.lifecycle.active_day_rows, 3)
-    assert.equal(stats.lifecycle.active_devices, 2)
-    assert.equal(stats.lifecycle.avg_active_days, 1.5, '平均活跃天数按活跃设备数计算')
+    assert.equal(stats.lifecycle.active_day_rows, 4)
+    assert.equal(stats.lifecycle.active_devices, 3)
+    assert.equal(stats.lifecycle.avg_active_days, 1.33, '平均活跃天数按活跃设备数计算')
     assert.ok(Math.abs(stats.lifecycle.avg_lifespan_days - 8.66) < 0.05, String(stats.lifecycle.avg_lifespan_days))
     assert.deepEqual(stats.lifecycle.retention_7d, { cohort: 4, retained: 2, rate: 0.5 })
     assert.deepEqual(stats.lifecycle.retention_30d, { cohort: 2, retained: 1, rate: 0.5 })
@@ -568,7 +569,13 @@ test('生命周期聚合：平均活跃天数、7/30 日留存、平均存活时
     assert.match(html, /recent-report-table/)
     assert.match(html, /id="mau"/)
     assert.match(html, /仅统计有调用记录的设备/)
+    assert.match(html, /活跃日计算/)
     assert.equal('multi_tools' in stats, false, '跨工具画像死代码与接口字段已移除')
+    assert.equal(stats.report_status.reports_24h, 0)
+    assert.equal(stats.daily.length, 14)
+    assert.deepEqual(stats.daily[stats.daily.length - 1], { day: day(0), active: 1, tool_calls: 0, blocks: 0 })
+    assert.match(html, /近 14 天趋势/)
+    assert.match(html, /最近一次上报/)
   } finally { db.close() }
 })
 
@@ -590,6 +597,7 @@ test('扫描器单列、升级事件累计、旧宿主归并、版本系统分�
     const real = await envelope([
       { t: 'install', m: 'new', n: 1, ts: now },
       { t: 'tool_call', m: 'carlos_task~start', n: 2, ts: now },
+      { t: 'tool_call', m: 'carlos_task~start~doc', n: 1, ts: now },
       { t: 'tool_call', m: 'carlos_task~claim', n: 1, ts: now },
       { t: 'tool_call', m: 'carlos_task~save_result', n: 1, ts: now },
       { t: 'tool_call', m: 'carlos_review~verdict', n: 1, ts: now },
@@ -616,8 +624,12 @@ test('扫描器单列、升级事件累计、旧宿主归并、版本系统分�
     assert.equal(stats.heartbeats.find(h => h.dim === 'channel~npm_cli~opencode').n, 1)
     assert.deepEqual(stats.version_dist, [{ dim: '3.23.0', n: 1 }], '版本分布只含调用设备')
     assert.deepEqual(stats.os_dist, [{ dim: 'win32', n: 1 }], '系统分布只含调用设备')
-    assert.deepEqual(stats.funnel['7d'], { start: 2, claim: 1, save_result: 1, verify: 0, verdict: 1 })
-    assert.deepEqual(stats.funnel['30d'], { start: 7, claim: 1, save_result: 1, verify: 0, verdict: 3 }, '30 天窗口纳入更早事件')
+    assert.deepEqual(stats.funnel['7d'], { start: 3, claim: 1, save_result: 1, verify: 0, verdict: 1 }, '文档开卡并入开任务卡')
+    assert.deepEqual(stats.funnel['30d'], { start: 8, claim: 1, save_result: 1, verify: 0, verdict: 3 }, '30 天窗口纳入更早事件')
+    assert.ok(stats.report_status.last_report_at, '返回最近一次上报时间')
+    assert.equal(stats.report_status.reports_24h, 3, '近 24h 上报批次可观测')
+    assert.deepEqual(stats.daily[stats.daily.length - 1], { day: new Date(now).toISOString().slice(0, 10), active: 1, tool_calls: 6, blocks: 0 })
+    assert.equal(stats.daily.some(d => d.day === oldBucket.slice(0, 10)), false, '14 天趋势不含 15 天前事件')
     assert.equal('multi_tools' in stats, false)
     const html = await (await call('/', {})).text()
     for (const text of ['有调用的设备数', '仅装包未调用', '累计升级事件', '仅统计有调用记录的设备', '按 AI 宿主拆分的上报计数', '上报批次计数（非设备数）', '渠道心跳每收到一次含使用记录的上报批次', '核心流程漏斗', '有调用设备的版本分布', '有调用设备的操作系统分布']) assert.match(html, new RegExp(text))

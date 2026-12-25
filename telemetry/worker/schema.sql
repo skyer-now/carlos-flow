@@ -37,6 +37,7 @@ CREATE TABLE IF NOT EXISTS installs (
   install_type TEXT NOT NULL DEFAULT 'new',
   seen_count   INTEGER NOT NULL DEFAULT 0
 );
+CREATE INDEX IF NOT EXISTS idx_metrics_hourly_metric_bucket ON metrics_hourly(metric, bucket_hour);
 CREATE INDEX IF NOT EXISTS idx_installs_last_seen ON installs(last_seen);
 CREATE INDEX IF NOT EXISTS idx_installs_type     ON installs(install_type);
 

@@ -1,7 +1,7 @@
 # 🛡️ Carlos Flow
 
 [![Build Status](https://github.com/skyer-now/carlos-flow/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/skyer-now/carlos-flow/actions/workflows/ci.yml)
-[![Version](https://img.shields.io/badge/version-3.24.0-blue)](https://www.npmjs.com/package/carlos-flow)
+[![Version](https://img.shields.io/badge/version-3.24.1-blue)](https://www.npmjs.com/package/carlos-flow)
 [![npm downloads](https://img.shields.io/npm/dm/carlos-flow.svg)](https://www.npmjs.com/package/carlos-flow)
 [![Node.js](https://img.shields.io/badge/node-%3E%3D22.12.0-brightgreen.svg)](https://nodejs.org)
 [![MCP](https://img.shields.io/badge/MCP-1.29%2B-blue.svg)](https://modelcontextprotocol.io)
@@ -177,7 +177,14 @@ CI とリリースは `windows-latest`、`ubuntu-latest`、`macos-15-intel` で�
 
 ---
 
-## 🌟 主な機能とハイライト (v3.24.0)
+## 🌟 主な機能とハイライト (v3.24.1)
+
+### v3.24.1 アップデート内容：テレメトリダッシュボードの口径・性能・操作性改善、フロー案内と設定エクスポートの修正
+- **リテンション口径**：7/30 日リテンションをアクティブ日ベースに変更（初回アクティブ日から 7/30 日以降もアクティブ記録がある場合に加算）；ダッシュボードでイベント指標は 90 日保持ウィンドウ、端末/生存記録は累計、日界は UTC と明記。
+- **トレンドと報告状態**：直近 14 日トレンド、最終報告時刻、直近 24 時間の報告バッチ数を追加；ファネルにドキュメントタスク作成を含め、イベント回数（重複排除なし）であることを明記。
+- **性能**：`/stats` の独立クエリを並列化し、8 種類の指標分布を 1 回のグループ集計に統合、タイムゾーンフォーマッタをキャッシュし、`metrics_hourly(metric, bucket_hour)` インデックスを追加；ウォーム時の応答を約 280–330ms から 85–95ms に短縮。
+- **UI とモバイル**：ヘッダーと更新状態を上部に配置、口径説明を折りたたみ可能に、キー入力フォームの Enter 送信、44px のダーク操作部品、読込中の二重送信防止、非表示タブでのポーリング停止、ファネルのセグメント切替状態、モバイル 2 列 KPI。
+- **アップローダーとフロー修正**：pending カウンタ復元で `local_usage_hour` を保持；QA 手動点検チェックリストの構造化と文案ガードレール；R11 はタスクカード許可ファイルのみ確認し純削除/新規 skip 判定に対応；submit は必須項目全集とリスク別最小テンプレートを返し、quote は検証済み原文のみを脱敏・長さ制限して採用；リポジトリ直下の `opencode.json` を削除し `./opencode` のエクスポートをテンプレートへ変更；judge checkpoint に `turn`/`write_count`/`skipped` を追加、falsify の資格情報ヒントを脱敏、`mode_on` 監査に `from_mode`/`source` を追加。
 
 ### v3.24.0 アップデート内容：OpenCode のセッション紐付けと観測、テレメトリダッシュボード口径の強化、イベント時刻別の時間帯集計
 - リリース結果（2026-12-24）：`main` とタグ `v3.24.0` を push（リリースコミット `17fc99d`）；npm `carlos-flow@3.24.0`（`latest=3.24.0`）；GitHub Release `v3.24.0` を公開；Release ワークフロー実行 `51574198019` は identity、3 プラットフォーム検証、registry / 実インストール検証、公開ジョブをすべて通過；main CI 実行 `51574129182` も 3 プラットフォームで通過。

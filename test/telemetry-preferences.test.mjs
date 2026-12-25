@@ -293,11 +293,12 @@ test('历史 pending 维度先清洗且活跃日收敛 35 天，不因新契约�
   const now = Date.now()
   const pendingDays = Array.from({ length: 40 }, (_, i) => new Date(now - i * 86400000).toISOString().slice(0, 10))
   fs.writeFileSync(f.stateFile, JSON.stringify({ install_id: 'legacy_device_123456', version: '3.6.11',
-    pending_counters: { tool_call: { audit_unlisted_legacy_kind: 3 }, host_platform: { unlisted_old_host: 2 }, heartbeat: { day: 40 }, language_ext: { '~other': 2 } }, pending_days: pendingDays }))
+    pending_counters: { tool_call: { audit_unlisted_legacy_kind: 3 }, host_platform: { unlisted_old_host: 2 }, heartbeat: { day: 40 }, language_ext: { '~other': 2 }, local_usage_hour: { h05: 4 } }, pending_days: pendingDays }))
   await f.run([])
   const payload = f.calls.network[0]
   assert.ok(payload.events.some(e => e.t === 'tool_call' && e.m === 'audit_unknown' && e.n === 3))
   assert.ok(payload.events.some(e => e.t === 'host_platform' && e.m === 'unknown' && e.n === 2))
+  assert.ok(payload.events.some(e => e.t === 'local_usage_hour' && e.m === 'h05' && e.n === 4), 'pending 恢复保留本地小时指标')
   assert.equal(payload.events.filter(e => e.t === 'heartbeat' && e.m === 'day').length, 35)
   assert.ok(payload.events.filter(e => e.t === 'heartbeat' && e.m === 'day').every(e => e.d))
   assert.ok(payload.events.length <= 500)

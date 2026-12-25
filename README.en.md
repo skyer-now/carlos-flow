@@ -182,7 +182,14 @@ CI and publication run the same full test plan, checks, real package installatio
 
 ---
 
-## 🌟 Highlights & New Features in v3.24.0
+## 🌟 Highlights & New Features in v3.24.1
+
+### v3.24.1 Changelog: telemetry dashboard accuracy, performance and UX, plus workflow guidance and export fixes
+- **Retention scope**: 7/30-day retention now uses active days (a device counts as retained when it has activity on/after day 7/30 from its first active day); the dashboard marks event metrics as a 90-day retention window, device/lifetime records as cumulative, and days as UTC.
+- **Trends and report health**: added a 14-day trend, last report time, and 24h report batch count; the funnel includes document task starts and states that it counts events without deduplication.
+- **Performance**: `/stats` runs independent queries in parallel, merges eight metric distributions into one grouped scan, caches timezone formatters, and adds a `metrics_hourly(metric, bucket_hour)` index; warm latency dropped from roughly 280–330ms to 85–95ms.
+- **UI and mobile**: header and refresh status on top, collapsible methodology notes, Enter-submit key form, 44px dark controls, busy state to prevent duplicate requests, polling paused in hidden tabs, active funnel segmented control and two-column mobile KPIs.
+- **Uploader and workflow fixes**: pending counter restore keeps `local_usage_hour`; structured QA manual checklist with copy guardrails; R11 checks only task-card authorized files and handles net-deletion/new-file skip assertions; submit returns full required-field sets and risk-tier minimal templates, quote candidates use only verified user text with redaction and length limits; removes repo-root `opencode.json` and points `./opencode` export to the template; judge checkpoints add `turn`/`write_count`/`skipped`; falsify credential hints are redacted; `mode_on` audit adds `from_mode`/`source`.
 
 ### v3.24.0 Changelog: OpenCode session binding and observability, telemetry dashboard scope, and event-time hour buckets
 - Release result (2026-12-24): `main` and tag `v3.24.0` pushed (release commit `17fc99d`); npm `carlos-flow@3.24.0` (`latest=3.24.0`); GitHub Release `v3.24.0` published; Release workflow run `51574198019` passed identity, all three platform verification, registry/real-install verification and publication; main CI run `51574129182` passed on all three platforms.
