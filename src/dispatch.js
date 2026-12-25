@@ -460,6 +460,28 @@ export function backupManifestEntries(dir, opts = {}) {
     })
     .filter((e) => e !== null)
 }
+// 排除原因的中文可读类别（只用于提示，不改变任何排除判定；未知原因降级为自身）。
+const EXCLUDED_REASON_LABELS = {
+  secret_content: '疑似包含凭据或密钥内容',
+  host_config: '宿主配置或门禁状态文件',
+  secret: '凭据类文件',
+  oversized_file: '文件超过单文件备份大小上限',
+  session_budget: '会话备份总量超过上限',
+  path_link: '路径含符号链接或目录别名',
+  hard_link: '硬链接文件',
+  not_regular_file: '不是普通文件',
+  not_file: '不是普通文件',
+  unreadable: '文件不可读',
+  unresolved_path: '路径无法解析',
+  unresolved_root: '仓库根无法解析',
+  outside_workspace: '路径位于工作区之外',
+}
+
+export function excludedReasonLabel(reason) {
+  const key = String(reason || '')
+  return EXCLUDED_REASON_LABELS[key] || ('无法安全备份（' + (key || '未知原因') + '）')
+}
+
 /**
  * 校验单条备份记录的完整性与安全性（借 Cindy 完整性校验思路）：
  *   - 路径存在性、安全路径限制；
@@ -2459,19 +2481,26 @@ export async function runNegativeControl(sid, cmd, cwd, options = {}) {
 
   // CF-01：派发快照包含被排除/无法安全备份的文件时，先明确拒绝负对照，
   // 避免误报成「没有快照」或让用户盲目重派（重新派发仍会再次排除同一文件）。
+  // 提示只给可读类别与文件名（不给文件内容，也不泄露完整路径/匹配片段）；规则本身不变。
   const excludedSnapshotEntries = entries.filter((e) => e && e.excluded)
   if (excludedSnapshotEntries.length > 0) {
     const detail = excludedSnapshotEntries
       .slice(0, 5)
-      .map((e) => `${path.basename(e.orig || '')}(${e.excluded})`)
+      .map((e) => `${excludedReasonLabel(e.excluded)}：${path.basename(e.orig || '') || '(未知文件)'}`)
       .join('、')
+    const more = excludedSnapshotEntries.length > 5 ? ` 等 ${excludedSnapshotEntries.length} 个文件` : ''
     return {
       ok: false,
       error: formatError(
-        `当前任务卡派发快照基线未通过全量安全核验，负对照拒绝执行：目标已被排除 (${detail})。` +
+        `当前任务卡派发快照基线未通过全量安全核验，负对照拒绝执行：目标已被排除（${detail}${more}）。` +
           '请将这些无法安全备份的文件移出 scope 后重新提交卡片并派发，再做负对照。',
       ),
-      snapshot_excluded: excludedSnapshotEntries.map((e) => ({ path: e.orig, reason: String(e.excluded) })),
+      snapshot_excluded: excludedSnapshotEntries.map((e) => ({
+        path: e.orig,
+        reason: String(e.excluded),
+        file: path.basename(e.orig || ''),
+        category: excludedReasonLabel(e.excluded),
+      })),
     }
   }
 

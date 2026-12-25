@@ -36,6 +36,7 @@ import {
   verifyDocBaseline,
   docContentTokens,
 } from '../card.js'
+import { excludedReasonLabel } from '../dispatch.js'
 import { staleCardMessage } from './gate-helpers.js'
 import { writeVerifyBaseline } from '../assertion-guard.js'
 
@@ -253,9 +254,18 @@ const TOOLS = [
         const entries = snapshotFiles(sessionId, snapshotTargets, cwd, cardTsAtDispatch)
         const excludedSnapshot = entries
           .filter((e) => e && e.excluded)
-          .map((e) => ({ path: e.orig, reason: String(e.excluded) }))
+          .map((e) => ({
+            path: e.orig,
+            reason: String(e.excluded),
+            file: path.basename(e.orig || ''),
+            category: excludedReasonLabel(e.excluded),
+          }))
         const snapshotWarning = excludedSnapshot.length > 0
-          ? '派发快照有 ' + excludedSnapshot.length + ' 个文件被排除（无法安全备份，例如图片/二进制、控制字符或敏感内容），它们无法参与负对照还原；若本任务需要做负对照（flow_falsify）或 PASS，请先将这些文件移出 scope，重新提交卡片并派发后再做负对照。'
+          ? '派发快照有 ' +
+            excludedSnapshot.length +
+            ' 个文件被排除（' +
+            excludedSnapshot.slice(0, 5).map((e) => `${e.category}：${e.file}`).join('、') +
+            '），它们无法参与负对照还原；若本任务需要做负对照（flow_falsify）或 PASS，请先将这些文件移出 scope，重新提交卡片并派发后再做负对照。'
           : undefined
         audit('run', sessionId, {
           kind: 'snapshot',

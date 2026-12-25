@@ -470,6 +470,44 @@ try {
     assert.equal(reasonBody.fix?.action, 'anchor_new_files_reason')
   }
 
+  // 9c. B2：secret_content 拒绝提示只给可读类别与文件名（规则不变）
+  {
+    const { snapshotFiles, runNegativeControl } = await import('../src/dispatch.js')
+    const { saveState, defaultState } = await import('../src/state.js')
+    const sidB2 = 'sid-b2-secret-label'
+    const wkB2 = path.join(home, 'b2-work')
+    fs.mkdirSync(wkB2, { recursive: true })
+    const b2File = path.join(wkB2, 'b2-secret-note.js')
+    const fakeKey = 'AKIA' + 'IOSFODNN7EXAMPLE'
+    const head = "// 合成凭据特征夹具\nconst k = '" + fakeKey + "'\n"
+    const orig = head + "export const status = 'broken'\n"
+    fs.writeFileSync(b2File, orig, 'utf8')
+    const tsB2 = Date.now()
+    saveState(sidB2, {
+      ...defaultState(),
+      card_ts: tsB2,
+      card: { goal: 'B2 提示测试', quote: 'B2 提示测试', scope: [b2File], verify: { cmd: '' }, env: { project: wkB2 } },
+    })
+    const snapB2 = snapshotFiles(sidB2, [b2File], wkB2, tsB2)
+    assert.equal(snapB2?.[0]?.excluded, 'secret_content')
+    fs.writeFileSync(b2File, head + "export const status = 'fixed'\n", 'utf8')
+    const negativeB2 = await runNegativeControl(
+      sidB2,
+      `node -e "const fs=require('fs');process.exit(fs.readFileSync(process.argv[1],'utf8').includes('fixed')?0:1)" "${b2File}"`,
+      wkB2,
+    )
+    assert.equal(negativeB2.ok, false)
+    const errB2 = String(negativeB2.error || '')
+    assert.match(errB2, /疑似包含凭据或密钥内容/)
+    assert.match(errB2, /b2-secret-note\.js/)
+    assert.ok(!errB2.includes(b2File), '提示不应泄露完整绝对路径')
+    assert.ok(!errB2.includes(fakeKey), '提示不应回显匹配到的凭据内容')
+    const exB2 = negativeB2.snapshot_excluded?.[0]
+    assert.equal(exB2?.reason, 'secret_content')
+    assert.equal(exB2?.file, 'b2-secret-note.js')
+    assert.match(exB2?.category || '', /疑似包含凭据/)
+  }
+
   console.log('COMM_PIPELINE_OK')
 } finally {
   await client.close()
