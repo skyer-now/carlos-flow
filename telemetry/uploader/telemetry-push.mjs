@@ -56,6 +56,9 @@ const RUNTIME_FILE = 'telemetry-runtime.json'
 const MAX_DIMS_PER_METRIC = 64
 const OVERFLOW_DIM = '__overflow__'
 const BACKOFF_STEPS_MS = [30_000, 120_000, 600_000, 1_800_000, 3_600_000]
+// 接收端对同一份字节的确定性拒绝（格式/契约/体积）：重试永远不会成功，丢弃批次避免阻塞后续新数据。
+// 401/403 可能因用户修正密钥后恢复，408/429 与 5xx 属暂时性错误，均继续保留重试。
+const PERMANENT_REJECT_STATUS = new Set([400, 413, 422])
 const MAX_ACTIVE_DAYS = 35
 
 // ---------------------------------------------------------------------------
@@ -866,17 +869,21 @@ async function main(options = {}) {
     const ack = await res.json()
     ok = res.ok && ack.ok === true && ack.batch_id === payload.batch_id && ack.accepted === payload.events.length && ack.excluded !== true
   } catch { /* 网络错误只影响遥测；不打印响应、密钥、路径或错误原文。 */ }
-  const failures = ok ? 0 : Math.min((Number(state.failures) || 0) + 1, BACKOFF_STEPS_MS.length)
-  const nextAttemptAt = ok ? 0 : Math.max(retryAt, Date.now() + BACKOFF_STEPS_MS[failures - 1])
+  const permanentReject = !ok && PERMANENT_REJECT_STATUS.has(status)
+  const failures = ok || permanentReject ? 0 : Math.min((Number(state.failures) || 0) + 1, BACKOFF_STEPS_MS.length)
+  const nextAttemptAt = ok || permanentReject ? 0 : Math.max(retryAt, Date.now() + BACKOFF_STEPS_MS[failures - 1])
   if (ok) for (const e of payload.events) if (e.t === 'heartbeat' && e.d) reportedDays.add(e.d)
   const committed = commitUploadState(home, stateFile, prefs.generation, staged.revision, { ...staged,
-    pending_payload: ok ? null : payload, reported_days: [...reportedDays], failures,
+    pending_payload: ok || permanentReject ? null : payload, reported_days: [...reportedDays], failures,
     next_attempt_at: nextAttemptAt, last_push_at: new Date().toISOString(), last_status: status })
   if (!committed) return // 成功后核 generation/revision，旧进程不能覆盖禁用/新基线。
-  diagnostics(home, { status: ok ? 'acknowledged' : 'retry_pending', http_status: status, pending_events: ok ? 0 : payload.events.length,
+  diagnostics(home, { status: ok ? 'acknowledged' : permanentReject ? 'rejected_batch_dropped' : 'retry_pending', http_status: status,
+    pending_events: ok || permanentReject ? 0 : payload.events.length,
     scanned_records: scanned, usage_records: usageRecords, last_attempt_at: new Date().toISOString() })
   if (ok) process.stdout.write(`[carlos-telemetry] 上报成功：${payload.events.length} 个计数项，HTTP ${status}\n`)
-  else {
+  else if (permanentReject) {
+    process.stderr.write(`[carlos-telemetry] 上报被接收端拒绝（HTTP ${status}），已丢弃该批次并重置退避，后续新数据继续采集。\n`)
+  } else {
     process.stderr.write(`[carlos-telemetry] 上报失败（HTTP ${status || '网络错误'}），稳定批次已保留；遵守退避与 Retry-After。\n`)
     process.exitCode = 1
   }

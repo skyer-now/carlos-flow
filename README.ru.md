@@ -1,7 +1,7 @@
 # 🛡️ Carlos Flow
 
 [![Build Status](https://github.com/skyer-now/carlos-flow/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/skyer-now/carlos-flow/actions/workflows/ci.yml)
-[![Version](https://img.shields.io/badge/version-3.24.2-blue)](https://www.npmjs.com/package/carlos-flow)
+[![Version](https://img.shields.io/badge/version-3.24.3-blue)](https://www.npmjs.com/package/carlos-flow)
 [![npm downloads](https://img.shields.io/npm/dm/carlos-flow.svg)](https://www.npmjs.com/package/carlos-flow)
 [![Node.js](https://img.shields.io/badge/node-%3E%3D22.12.0-brightgreen.svg)](https://nodejs.org)
 [![MCP](https://img.shields.io/badge/MCP-1.29%2B-blue.svg)](https://modelcontextprotocol.io)
@@ -177,7 +177,11 @@ CI и релиз выполняют одинаковый полный план �
 
 ---
 
-## 🌟 Ключевые возможности и преимущества (v3.24.2)
+## 🌟 Ключевые возможности и преимущества (v3.24.3)
+
+### v3.24.3 Обновление: загрузчик отбрасывает окончательно отклонённые батчи
+- **Самовосстановление при окончательном отказе**：при ответе HTTP 400/413/422 загрузчик отбрасывает ожидающий батч, сбрасывает backoff и время следующей попытки и продолжает сканировать и отправлять новые данные, чтобы отклонённый батч не блокировал последующие отчёты.
+- **Границы повторных попыток сохранены**：401/403, 408/429, 5xx и сетевые ошибки сохраняют батч и продолжают соблюдать backoff и Retry-After.
 
 ### v3.24.2 Обновление: усиление загрузчика телеметрии и дашборда
 - **Самовосстановление просроченного pending**：загрузчик автоматически отбрасывает ожидающий батч с событиями старше семидневного окна приёма (или с некорректными метками времени), сбрасывает backoff и продолжает сканировать и отправлять новые данные, а не застревает в цикле ошибок.

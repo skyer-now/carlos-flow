@@ -182,7 +182,11 @@ CI and publication run the same full test plan, checks, real package installatio
 
 ---
 
-## 🌟 Highlights & New Features in v3.24.2
+## 🌟 Highlights & New Features in v3.24.3
+
+### v3.24.3 Changelog: uploader drops permanently rejected batches
+- **Permanent-rejection self-heal**: when the receiver returns HTTP 400/413/422, the uploader drops the pending batch, resets backoff and next retry time, and continues scanning and uploading new data so a permanently rejected batch cannot block later reports.
+- **Retry boundary kept**: 401/403, 408/429, 5xx and network errors keep the pending batch and continue to honor backoff and Retry-After.
 
 ### v3.24.2 Changelog: telemetry upload and dashboard hardening
 - **Expired pending self-heal**: the uploader drops a pending batch containing events older than the seven-day acceptance window (or invalid timestamps), resets backoff, and continues scanning and uploading fresh data instead of staying stuck in the failure loop.

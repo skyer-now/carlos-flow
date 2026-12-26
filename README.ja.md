@@ -1,7 +1,7 @@
 # 🛡️ Carlos Flow
 
 [![Build Status](https://github.com/skyer-now/carlos-flow/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/skyer-now/carlos-flow/actions/workflows/ci.yml)
-[![Version](https://img.shields.io/badge/version-3.24.2-blue)](https://www.npmjs.com/package/carlos-flow)
+[![Version](https://img.shields.io/badge/version-3.24.3-blue)](https://www.npmjs.com/package/carlos-flow)
 [![npm downloads](https://img.shields.io/npm/dm/carlos-flow.svg)](https://www.npmjs.com/package/carlos-flow)
 [![Node.js](https://img.shields.io/badge/node-%3E%3D22.12.0-brightgreen.svg)](https://nodejs.org)
 [![MCP](https://img.shields.io/badge/MCP-1.29%2B-blue.svg)](https://modelcontextprotocol.io)
@@ -177,7 +177,11 @@ CI とリリースは `windows-latest`、`ubuntu-latest`、`macos-15-intel` で�
 
 ---
 
-## 🌟 主な機能とハイライト (v3.24.2)
+## 🌟 主な機能とハイライト (v3.24.3)
+
+### v3.24.3 アップデート内容：恒久的に拒否されたバッチをアップローダーが破棄
+- **恒久拒否バッチの自動回復**：受信側が HTTP 400/413/422 を返した場合、アップローダーは待機バッチを破棄してバックオフと次回再試行時刻をリセットし、新しいデータのスキャンと送信を続行します。恒久的に拒否されたバッチが後続の送信を塞ぎません。
+- **再試行境界の維持**：401/403、408/429、5xx とネットワークエラーでは待機バッチを保持し、バックオフと Retry-After を遵守します。
 
 ### v3.24.2 アップデート内容：テレメトリ送信とダッシュボードの強化
 - **期限切れ pending の自動回復**：アップローダーは 7 日の受付ウィンドウを超えた（またはタイムスタンプ不正な）イベントを含む待機バッチを自動破棄してバックオフをリセットし、その後も新しいデータのスキャンと送信を続行します。失敗ループに永久に留まりません。

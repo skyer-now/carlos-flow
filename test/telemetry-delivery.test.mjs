@@ -477,6 +477,43 @@ test('过期 pending 批次自动丢弃并继续扫描新数据，不永久卡�
   } finally { db?.sqlite.close(); f.cleanup() }
 })
 
+test('接收端永久拒绝（413/400）时丢弃批次并重置退避，5xx 仍保留重试', async () => {
+  const f = fixture()
+  const oldExit = process.exitCode
+  const oldWrite = process.stderr.write
+  const writeState = (batchId, failures = 3) => fs.writeFileSync(path.join(f.home, 'telemetry-uploader.json'), JSON.stringify({
+    install_id: 'legacy_device_123456', version: '3.24.2', revision: 0, failures, next_attempt_at: 0,
+    pending_payload: { v: 1, batch_id: batchId, client: { install_id: 'legacy_device_123456', version: '3.24.2' }, events: [{ t: 'install', m: 'new', n: 1, ts: Date.now() - 60000 }] }
+  }))
+  try {
+    process.stderr.write = () => true
+    let calls = 0
+    writeState('c'.repeat(64))
+    await main({ argv: [], homedir: f.user, env: { ...f.env, CARLOS_FLOW_TELEMETRY_KEY: 'fixture-ingest' },
+      fetchImpl: async () => { calls++; return { ok: false, status: 413, headers: { get: () => null }, json: async () => ({ ok: false, error: 'batch count too large' }) } } })
+    assert.equal(calls, 1)
+    const after = JSON.parse(fs.readFileSync(path.join(f.home, 'telemetry-uploader.json'), 'utf8'))
+    assert.equal(after.pending_payload, null, '永久拒绝批次必须丢弃')
+    assert.equal(after.failures, 0, '永久拒绝后重置退避计数')
+    assert.equal(after.next_attempt_at, 0)
+    const diag = JSON.parse(fs.readFileSync(path.join(f.home, 'telemetry-diagnostics.json'), 'utf8'))
+    assert.equal(diag.status, 'rejected_batch_dropped')
+    assert.equal(diag.http_status, 413)
+    // 5xx 属于暂时性错误，保留 pending 并退避
+    writeState('d'.repeat(64), 0)
+    await main({ argv: [], homedir: f.user, env: { ...f.env, CARLOS_FLOW_TELEMETRY_KEY: 'fixture-ingest' },
+      fetchImpl: async () => ({ ok: false, status: 503, headers: { get: () => null }, json: async () => ({ ok: false, error: 'temporarily unavailable' }) }) })
+    const kept = JSON.parse(fs.readFileSync(path.join(f.home, 'telemetry-uploader.json'), 'utf8'))
+    assert.equal(kept.pending_payload?.batch_id, 'd'.repeat(64), '5xx 必须保留待发批次')
+    assert.ok(kept.next_attempt_at > Date.now(), '5xx 继续遵守退避')
+    assert.equal(kept.failures, 1)
+  } finally {
+    process.stderr.write = oldWrite
+    process.exitCode = oldExit
+    f.cleanup()
+  }
+})
+
 test('时段上报按事件发生本地小时聚合，不随上传时间漂移', async () => {
   const f = fixture(); let db
   try {

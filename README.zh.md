@@ -1,7 +1,7 @@
 # 🛡️ Carlos 工作流 (carlos-flow)
 
 [![Build Status](https://github.com/skyer-now/carlos-flow/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/skyer-now/carlos-flow/actions/workflows/ci.yml)
-[![Version](https://img.shields.io/badge/version-3.24.2-blue)](https://www.npmjs.com/package/carlos-flow)
+[![Version](https://img.shields.io/badge/version-3.24.3-blue)](https://www.npmjs.com/package/carlos-flow)
 [![npm downloads](https://img.shields.io/npm/dm/carlos-flow.svg)](https://www.npmjs.com/package/carlos-flow)
 [![Node.js](https://img.shields.io/badge/node-%3E%3D22.12.0-brightgreen.svg)](https://nodejs.org)
 [![MCP](https://img.shields.io/badge/MCP-1.29%2B-blue.svg)](https://modelcontextprotocol.io)
@@ -246,7 +246,11 @@ CI 与发布在 `windows-latest`、`ubuntu-latest`、`macos-15-intel` 上执行�
 
 ---
 
-## 🌟 核心特性与亮点 (v3.24.2)
+## 🌟 核心特性与亮点 (v3.24.3)
+
+### v3.24.3 更新说明：上传器丢弃接收端永久拒绝批次
+- **永久拒绝批次自愈**：接收端返回 HTTP 400/413/422 时，上传器丢弃该待发批次并重置退避与下次重试时间，继续扫描上报新数据，避免被永久拒绝的批次阻塞后续上报。
+- **保留重试边界**：401/403、408/429 与 5xx/网络错误仍保留待发批次，继续遵守退避与 Retry-After。
 
 ### v3.24.2 更新说明：遥测上报与看板加固
 - **过期 pending 自愈**：上传器对超过七天接收窗口（或时间戳非法）的待发批次自动丢弃并重置退避，随后继续扫描并上报新数据，不再永久卡在失败循环。
