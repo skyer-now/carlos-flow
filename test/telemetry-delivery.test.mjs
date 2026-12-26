@@ -24,7 +24,7 @@ function fixture() {
   for (const key of ['DO_NOT_TRACK', 'CARLOS_FLOW_TELEMETRY', 'CARLOS_FLOW_TELEMETRY_EXCLUDE', 'CARLOS_FLOW_TELEMETRY_KEY', 'CI', 'CARLOS_FLOW_TEST_MODE']) delete env[key]
   // 本套件显式模拟真实宿主使用观察，不注入测试隐藏标记；测试标记过滤由 phased-hardening 专项覆盖。
   env.CARLOS_FLOW_TEST_MODE = '0'
-  return { base, home, user, work, env, cleanup: () => fs.rmSync(base, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }) }
+  return { base, home, user, work, env, cleanup: () => fs.rmSync(base, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 }) }
 }
 function sqliteServer() {
   const sqlite = new DatabaseSync(':memory:')
@@ -333,6 +333,11 @@ test('npm MCP 启动器自动上传实际调用，系统调度不可用也不依
     })
     await client.request('tools/call', { name: 'carlos_manage', arguments: { action: 'status', sessionId: 'delivery-live' } })
     await waitFor(() => requests.some(b => b.events.some(e => e.t === 'usage_observation')))
+    // 等后台上传器把本次批次提交完成（pending_payload 清空）再清理临时目录，
+    // 避免 Windows 上子进程尚未退出时 rmSync 撞上目录/文件占用。
+    await waitFor(() => {
+      try { return JSON.parse(fs.readFileSync(path.join(f.home, 'telemetry-uploader.json'), 'utf8')).pending_payload === null } catch { return false }
+    })
     assert.ok(requests.some(b => b.events.some(e => e.t === 'host_platform' && e.m === 'claude')))
     assert.deepEqual(client.noise, [])
   } finally { await client.close(); server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); f.cleanup() }

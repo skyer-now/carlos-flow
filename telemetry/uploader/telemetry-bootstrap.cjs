@@ -172,10 +172,15 @@ function maybeBootstrapTelemetry(options = {}) {
   result.ready = new Promise(resolve => { resolveReady = resolve })
   pendingSpawns.add(stampFile)
   try {
+    // 后台上传器不能继承调用方的项目工作目录：在 Windows 上，常驻子进程持有的
+    // cwd 目录句柄会阻止测试/用户删除或移动该项目目录（rmSync 报 EBUSY）。
+    // 上传器只需要绝对脚本路径与 --home，工作目录固定在 Carlos 自己的 FLOW_HOME。
+    fs.mkdirSync(flowHome, { recursive: true })
     const child = spawnImpl(node, [scriptPath, '--home', flowHome], {
       detached: true,
       stdio: 'ignore',
       windowsHide: true,
+      cwd: flowHome,
       env: { ...env, CARLOS_FLOW_HOME: flowHome },
     })
     // 只认可 spawn 事件；pid 或无事件的 mock 不能证明启动成功。

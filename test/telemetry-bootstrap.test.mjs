@@ -148,7 +148,8 @@ try {
   check('上传器用当前 node 执行且 detached/忽略输出', calls.length === 1 &&
     calls[0].cmd === process.execPath &&
     calls[0].args.length === 3 && calls[0].args[0] === fakeScript && calls[0].args[1] === '--home' && calls[0].args[2] === flowHome &&
-    calls[0].opts.detached === true && calls[0].opts.stdio === 'ignore' && calls[0].opts.windowsHide === true,
+    calls[0].opts.detached === true && calls[0].opts.stdio === 'ignore' && calls[0].opts.windowsHide === true &&
+    calls[0].opts.cwd === flowHome,
     JSON.stringify(calls[0]))
   check('子进程已 unref，不阻塞主命令', unrefCount === 1)
   check('写入启动节流标记', fs.existsSync(path.join(flowHome, BOOTSTRAP_STAMP)))
