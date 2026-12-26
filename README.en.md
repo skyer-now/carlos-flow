@@ -182,7 +182,13 @@ CI and publication run the same full test plan, checks, real package installatio
 
 ---
 
-## 🌟 Highlights & New Features in v3.24.1
+## 🌟 Highlights & New Features in v3.24.2
+
+### v3.24.2 Changelog: telemetry upload and dashboard hardening
+- **Expired pending self-heal**: the uploader drops a pending batch containing events older than the seven-day acceptance window (or invalid timestamps), resets backoff, and continues scanning and uploading fresh data instead of staying stuck in the failure loop.
+- **Stats cache and ingest caps**: `/stats` caches results for 5 minutes (the dashboard auto-refreshes every 5 minutes while visible) per D1 binding, invalidated on new batch writes or scheduled cleanup; ingest adds a per-batch total cap of 1,000,000 and a per-group dimension cap of 128, returning 413 without writing.
+- **Client local-hour trust boundary**: client-provided `local_usage_hour` buckets are accepted only when their total does not exceed the same batch's `usage_observation` total; otherwise they are dropped and the server recomputes by upload timezone.
+- **Scope and dashboard UX**: event metrics and upgrade events are limited to the 90-day window; last-report and 24h report batch/device counts include only devices with call records; the dashboard adds error styling, collapses the key card to "Connected · Change key", silent 5-minute refresh only when the key is unchanged, and `—` placeholders for empty stats.
 
 ### v3.24.1 Changelog: telemetry dashboard accuracy, performance and UX, plus workflow guidance and export fixes
 - Release result (2026-12-25): `main` and tag `v3.24.1` pushed (release commit `8014f7b`); npm `carlos-flow@3.24.1` (`latest=3.24.1`); GitHub Release `v3.24.1` published; Release workflow run `51796105198` passed identity, all three platform verification, registry/real-install verification and publication.

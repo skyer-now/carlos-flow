@@ -30,7 +30,10 @@ export const REVIEWED_MIGRATIONS = Object.freeze({
   'test/cindy-activation-resume.mjs': { before: 'c6645cd28d108324261f660af3a5a1b83eabad39a750fc03fa32fec7538bff52', after: 'd674534df82ccc3707ac16de313ad78f8d953a2b9349f45e1ebb4490c1f9c27a' },
   'test/insights-host-receipt.test.mjs': { before: '532a9b0c58cce05ccff675bcf15072470dfdd8fbd5b1e7d09afee0324b46a3c7', after: 'fa5d1e13f5b11eec51d87ca7aea1398b807a1e45e68f9cecaf59e1a2ce907111' },
   // 2026-12-19：移除测试源码中残留的旧看板密钥字面量，改为断言部署模板占位符与禁止密钥赋值（旧迁移摘要已被本次复核覆盖）。
-  'test/telemetry-worker-auth.test.mjs': { before: 'fb39d211165ad3b431d5986c3ea7b391544a211b5009c501b41551aa47b60b71', after: '6316855dbfd271099cc668cf38f92bec652e31d87af9741542d78c52d5ce4347' },
+  // 2026-12-26（v3.24.2）：近 24h 上报批次口径收紧为「仅计有调用设备」，期望值 3→2 并补充 devices_24h===1 断言；同时新增客户端本地小时采信边界与单批总量/维度硬上限回归。
+  'test/telemetry-worker-auth.test.mjs': { before: '656950f7e369fc963a8da7cc470bc4b6c0bb84decdf2a98fa5e6b85b73eaea26', after: '4d8a409a975e8cc5a3e19d9fb6dec7401593603fdf48f48bd68e6c691087e296' },
+  // 2026-12-26（v3.24.2）：过期 pending 由「标记 expired_unknown 并保留原批次」迁移为「自动丢弃旧批次并继续扫描新数据」；断言改为旧批次不得再发送、仅发送新事件、pending_payload 置空、状态查询 pending=false，并新增过期丢弃后继续上报回归。
+  'test/telemetry-delivery.test.mjs': { before: 'd58dca1549ea325348e6a393b85c45c3884b48634cb76ee6e72f3ec26f13f38d', after: '814d738d0555a9202506372867dd57ae0cfbd60e494aabd053964abbb1268c84' },
   // v3.15.0：审查移除 OpenCode 快捷选择/跨会话绑定测试，替换为纯文本提示、占位卡不阻断唯一活跃卡、活跃项目不建占位卡与旧绑定表忽略回归（上面其余断言保留）。
   // v3.15.0 后契约对齐：flow_trigger_check 新增 opencodeHost；claim 无卡补 next；flow_audit 全局读取不参与按项目兜底（本轮有意迁移，上面逐项复核）。
   // v3.17.0：新增 flow_report（工作流报告）并扩展为 29 底层/33 工具，契约计数同步更新。

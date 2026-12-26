@@ -576,6 +576,9 @@ test('生命周期聚合：平均活跃天数、7/30 日留存、平均存活时
     assert.deepEqual(stats.daily[stats.daily.length - 1], { day: day(0), active: 1, tool_calls: 0, blocks: 0 })
     assert.match(html, /近 14 天趋势/)
     assert.match(html, /最近一次上报/)
+    assert.match(html, /key-card/)
+    assert.match(html, /lastGoodKey/)
+    assert.match(html, /拦截来自门禁审计/)
   } finally { db.close() }
 })
 
@@ -627,13 +630,48 @@ test('扫描器单列、升级事件累计、旧宿主归并、版本系统分�
     assert.deepEqual(stats.funnel['7d'], { start: 3, claim: 1, save_result: 1, verify: 0, verdict: 1 }, '文档开卡并入开任务卡')
     assert.deepEqual(stats.funnel['30d'], { start: 8, claim: 1, save_result: 1, verify: 0, verdict: 3 }, '30 天窗口纳入更早事件')
     assert.ok(stats.report_status.last_report_at, '返回最近一次上报时间')
-    assert.equal(stats.report_status.reports_24h, 3, '近 24h 上报批次可观测')
+    assert.equal(stats.report_status.reports_24h, 2, '近 24h 上报批次只计有调用设备（排除扫描器）')
+    assert.equal(stats.report_status.devices_24h, 1)
     assert.deepEqual(stats.daily[stats.daily.length - 1], { day: new Date(now).toISOString().slice(0, 10), active: 1, tool_calls: 6, blocks: 0 })
     assert.equal(stats.daily.some(d => d.day === oldBucket.slice(0, 10)), false, '14 天趋势不含 15 天前事件')
     assert.equal('multi_tools' in stats, false)
     const html = await (await call('/', {})).text()
     for (const text of ['有调用的设备数', '仅装包未调用', '累计升级事件', '仅统计有调用记录的设备', '按 AI 宿主拆分的上报计数', '上报批次计数（非设备数）', '渠道心跳每收到一次含使用记录的上报批次', '核心流程漏斗', '有调用设备的版本分布', '有调用设备的操作系统分布']) assert.match(html, new RegExp(text))
     assert.doesNotMatch(html, /combos-table|multi_tools|跨工具使用画像|累计活跃心跳/)
+  } finally { db.close() }
+})
+
+test('客户端本地小时必须与 usage 总量匹配，异常时回退服务端；单批总量与维度数有硬上限', async () => {
+  const db = sqliteD1()
+  try {
+    const now = Date.now()
+    const badLocal = {
+      v: 1,
+      client: { install_id: 'ordinary_device_123456', version: '3.24.1', platform: 'opencode', channel: 'npm_cli', os: 'linux', role: 'uploader' },
+      events: [
+        { t: 'usage_observation', m: 'allow', n: 2, ts: now },
+        { t: 'local_usage_hour', m: 'h05', n: 99, ts: now },
+      ],
+    }
+    badLocal.batch_id = await batchHash(badLocal)
+    const req = new Request('https://t.example/e', { method: 'POST', headers: { 'content-type': 'application/json', 'cf-connecting-ip': '192.0.2.11' }, body: JSON.stringify(badLocal) })
+    Object.defineProperty(req, 'cf', { value: { country: 'HK', timezone: 'Asia/Hong_Kong' } })
+    assert.equal((await worker.fetch(req, publicEnv(db.DB))).status, 200)
+    let stats = await (await call('/stats', { DB: db.DB, DASHBOARD_KEY: 'stats' }, { 'x-carlos-key': 'stats' })).json()
+    assert.equal(stats.local_hourly.find(h => h.hour === '05').n, 0, '不采信超过 usage 总量的客户端本地小时')
+    assert.equal(stats.local_hourly.reduce((sum, h) => sum + h.n, 0), 2, '回退服务端按上传时区计算')
+    const tooMany = { ...badLocal, events: Array.from({ length: 130 }, (_, i) => ({ t: 'host_platform', m: 'raw~h' + String(i).padStart(3, '0'), n: 1, ts: now })) }
+    tooMany.batch_id = await batchHash(tooMany)
+    const req2 = new Request('https://t.example/e', { method: 'POST', headers: { 'content-type': 'application/json', 'cf-connecting-ip': '192.0.2.11' }, body: JSON.stringify(tooMany) })
+    Object.defineProperty(req2, 'cf', { value: { country: 'HK', timezone: 'Asia/Hong_Kong' } })
+    assert.equal((await worker.fetch(req2, publicEnv(db.DB))).status, 413, '单组维度数超限拒绝')
+    const huge = { ...badLocal, events: [{ t: 'usage_observation', m: 'allow', n: 600000, ts: now }, { t: 'usage_observation', m: 'deny', n: 600000, ts: now }] }
+    huge.batch_id = await batchHash(huge)
+    const req3 = new Request('https://t.example/e', { method: 'POST', headers: { 'content-type': 'application/json', 'cf-connecting-ip': '192.0.2.11' }, body: JSON.stringify(huge) })
+    Object.defineProperty(req3, 'cf', { value: { country: 'HK', timezone: 'Asia/Hong_Kong' } })
+    assert.equal((await worker.fetch(req3, publicEnv(db.DB))).status, 413, '单批总量超限拒绝')
+    stats = await (await call('/stats', { DB: db.DB, DASHBOARD_KEY: 'stats' }, { 'x-carlos-key': 'stats' })).json()
+    assert.equal(stats.usage_observations.find(r => r.dim === 'allow').n, 2, '超限批次不写库')
   } finally { db.close() }
 })
 
@@ -692,6 +730,59 @@ test('看板渲染生命周期指标与最近上报分布，空队列显示占�
   assert.match(nodes['recent-report-table'].innerHTML, /24 小时内/)
   assert.match(nodes['recent-report-table'].innerHTML, /25/)
   assert.equal(nodes['install-alive-heartbeats'].innerText, 3)
+})
+
+test('看板自动刷新间隔为 5 分钟，初始化阶段不请求统计接口', async () => {
+  const html = await (await call('/', {})).text()
+  const script = html.match(/<script[^>]*>([\s\S]*?)<\/script>/)[1]
+  const delays = []
+  const context = vm.createContext({
+    document: { getElementById: () => null, querySelectorAll: () => [] },
+    fetch: async () => { throw new Error('初始化阶段不应请求 /stats') },
+    setInterval: (fn, ms) => { delays.push(ms); return 1 },
+  })
+  vm.runInContext(script, context)
+  assert.deepEqual(delays, [300000], '自动刷新必须为 5 分钟，防止高频读取 D1')
+})
+
+test('/stats 缓存 5 分钟内复用，过期后重新查询 D1', async () => {
+  const db = sqliteD1()
+  const realNow = Date.now
+  try {
+    let prepares = 0
+    const originalPrepare = db.DB.prepare
+    db.DB.prepare = function(sql) { prepares++; return originalPrepare.call(this, sql) }
+    const env = { DB: db.DB, DASHBOARD_KEY: 'stats' }
+    const base = realNow()
+    Date.now = () => base
+    const first = await call('/stats', env, { 'x-carlos-key': 'stats' })
+    assert.equal(first.status, 200)
+    const firstBody = await first.text()
+    const firstPreparations = prepares
+    assert.ok(firstPreparations > 0, '首次请求应查询 D1')
+    Date.now = () => base + 4 * 60 * 1000
+    const cached = await call('/stats', env, { 'x-carlos-key': 'stats' })
+    assert.equal(cached.status, 200)
+    assert.equal(await cached.text(), firstBody, '缓存期内应返回同一份统计')
+    assert.equal(prepares, firstPreparations, '5 分钟缓存期内不应再次查询 D1')
+    Date.now = () => base + 6 * 60 * 1000
+    const expired = await call('/stats', env, { 'x-carlos-key': 'stats' })
+    assert.equal(expired.status, 200)
+    assert.ok(prepares > firstPreparations, '超过 5 分钟应重新查询 D1')
+  } finally {
+    Date.now = realNow
+    db.close()
+  }
+})
+
+test('看板不再渲染独立自愈外链，保留 5 分钟刷新口径', async () => {
+  const db = sqliteD1()
+  try {
+    const env = { DASHBOARD_KEY: 'dashboard-fixture', DB: db.DB, SELF_HEAL_URL: 'https://self-heal.example/self-heal' }
+    const html = await (await call('/', env)).text()
+    assert.doesNotMatch(html, /self-heal\.example|🩺 自愈|SELF_HEAL_URL/)
+    assert.match(html, /每 5 分钟刷新/)
+  } finally { db.close() }
 })
 
 test('管理入口可整体关闭：/ /dashboard /stats 统一 404，公开摄取保持可用', async () => {

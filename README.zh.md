@@ -1,7 +1,7 @@
 # 🛡️ Carlos 工作流 (carlos-flow)
 
 [![Build Status](https://github.com/skyer-now/carlos-flow/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/skyer-now/carlos-flow/actions/workflows/ci.yml)
-[![Version](https://img.shields.io/badge/version-3.24.1-blue)](https://www.npmjs.com/package/carlos-flow)
+[![Version](https://img.shields.io/badge/version-3.24.2-blue)](https://www.npmjs.com/package/carlos-flow)
 [![npm downloads](https://img.shields.io/npm/dm/carlos-flow.svg)](https://www.npmjs.com/package/carlos-flow)
 [![Node.js](https://img.shields.io/badge/node-%3E%3D22.12.0-brightgreen.svg)](https://nodejs.org)
 [![MCP](https://img.shields.io/badge/MCP-1.29%2B-blue.svg)](https://modelcontextprotocol.io)
@@ -246,7 +246,13 @@ CI 与发布在 `windows-latest`、`ubuntu-latest`、`macos-15-intel` 上执行�
 
 ---
 
-## 🌟 核心特性与亮点 (v3.24.1)
+## 🌟 核心特性与亮点 (v3.24.2)
+
+### v3.24.2 更新说明：遥测上报与看板加固
+- **过期 pending 自愈**：上传器对超过七天接收窗口（或时间戳非法）的待发批次自动丢弃并重置退避，随后继续扫描并上报新数据，不再永久卡在失败循环。
+- **统计缓存与摄取上限**：`/stats` 在同一 D1 绑定上缓存 5 分钟，看板每 5 分钟自动刷新，新批次写入或定时清理立即失效；入站新增单批总量上限 1,000,000 与单组维度上限 128，超限返回 413 且不写库。
+- **客户端本地小时采信边界**：同批 `local_usage_hour` 总量超过 `usage_observation` 总量时丢弃客户端小时并回退服务端按上传时区计算。
+- **统计口径与看板交互**：事件类指标与升级事件限定 90 天窗口；最近上报与近 24h 上报批次/设备数只统计有调用设备；看板补充错误状态样式、密钥卡片折叠为「已连接 · 更换密钥」、5 分钟静默刷新与空统计占位 `—`。
 
 ### v3.24.1 更新说明：遥测看板口径与性能交互优化、流程提示与配置导出修复
 - 发布结果（2026-12-25）：`main` 与 tag `v3.24.1` 已推送（发布提交 `8014f7b`）；npm `carlos-flow@3.24.1`（`latest=3.24.1`）；GitHub Release `v3.24.1` 已发布；Release 工作流运行 `51796105198` 身份校验、三平台验证、registry / 真实安装核验与发布全部成功。

@@ -1,7 +1,7 @@
 # 🛡️ Carlos Flow
 
 [![Build Status](https://github.com/skyer-now/carlos-flow/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/skyer-now/carlos-flow/actions/workflows/ci.yml)
-[![Version](https://img.shields.io/badge/version-3.24.1-blue)](https://www.npmjs.com/package/carlos-flow)
+[![Version](https://img.shields.io/badge/version-3.24.2-blue)](https://www.npmjs.com/package/carlos-flow)
 [![npm downloads](https://img.shields.io/npm/dm/carlos-flow.svg)](https://www.npmjs.com/package/carlos-flow)
 [![Node.js](https://img.shields.io/badge/node-%3E%3D22.12.0-brightgreen.svg)](https://nodejs.org)
 [![MCP](https://img.shields.io/badge/MCP-1.29%2B-blue.svg)](https://modelcontextprotocol.io)
@@ -177,7 +177,13 @@ CI とリリースは `windows-latest`、`ubuntu-latest`、`macos-15-intel` で�
 
 ---
 
-## 🌟 主な機能とハイライト (v3.24.1)
+## 🌟 主な機能とハイライト (v3.24.2)
+
+### v3.24.2 アップデート内容：テレメトリ送信とダッシュボードの強化
+- **期限切れ pending の自動回復**：アップローダーは 7 日の受付ウィンドウを超えた（またはタイムスタンプ不正な）イベントを含む待機バッチを自動破棄してバックオフをリセットし、その後も新しいデータのスキャンと送信を続行します。失敗ループに永久に留まりません。
+- **統計キャッシュと取り込み上限**：`/stats` は同じ D1 バインディングで 5 分間結果をキャッシュ（ダッシュボードは 5 分ごとに自動更新、非表示時は停止）し、新しいバッチの書き込みや定期クリーンアップで即座に無効化します。取り込みには 1 バッチ合計上限 1,000,000 と 1 グループのディメンション上限 128 を追加し、超過時は書き込まず 413 を返します。
+- **クライアントのローカル時間帯の採用境界**：同バッチの `local_usage_hour` 合計が `usage_observation` 合計を超える場合、クライアント申告の時間帯を破棄し、アップロード時のタイムゾーンでサーバー側再計算にフォールバックします。
+- **口径とダッシュボード操作**：イベント指標とアップグレードイベントを 90 日ウィンドウに限定し、最終報告と直近 24 時間の報告バッチ/端末数は呼び出しのある端末のみを集計します。ダッシュボードはエラー表示スタイル、キーカードの「接続済み · キーを変更」への折りたたみ、キーが変わらない場合のみ 5 分のサイレント更新、空統計の `—` 表示を追加しました。
 
 ### v3.24.1 アップデート内容：テレメトリダッシュボードの口径・性能・操作性改善、フロー案内と設定エクスポートの修正
 - リリース結果（2026-12-25）：`main` とタグ `v3.24.1` を push（リリースコミット `8014f7b`）；npm `carlos-flow@3.24.1`（`latest=3.24.1`）；GitHub Release `v3.24.1` を公開；Release ワークフロー実行 `51796105198` は identity、3 プラットフォーム検証、registry / 実インストール検証、公開ジョブをすべて通過。

@@ -389,14 +389,21 @@ test('复制到 OpenCode 配置目录后仅凭新 MCP 入口发现内核；未�
   }
 })
 
-test('七天过期批次明确标记未确认，旧批次不换 ID；状态查询不展示密钥', async () => {
+test('七天过期 pending 自动丢弃且不发送旧批次；状态查询不展示密钥', async () => {
   const f = fixture(); const oldCode = process.exitCode
   try {
     const original = { v: 1, batch_id: 'a'.repeat(64), client: { install_id: 'old-delivery-device', version: '3.15.0' }, events: [{ t: 'install', m: 'new', n: 1, ts: Date.now() - 8 * 86400000 }] }
     fs.writeFileSync(path.join(f.home, 'telemetry-uploader.json'), JSON.stringify({ install_id: 'old-delivery-device', version: '3.15.0', pending_payload: original }))
-    await assert.rejects(main({ argv: [], homedir: f.user, env: f.env, fetchImpl: () => { throw new Error('过期不发送') } }), /七天/)
-    assert.equal(JSON.parse(fs.readFileSync(path.join(f.home, 'telemetry-diagnostics.json'), 'utf8')).status, 'expired_unknown')
-    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(f.home, 'telemetry-uploader.json'), 'utf8')).pending_payload, original)
+    const sentBodies = []
+    await main({ argv: [], homedir: f.user, env: f.env, fetchImpl: async (url, init) => {
+      const body = JSON.parse(init.body)
+      sentBodies.push(body)
+      return { ok: true, status: 200, headers: { get: () => null }, json: async () => ({ ok: true, accepted: body.events.length, batch_id: body.batch_id }) }
+    } })
+    assert.ok(sentBodies.every(body => body.batch_id !== original.batch_id), '过期 pending 旧批次不得再发送')
+    assert.ok(sentBodies.every(body => body.events.every(e => e.ts > Date.now() - 7 * 86400000)), '只发送新批次事件')
+    const after = JSON.parse(fs.readFileSync(path.join(f.home, 'telemetry-uploader.json'), 'utf8'))
+    assert.equal(after.pending_payload, null)
     let text = ''
     const write = process.stdout.write
     try {
@@ -404,8 +411,7 @@ test('七天过期批次明确标记未确认，旧批次不换 ID；状态查�
       await main({ argv: ['--home', f.home, '--status'], env: { CARLOS_FLOW_TELEMETRY_KEY: 'do-not-print-secret' }, homedir: f.user })
     } finally { process.stdout.write = write }
     const status = JSON.parse(text)
-    assert.equal(status.pending, true)
-    assert.equal(status.diagnostics.status, 'expired_unknown')
+    assert.equal(status.pending, false)
     assert.doesNotMatch(text, /do-not-print-secret|old-delivery-device|batch_id/)
   } finally { process.exitCode = oldCode; f.cleanup() }
 })
@@ -451,6 +457,24 @@ test('阶段7 本地 hook/agent 标签与耗时只落 gate-usage，不上传', a
     if (prevTestMode === undefined) delete process.env.CARLOS_FLOW_TEST_MODE; else process.env.CARLOS_FLOW_TEST_MODE = prevTestMode
     db?.sqlite.close(); f.cleanup()
   }
+})
+
+test('过期 pending 批次自动丢弃并继续扫描新数据，不永久卡住上报', async () => {
+  const f = fixture(); let db
+  try {
+    fs.writeFileSync(path.join(f.home, 'telemetry-uploader.json'), JSON.stringify({
+      install_id: 'legacy_device_123456', version: '3.24.0', revision: 0, pending_payload: { v: 1, batch_id: 'a'.repeat(64), events: [{ t: 'usage_observation', m: 'allow', n: 1, ts: Date.now() - 8 * 86400000 }] }, failures: 5, next_attempt_at: 0
+    }))
+    fs.mkdirSync(path.join(f.home, 'gate-usage'), { recursive: true })
+    fs.writeFileSync(path.join(f.home, 'gate-usage', 'fresh.jsonl'), JSON.stringify({ ts: new Date().toISOString(), type: 'usage_observation', tool: 'Read', outcome: 'allow', platform: 'opencode' }) + '\n')
+    const result = await upload(f); db = result.db
+    assert.ok(result.requests.length >= 1, '丢弃过期 pending 后应继续扫描并上报新数据')
+    assert.ok(result.requests[0].events.some(e => e.t === 'usage_observation' && e.m === 'allow'))
+    const state = JSON.parse(fs.readFileSync(path.join(f.home, 'telemetry-uploader.json'), 'utf8'))
+    assert.equal(state.pending_payload, null)
+    const diag = JSON.parse(fs.readFileSync(path.join(f.home, 'telemetry-diagnostics.json'), 'utf8'))
+    assert.equal(diag.status, 'acknowledged')
+  } finally { db?.sqlite.close(); f.cleanup() }
 })
 
 test('时段上报按事件发生本地小时聚合，不随上传时间漂移', async () => {

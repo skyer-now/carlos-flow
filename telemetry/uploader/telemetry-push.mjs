@@ -656,6 +656,17 @@ async function main(options = {}) {
   const beforeScan = readPreferences(home)
   if (beforeScan.disabled || beforeScan.generation !== prefs.generation) return
   let state = readJson(stateFile) || {}
+  // 待发批次超过七天接收窗口后接收端无法再安全去重；丢弃过期 pending，避免永久卡住后续新数据扫描。
+  const pendingEvents = Array.isArray(state.pending_payload?.events) ? state.pending_payload.events : []
+  const expiredPending = pendingEvents.length > 0 && pendingEvents.some(e => !Number.isFinite(Number(e?.ts)) || Number(e.ts) < Date.now() - 7 * 86400000)
+  if (expiredPending && !dryRun) {
+    diagnostics(home, { status: 'expired_pending_dropped', pending_events: pendingEvents.length })
+    const dropped = commitUploadState(home, stateFile, prefs.generation, state.revision || 0, {
+      ...state, pending_payload: null, pending_counters: {}, pending_days: [], failures: 0, next_attempt_at: 0
+    })
+    if (!dropped) return
+    state = dropped
+  }
   if (!dryRun && Number(state.next_attempt_at) > Date.now()) {
     diagnostics(home, { status: 'backoff', pending_events: state.pending_payload?.events?.length || 0, next_attempt_at: state.next_attempt_at })
     process.stdout.write('[carlos-telemetry] 仍在退避窗口，本次不扫描、不联网。\n')

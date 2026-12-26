@@ -2,6 +2,9 @@
 export const MAX_BYTES = 256 * 1024;
 export const MAX_EVENTS = 500;
 export const MAX_COUNT = 1_000_000_000;
+// 单批总量与单组维度数硬上限：旧客户端正常计数远低于阈值，用于防止单批污染 90 天窗口或膨胀 dim_json。
+export const MAX_BATCH_TOTAL = 1_000_000;
+export const MAX_DIMS_PER_GROUP = 128;
 export const DAY_MS = 86400000;
 export const RETRY_WINDOW_MS = 7 * DAY_MS;
 export const PLATFORMS = new Set(['unknown', 'cli', 'cindy', 'workbuddy', 'claude', 'codex', 'cursor', 'kimi', 'opencode', 'vscode', 'windsurf', 'gemini', 'cline', 'trae', 'qoder', 'copilot', 'kilo', 'roo', 'aider', 'zed', 'antigravity']);
@@ -96,10 +99,13 @@ export async function readEnvelope(request, now = Date.now()) {
   if (body.events.length > MAX_EVENTS) throw new IngestError('too many events', 413);
   const groups = new Map();
   const days = new Set();
+  let batchTotal = 0;
   for (const ev of body.events) {
     fields(ev, ['t', 'm', 'n', 'ts', 'd']);
     if (typeof ev.t !== 'string' || typeof ev.m !== 'string' || !isValidDimension(ev.t, ev.m) || !/^[a-z0-9_~:-]{1,64}$/.test(ev.m)) throw new IngestError('invalid event enum');
     if (!Number.isSafeInteger(ev.n) || ev.n < 1 || ev.n > MAX_COUNT) throw new IngestError('invalid count');
+    batchTotal += ev.n;
+    if (!Number.isSafeInteger(batchTotal) || batchTotal > MAX_BATCH_TOTAL) throw new IngestError('batch count too large', 413);
     if (!Number.isSafeInteger(ev.ts) || ev.ts < now - RETRY_WINDOW_MS || ev.ts > now + 300000) throw new IngestError('invalid timestamp');
     if ('d' in ev) {
       if (ev.t !== 'heartbeat' || ev.m !== 'day' || ev.n !== 1 || typeof ev.d !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(ev.d)) throw new IngestError('invalid active day');
@@ -113,6 +119,7 @@ export async function readEnvelope(request, now = Date.now()) {
     if (!groups.has(key)) groups.set(key, { bucket, metric: ev.t, dims: {}, total: 0 });
     const g = groups.get(key);
     const storedDim = ev.t === 'heartbeat' && ev.m === 'day' ? 'day~' + c.channel : ev.m;
+    if (!Object.hasOwn(g.dims, storedDim) && Object.keys(g.dims).length >= MAX_DIMS_PER_GROUP) throw new IngestError('too many dimensions', 413);
     g.dims[storedDim] = (g.dims[storedDim] || 0) + ev.n;
     g.total += ev.n;
     if (!Number.isSafeInteger(g.total) || g.total > MAX_COUNT) throw new IngestError('aggregate too large');
