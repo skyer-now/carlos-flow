@@ -14,6 +14,7 @@ import os from "node:os";
 import { PID_DIR, pidFile, PID_FILE_RE } from "../src/bridge-pid.js";
 import { FAILSAFE_PERMISSION } from "../src/judge/failsafe.js";
 import telemetryBootstrap from "../telemetry/uploader/telemetry-bootstrap.cjs";
+import { inspectRuntimeHealth } from "../src/runtime-health.js";
 
 // 状态/审计根目录默认值：与 src/state.js 的 FLOW_HOME 保持一致（跨平台）
 const DEFAULT_FLOW_HOME = join(os.homedir(), ".carlos-flow");
@@ -902,6 +903,7 @@ if (toolName === "restore") {
 
 if (toolName === "doctor") {
   const isJson = process.argv.includes("--json");
+  const withRuntime = process.argv.includes("--runtime");
   const home = resolve(os.homedir());
   const report = {
     carlos_root: ROOT_ABS,
@@ -1289,6 +1291,11 @@ if (toolName === "doctor") {
     );
   }
 
+  if (withRuntime) {
+    // 只读运行时体检：不写文件、不建目录、不删锁；只查明确列出的 Carlos 路径。
+    report.runtime = inspectRuntimeHealth({ cwd: process.cwd() });
+  }
+
   if (isJson) {
     console.log(JSON.stringify(report, null, 2));
   } else {
@@ -1320,12 +1327,24 @@ if (toolName === "doctor") {
       }
       console.log("");
     }
+    if (report.runtime) {
+      console.log("[运行时体检]");
+      console.log(`  状态: ${report.runtime.ok ? "通过（无错误）" : "发现错误"}；错误 ${report.runtime.summary.errors}，提醒 ${report.runtime.summary.warnings}`);
+      for (const f of report.runtime.findings) {
+        console.log(`  ${f.severity === "error" ? "❌" : "⚠️"}  [${f.code}] ${f.path || ""} ${f.message}`);
+        if (f.hint) console.log(`      ${f.hint}`);
+      }
+      if (report.runtime.findings.length === 0) console.log("  未发现需要处理的问题。");
+      console.log("");
+    }
     if (report.warnings && report.warnings.length) {
       console.log("[需要注意]");
       for (const w of report.warnings) console.log(`  ⚠️  ${w}`);
       console.log("");
     }
-    console.log("提示：本命令仅做纯只读配置盘点，不执行网络请求或写入测试。");
+    console.log(report.runtime
+      ? "提示：本命令仅做纯只读盘点与运行时体检，不执行网络请求、修复动作或文件写入。"
+      : "提示：本命令仅做纯只读配置盘点，不执行网络请求或写入测试。");
   }
   process.exit(0);
 }
@@ -1437,7 +1456,7 @@ const USAGE = `用法: carlos-flow <工具名> [json参数] | --key=value 扁平
 
 常用命令：
   carlos-flow init --target opencode|claude-code|kimi|cursor|cline|vscode|claude|generic|...
-  carlos-flow doctor [--json]          盘点宿主配置与多份安装副本
+  carlos-flow doctor [--json] [--runtime]  盘点宿主配置与多份安装副本；--runtime 追加只读运行时体检
   carlos-flow uninstall --commands [--target claude-code|opencode|all]  卸载 Carlos 托管的 /carlos-report 命令文件
   carlos-flow prune [--apply] [--older-than N] [--backups-only|--sessions-only]  归档陈旧终态会话、备份去重
   carlos-flow prune --test-residuals [--apply] [--older-than N] [--prefix p]  清理测试残留会话（原 clean，默认只列不删）

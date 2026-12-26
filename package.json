@@ -138,7 +138,8 @@
     "test:flow-cards": "node --test test/main-flow-cards.test.mjs",
     "test:opencode-notice": "node --test test/opencode-notice.test.mjs",
     "test:insights-acceptance": "node test/insights-acceptance.mjs",
-    "verify:insights-evidence": "node scripts/verify-insights-evidence.mjs"
+    "verify:insights-evidence": "node scripts/verify-insights-evidence.mjs",
+    "test:doctor-runtime": "node --test test/doctor-runtime.test.mjs"
   },
   "keywords": [
     "carlos",
