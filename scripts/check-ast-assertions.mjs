@@ -38,8 +38,8 @@ export const REVIEWED_MIGRATIONS = Object.freeze({
   // v3.15.0 后契约对齐：flow_trigger_check 新增 opencodeHost；claim 无卡补 next；flow_audit 全局读取不参与按项目兜底（本轮有意迁移，上面逐项复核）。
   // v3.17.0：新增 flow_report（工作流报告）并扩展为 29 底层/33 工具，契约计数同步更新。
   'test/handler-parity.mjs': { before: '3e9c95bb2ba8714e52a4ffb3081755f6aca9b2a447fb0b127285437e47f8fe83', after: '244221d07b340b4c56a1ecbdc1178de17b4082db749528583c038ff0065f11ec' },
-  // v3.19 后：自动开卡提示收敛为仅“Carlos 已启用”，移除冗余流程/待补字段说明；断言迁移为不包含状态/补齐说明。
-  'test/opencode-notice.test.mjs': { before: '6083bede9e8d6bb9a222888920c3e26fed8f0437bf01fc46511397e8e2207a53', after: '6d6701bb13413ef488c080a573cc42bb60a6123603d38fee3091d92605ab17d4' },
+  // v3.24.4：OpenCode 提示通道由 session.context 系统提示迁移到 session.synthetic；断言改为校验 synthetic 送达、系统提示不变、检查点未处理提醒只留在待审清单。
+  'test/opencode-notice.test.mjs': { before: 'e2a6fb5ee0af9016c07ebf28555f9e6ae4f6ce0928ac28ae50857334c2f0eadd', after: '0066dd890ac475763edacc2b3de439a06b150c439eed0d2bab2fd40b9b9bf765' },
   // 修订方案五项缺口：Doctor 静态盘点由“已生效”迁移为“未验证”，新增校验失败/备份回收/测试标记隔离回归。
   'test/phased-hardening.test.mjs': { before: 'd77942c479af489c045eb2e1aeb0e92afb1694b8da7d2a754ced450120786fd9', after: '65b04e2e2f129d84d417d00809d2e28e112777d26e667b560793938dfea85dca' },
   // v3.16.0：新增 flow_task_handbook（B10）并扩展门面到 28 个底层能力/32 个工具，测试计数同步更新。

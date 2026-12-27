@@ -306,46 +306,36 @@ function loadCore() {
   return corePromise;
 }
 
-// 系统上下文回执：OpenCode 2.4.2 插件上下文没有 toast/synthetic 对外提示；
-// 改为在下一次 context 钩子里把提示作为系统信息交给模型，不改写用户原话、不冒充用户消息。
-const pendingNotices = new Map();
-const NOTICE_TTL_MS = 5 * 60 * 1000;
-function queueSystemNotice(sid, text) {
-  if (!sid || !text) return;
-  const now = Date.now();
-  for (const [key, value] of pendingNotices) {
-    if (!value || now - value.ts > NOTICE_TTL_MS) pendingNotices.delete(key);
+// 提示通道：不再改动 session.hook("context") 的 system 提示（插入/撤除都会使整段提示缓存失效），
+// 统一走 session.synthetic 追加一条带来源标记的提示消息；只在模式切换等少量事件使用。
+async function sendSyntheticNotice(target, sid, text, description) {
+  const session = target && target.session ? target.session : target;
+  if (!sid || !text || !session || typeof session.synthetic !== "function") return false;
+  try {
+    await session.synthetic({
+      sessionID: sid,
+      text,
+      description: description || "Carlos 提示",
+      metadata: { source: "carlos-flow-judge" },
+    });
+    return true;
+  } catch (e) {
+    log("发送提示失败", e && e.message);
+    return false;
   }
-  if (pendingNotices.size >= 200 && !pendingNotices.has(sid)) {
-    const first = pendingNotices.keys().next().value;
-    if (first !== undefined) pendingNotices.delete(first);
-  }
-  const existing = pendingNotices.get(sid);
-  const combined = existing && now - existing.ts <= NOTICE_TTL_MS ? existing.text + "\n" + text : text;
-  pendingNotices.set(sid, { text: combined, ts: now });
-}
-function takeSystemNotice(sid) {
-  const entry = pendingNotices.get(sid);
-  if (!entry) return "";
-  pendingNotices.delete(sid);
-  return Date.now() - entry.ts <= NOTICE_TTL_MS ? entry.text : "";
-}
-function systemTextPart(text, source) {
-  return { type: "text", text, metadata: { source: source || "carlos-flow" } };
 }
 function modeNoticeText(modeSwitch) {
   const guide = modeSwitch.mode === "guide";
   const switched = modeSwitch.switched === true;
   if (guide) {
     return switched
-      ? "[Carlos 工作流] 用户刚通过模式口令切换到小白模式，请在回复中简短确认“已切换到小白模式”，不要提及本系统说明。"
-      : "[Carlos 工作流] 用户发送了模式口令，当前已是小白模式，请简短确认“当前已是小白模式”，不要提及本系统说明。";
+      ? "[Carlos 工作流] 已切换到小白模式。请简短确认“已切换到小白模式”，并采用通俗中文、少讲术语、先给结论；不要提及本系统说明。"
+      : "[Carlos 工作流] 当前已是小白模式。请简短确认“当前已是小白模式”，并采用通俗中文、少讲术语、先给结论；不要提及本系统说明。";
   }
   return switched
-    ? "[Carlos 工作流] 用户刚通过模式口令切回专业模式，请在回复中简短确认“已切回专业模式”，不要提及本系统说明。"
-    : "[Carlos 工作流] 用户发送了模式口令，当前已是专业模式，请简短确认“当前已是专业模式”，不要提及本系统说明。";
+    ? "[Carlos 工作流] 已切回专业模式。请简短确认“已切回专业模式”，使用规范工程术语；不要提及本系统说明。"
+    : "[Carlos 工作流] 当前已是专业模式。请简短确认“当前已是专业模式”；不要提及本系统说明。";
 }
-const GUIDE_SYSTEM_TEXT = "[Carlos 工作流] 当前模式：小白模式（guide）。回复使用通俗中文、少讲术语、先给结论。";
 
 function withTimeout(promise, ms) {
   let timer;
@@ -420,12 +410,9 @@ async function handlePrompt(sid, text, cwd, verified, hostContext) {
   }
   log("prompt", sid, "verified=" + (verified === true), r.kind, "strict=" + r.strict);
   if (modeSwitch && modeSwitch.matched && modeSwitch.mode) {
-    queueSystemNotice(sid, modeNoticeText(modeSwitch));
+    await sendSyntheticNotice(hostContext, sid, modeNoticeText(modeSwitch), "Carlos 模式切换");
   }
-  if (r.reminder) {
-    // 不再把提醒拼到用户原话；通过系统上下文一次性交给模型，避免冒充用户消息。
-    queueSystemNotice(sid, "[Carlos 工作流] 上一轮检查点发现的问题尚未处理，请先确认并处理后再继续新的改动。");
-  }
+  // 检查点未处理提醒只保留在会话状态（flow_judge status 可查），不再临时改动系统提示或额外开轮。
 }
 
 async function handleToolBefore(payload, cwd) {
@@ -638,20 +625,6 @@ export default {
         }
         if (evaluateActive) return;
         await guardedToolBefore(cwdOf)(payload);
-      });
-      try { await loadFlowState(); } catch { /* 缺少状态模块：context 只不追加模式行 */ }
-      context.session.hook("context", (ev) => {
-        try {
-          const sid = ev && typeof ev.sessionID === "string" ? ev.sessionID : "";
-          if (!sid || !Array.isArray(ev.system)) return;
-          const pending = takeSystemNotice(sid);
-          if (pending) ev.system.push(systemTextPart(pending, "carlos-flow-judge"));
-          if (!pending && flowStateModule && typeof flowStateModule.loadState === "function") {
-            let mode = "pro";
-            try { const st = flowStateModule.loadState(sid); mode = st && st.mode === "guide" ? "guide" : "pro"; } catch { /* 读不到按专业模式 */ }
-            if (mode === "guide") ev.system.push(systemTextPart(GUIDE_SYSTEM_TEXT, "carlos-flow-judge"));
-          }
-        } catch { /* 系统上下文失败不影响请求 */ }
       });
       context.session.hook("prompt", safe(async (ev) => {
         const prompt = ev && ev.prompt;

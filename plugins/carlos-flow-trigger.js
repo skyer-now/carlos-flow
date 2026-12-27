@@ -279,29 +279,23 @@ async function callTriggerInProcess(serverPath, args) {
   try { return { ok: true, data: JSON.parse(text) }; } catch { return { ok: false, error: "bad json: " + String(text).slice(0, 200) }; }
 }
 
-// 系统上下文回执：OpenCode 2.4.2 插件上下文没有 toast/synthetic 对外提示；
-// 改为在下一次 context 钩子里把提示作为系统信息交给模型，不改写用户原话、不冒充用户消息。
-const pendingNotices = new Map();
-const NOTICE_TTL_MS = 5 * 60 * 1000;
-function queueSystemNotice(sid, text) {
-  if (!sid || !text) return;
-  const now = Date.now();
-  for (const [key, value] of pendingNotices) {
-    if (!value || now - value.ts > NOTICE_TTL_MS) pendingNotices.delete(key);
+// 提示通道：不改动 session.hook("context") 的 system 提示（避免提示缓存整段失效），
+// 统一走 session.synthetic 追加一条带来源标记的提示消息。
+async function sendSyntheticNotice(target, sid, text, description) {
+  const session = target && target.session ? target.session : target;
+  if (!sid || !text || !session || typeof session.synthetic !== "function") return false;
+  try {
+    await session.synthetic({
+      sessionID: sid,
+      text,
+      description: description || "Carlos 提示",
+      metadata: { source: "carlos-flow-trigger" },
+    });
+    return true;
+  } catch (e) {
+    if (DEBUG) console.error("[carlos-flow-trigger] 发送提示失败:", e && e.message ? e.message : e);
+    return false;
   }
-  if (pendingNotices.size >= 200 && !pendingNotices.has(sid)) {
-    const first = pendingNotices.keys().next().value;
-    if (first !== undefined) pendingNotices.delete(first);
-  }
-  const existing = pendingNotices.get(sid);
-  const combined = existing && now - existing.ts <= NOTICE_TTL_MS ? existing.text + "\n" + text : text;
-  pendingNotices.set(sid, { text: combined, ts: now });
-}
-function takeSystemNotice(sid) {
-  const entry = pendingNotices.get(sid);
-  if (!entry) return "";
-  pendingNotices.delete(sid);
-  return Date.now() - entry.ts <= NOTICE_TTL_MS ? entry.text : "";
 }
 function activationNoticeText(sessionId) {
   // 开卡已静默记录在后台；对用户只保留一句“Carlos 已启用”，不再追加流程/补齐字段说明。
@@ -336,12 +330,12 @@ function activeCardsSkipNotice(cards) {
   ].join("\n");
 }
 
-function queueTriggerResultNotice(sessionId, d) {
+async function notifyTriggerResult(context, sessionId, d) {
   if (!d || typeof d !== "object") return;
   if (d.activated) {
-    queueSystemNotice(sessionId, activationNoticeText(sessionId));
+    await sendSyntheticNotice(context, sessionId, activationNoticeText(sessionId), "Carlos 已启用");
   } else if (d.skip_reason === "project_has_active_cards") {
-    queueSystemNotice(sessionId, activeCardsSkipNotice(d.active_cards));
+    await sendSyntheticNotice(context, sessionId, activeCardsSkipNotice(d.active_cards), "Carlos 已有任务卡");
   }
 }
 
@@ -446,7 +440,7 @@ export const CarlosFlowTriggerPlugin = async ({ client, $, worktree, directory }
             `[carlos-flow-trigger] decision=${d.decision} score=${d.score} activated=${d.activated}`
           );
         }
-        queueTriggerResultNotice(sessionId, d);
+        await notifyTriggerResult({ session: client && client.session }, sessionId, d);
       } catch (e) {
         if (DEBUG) console.error("[carlos-flow-trigger] 异常:", e && e.message ? e.message : e);
       }
@@ -468,14 +462,6 @@ export default {
     const serverPath = findMcpServer();
     if (!serverPath) console.error("[carlos-flow-trigger] 未找到 MCP server（src/index.js），自动触发未启用");
     try {
-      context.session.hook("context", (ev) => {
-        try {
-          const sid = ev && typeof ev.sessionID === "string" ? ev.sessionID : "";
-          if (!sid || !Array.isArray(ev.system)) return;
-          const pending = takeSystemNotice(sid);
-          if (pending) ev.system.push({ type: "text", text: pending, metadata: { source: "carlos-flow-trigger" } });
-        } catch { /* 系统上下文失败不影响请求 */ }
-      });
       context.session.hook("prompt", async (ev) => {
         try {
           if (!ENABLED || !serverPath) return;
@@ -495,7 +481,7 @@ export default {
           if (!res) res = await callMcpTool(serverPath, "flow_trigger_check", args);
           if (DEBUG) console.error("[carlos-flow-trigger] v2", res.ok ? JSON.stringify(res.data).slice(0, 200) : res.error);
           if (res && res.ok) {
-            queueTriggerResultNotice(ev.sessionID || "default", res.data || {});
+            await notifyTriggerResult(context, ev.sessionID || "default", res.data || {});
           }
         } catch (e) {
           if (DEBUG) console.error("[carlos-flow-trigger] 异常:", e && e.message ? e.message : e);

@@ -34,7 +34,7 @@
 - 小白模式：通俗说明与专属修复指令，证据与验证要求不缩水。
 - Prompt 由固定模板与已核实字段（文件、行号、起止行、两个文件位置、接口符号、命令、真实失败次数）生成，不拼接审查员自由文本，不包含凭据值。
 - 模式复用 `state.mode`。`detectModeSwitchCommand` 只接受完整、肯定的短指令；引用、否定、疑问、代码块和方案讨论不切换。
-- 口令已在真实用户消息入口生效：Cindy `carlos/user-turn` 与 OpenCode prompt 钩子会调用 `applyVerifiedModeSwitch` 后台切换 `state.mode` 并记 `mode_on` 审计；OpenCode 2.4.2 通过下一次 `context` 钩子的系统信息提示回执（无 toast / synthetic 对外通道），不改写用户原话，真实界面显示待真机确认；`carlos_manage(action:"mode")` 幂等返回模式卡，`flow_status` 暴露 `mode` / `mode_label`。
+- 口令已在真实用户消息入口生效：Cindy `carlos/user-turn` 与 OpenCode prompt 钩子会调用 `applyVerifiedModeSwitch` 后台切换 `state.mode` 并记 `mode_on` 审计；OpenCode 通过 `session.synthetic` 追加带来源标记的模式提示（不再改系统提示，避免提示缓存失效），不改写用户原话，真实界面显示待真机确认；`carlos_manage(action:"mode")` 幂等返回模式卡，`flow_status` 暴露 `mode` / `mode_label`。
 
 ## 4. 宿主边界
 

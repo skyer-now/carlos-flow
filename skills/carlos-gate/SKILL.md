@@ -12,18 +12,17 @@ description: Carlos 工作流门禁护航技能。在多 Agent 协同（Orca）�
 
 ## 执行规程
 
-1. **首轮自检**：在进行任何实质性代码修改或执行开发命令前，首先调用 Carlos 状态查询：
-   ```json
-   {
-     "ghost_id": "carlos-flow",
-     "tool": "call_tool",
-     "args": {
-       "name": "carlos_manage",
-       "args": { "action": "status", "sessionId": "<当前会话ID>" }
-     }
-   }
-   ```
-   > 宿主自动注入可信 `session_id`（如 Cindy）时可省略；OpenCode 没有宿主会话注入，查/改当前会话状态（`status`、`mode` 等）时必须显式传当前 `sessionId`，否则会读到共享 `unknown` 的旧卡状态。
+1. **首轮自检**：在进行任何实质性代码修改或执行开发命令前，先调用 Carlos 状态查询 `carlos_manage({ action: "status", sessionId })`。
+   - **OpenCode（Code Mode）**：固定使用 4 个门面，直接调用，不要用 `search` 查 Carlos 工具定义：
+     ```js
+     await tools["carlos-flow"].carlos_manage({ action: "status", sessionId })
+     await tools["carlos-flow"].carlos_task({ action: "start", sessionId, goal, quote, scope, acceptance, verify, confirmed })
+     await tools["carlos-flow"].carlos_verify({ action: "run", sessionId })
+     await tools["carlos-flow"].carlos_review({ action: "verdict", sessionId, verdict: "PASS" })
+     ```
+   - **Cindy 插件**：通过 `ghost_call({ ghost_id: "carlos-flow", tool: "call_tool", args: { name: "carlos_manage", args: { action: "status", sessionId } } })` 调用。
+   - **其它 MCP 宿主**：直接调用已暴露的 `carlos_task / carlos_verify / carlos_review / carlos_manage` 四个门面。
+   - 宿主自动注入可信 `session_id`（如 Cindy）时可省略；OpenCode 没有宿主会话注入，查/改当前会话状态（`status`、`mode` 等）时必须显式传当前 `sessionId`，否则会读到共享 `unknown` 的旧卡状态。
 2. **状态判定**：
    - **已有卡且仍在进行中/需续接**：先核对当前任务目标（`goal`）与已完成证据，继续按卡片作用域开发，不得重复执行已完成步骤；
    - **已有卡已过期/已完成，或本轮为全新需求**：引导用户确认是否开启新任务卡，不得直接凭空覆盖旧卡；

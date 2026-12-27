@@ -510,9 +510,16 @@ export async function onIdle(ctx) {
     out.ok = l1.ok
     out.findings = l1.findings
 
-    const injectable = l1.findings.some((f) => f.level === 'fail' || f.level === 'warn')
+    // 只有需要模型处理/确认的发现才注入 synthetic 新轮（会重新读取整段上下文）；
+    // audit_incomplete 只是“有文件因超限/格式不支持跳过深度检查”的信息性提醒，模型无法在
+    // 当前回合修复。既不 synthetic 新开一轮，也不改系统提示（会导致整段提示缓存失效），
+    // 只保留在会话待审清单，由 flow_judge status 查询时带出。
+    const visibleFindings = l1.findings.filter((f) => f.level !== 'info')
+    const advisoryOnly = visibleFindings.length > 0 && visibleFindings.every((f) => f.code === 'audit_incomplete')
+    const injectable = visibleFindings.some((f) => f.level === 'fail' || f.code !== 'audit_incomplete')
     emitEvent('checkpoint', {
       sid: st.sid, platform: identityOf(ctx).platform, agent: id.agent || st.agent, mode, ok: l1.ok, injectable,
+      advisory_only: advisoryOnly,
       files: l1.filesChecked, ms: l1.durationMs, reasons: out.reasons,
       codes: l1.findings.map((f) => f.code), posture: postureAtStart,
       turn: turnNumberAtStart,
@@ -542,8 +549,19 @@ export async function onIdle(ctx) {
         }
         st.session.unaudited = st.session.unaudited.filter((p) => !clearedKeySet.has(pathKey(p)))
       }
-      st.session.auditsOk += 1
+      if (advisoryOnly) {
+        st.session.pendingWarnings = visibleFindings.slice(0, 5).map((f) => ({
+          code: String(f.code || ''),
+          path: String(f.path || '').slice(0, 200),
+          message: String(f.message || '').slice(0, 300),
+        }))
+        st.session.auditsFail += 1
+      } else {
+        st.session.pendingWarnings = []
+        st.session.auditsOk += 1
+      }
     } else {
+      st.session.pendingWarnings = []
       st.session.auditsFail += 1
       const feedbackText = mode === 'enforce' ? buildFeedback(l1.findings) : null
       // 同一写代数下相同反馈文本只注入一次：synthetic 反馈会开启新轮并再次触发 idle，
@@ -591,6 +609,13 @@ export async function onIdle(ctx) {
 
 export function sessionSummary(sid, env = process.env) {
   const st = S.loadSession(sid, env)
+  const pendingWarnings = Array.isArray(st.session.pendingWarnings)
+    ? st.session.pendingWarnings.slice(0, 5).map((w) => ({
+        code: String(w && w.code || '').slice(0, 40),
+        path: String(w && w.path || '').slice(0, 200),
+        message: String(w && w.message || '').slice(0, 300),
+      }))
+    : []
   return {
     sid: st.sid,
     platform: st.platform,
@@ -599,6 +624,8 @@ export function sessionSummary(sid, env = process.env) {
     session: {
       distinctFiles: st.session.distinct.length,
       unaudited: st.session.unaudited.length,
+      pendingWarnings,
+      unresolved: st.session.unresolved === true,
       injected: st.session.injected,
       auditsOk: st.session.auditsOk,
       auditsFail: st.session.auditsFail,

@@ -534,6 +534,10 @@ test('M2: 50 文件上限超限或格式不支持时明确保留在 incomplete�
     // 应当有 audit_incomplete 的警告，提醒有 5 个文件超限跳过
     const incFinding = res.findings.find((f) => f.code === 'audit_incomplete')
     assert.ok(incFinding, '必须产生 audit_incomplete 警告')
+    assert.equal(res.text, null, '仅 audit_incomplete 不得触发 synthetic 文本')
+    assert.equal(res.warnText, undefined, '不再产出系统上下文提醒文本')
+    const summary = core.sessionSummary('m2-cap', env)
+    assert.ok(summary.session.pendingWarnings.some((w) => w.code === 'audit_incomplete'), '信息性提醒应留在待审清单供状态查询')
     const st = S.loadSession('m2-cap', env)
     assert.ok(st.session.unaudited.length > 0, '未深度审完的文件绝不得被全清')
   } finally {

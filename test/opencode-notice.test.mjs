@@ -1,5 +1,5 @@
-// OpenCode 插件回归：按 OpenCode 2.4.2 真实插件上下文形状（无 toast、无 synthetic 对外提示）
-// 验证：桌面端 metadata 的用户本人判定、模式口令切换、系统上下文回执，不改写用户原话。
+// OpenCode 插件回归：按 OpenCode 2.4.2 真实插件上下文形状
+// 验证：桌面端 metadata 的用户本人判定、模式口令切换、synthetic 提示回执，不改写用户原话也不改系统提示。
 import test, { after } from 'node:test'
 import { performance } from 'node:perf_hooks'
 import assert from 'node:assert/strict'
@@ -74,51 +74,50 @@ function makeContext(sessions = {}, directory = PROJ, options = {}) {
 }
 
 function nextSystem(hooks, sid) {
-  const ev = { sessionID: sid, system: [], messages: [] }
   const hook = hooks['session.context']
-  assert.equal(typeof hook, 'function', '必须注册 context 系统上下文钩子')
+  if (typeof hook !== 'function') return []
+  const ev = { sessionID: sid, system: [], messages: [] }
   const out = hook(ev)
   if (out && typeof out.then === 'function') throw new Error('context 钩子应同步修改 system')
   return ev.system
 }
 
-test('桌面端真实 metadata 被认定为用户本人；模式口令切换并只在系统上下文回执，不改原话', async () => {
+test('桌面端真实 metadata 被认定为用户本人；模式口令切换走 synthetic 提示，不改原话也不改系统提示', async () => {
   const { context, hooks, synthetic } = makeContext()
   await judgePlugin.setup(context)
   const prompt = hooks['session.prompt']
   assert.equal(typeof prompt, 'function')
+  assert.equal(hooks['session.context'], undefined, '不得再注册 context 系统提示钩子，避免提示缓存整段失效')
 
   const ev = { sessionID: 'oc-mode-toast', metadata: DESKTOP_METADATA('开启小白模式'), prompt: { text: '开启小白模式' } }
   await prompt(ev)
   assert.equal(ev.prompt.text, '开启小白模式', '不得改写用户原话')
   assert.equal(loadState('oc-mode-toast').mode, 'guide', '桌面端真实 metadata 必须能切换模式')
-  assert.equal(synthetic.length, 0, '不得以用户身份插入 synthetic 消息')
-
-  const firstSystem = nextSystem(hooks, 'oc-mode-toast')
-  assert.equal(firstSystem.length, 1)
-  assert.match(firstSystem[0].text, /已切换到小白模式/)
-  assert.equal(firstSystem[0].type, 'text')
-
-  const laterSystem = nextSystem(hooks, 'oc-mode-toast')
-  assert.equal(laterSystem.length, 1)
-  assert.match(laterSystem[0].text, /当前模式：小白模式/)
+  assert.equal(synthetic.length, 1, '模式切换通过 synthetic 提示')
+  assert.match(synthetic[0].text, /已切换到小白模式/)
+  assert.match(synthetic[0].text, /通俗中文|少讲术语/)
+  assert.equal(nextSystem(hooks, 'oc-mode-toast').length, 0, '不得改系统提示')
 
   const secondEv = { sessionID: 'oc-mode-toast', metadata: DESKTOP_METADATA('开启小白模式'), prompt: { text: '开启小白模式' } }
   await prompt(secondEv)
-  assert.match(nextSystem(hooks, 'oc-mode-toast')[0].text, /当前已是小白模式/)
+  assert.equal(synthetic.length, 2)
+  assert.match(synthetic[1].text, /当前已是小白模式/)
 
   const negative = { sessionID: 'oc-mode-toast', metadata: DESKTOP_METADATA('不要把模式切回专业模式'), prompt: { text: '不要把模式切回专业模式' } }
   await prompt(negative)
   assert.equal(loadState('oc-mode-toast').mode, 'guide')
-  assert.equal(nextSystem(hooks, 'oc-mode-toast').some((p) => /已切回专业模式|已切换到小白模式/.test(p.text)), false)
+  assert.equal(synthetic.length, 2, '否定/引用不产生切换提示')
+  assert.equal(nextSystem(hooks, 'oc-mode-toast').length, 0)
 
   const back = { sessionID: 'oc-mode-toast', metadata: DESKTOP_METADATA('切回专业模式'), prompt: { text: '切回专业模式' } }
   await prompt(back)
   assert.equal(loadState('oc-mode-toast').mode, 'pro')
-  assert.match(nextSystem(hooks, 'oc-mode-toast')[0].text, /已切回专业模式/)
+  assert.equal(synthetic.length, 3)
+  assert.match(synthetic[2].text, /已切回专业模式/)
+  assert.equal(nextSystem(hooks, 'oc-mode-toast').length, 0)
 })
 
-test('非桌面用户 metadata（插件来源标记/子会话）仍拒绝；检查点提醒只进系统上下文，不改原话', async () => {
+test('非桌面用户 metadata（插件来源标记/子会话）仍拒绝；检查点提醒不注入系统提示或 synthetic，不改原话', async () => {
   const { context, hooks, synthetic } = makeContext({
     'oc-child': { id: 'oc-child', parentID: 'parent-1' },
   })
@@ -141,32 +140,25 @@ test('非桌面用户 metadata（插件来源标记/子会话）仍拒绝；检�
   const remindEv = { sessionID: 'oc-reminder', metadata: DESKTOP_METADATA('继续处理'), prompt: { text: '继续处理' } }
   await prompt(remindEv)
   assert.equal(remindEv.prompt.text, '继续处理', '提醒不得拼进用户原话')
-  const sys = nextSystem(hooks, 'oc-reminder')
-  assert.equal(sys.length, 1)
-  assert.match(sys[0].text, /上一轮检查点发现的问题尚未处理/)
-  assert.equal(synthetic.length, 0)
+  assert.equal(nextSystem(hooks, 'oc-reminder').length, 0)
+  assert.equal(synthetic.length, 0, '未处理提醒只留在状态里，不再临时注入模型上下文')
 })
 
-test('自动激活成功后通过系统上下文提示 Carlos 已启用，不改写原话、不插入 synthetic 消息', async () => {
+test('自动激活成功后通过 synthetic 提示 Carlos 已启用，不改写原话也不改系统提示', async () => {
   const { context, hooks, synthetic } = makeContext()
   await triggerPlugin.setup(context)
   const prompt = hooks['session.prompt']
   assert.equal(typeof prompt, 'function')
+  assert.equal(hooks['session.context'], undefined, '不得再注册 context 系统提示钩子')
   const text = '实现工作流门禁功能，修改代码并运行测试验证，修复bug和重构模块'
   const ev = { sessionID: 'oc-trigger-toast', metadata: DESKTOP_METADATA(text), prompt: { text } }
   await prompt(ev)
   assert.equal(ev.prompt.text, text)
   assert.equal(loadState('oc-trigger-toast').has_card || !!loadState('oc-trigger-toast').card, true)
-  assert.equal(synthetic.length, 0, '不得以用户身份插入 synthetic 消息')
-
-  const sys = nextSystem(hooks, 'oc-trigger-toast')
-  assert.equal(sys.length, 1)
-  assert.equal(sys[0].type, 'text')
-  assert.match(sys[0].text, /Carlos 已启用/)
-  assert.doesNotMatch(sys[0].text, /carlos_manage\(action:"status"\)|补齐 scope|占位任务卡/, '开卡提示只保留已启用确认，不追加流程/字段说明')
-
-  const again = nextSystem(hooks, 'oc-trigger-toast')
-  assert.equal(again.length, 0, '激活提示只交一次，不重复刷')
+  assert.equal(synthetic.length, 1, '激活提示走 synthetic')
+  assert.match(synthetic[0].text, /Carlos 已启用/)
+  assert.doesNotMatch(synthetic[0].text, /carlos_manage\(action:"status"\)|补齐 scope|占位任务卡/, '开卡提示只保留已启用确认，不追加流程/字段说明')
+  assert.equal(nextSystem(hooks, 'oc-trigger-toast').length, 0)
 })
 
 
@@ -174,7 +166,7 @@ test('OpenCode 子会话不自动激活占位卡，也不注入“Carlos 已启�
   const proj = path.join(TMP, 'child-skip-proj')
   fs.mkdirSync(proj, { recursive: true })
   const sid = 'oc-child-trigger'
-  const { context, hooks } = makeContext({ [sid]: { id: sid, parentID: 'parent-root' } }, proj)
+  const { context, hooks, synthetic } = makeContext({ [sid]: { id: sid, parentID: 'parent-root' } }, proj)
   await triggerPlugin.setup(context)
   await hooks['session.prompt']({
     sessionID: sid,
@@ -182,14 +174,15 @@ test('OpenCode 子会话不自动激活占位卡，也不注入“Carlos 已启�
   })
   const st = loadState(sid)
   assert.equal(!!st.card || st.has_card === true, false, '子会话不得自动新建占位任务卡')
-  assert.equal(nextSystem(hooks, sid).length, 0, '子会话不得收到 Carlos 已启用系统提示')
+  assert.equal(synthetic.length, 0, '子会话不得收到 Carlos 已启用提示')
+  assert.equal(nextSystem(hooks, sid).length, 0)
 })
 
 test('OpenCode 多轮上下文：会话历史随触发检查传入，方案选择与承接短句可激活，无方案短句不误触', async () => {
   const proj = path.join(TMP, 'followup-plan-proj')
   fs.mkdirSync(proj, { recursive: true })
   const sid = 'oc-followup-plan'
-  const { context, hooks } = makeContext({
+  const { context, hooks, synthetic } = makeContext({
     [sid]: {
       id: sid,
       messages: [
@@ -204,7 +197,8 @@ test('OpenCode 多轮上下文：会话历史随触发检查传入，方案选�
   await prompt({ sessionID: sid, metadata: DESKTOP_METADATA('用方案 B 吧'), prompt: { text: '用方案 B 吧' } })
   const st = loadState(sid)
   assert.equal(!!st.card || st.has_card === true, true, '有方案语境时的方案选择应激活占位卡')
-  assert.match(nextSystem(hooks, sid)[0].text, /Carlos 已启用/)
+  assert.ok(synthetic.some((s) => /Carlos 已启用/.test(s.text)), '激活提示通过 synthetic 送达')
+  assert.equal(nextSystem(hooks, sid).length, 0)
 
   const noPlanProj = path.join(TMP, 'followup-noplan-proj')
   fs.mkdirSync(noPlanProj, { recursive: true })
@@ -223,13 +217,13 @@ test('OpenCode 多轮上下文：会话历史随触发检查传入，方案选�
   assert.equal(loadState(noPlanSid).card, null, '无方案语境的“改下”不得仅凭短句自动开卡')
 })
 
-test('检查点相同反馈只注入一次，不因 synthetic 新轮重复刷屏；新写入后允许再提示', async () => {
+test('检查点：仅信息性 audit_incomplete 不注入 synthetic、不改系统提示，只留待审清单；真实失败仍注入且去重', async () => {
   const proj = path.join(JUDGE_WORKSPACE, `oc-checkpoint-${process.pid}`)
   fs.rmSync(proj, { recursive: true, force: true })
   fs.mkdirSync(proj, { recursive: true })
   const { context, hooks, synthetic } = makeContext({}, proj)
   await judgePlugin.setup(context)
-  const sid = 'oc-checkpoint-dedupe'
+  const sid = 'oc-checkpoint-advisory'
   const prompt = hooks['session.prompt']
   const idle = hooks['session.experimental.idle']
   const before = hooks['tool.execute.before']
@@ -242,16 +236,36 @@ test('检查点相同反馈只注入一次，不因 synthetic 新轮重复刷屏
     await before({ sessionID: sid, agent: 'build', tool: 'write', input: { path: f, content: 'const a = 1\n' } })
   }
   await idle({ sessionID: sid, background: [] })
-  assert.equal(synthetic.length, 1, '首次检查点应注入一次反馈')
-  assert.match(synthetic[0].text, /\[Carlos 检查点\]/)
-  await idle({ sessionID: sid, background: [] })
-  assert.equal(synthetic.length, 1, '相同检查点文本不得因 synthetic 新轮重复注入')
+  assert.equal(synthetic.length, 0, '仅 audit_incomplete 不得新开 synthetic 轮')
+  assert.equal(nextSystem(hooks, sid).length, 0, '也不得改系统提示')
+  const pending = core.sessionSummary(sid, process.env).session.pendingWarnings
+  assert.ok(pending.some((w) => w.code === 'audit_incomplete'), '信息性提醒应留在待审清单供状态查询')
 
-  const extra = path.join(proj, 'extra.js')
-  fs.writeFileSync(extra, 'const b = 2\n')
-  await before({ sessionID: sid, agent: 'build', tool: 'write', input: { path: extra, content: 'const b = 2\n' } })
-  await idle({ sessionID: sid, background: [] })
-  assert.equal(synthetic.length, 2, '有新写入后允许重新提示检查点')
+  // 真实失败（新引入语法错误）仍走 synthetic 并保持去重；新写入后允许再提示。
+  const proj2 = path.join(JUDGE_WORKSPACE, `oc-checkpoint-fail-${process.pid}`)
+  fs.rmSync(proj2, { recursive: true, force: true })
+  fs.mkdirSync(proj2, { recursive: true })
+  const c2 = makeContext({}, proj2)
+  await judgePlugin.setup(c2.context)
+  const sid2 = 'oc-checkpoint-dedupe'
+  const prompt2 = c2.hooks['session.prompt']
+  const idle2 = c2.hooks['session.experimental.idle']
+  const before2 = c2.hooks['tool.execute.before']
+  await prompt2({ sessionID: sid2, metadata: DESKTOP_METADATA('改一下'), prompt: { text: '改一下' } })
+  const bad = path.join(proj2, 'bad.js')
+  await before2({ sessionID: sid2, agent: 'build', tool: 'write', input: { path: bad, content: 'const a = 1\n' } })
+  fs.writeFileSync(bad, 'function (')
+  await idle2({ sessionID: sid2, background: [] })
+  assert.equal(c2.synthetic.length, 1, '首次检查点应注入一次反馈')
+  assert.match(c2.synthetic[0].text, /\[Carlos 检查点\]/)
+  await idle2({ sessionID: sid2, background: [] })
+  assert.equal(c2.synthetic.length, 1, '相同检查点文本不得因 synthetic 新轮重复注入')
+
+  const bad2 = path.join(proj2, 'bad2.js')
+  await before2({ sessionID: sid2, agent: 'build', tool: 'write', input: { path: bad2, content: 'const b = 2\n' } })
+  fs.writeFileSync(bad2, 'function (')
+  await idle2({ sessionID: sid2, background: [] })
+  assert.equal(c2.synthetic.length, 2, '有新写入后允许重新提示检查点')
 })
 
 test('carlos_manage 说明列出 mode 与会话绑定要求，避免模型猜参数或读错 unknown 旧卡', async () => {
@@ -618,13 +632,14 @@ test('OpenCode 触发：项目已有 1 张活跃卡时不自动新建占位卡�
   const now = Date.now()
   bindCard('trigger-active-single-card', proj, '已有活跃卡任务', ['allowed.js'], now - 1000)
   const sid = 'oc-trigger-skip-single'
-  const { context, hooks } = makeContext({}, proj)
+  const { context, hooks, synthetic } = makeContext({}, proj)
   await triggerPlugin.setup(context)
   const prompt = hooks['session.prompt']
   const ev = { sessionID: sid, metadata: DESKTOP_METADATA(STRONG_TRIGGER_PROMPT), prompt: { text: STRONG_TRIGGER_PROMPT } }
   await prompt(ev)
   assert.equal(Boolean(loadState(sid).card), false, '项目已有活跃卡时不得自动新建占位卡')
-  const notice = nextSystem(hooks, sid).map((p) => p.text).join('\n')
+  const notice = synthetic.map((p) => p.text).join('\n')
+  assert.equal(nextSystem(hooks, sid).length, 0, '不得改系统提示')
   assert.match(notice, /项目已有 1 张进行中的任务卡/)
   assert.match(notice, /已有活跃卡任务/)
   assert.match(notice, /trigger-active-single-card/)
@@ -653,13 +668,14 @@ test('OpenCode 触发：项目已有多张活跃卡时不新建占位卡，提�
   bindCard('trigger-active-card-a', proj, '活跃任务甲', ['a.js'], now - 2000)
   bindCard('trigger-active-card-b', proj, '活跃任务乙', ['b.js'], now - 1000)
   const sid = 'oc-trigger-skip-multi'
-  const { context, hooks } = makeContext({}, proj)
+  const { context, hooks, synthetic } = makeContext({}, proj)
   await triggerPlugin.setup(context)
   const prompt = hooks['session.prompt']
   const ev = { sessionID: sid, metadata: DESKTOP_METADATA(STRONG_TRIGGER_PROMPT), prompt: { text: STRONG_TRIGGER_PROMPT } }
   await prompt(ev)
   assert.equal(Boolean(loadState(sid).card), false, '项目已有活跃卡时不得自动新建占位卡')
-  const notice = nextSystem(hooks, sid).map((p) => p.text).join('\n')
+  const notice = synthetic.map((p) => p.text).join('\n')
+  assert.equal(nextSystem(hooks, sid).length, 0, '不得改系统提示')
   assert.match(notice, /项目已有 2 张进行中的任务卡/)
   assert.match(notice, /活跃任务甲/)
   assert.match(notice, /活跃任务乙/)
