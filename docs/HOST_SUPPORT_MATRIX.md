@@ -28,7 +28,7 @@ CI 与发布仍对 Windows、Linux、macOS 执行同一完整验证，macOS 固�
 | 宿主 / 通道 | 接入机制 | 门禁深度 | 覆盖能力范围 | 已知边界与约束 |
 |---|---|---|---|---|
 | **Kimi CLI / Kimi Code** | `PreToolUse` 钩子 (退出码 2) | **物理硬门禁** | 未开卡阻断、偷写重定向拦截、内联脚本拦截、破坏性命令拦截 | 退出码 2 规范生效；开卡后即时无阻放行 |
-| **OpenCode** (桌面端) | `plugins/carlos-flow-judge.js` (`permission.evaluate` / `execute.before` + `idle`) | **减速带门禁 + 回合末检查** | 所有非免检 agent 的凭证写入、门禁状态篡改、越界写入（存在有效任务卡时）、破坏性命令拦截；语法诊断、自动开卡 | 需 OpenCode >=2.4.2；减速带需真实用户输入确认码；init/doctor 检测插件版本与哈希漂移及遗留插件 |
+| **OpenCode** (桌面端) | `plugins/carlos-flow-judge.js` (`permission.evaluate` / `execute.before` + `idle`) | **减速带门禁 + 回合末检查** | 所有非免检 agent 的凭证写入、门禁状态篡改、越界写入（存在有效任务卡时）、破坏性命令拦截；语法诊断、自动开卡 | 需 OpenCode >=2.4.2；减速带需真实用户输入确认码；init/doctor 检测插件版本与哈希漂移及遗留插件；`doctor --runtime` 只读体检本地审计链、状态文件与负对照恢复日志 |
 | **Cindy** (桌面端) | `chip` 沙箱 + `will-user-message` + `did-tool-execution` + `will-assistant-message` | **旁听记账 + 出口改写** | 智能触发自动登记占位卡、执行后审计流水记账、回合末状态检查与改写 | 旁听发生在工具执行后，不能事前物理硬拦；Orca 协同会话宿主不派发消息钩子 |
 | **Claude Code** (CLI) | 进程内 Hook (`PreToolUse`) | **硬门禁** | 越界文件写入、破坏性 shell 拦截、系统配置防篡改 | 需配置对应 hook 脚本 |
 | **Codex** | MCP Stdio | **不承诺硬门禁** | 任务卡状态机、流水记账、只读检查 | 处于沙箱与只读限制，不承诺外部物理硬门禁 |
@@ -86,7 +86,7 @@ CI 与发布仍对 Windows、Linux、macOS 执行同一完整验证，macOS 固�
    - 现象：以往依赖手动拼接 TOML 导致出现重复的 `[mcp_servers.carlos-flow]` 条目或路径反斜杠转义错误；
    - 修复：`client/carlos.js` 原生实现 `init --target codex`，原子安全配置 `~/.codex/config.toml` 与 `~/.codex/hooks.json`，带时间戳备份且保证幂等。
 4. **`doctor` 纯只读盘点集成**：
-   - `client/carlos.js doctor` 增加对 `~/.codex` 的纯只读探测，诊断 MCP 声明与 Hook 注入状态。
+   - `client/carlos.js doctor` 增加对 `~/.codex` 的纯只读探测，诊断 MCP 声明与 Hook 注入状态；`doctor --runtime` 追加本地运行数据只读体检（不写文件、不修复）。
 
 ---
 
@@ -112,7 +112,7 @@ CI 与发布仍对 Windows、Linux、macOS 执行同一完整验证，macOS 固�
 - 所有宿主的原生双击 Ctrl 快捷填入均为“未接入/待实测”；没有宿主公开通道时不注册全局键盘监听、不伪造独立面板。当前已针对性核查 Cindy 0.1.188：插件快捷键仅支持「修饰键+普通键」且不包含裸修饰键连击，宿主亦未向插件暴露实时主输入框焦点与原子草稿 CAS 接口；公版控制器已加固组合输入、自动重复、其它修饰键、左右键交叠与时钟回退等纯算法边界，但宿主原生接入仍保持未接入。
 - 未知宿主一律降级为纯文本；相关行为由 `test/insights-host-matrix.test.mjs` 验证。
 - 主流程结构化卡片与模式口令（2026-12-17）：开卡/补齐、自动激活、模式切换与洞察/裁定回执只在 Cindy 宿主返回 `cindy_ui_card` + `cindy_ui_structured` + `card_hint`（OpenCode 等纯文本宿主与直连不返回，避免输出不可渲染的 `cindy-ui` 块），不依赖被 Orca 会话跳过的 `will-*` 钩子，零新增权限；真实用户消息口令会在 Cindy `carlos/user-turn` / OpenCode prompt 钩子后台切换 `state.mode`。卡片仍须模型按 `card_hint` 原样展示；真实 Cindy 界面是否渲染、按钮是否可点为未验证，不把回执签发当作已展示或已点击。
-- OpenCode 2.4.2 状态提示（2026-12-17）：已核实 V2 插件上下文没有 toast / synthetic 对外提示通道；模式切换与自动激活改为在下一次 `session.hook("context")` 把提示作为系统信息（`system` 文本部分）交给模型，不改写用户原话，也不以用户身份插入 synthetic 消息。OpenCode 桌面端真实用户消息的 metadata 固定为 `agent/attachments/comments/displayText/model` 五项；用户本人判定只允许顶层会话（无 parentID）且 metadata 为空或仅含这五项，出现 `source` 等其它键仍按不可信拒绝。真机显示与模型是否按提示回复待本次验收，不改写门禁判定逻辑。
+- OpenCode 状态提示（2026-12-26 调整）：不再通过 `session.hook("context")` 改动系统提示（会令提示缓存整段失效）；模式切换、自动激活与已有卡提示改走 `session.synthetic` 追加带来源标记的提示消息，不改写用户原话；检查点未处理提醒与 `audit_incomplete` 只保留在会话状态，由 `flow_judge status` 查询带出。OpenCode 桌面端真实用户消息的 metadata 固定为 `agent/attachments/comments/displayText/model` 五项；用户本人判定只允许顶层会话（无 parentID）且 metadata 为空或仅含这五项，出现 `source` 等其它键仍按不可信拒绝。真机显示与模型是否按提示回复待本次验收，不改写门禁判定逻辑。
 
 ---
 

@@ -115,6 +115,15 @@
 
 ---
 
+## 七、只读运行时体检（v3.24.4）
+
+| 声明 | 证据 | 状态 |
+|---|---|---|
+| `carlos-flow doctor --runtime` 只读检查本地运行数据，发现问题只报告不修改 | `src/runtime-health.js` 的 `inspectRuntimeHealth` 仅使用读取 API；`test/doctor-runtime.test.mjs` 验证正常环境零误报、输出不含私有绝对路径、数据目录前后文件清单与哈希一致、禁用写文件 API 时仍可完成体检 | 有证据 |
+| 运行时体检覆盖审计链、会话状态文件、负对照恢复日志与失败记忆 | 复用 `verifyAuditChain` 与 `inspectFailureMemory`；`test/doctor-runtime.test.mjs` 覆盖 7 份 `restore_failed` 日志全部列出，以及损坏状态、孤儿临时文件、未完成/损坏/缺失负对照日志与损坏审计行 | 有证据 |
+
+---
+
 ## 维护约定
 
 1. 新增首页硬声明时，必须同时在本文件加一行证据，或加一个可复跑命令。

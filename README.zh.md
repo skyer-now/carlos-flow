@@ -1,7 +1,7 @@
 # 🛡️ Carlos 工作流 (carlos-flow)
 
 [![Build Status](https://github.com/skyer-now/carlos-flow/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/skyer-now/carlos-flow/actions/workflows/ci.yml)
-[![Version](https://img.shields.io/badge/version-3.24.3-blue)](https://www.npmjs.com/package/carlos-flow)
+[![Version](https://img.shields.io/badge/version-3.24.4-blue)](https://www.npmjs.com/package/carlos-flow)
 [![npm downloads](https://img.shields.io/npm/dm/carlos-flow.svg)](https://www.npmjs.com/package/carlos-flow)
 [![Node.js](https://img.shields.io/badge/node-%3E%3D22.12.0-brightgreen.svg)](https://nodejs.org)
 [![MCP](https://img.shields.io/badge/MCP-1.29%2B-blue.svg)](https://modelcontextprotocol.io)
@@ -246,7 +246,13 @@ CI 与发布在 `windows-latest`、`ubuntu-latest`、`macos-15-intel` 上执行�
 
 ---
 
-## 🌟 核心特性与亮点 (v3.24.3)
+## 🌟 核心特性与亮点 (v3.24.4)
+
+### v3.24.4 更新说明：OpenCode 提示降噪、只读运行时体检与 Windows 测试修复
+- **OpenCode 提示通道**：模式切换、自动激活与已有任务卡提示改用 `session.synthetic` 追加带来源标记的消息，不再改动系统提示（避免提示缓存整段失效）；检查点未处理与 `audit_incomplete` 保留在会话状态，由 `flow_judge status` 查询。
+- **只读运行时体检**：`carlos-flow doctor --runtime` 只读检查审计链、会话状态文件、负对照恢复日志与当前项目失败记忆；发现问题只报告、不修改文件，输出不含本机绝对路径。
+- **Windows 清理修复**：遥测上传器后台进程以 Carlos 数据目录为工作目录启动，避免 Windows 下清理临时目录出现 EBUSY。
+- **门面描述精简**：收紧四个门面工具与参数说明，减少重复文本占用上下文，动作与门禁行为不变。
 
 ### v3.24.3 更新说明：上传器丢弃接收端永久拒绝批次
 - **永久拒绝批次自愈**：接收端返回 HTTP 400/413/422 时，上传器丢弃该待发批次并重置退避与下次重试时间，继续扫描上报新数据，避免被永久拒绝的批次阻塞后续上报。

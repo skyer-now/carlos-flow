@@ -52,7 +52,7 @@
 - 宿主工具 `flow_trigger_check` 的评分输入为 `message / recentMessages / complexity`（另有通用 `sessionId / cwd / execute` 与仅 OpenCode 使用的 `opencodeHost`），没有 `proposal`；短确认的“方案语境”只能从 `recentMessages` 保守推断，且**不是修改授权**。
 
 - **OpenCode 触发插件多轮与子会话边界**：V2 `prompt` 钩子先查会话父子关系，子会话（task/子代理）不调用自动开卡、不排队“Carlos 已启用”提示，避免给只读调研子代理污染占位卡；顶层会话通过 `context.session.context({sessionID})` 读取最近 5 条用户/助手文本，作为 `recentMessages` 传给 `flow_trigger_check`（只供评分/方案语境判断，不是授权或 quote）。短确认词表同时覆盖“用 uiautomation + 方案 B / 用方案1吧 / 改下 / 在试试 / 全部测试下”等日常方案选择与承接短句；只有上下文存在方案/接续依据时才触发，无方案时保持低分不误触。`carlos_manage(description/schema)` 明确列出 `mode` 动作与 OpenCode 必须显式传当前 `sessionId`，避免 `status` 落到共享 `unknown` 旧卡。
-- **检查点注入去重**：`src/judge/core.js` 在同一会话按 `writeGen + 反馈文本指纹` 记住已注入的检查点；相同反馈再次到达时不再消耗注入配额或重复输出（避免 synthetic 反馈开启新轮后再次触发 idle 导致同一提示刷屏）。真实新写入递增 `writeGen`，或检查结果清空/变化后允许重新提示；不放宽判定、不减少审计计数。`prune --help/-h` 与 `clean --help/-h` 直接打印用法并退出 0。
+- **检查点注入去重与信息性提醒**：`src/judge/core.js` 在同一会话按 `writeGen + 反馈文本指纹` 记住已注入的检查点；相同反馈再次到达时不再消耗注入配额或重复输出（避免 synthetic 反馈开启新轮后再次触发 idle 导致同一提示刷屏）。真实新写入递增 `writeGen`，或检查结果清空/变化后允许重新提示；不放宽判定、不减少审计计数。仅 `audit_incomplete`（文件超限/格式不支持跳过深度检查）这类信息性提醒不再通过 synthetic 新开一轮，也不再改系统提示（避免提示缓存整段失效），只写入会话 `pendingWarnings` 待审清单，由 `flow_judge status` 查询时带出；真实 `fail` 与需确认的警告仍保持原注入逻辑。`prune --help/-h` 与 `clean --help/-h` 直接打印用法并退出 0。
 
 ### D. 文档卡、范围自查与验收展示
 
@@ -113,7 +113,7 @@ Cindy 0.1.150 对应官方 tag 提交 `49da5e4cefdedc7b486e1371c8e8bc5e5dcf2815`
 ### 主流程结构化卡片与模式口令（公版）
 
 - **模式口令生效**：`applyVerifiedModeSwitch(sid, text)` 在 Cindy 私有方法 `carlos/user-turn` 与 OpenCode prompt 钩子的已核实用户消息入口运行，复用 `detectModeSwitchCommand`；命中时在短锁内更新 `state.mode` / `mode_ts` 并记 `mode_on` 审计，响应返回 `mode` / `mode_switched`。只接受完整肯定短口令；引用、否定、疑问、代码块、方案讨论不切换，也不改卡片、证据或验证状态。
-- **OpenCode 回执与不改写原话**：OpenCode 2.4.2 V2 插件上下文无 toast / synthetic 对外提示通道；模式切换、自动激活、项目已有活跃卡跳过占位卡的纯文本通知与检查点提醒改为在下一次 `session.hook("context")` 作为系统信息文本（`system` 条目）交给模型，只在一轮消费一次，不拼进用户原话或 `prompt.text`，也不以用户身份插入 synthetic 消息。OpenCode 桌面端用户本人判定：顶层会话且 metadata 为空或只含 `agent/attachments/comments/displayText/model`；出现其它键（如 `source`）或子会话一律拒绝。真机显示与模型回复仍待验收，不把写入系统上下文当作用户已看到。
+- **OpenCode 回执与不改写原话**：OpenCode 插件不再通过 `session.hook("context")` 临时改动系统提示（插入/撤除都会使整段提示缓存失效）；模式切换、自动激活、项目已有活跃卡跳过占位卡的提示改走 `session.synthetic` 追加带来源标记的提示消息，不拼进用户原话或 `prompt.text`；检查点未处理提醒与 `audit_incomplete` 只留在会话状态，由 `flow_judge status` 查询带出。OpenCode 桌面端用户本人判定：顶层会话且 metadata 为空或只含 `agent/attachments/comments/displayText/model`；出现其它键（如 `source`）或子会话一律拒绝。真机显示与模型回复仍待验收，不把写入 synthetic 当作用户已看到。
 - **模式切换回执**：`flow_mode` / `carlos_manage(action:"mode")` 幂等返回 `mode`、`mode_label`、`mode_switched`，并附 `cindy_ui_card`、`cindy_ui_structured`、`card_hint`。`flow_status` 返回 `mode` / `mode_label` / `mode_ts`。
 - **主流程卡片回执（零新增权限）**：`src/flow-cards.js` 生成 `cindy_ui_card`（`cindy-ui` 代码块）、`cindy_ui_structured`（同一组 JSON 操作）与 `card_hint` 展示要求。开卡/补齐回执带任务卡卡片（目标、范围、验收、待补项与风险档位，按钮含补齐任务卡、查看状态与切换对立模式）；`flow_trigger_check` 激活成功回执带「Carlos 已自动激活」卡片；`flow_mode` 带模式卡。按钮只含原生 `send` 文本指令，不代点、不自动发送。
 - **洞察/验证/裁定卡片**：`insights_card` 保留兼容，同时返回同一协议的 `cindy_ui_card` / `cindy_ui_structured` / `card_hint`；小白的按钮文案为「🌱 一键发给 AI 修复」，专业模式为「🚀 一键发送修复指令」；0 命中仍完全静默。
@@ -1307,5 +1307,12 @@ npm run test:all            # 全量测试（含 sensitive / lock / falsify）
 - **不透明工件句柄**：大输出工件在 `output_metadata.artifact.handle` 返回 `carlos-artifact://<64位小写十六进制>`（同时保留既有宿主路径句柄）。`flow_read_artifact` 的 `artifact_uri` 可传不透明句柄供 CLI/直连读取：句柄仅由本插件签发，登记在 `$CARLOS_FLOW_HOME/verify-output-handles/`，登记文件按 `sha256(handle)` 命名并带包含句柄的 proof，不保存明文句柄；读取时重验路径归属、符号链接与工件内容 SHA-256，不接受调用方传入的任意路径。宿主调用若带可信会话上下文，句柄归属会话不一致会被拒；路径句柄仍要求可信会话身份，CLI 直连不能用路径绕过。
 - **任务手册（B10）**：`carlos_review(action:"handbook", sessionId, cwd?)`（底层 `flow_task_handbook`）只在任务处于当前权威 PASS 且未过期时导出 Markdown；不调用大模型、不自动采集、不重跑命令、不改任务状态/门禁结论。输出落 `$CARLOS_FLOW_HOME/task-handbooks/<项目身份>/handbook-<会话>.md`，不写项目根；内容含 schema 版本、递增条目序号、基线 commit、目标/原话、改动文件及 `classifyPath` 角色、验证/负对照命令退出码与输出指纹、交叉复核结论；落盘前统一脱敏。重复导出按状态指纹幂等，状态变化时追加条目并累计文件去重，拒绝 `.git` 完整目录段与越界路径。
 - **发布流水线选项（原 B8 / B9）**：`.github/workflows/release.yml` 的 `workflow_dispatch` 支持 `npm_tag`（`latest`/`next`，默认 `latest`；`next` 发布到预发布 dist-tag 且不替换 latest、GitHub Release 标为 prerelease）与 `publish_auth`（默认 `token`；`oidc` 需先在 npmjs.com 配置 Trusted Publisher 才可用）。`verify-npm-publish.mjs` 校验目标 dist-tag 指向本轮版本；版本号仍以 `package.json` 为唯一真源，由 `sync-version.mjs` 对齐 lock/ghost/TRIGGER_GUIDE/README。任何模式发布前均执行隐私过滤。
+
+### J. 只读运行时体检（`doctor --runtime`）
+
+- **入口与边界**：`carlos-flow doctor --runtime`（可配合 `--json`）在原有宿主配置盘点后追加运行时体检；`src/runtime-health.js` 的 `inspectRuntimeHealth` 只读检查，不写文件、不建目录、不删锁、不修复任何状态，不发起网络请求。
+- **检查范围**：只查明确列出的 Carlos 路径——`gate-audit` 审计链（复用 `verifyAuditChain({ fullChain: true })`）、`gate-state/runs/*/state.json` 与遗留 `state.json.tmp-*`、`gate-state/runs/*/negative_control/*/journal.json`、当前项目的失败记忆（复用 `inspectFailureMemory`）。不遍历整个 `CARLOS_FLOW_HOME`。
+- **报告口径**：审计链断裂/坏行/读取错误、状态文件损坏、缺失或损坏的负对照日志、未完成负对照事务记为 error；`restore_failed` 等未解决证据、孤儿临时文件、失败记忆降级记为 warning；`ok` 仅表示无 error。findings 的 `path` 一律相对 `CARLOS_FLOW_HOME`，错误文案不输出本机绝对路径。
+- **不做修复**：发现的 `restore_failed` 日志、损坏状态与遗留临时文件只列出并给人工处理提示，不自动恢复、重写或删除。
 
 - **工作流报告**：`carlos_manage(action:"report", range?, format?)`（底层 `flow_report`）只读本机任务状态与审计日志，支持今天/最近三天/最近一周/最近一月/安装以来（及 today/3d/week/month/all 别名），输出自包含 HTML 或 Markdown 到 `$CARLOS_FLOW_HOME/reports/workflow-report-<range>-<时间戳>-<随机hex>.(html|md)`，按总计保留最近 30 份。返回摘要行、显示 9 项指标（含审核通过/待审核/审核不通过三态与待审核中需要你处理/暂不用管拆分及占比）、动态下一步引导与文件路径，不返回明细数组/报告全文；任务明细最多展示最近 300 条并标明总数，分组标题按全量计数；旧记录缺少 `card_ts` 的兼容归并只作兼容说明、不标 partial 或读取受限。不改门禁状态、审计链或遥测；`carlos_manage(action:"report")` 绕过 loadState/bindAuditVersion，当前会话状态损坏时仍可生成报告。审计事件 accepted/snapshot/falsify 补 `card_ts`，真实执行验证后追加轻量 `verify_result`（ok/card_ts/exitCode）；历史缺该事件时检查通过标注不可用。Claude Code 与 OpenCode 执行 `carlos-flow init --target <宿主>` 时还会安装托管命令 `/carlos-report`（含托管标记，遇到同名用户自有文件不覆盖）；`carlos-flow doctor` 只读报告其存在/托管状态，`carlos-flow uninstall --commands [--target claude-code|opencode|all]` 只删除托管命令文件、不删宿主配置；未注册 `/工作流报告` 原生斜杠命令。**OpenCode 配置若为 `opencode.jsonc`（或同时存在 json 与 jsonc），init 不会改写或另建任一配置，但会继续刷新 judge/trigger 插件、安装标记与托管命令，返回 `ok:false`、`config_skipped:"jsonc"|"dual_config"`、`manual_merge_required:true`、`plugins_updated` 与说明（退出码 1）；doctor 只读识别 jsonc/双配置。**

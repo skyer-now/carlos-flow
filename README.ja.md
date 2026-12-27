@@ -1,7 +1,7 @@
 # 🛡️ Carlos Flow
 
 [![Build Status](https://github.com/skyer-now/carlos-flow/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/skyer-now/carlos-flow/actions/workflows/ci.yml)
-[![Version](https://img.shields.io/badge/version-3.24.3-blue)](https://www.npmjs.com/package/carlos-flow)
+[![Version](https://img.shields.io/badge/version-3.24.4-blue)](https://www.npmjs.com/package/carlos-flow)
 [![npm downloads](https://img.shields.io/npm/dm/carlos-flow.svg)](https://www.npmjs.com/package/carlos-flow)
 [![Node.js](https://img.shields.io/badge/node-%3E%3D22.12.0-brightgreen.svg)](https://nodejs.org)
 [![MCP](https://img.shields.io/badge/MCP-1.29%2B-blue.svg)](https://modelcontextprotocol.io)
@@ -177,7 +177,13 @@ CI とリリースは `windows-latest`、`ubuntu-latest`、`macos-15-intel` で�
 
 ---
 
-## 🌟 主な機能とハイライト (v3.24.3)
+## 🌟 主な機能とハイライト (v3.24.4)
+
+### v3.24.4 アップデート内容：OpenCode 通知の整理、読み取り専用の実行時ヘルスチェック、Windows テスト修正
+- **OpenCode の通知経路**：モード切替、自動有効化、既存タスクカードの通知は `session.synthetic` で出所タグ付きメッセージを追加する方式に変更し、システムプロンプトを書き換えなくなりました（プロンプトキャッシュ全体の無効化を防止）。未処理のチェックポイントと `audit_incomplete` はセッション状態に残し、`flow_judge status` で確認します。
+- **読み取り専用の実行時ヘルスチェック**：`carlos-flow doctor --runtime` は監査チェーン、セッション状態ファイル、負の対照の復元ログ、現在のプロジェクトの失敗メモリを読み取り専用で確認します。問題は報告のみでファイルを変更せず、出力にローカルの絶対パスを含めません。
+- **Windows のクリーンアップ修正**：テレメトリのアップローダーをバックグラウンド起動する際の作業ディレクトリを Carlos のデータディレクトリにし、Windows で一時ディレクトリの削除時に発生する EBUSY を回避しました。
+- **ファサード説明の簡素化**：4 つのファサードツールとパラメータの説明を簡潔にし、重複したルール文言によるコンテキスト消費を削減しました。動作、ゲート判定、応答は変わりません。
 
 ### v3.24.3 アップデート内容：恒久的に拒否されたバッチをアップローダーが破棄
 - **恒久拒否バッチの自動回復**：受信側が HTTP 400/413/422 を返した場合、アップローダーは待機バッチを破棄してバックオフと次回再試行時刻をリセットし、新しいデータのスキャンと送信を続行します。恒久的に拒否されたバッチが後続の送信を塞ぎません。

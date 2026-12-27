@@ -182,7 +182,13 @@ CI and publication run the same full test plan, checks, real package installatio
 
 ---
 
-## 🌟 Highlights & New Features in v3.24.3
+## 🌟 Highlights & New Features in v3.24.4
+
+### v3.24.4 Changelog: quieter OpenCode notices, read-only runtime health check, and Windows cleanup fix
+- **OpenCode notice channel**: mode switches, auto-activation, and existing-card notices now append a source-tagged message via `session.synthetic` instead of altering the system prompt (which invalidates the whole prompt cache); pending checkpoint and `audit_incomplete` reminders stay in session state and are surfaced by `flow_judge status`.
+- **Read-only runtime health check**: `carlos-flow doctor --runtime` inspects the audit chain, session state files, negative-control recovery journals, and current project failure memory without writing anything; findings are report-only and output contains no absolute local paths.
+- **Windows cleanup fix**: the telemetry uploader background process now starts with the Carlos data directory as its working directory, avoiding EBUSY when tests clean up temporary directories on Windows.
+- **Leaner facade descriptions**: the four facade tools and parameter descriptions are tightened to cut duplicated rule text from the tool context; actions, gates, and responses are unchanged.
 
 ### v3.24.3 Changelog: uploader drops permanently rejected batches
 - **Permanent-rejection self-heal**: when the receiver returns HTTP 400/413/422, the uploader drops the pending batch, resets backoff and next retry time, and continues scanning and uploading new data so a permanently rejected batch cannot block later reports.

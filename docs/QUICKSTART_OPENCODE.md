@@ -98,6 +98,7 @@ ls ~/.carlos-flow/gate-audit/             # 按天分片的哈希链 jsonl
 ls ~/.carlos-flow/verify-output/          # 大输出落盘工件（可按行切片读）
 carlos-flow receipt <sessionId>           # 打印证据收据（Merkle 根 + 三段叶子）
 carlos-flow doctor                        # 盘点宿主配置与多份安装副本
+carlos-flow doctor --runtime              # 追加只读运行时体检（审计链/状态文件/负对照日志/失败记忆）
 carlos-flow prune                         # 预览可归档的陈旧会话（--apply 才执行）
 carlos-flow prune --test-residuals        # 预览清理测试残留会话（原 clean；--apply 才删）
 ```
