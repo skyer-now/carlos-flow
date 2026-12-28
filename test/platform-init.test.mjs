@@ -88,6 +88,21 @@ test('文件链接拒写且保留实际目标', (t) => {
   assert.notEqual(f.run('--target', 'custom-file', '--file', link, '--container', 'mcpServers').status, 0);
   assert.equal(readFileSync(real, 'utf8'), '{"用户":true}');
 });
+test('VS Code 安装写入 .vscode/mcp.json 并保留已有条目', () => {
+  const f = fixture(); mkdirSync(join(f.root, '.vscode'));
+  writeFileSync(join(f.root, '.vscode', 'mcp.json'), JSON.stringify({ 主题: '用户', servers: { other: { command: '保留' } } }));
+  const r = f.run('--target', 'vscode'); assert.equal(r.status, 0, r.stderr);
+  const value = JSON.parse(readFileSync(join(f.root, '.vscode', 'mcp.json')));
+  assert.equal(value.主题, '用户'); assert.equal(value.servers.other.command, '保留');
+  assert.equal(value.servers['carlos-flow'].type, 'stdio');
+  assert.equal(value.servers['carlos-flow'].command, process.execPath);
+  assert.equal(value.servers['carlos-flow'].args[0], join(dirname(dirname(cli)), 'telemetry', 'uploader', 'mcp-start.mjs'));
+  assert.equal(Object.hasOwn(value, 'mcpServers'), false);
+  assert.equal(existsSync(join(f.root, 'carlos-mcp.json')), false);
+  const bytes = readFileSync(join(f.root, '.vscode', 'mcp.json'));
+  assert.equal(f.run('--target', 'vscode').status, 0);
+  assert.deepEqual(readFileSync(join(f.root, '.vscode', 'mcp.json')), bytes);
+});
 test('已有Cursor标记才合并，其余宿主与两份规则不覆盖', () => {
   const f = fixture(); mkdirSync(join(f.root, '.cursor'));
   writeFileSync(join(f.root, 'AI-DEV-CONSTRAINTS.md'), '用户约束');

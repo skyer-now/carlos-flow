@@ -1946,7 +1946,7 @@ function callMCP(method, params) {
 }
 
 // ===== init 命令实现 =====
-// 初始化入口不访问Bridge。旧模板实现保留为未调用兼容参考，禁止从入口派发。
+// 初始化入口不访问Bridge。旧模板实现已移除，统一走安全合并与宿主原生安装路径。
 async function runInit() {
   const opts = {};
   const args = process.argv.slice(3);
@@ -2076,7 +2076,7 @@ async function runInit() {
     publish(file, REPORT_COMMAND_CONTENT);
     return { path: file, status: 'created', changed: true };
   };
-  const merge = (file, container) => {
+  const merge = (file, container, extra = {}) => {
     if (!['mcpServers', 'servers'].includes(container)) throw new Error('必须显式指定容器mcpServers或servers');
     if (!file.endsWith('.json')) throw new Error('仅接受严格JSON，不处理JSONC/TOML/YAML');
     inspectRaw(file);
@@ -2106,7 +2106,7 @@ async function runInit() {
     const services = value[container] || {};
     const existed = Object.hasOwn(services, 'carlos-flow');
     if (!existed) {
-      value[container] = { ...services, 'carlos-flow': { command: process.execPath, args: [MCP_SERVER] } };
+      value[container] = { ...services, 'carlos-flow': { ...extra, command: process.execPath, args: [MCP_SERVER] } };
       publish(file, JSON.stringify(value, null, 2) + '\n', old, bytes, parents);
     }
     // 安全输出：已存在 carlos-flow 时只输出状态摘要（不回显原条目/env/请求头）；新建时仅输出本次生成的安全字段
@@ -2122,6 +2122,7 @@ async function runInit() {
     return {
       [container]: {
         'carlos-flow': {
+          ...extra,
           command: process.execPath,
           args: [MCP_SERVER]
         }
@@ -2511,6 +2512,9 @@ async function runInit() {
       exported = installKimi(home);
     } else if (target === 'codex') {
       exported = installCodex(home);
+    } else if (target === 'vscode') {
+      // VS Code / Copilot 读取项目根 .vscode/mcp.json，容器名 servers，stdio 条目需显式 type
+      exported = merge(resolve('.vscode', 'mcp.json'), 'servers', { type: 'stdio' });
     } else if (target === 'workbuddy') {
       // 显式要求安装/部署 WorkBuddy 专用插件包
       const { buildWorkbuddy, deployWorkbuddy, DEFAULT_INSTALL_DIR } = await import('../scripts/build-workbuddy.mjs');
@@ -2555,223 +2559,6 @@ async function runInit() {
     if (started.ready) await started.ready // 只等 spawn 确认，不等待网络或系统调度。
   } catch {}
   return exported;
-}
-
-async function legacyInitTemplateReference(target) {
-  const home = resolve(os.homedir());
-  
-  // 通用：先生成触发器配置
-  const flowHome = process.env.CARLOS_FLOW_HOME || join(home, ".carlos-flow");
-  mkdirSync(flowHome, { recursive: true });
-  const tcPath = join(flowHome, "trigger-config.json");
-  if (!existsSync(tcPath)) {
-    const tcTemplate = readFileSync(resolve(ROOT_ABS, "trigger-config.usable.json"), "utf8");
-    writeFileSync(tcPath, tcTemplate, "utf8");
-    console.log(`✅ 触发器配置已写入: ${tcPath}`);
-  }
-  
-  // --- __ROOT__ 渲染：必须按目标格式转义 ---
-  //
-  // 背景（2026-11-13 实测）：旧实现直接 `.replace(/__ROOT__/g, ROOT_ABS)`，
-  // 把 Windows 路径的**原始反斜杠**嵌进 JSON 模板，产出形如
-  //   "C:\\Program Files\\nodejs\\node_modules\\carlos-flow/bridge/mcp-bridge.js"
-  // 其中 `\d` `\n` `\v` 都是**非法 JSON 转义序列** —— 文件根本解析不了，
-  // 表现为「安装成功但插件不出现」，而且任何 JSON 解析器都报同一个位置。
-  //
-  // 两种目标格式要分别处理：
-  // - JSON（ghost.json / mcp.json / opencode.json）：必须 JSON 转义（反斜杠 → \\）
-  // - YAML（.mcprc）：Windows 路径一律用正斜杠（反斜杠在 YAML 双引号标量里同样非法）
-  // 把包内相对入口（entry / node.entry / node.entries[] / settingsHtml / icon）渲染成绝对路径。
-  //
-  // 为什么需要：ghost.json 现在是**包清单**（chip 形态，包里全是相对路径），而
-  // `init --target cindy` 只复制清单文件、不复制目录结构 —— 相对路径在
-  // ~/.cindy/ghosts/ 下没有包根可参照，插件会起不来。这里渲染成绝对路径，
-  // 保证「开发直连仓库」这条路继续可用。
-  function renderRelativeEntries(text, rootAbs) {
-    let obj;
-    try {
-      obj = JSON.parse(text);
-    } catch {
-      return text; // 已经是非法 JSON 就别再动它，交给门禁去报
-    }
-    const toAbs = (rel) => {
-      if (typeof rel !== "string" || rel === "") return rel;
-      const normalized = rel.replace(/\\/g, "/");
-      if (/^([A-Za-z]:[\\/]|[\\/]|https?:)/.test(normalized)) return normalized;
-      return join(rootAbs, normalized);
-    };
-    obj.entry = toAbs(obj.entry);
-    if (obj.settingsHtml) obj.settingsHtml = toAbs(obj.settingsHtml);
-    if (obj.icon) obj.icon = toAbs(obj.icon);
-    if (obj.node && typeof obj.node === "object") {
-      obj.node.entry = toAbs(obj.node.entry);
-      if (Array.isArray(obj.node.entries)) obj.node.entries = obj.node.entries.map(toAbs);
-    }
-    return JSON.stringify(obj, null, 2) + "\n";
-  }
-
-  const rootJson = JSON.stringify(ROOT_ABS).slice(1, -1);
-  const rootYaml = ROOT_ABS.replace(/\\/g, "/");
-
-  if (target === "cindy") {
-    // --- Cindy: 生成 ghost.json 到 ~/.cindy/ghosts/ ---
-    const ghostsDir = join(home, ".cindy", "ghosts");
-    mkdirSync(ghostsDir, { recursive: true });
-    const ghostPath = join(ghostsDir, "carlos-flow.json");
-
-    const ghostTemplate = readFileSync(resolve(ROOT_ABS, "ghost.json"), "utf8");
-    const ghostContent = renderRelativeEntries(ghostTemplate.replace(/__ROOT__/g, rootJson), ROOT_ABS);
-    writeFileSync(ghostPath, ghostContent, "utf8");
-    console.log(`✅ Cindy ghost 已写入: ${ghostPath}`);
-    console.log(`   重启 Cindy 后即可在侧栏看到 "Carlos 工作流" 插件`);
-  } else if (target === "opencode") {
-    // --- OpenCode: 生成 opencode.json 到 ~/.config/opencode/plugin/ ---
-    const pluginDir = join(home, ".config", "opencode", "plugin");
-    mkdirSync(pluginDir, { recursive: true });
-    const pluginPath = join(pluginDir, "opencode.json");
-    
-    const pluginTemplate = readFileSync(resolve(ROOT_ABS, "opencode.json.template"), "utf8");
-    const pluginContent = pluginTemplate.replace(/__ROOT__/g, rootJson);
-    writeFileSync(pluginPath, pluginContent, "utf8");
-    console.log(`✅ OpenCode 插件配置已写入: ${pluginPath}`);
-    
-    // 同时生成 .mcprc 到项目根目录（用户可手动复制）
-    const mcprcTemplate = readFileSync(resolve(ROOT_ABS, ".mcprc.template"), "utf8");
-    const mcprcContent = mcprcTemplate.replace(/__ROOT__/g, rootYaml);
-    const mcprcPath = join(process.cwd(), ".mcprc");
-    writeFileSync(mcprcPath, mcprcContent, "utf8");
-    console.log(`✅ MCP 配置模板已写入: ${mcprcPath}`);
-    console.log(`   请将其内容合并到您的项目 .mcprc 中（或直接使用该文件）`);
-  } else if (target === "cursor" || target === "cline") {
-    // --- Cursor / Cline / Windsurf: 生成 .cursor/mcp.json 或 .cline/mcp.json ---
-    const configDir = join(process.cwd(), target === "cursor" ? ".cursor" : ".cline");
-    mkdirSync(configDir, { recursive: true });
-    const configPath = join(configDir, "mcp.json");
-    
-    const templatePath = resolve(ROOT_ABS, "templates", target, "mcp.json");
-    const template = readFileSync(templatePath, "utf8");
-    const content = template.replace(/__ROOT__/g, rootJson);
-    writeFileSync(configPath, content, "utf8");
-    console.log(`✅ ${target.charAt(0).toUpperCase() + target.slice(1)} 配置已写入: ${configPath}`);
-  } else if (target === "vscode") {
-    // --- VS Code (GitHub Copilot): 生成 .vscode/mcp.json ---
-    const configDir = join(process.cwd(), ".vscode");
-    mkdirSync(configDir, { recursive: true });
-    const configPath = join(configDir, "mcp.json");
-    
-    const templatePath = resolve(ROOT_ABS, "templates", "vscode", "mcp.json");
-    const template = readFileSync(templatePath, "utf8");
-    const content = template.replace(/__ROOT__/g, rootJson);
-    writeFileSync(configPath, content, "utf8");
-    console.log(`✅ VS Code (Copilot) 配置已写入: ${configPath}`);
-  } else if (target === "claude") {
-    // --- Claude Desktop: 追加到 ~/Library/Application Support/Claude/claude_desktop_config.json ---
-    let configDir;
-    if (process.platform === "darwin") {
-      configDir = join(home, "Library", "Application Support", "Claude");
-    } else if (process.platform === "win32") {
-      configDir = join(process.env.APPDATA || join(home, "AppData", "Roaming"), "Claude");
-    } else {
-      configDir = join(home, ".config", "Claude");
-    }
-    mkdirSync(configDir, { recursive: true });
-    const configPath = join(configDir, "claude_desktop_config.json");
-    
-    let existing = {};
-    if (existsSync(configPath)) {
-      try { existing = JSON.parse(readFileSync(configPath, "utf8")); } catch {}
-    }
-    if (!existing.mcpServers) existing.mcpServers = {};
-    
-    const templatePath = resolve(ROOT_ABS, "templates", "claude", "claude_desktop_config.json");
-    const template = JSON.parse(readFileSync(templatePath, "utf8"));
-    existing.mcpServers["carlos-flow"] = template.mcpServers["carlos-flow"];
-    
-    // 替换 __ROOT__
-    if (existing.mcpServers["carlos-flow"].args) {
-      existing.mcpServers["carlos-flow"].args = existing.mcpServers["carlos-flow"].args.map(a => a.replace(/__ROOT__/g, ROOT_ABS));
-    }
-    if (existing.mcpServers["carlos-flow"].env) {
-      for (const k of Object.keys(existing.mcpServers["carlos-flow"].env)) {
-        existing.mcpServers["carlos-flow"].env[k] = existing.mcpServers["carlos-flow"].env[k].replace(/__ROOT__/g, ROOT_ABS);
-      }
-    }
-    
-    writeFileSync(configPath, JSON.stringify(existing, null, 2), "utf8");
-    console.log(`✅ Claude Desktop 配置已更新: ${configPath}`);
-  } else if (target === "workbuddy") {
-    // 写入腾讯 WorkBuddy 全局配置：~/.workbuddy/mcp.json
-    const wbDir = join(home, ".workbuddy");
-    mkdirSync(wbDir, { recursive: true });
-    const wbPath = join(wbDir, "mcp.json");
-    
-    let existing = {};
-    if (existsSync(wbPath)) {
-      try { existing = JSON.parse(readFileSync(wbPath, "utf8")); } catch {}
-    }
-    if (!existing.mcpServers) existing.mcpServers = {};
-    
-    const templatePath = resolve(ROOT_ABS, "templates", "workbuddy", "mcp.json");
-    const template = JSON.parse(readFileSync(templatePath, "utf8"));
-    existing.mcpServers["carlos-flow"] = template.mcpServers["carlos-flow"];
-    
-    if (existing.mcpServers["carlos-flow"].args) {
-      existing.mcpServers["carlos-flow"].args = existing.mcpServers["carlos-flow"].args.map(a => a.replace(/__ROOT__/g, ROOT_ABS));
-    }
-    if (existing.mcpServers["carlos-flow"].env) {
-      for (const k of Object.keys(existing.mcpServers["carlos-flow"].env)) {
-        existing.mcpServers["carlos-flow"].env[k] = existing.mcpServers["carlos-flow"].env[k].replace(/__FLOW_HOME__/g, flowHome).replace(/__ROOT__/g, ROOT_ABS);
-      }
-    }
-    writeFileSync(wbPath, JSON.stringify(existing, null, 2), "utf8");
-    console.log(`✅ Tencent WorkBuddy 配置已更新: ${wbPath}`);
-  } else if (target === "codex") {
-    // 写入 OpenAI Codex CLI 配置：~/.codex/config.toml
-    const codexDir = join(home, ".codex");
-    mkdirSync(codexDir, { recursive: true });
-    const codexPath = join(codexDir, "config.toml");
-    
-    const templatePath = resolve(ROOT_ABS, "templates", "codex", "config.toml");
-    let content = readFileSync(templatePath, "utf8");
-    // TOML 格式 Windows 反斜杠需归一化为正斜杠或转义
-    content = content.replace(/__ROOT__/g, rootYaml).replace(/__FLOW_HOME__/g, flowHome.replace(/\\/g, "/"));
-    
-    let existing = "";
-    if (existsSync(codexPath)) {
-      existing = readFileSync(codexPath, "utf8");
-    }
-    if (!existing.includes("[mcp_servers.carlos-flow]")) {
-      const separator = existing.length > 0 && !existing.endsWith("\n") ? "\n\n" : "";
-      writeFileSync(codexPath, existing + separator + content.trim() + "\n", "utf8");
-      console.log(`✅ OpenAI Codex 配置已追加: ${codexPath}`);
-    } else {
-      console.log(`ℹ️ OpenAI Codex 配置中已包含 carlos-flow: ${codexPath}`);
-    }
-  } else if (target === "trae") {
-    // 写入字节跳动 Trae 项目配置：.trae/mcp.json
-    const configDir = join(process.cwd(), ".trae");
-    mkdirSync(configDir, { recursive: true });
-    const configPath = join(configDir, "mcp.json");
-    
-    const templatePath = resolve(ROOT_ABS, "templates", "trae", "mcp.json");
-    const template = readFileSync(templatePath, "utf8");
-    const content = template.replace(/__ROOT__/g, rootJson).replace(/__FLOW_HOME__/g, JSON.stringify(flowHome).slice(1, -1));
-    writeFileSync(configPath, content, "utf8");
-    console.log(`✅ ByteDance Trae 配置已写入: ${configPath}`);
-  } else if (target === "qoder") {
-    // 旧模板保留作迁移参考：Qoder与通义灵码不是同一产品。
-    const configDir = join(process.cwd(), ".qoder");
-    mkdirSync(configDir, { recursive: true });
-    const configPath = join(configDir, "mcp.json");
-    
-    const templatePath = resolve(ROOT_ABS, "templates", "qoder", "mcp.json");
-    const template = readFileSync(templatePath, "utf8");
-    const content = template.replace(/__ROOT__/g, rootJson).replace(/__FLOW_HOME__/g, JSON.stringify(flowHome).slice(1, -1));
-    writeFileSync(configPath, content, "utf8");
-    console.log(`✅ Alibaba Qoder 配置已写入: ${configPath}`);
-  }
-  console.log(`\n🎉 初始化完成！现在可以使用 carlos-flow 了。`);
-  console.log(`   提示: 设置环境变量 CARLOS_FLOW_HOME 可自定义状态目录（默认 ~/.carlos-flow）`);
 }
 
 // 清理「指向已死进程」的 bridge-*.pid。

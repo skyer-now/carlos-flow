@@ -18,6 +18,7 @@
   },
   "scripts": {
     "test:platform-init": "node --test test/platform-init.test.mjs",
+    "test:compat-clients": "node --test test/compat-clients.test.mjs",
     "init:generic": "node client/carlos.js init --target generic",
     "test:comm-pipeline": "node test/comm-pipeline.test.mjs",
     "test:comm-progress": "node test/comm-progress.test.mjs",

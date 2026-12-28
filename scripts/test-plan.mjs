@@ -18,7 +18,7 @@ export function suiteHome(env = process.env) {
 }
 
 export const TEST_SUITES = Object.freeze([
-  'test:platform-init', 'test', 'test:baseline', 'test:e2e', 'test:p0', 'test:trigger',
+  'test:platform-init', 'test:compat-clients', 'test', 'test:baseline', 'test:e2e', 'test:p0', 'test:trigger',
   'test:sentiment', 'test:activation-eval', 'test:concurrency', 'test:acceptance',
   'test:gate', 'test:stale', 'test:scope', 'test:audit', 'test:artifact', 'test:bridge',
   'test:clean', 'test:ui', 'test:sensitive', 'test:lock', 'test:falsify', 'test:mcp',
