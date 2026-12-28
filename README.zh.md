@@ -1,7 +1,7 @@
 # 🛡️ Carlos 工作流 (carlos-flow)
 
 [![Build Status](https://github.com/skyer-now/carlos-flow/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/skyer-now/carlos-flow/actions/workflows/ci.yml)
-[![Version](https://img.shields.io/badge/version-3.24.5-blue)](https://www.npmjs.com/package/carlos-flow)
+[![Version](https://img.shields.io/badge/version-3.24.6-blue)](https://www.npmjs.com/package/carlos-flow)
 [![npm downloads](https://img.shields.io/npm/dm/carlos-flow.svg)](https://www.npmjs.com/package/carlos-flow)
 [![Node.js](https://img.shields.io/badge/node-%3E%3D22.12.0-brightgreen.svg)](https://nodejs.org)
 [![MCP](https://img.shields.io/badge/MCP-1.29%2B-blue.svg)](https://modelcontextprotocol.io)
@@ -246,7 +246,12 @@ CI 与发布在 `windows-latest`、`ubuntu-latest`、`macos-15-intel` 上执行�
 
 ---
 
-## 🌟 核心特性与亮点 (v3.24.5)
+## 🌟 核心特性与亮点 (v3.24.6)
+
+### v3.24.6 更新说明：VS Code 安装目标安全合并、清理旧安装代码与安装兼容测试
+- **VS Code 安装目标修复**：`init --target vscode` 改用安全合并写入项目根 `.vscode/mcp.json`，使用 `servers` 容器并写入 `type: "stdio"`、当前 Node 可执行文件与 `mcp-start.mjs` 参数；保留已有用户条目，重复执行字节幂等。
+- **清理旧安装模板代码**：删除无人调用的 `legacyInitTemplateReference` 旧安装实现，初始化入口统一走安全合并与宿主原生安装路径。
+- **安装兼容测试**：新增 VS Code 合并与幂等用例，更新 trae/qoder 兼容测试为通用导出契约；新增 `test:compat-clients` 并纳入全量测试清单。
 
 ### v3.24.5 更新说明：配置与学习规则原子写与门禁错误指引收敛
 - **配置与学习状态原子写**：引擎配置、学习规则、触发器状态与备份改用原子写；写入失败时旧文件保持完整，不留下临时文件。

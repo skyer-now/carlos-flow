@@ -1,7 +1,7 @@
 # 🛡️ Carlos Flow
 
 [![Build Status](https://github.com/skyer-now/carlos-flow/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/skyer-now/carlos-flow/actions/workflows/ci.yml)
-[![Version](https://img.shields.io/badge/version-3.24.5-blue)](https://www.npmjs.com/package/carlos-flow)
+[![Version](https://img.shields.io/badge/version-3.24.6-blue)](https://www.npmjs.com/package/carlos-flow)
 [![npm downloads](https://img.shields.io/npm/dm/carlos-flow.svg)](https://www.npmjs.com/package/carlos-flow)
 [![Node.js](https://img.shields.io/badge/node-%3E%3D22.12.0-brightgreen.svg)](https://nodejs.org)
 [![MCP](https://img.shields.io/badge/MCP-1.29%2B-blue.svg)](https://modelcontextprotocol.io)
@@ -177,7 +177,12 @@ CI и релиз выполняют одинаковый полный план �
 
 ---
 
-## 🌟 Ключевые возможности и преимущества (v3.24.5)
+## 🌟 Ключевые возможности и преимущества (v3.24.6)
+
+### v3.24.6 Обновление: безопасное слияние цели VS Code, удаление старого кода установки и тесты совместимости установки
+- **Исправлена цель установки VS Code**：`init --target vscode` теперь безопасно объединяет данные в `.vscode/mcp.json` проекта, используя контейнер `servers`, и записывает `type: "stdio"`, текущий исполняемый файл Node и аргумент `mcp-start.mjs`; существующие пользовательские записи сохраняются, а повторный запуск байт-идемпотентен.
+- **Удалён старый шаблонный код установки**：неиспользуемая реализация `legacyInitTemplateReference` удалена; инициализация идёт через безопасное слияние и нативные пути установки хостов.
+- **Тесты совместимости установки**：добавлен тест слияния и идемпотентности VS Code, обновлён тест совместимости trae/qoder под общий контракт экспорта, а `test:compat-clients` включён в полный план тестов.
 
 ### v3.24.5 Обновление: атомарная запись конфигурации и изученных правил и сведение подсказок об ошибках гейта
 - **Атомарная запись конфигурации и изученных состояний**: конфигурация движка, изученные правила, состояние триггера и резервные копии теперь записываются атомарно; при сбое записи старый файл остаётся целым, временные файлы не остаются.

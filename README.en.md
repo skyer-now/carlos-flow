@@ -182,7 +182,12 @@ CI and publication run the same full test plan, checks, real package installatio
 
 ---
 
-## 🌟 Highlights & New Features in v3.24.5
+## 🌟 Highlights & New Features in v3.24.6
+
+### v3.24.6 Changelog: safe VS Code target merge, legacy install code removal, and install compatibility tests
+- **VS Code install target fixed**: `init --target vscode` now merges safely into the project's `.vscode/mcp.json` using the `servers` container, writing `type: "stdio"`, the current Node executable, and the `mcp-start.mjs` argument; existing user entries are preserved and repeated runs are byte-idempotent.
+- **Legacy install template code removed**: the unused `legacyInitTemplateReference` implementation is deleted, so initialization goes through safe merging and native host install paths.
+- **Install compatibility tests**: added VS Code merge/idempotence coverage, updated the trae/qoder compatibility test to the generic export contract, and registered `test:compat-clients` in the full test plan.
 
 ### v3.24.5 Changelog: atomic writes for config and learned rules, and converged gate error guidance
 - **Atomic config and learned-rule writes**: engine configuration, learned rules, trigger state, and backups now use atomic writes; on write failure the old file stays intact and no temporary file is left behind.

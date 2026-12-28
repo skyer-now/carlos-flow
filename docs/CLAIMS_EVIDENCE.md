@@ -133,6 +133,16 @@
 
 ---
 
+## 九、VS Code 安装目标与安装兼容测试（v3.24.6）
+
+| 声明 | 证据 | 状态 |
+|---|---|---|
+| `carlos-flow init --target vscode` 安全合并写入 `.vscode/mcp.json`（`servers` 容器、`type: stdio`、当前 Node 与 `mcp-start.mjs`），保留已有条目并字节幂等 | `client/carlos.js` 的 `vscode` 分支复用 `merge(resolve('.vscode','mcp.json'), 'servers', { type:'stdio' })`；`test/platform-init.test.mjs` 新增用例验证已有条目保留、无 `mcpServers` 容器、无 `carlos-mcp.json`、二次执行字节幂等 | 有证据 |
+| trae/qoder 等旧目标名保持通用导出，不创建专属目录 | `test/compat-clients.test.mjs` 用例 2 验证 `carlos-mcp.json` 条目命令与参数，并断言不生成 `.trae` / `.qoder` 目录 | 有证据 |
+| 旧安装模板实现已移除，安装兼容测试纳入全量清单 | `client/carlos.js` 不再引用 `legacyInitTemplateReference`；`package.json` 新增 `test:compat-clients`，`scripts/test-plan.mjs` 的 `TEST_SUITES` 纳入该套件 | 有证据 |
+
+---
+
 ## 维护约定
 
 1. 新增首页硬声明时，必须同时在本文件加一行证据，或加一个可复跑命令。

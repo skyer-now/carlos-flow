@@ -1,7 +1,7 @@
 # 🛡️ Carlos Flow
 
 [![Build Status](https://github.com/skyer-now/carlos-flow/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/skyer-now/carlos-flow/actions/workflows/ci.yml)
-[![Version](https://img.shields.io/badge/version-3.24.5-blue)](https://www.npmjs.com/package/carlos-flow)
+[![Version](https://img.shields.io/badge/version-3.24.6-blue)](https://www.npmjs.com/package/carlos-flow)
 [![npm downloads](https://img.shields.io/npm/dm/carlos-flow.svg)](https://www.npmjs.com/package/carlos-flow)
 [![Node.js](https://img.shields.io/badge/node-%3E%3D22.12.0-brightgreen.svg)](https://nodejs.org)
 [![MCP](https://img.shields.io/badge/MCP-1.29%2B-blue.svg)](https://modelcontextprotocol.io)
@@ -177,7 +177,12 @@ CI とリリースは `windows-latest`、`ubuntu-latest`、`macos-15-intel` で�
 
 ---
 
-## 🌟 主な機能とハイライト (v3.24.5)
+## 🌟 主な機能とハイライト (v3.24.6)
+
+### v3.24.6 アップデート内容：VS Code インストール先の安全なマージ、旧インストールコードの削除、インストール互換テスト
+- **VS Code インストール先を修正**：`init --target vscode` はプロジェクト直下の `.vscode/mcp.json` に `servers` コンテナで安全にマージし、`type: "stdio"`、現在の Node 実行ファイル、`mcp-start.mjs` 引数を書き込みます。既存のユーザー項目は保持され、再実行はバイト単位で冪等です。
+- **旧インストールテンプレートコードを削除**：未使用の `legacyInitTemplateReference` 実装を削除し、初期化は安全なマージとホスト固有のインストール経路に統一しました。
+- **インストール互換テスト**：VS Code のマージと冪等性テストを追加し、trae/qoder 互換テストを汎用エクスポート契約に更新、`test:compat-clients` を全テスト計画に登録しました。
 
 ### v3.24.5 アップデート内容：設定・学習ルールのアトミック書き込みとゲートエラー案内の収束
 - **設定・学習状態のアトミック書き込み**：エンジン設定、学習ルール、トリガー状態、バックアップをアトミック書き込みに変更しました。書き込みに失敗しても既存ファイルは完全に保たれ、一時ファイルも残りません。

@@ -1,3 +1,12 @@
+# Carlos Flow v3.24.6 发布说明
+
+- **VS Code 安装目标修复**：`init --target vscode` 改用安全合并写入项目根 `.vscode/mcp.json`，使用 `servers` 容器并为 `carlos-flow` 条目写入 `type: "stdio"`、当前 Node 可执行文件与 `mcp-start.mjs` 参数；保留已有用户条目，重复执行字节幂等。
+- **清理旧安装模板代码**：删除无人调用的 `legacyInitTemplateReference` 旧安装实现，初始化入口统一走安全合并与宿主原生安装路径。
+- **安装兼容测试**：新增 VS Code 合并与幂等用例，更新 trae/qoder 兼容测试为通用导出契约（不创建专属目录）；新增 `test:compat-clients` 并纳入全量测试清单。
+- **测试**：`test/platform-init.test.mjs` 与 `test/compat-clients.test.mjs` 36 通过 / 1 跳过；负对照确认改动前失败、改动后通过。
+
+---
+
 # Carlos Flow v3.24.5 发布说明
 
 - **配置与学习状态原子写**：引擎配置、学习规则、触发器状态与备份改用 `writeJsonAtomic`；写入失败时旧文件保持完整、不留临时文件，JSON 结构与调用语义不变。
