@@ -124,6 +124,15 @@
 
 ---
 
+## 八、配置原子写与门禁错误指引收敛（v3.24.5）
+
+| 声明 | 证据 | 状态 |
+|---|---|---|
+| 引擎配置、学习规则、触发器状态与备份采用原子写，写入失败时旧文件完整且不留临时文件 | `src/rules.js` 与 `src/trigger.js` 调用 `writeJsonAtomic`；`test/rules-engine.test.mjs` 与 `test/trigger-learning.test.mjs` 通过故障注入验证保存失败时旧文件字节不变且无临时文件残留 | 有证据 |
+| 派发快照缺失与负对照证据不一致返回 `falsify_missing` / `FALSIFY_REQUIRED`，含 `record` 的仓库根报错返回 `invalid_arguments` / `INVALID_ARGUMENTS` | `src/friendly-guidance.js` 场景规则与 `nextForMessage` 同步更新；`test/error-guidance-convergence.test.mjs` 新增 P1 摩擦回归并验证 `no_card` 不误匹配路径文本 | 有证据 |
+
+---
+
 ## 维护约定
 
 1. 新增首页硬声明时，必须同时在本文件加一行证据，或加一个可复跑命令。

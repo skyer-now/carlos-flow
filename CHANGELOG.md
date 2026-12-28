@@ -1,3 +1,9 @@
+## [3.24.5] - 2026-12-28 — 配置与学习规则原子写、门禁错误指引收敛
+
+- **配置与学习状态原子写**：引擎配置、学习规则、触发器状态与备份统一改用 `writeJsonAtomic`；写入失败时旧文件保持完整、不留临时文件，JSON 结构与调用语义不变。
+- **门禁错误指引收敛**：派发快照缺失与「验证证据与负对照不一致」统一映射到 `falsify_missing` 并返回 `FALSIFY_REQUIRED`；「绝对路径 scope 无法证明属于某个 Git 仓库根（请显式传 cwd）」映射到 `invalid_arguments` / `INVALID_ARGUMENTS`；`no_card` 规则收窄为明确的记录缺失措辞，避免含 `record` 字样的路径被误判。
+- **测试**：规则引擎、触发学习与 `error-guidance-convergence` 新增回归；负对照确认改动前失败、改动后通过。
+
 ## [3.24.4] - 2026-12-27 — OpenCode 提示改走 synthetic、只读运行时体检与 Windows 测试清理修复
 
 - **OpenCode 提示通道**：不再通过 `session.hook("context")` 临时改动系统提示（插入或撤除都会使整段提示缓存失效）；模式切换、自动激活与项目已有任务卡提示改走 `session.synthetic` 追加带来源标记的提示消息，不改写用户原话；检查点未处理提醒与 `audit_incomplete` 只保留在会话状态，由 `flow_judge status` 查询带出。

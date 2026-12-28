@@ -182,7 +182,12 @@ CI and publication run the same full test plan, checks, real package installatio
 
 ---
 
-## 🌟 Highlights & New Features in v3.24.4
+## 🌟 Highlights & New Features in v3.24.5
+
+### v3.24.5 Changelog: atomic writes for config and learned rules, and converged gate error guidance
+- **Atomic config and learned-rule writes**: engine configuration, learned rules, trigger state, and backups now use atomic writes; on write failure the old file stays intact and no temporary file is left behind.
+- **Converged gate error guidance**: missing dispatch snapshots and verification/negative-control evidence mismatches now return `FALSIFY_REQUIRED`; repository-root/cwd errors containing `record` are no longer misclassified as "no card" and return `INVALID_ARGUMENTS` instead.
+- **Tests**: targeted regressions and the negative control pass.
 
 ### v3.24.4 Changelog: quieter OpenCode notices, read-only runtime health check, and Windows cleanup fix
 - **OpenCode notice channel**: mode switches, auto-activation, and existing-card notices now append a source-tagged message via `session.synthetic` instead of altering the system prompt (which invalidates the whole prompt cache); pending checkpoint and `audit_incomplete` reminders stay in session state and are surfaced by `flow_judge status`.

@@ -1,3 +1,11 @@
+# Carlos Flow v3.24.5 发布说明
+
+- **配置与学习状态原子写**：引擎配置、学习规则、触发器状态与备份改用 `writeJsonAtomic`；写入失败时旧文件保持完整、不留临时文件，JSON 结构与调用语义不变。
+- **门禁错误指引收敛**：派发快照缺失与「验证证据与负对照不一致」统一提示 `FALSIFY_REQUIRED`；含 `record` 字样的仓库根/cwd 报错不再误判为「无任务卡」，改为 `INVALID_ARGUMENTS`。
+- **测试**：规则引擎、触发学习与 `error-guidance-convergence` 新增回归；负对照确认改动前失败、改动后通过。
+
+---
+
 # Carlos Flow v3.24.4 发布说明
 
 - **OpenCode 提示通道**：模式切换、自动激活与已有任务卡提示改用 `session.synthetic` 追加带来源标记的消息，不再改动系统提示（避免提示缓存整段失效）；检查点未处理与 `audit_incomplete` 留在会话状态，由 `flow_judge status` 查询。

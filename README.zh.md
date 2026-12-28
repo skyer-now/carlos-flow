@@ -1,7 +1,7 @@
 # 🛡️ Carlos 工作流 (carlos-flow)
 
 [![Build Status](https://github.com/skyer-now/carlos-flow/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/skyer-now/carlos-flow/actions/workflows/ci.yml)
-[![Version](https://img.shields.io/badge/version-3.24.4-blue)](https://www.npmjs.com/package/carlos-flow)
+[![Version](https://img.shields.io/badge/version-3.24.5-blue)](https://www.npmjs.com/package/carlos-flow)
 [![npm downloads](https://img.shields.io/npm/dm/carlos-flow.svg)](https://www.npmjs.com/package/carlos-flow)
 [![Node.js](https://img.shields.io/badge/node-%3E%3D22.12.0-brightgreen.svg)](https://nodejs.org)
 [![MCP](https://img.shields.io/badge/MCP-1.29%2B-blue.svg)](https://modelcontextprotocol.io)
@@ -246,7 +246,12 @@ CI 与发布在 `windows-latest`、`ubuntu-latest`、`macos-15-intel` 上执行�
 
 ---
 
-## 🌟 核心特性与亮点 (v3.24.4)
+## 🌟 核心特性与亮点 (v3.24.5)
+
+### v3.24.5 更新说明：配置与学习规则原子写与门禁错误指引收敛
+- **配置与学习状态原子写**：引擎配置、学习规则、触发器状态与备份改用原子写；写入失败时旧文件保持完整，不留下临时文件。
+- **门禁错误指引收敛**：派发快照缺失与负对照证据不一致统一提示 `FALSIFY_REQUIRED`；含 `record` 字样的仓库根/cwd 报错不再误判为「无任务卡」，改为参数错误提示。
+- **测试**：定向回归与负对照通过。
 
 ### v3.24.4 更新说明：OpenCode 提示降噪、只读运行时体检与 Windows 测试修复
 - **OpenCode 提示通道**：模式切换、自动激活与已有任务卡提示改用 `session.synthetic` 追加带来源标记的消息，不再改动系统提示（避免提示缓存整段失效）；检查点未处理与 `audit_incomplete` 保留在会话状态，由 `flow_judge status` 查询。

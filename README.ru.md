@@ -1,7 +1,7 @@
 # 🛡️ Carlos Flow
 
 [![Build Status](https://github.com/skyer-now/carlos-flow/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/skyer-now/carlos-flow/actions/workflows/ci.yml)
-[![Version](https://img.shields.io/badge/version-3.24.4-blue)](https://www.npmjs.com/package/carlos-flow)
+[![Version](https://img.shields.io/badge/version-3.24.5-blue)](https://www.npmjs.com/package/carlos-flow)
 [![npm downloads](https://img.shields.io/npm/dm/carlos-flow.svg)](https://www.npmjs.com/package/carlos-flow)
 [![Node.js](https://img.shields.io/badge/node-%3E%3D22.12.0-brightgreen.svg)](https://nodejs.org)
 [![MCP](https://img.shields.io/badge/MCP-1.29%2B-blue.svg)](https://modelcontextprotocol.io)
@@ -177,7 +177,12 @@ CI и релиз выполняют одинаковый полный план �
 
 ---
 
-## 🌟 Ключевые возможности и преимущества (v3.24.4)
+## 🌟 Ключевые возможности и преимущества (v3.24.5)
+
+### v3.24.5 Обновление: атомарная запись конфигурации и изученных правил и сведение подсказок об ошибках гейта
+- **Атомарная запись конфигурации и изученных состояний**: конфигурация движка, изученные правила, состояние триггера и резервные копии теперь записываются атомарно; при сбое записи старый файл остаётся целым, временные файлы не остаются.
+- **Сведение подсказок об ошибках гейта**: отсутствие снимка диспетчеризации и несовпадение доказательств проверки с отрицательным контролем теперь возвращают `FALSIFY_REQUIRED`; ошибки корня Git/cwd, содержащие `record`, больше не классифицируются как «нет карточки», а возвращают `INVALID_ARGUMENTS`.
+- **Тесты**: целевые регрессии и отрицательный контроль пройдены.
 
 ### v3.24.4 Обновление: более тихие уведомления OpenCode, читаемая проверка состояния только для чтения и исправление очистки в Windows
 - **Канал уведомлений OpenCode**: переключение режима, автоактивация и уведомления о существующей карточке теперь добавляют сообщение с меткой источника через `session.synthetic`, а не изменяют системный промпт (это инвалидирует весь кеш промпта); необработанные напоминания контрольных точек и `audit_incomplete` остаются в состоянии сессии и доступны через `flow_judge status`.
