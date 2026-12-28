@@ -7,7 +7,10 @@
 //       "C:\\Program Files\\nodejs\\node_modules\\carlos-flow/bridge/mcp-bridge.js"
 //   其中 \d \n \v 都是**非法 JSON 转义序列** —— 配置文件根本解析不了，
 //   表现为「安装成功但插件不出现」，而且任何解析器都报同一个位置。
-//   正确写法见 client/carlos.js：JSON 目标用 JSON.stringify 转义，YAML 目标用正斜杠。
+//   正确写法：JSON 目标用 JSON.stringify 转义，YAML 目标用正斜杠。
+//   3.24.6 起 init 不再读取这些模板，但仓库仍保留模板文件供外部引用；
+//   本门禁继续独立校验模板渲染、ghost.json 与旧写法反例，不再要求 client/carlos.js
+//   保留已删除的旧渲染源码。
 //
 // 本门禁做的事：
 //   用**真实的 Windows 路径**渲染全部模板，断言产物能被正确解析，
@@ -41,7 +44,7 @@ function bad(msg) {
 // 用通用占位路径，不含任何开发者本机信息。
 const WIN_ROOT = "C:\\Program Files\\nodejs\\node_modules\\carlos-flow";
 
-// 与 client/carlos.js 中的渲染逻辑保持一致（这是本门禁的关键：两处必须同源）
+// 按安全转义规则渲染模板，验证模板自身仍能生成合法配置
 const rootJson = JSON.stringify(WIN_ROOT).slice(1, -1);
 const rootYaml = WIN_ROOT.replace(/\\/g, "/");
 
@@ -147,19 +150,6 @@ console.log("▶ 反例确认：旧的裸替换写法必须确实产出非法 JS
   } catch {
     ok("旧的裸替换写法确实产出非法 JSON（本门禁守的正是这个）");
   }
-}
-
-console.log("▶ 源码一致性：client/carlos.js 必须用同样的转义方式");
-
-{
-  const src = readFileSync(join(ROOT, "client", "carlos.js"), "utf8");
-  const usesJsonEscape = /JSON\.stringify\(ROOT_ABS\)\.slice\(1,\s*-1\)/.test(src);
-  const usesYamlSlash = /ROOT_ABS\.replace\(\/\\\\\/g,\s*"\/"\)/.test(src);
-  if (usesJsonEscape) ok("client/carlos.js 使用 JSON 转义渲染 ROOT");
-  else bad("client/carlos.js 未使用 JSON 转义渲染 ROOT —— 与本门禁不同源");
-
-  if (usesYamlSlash) ok("client/carlos.js 对 YAML 目标使用正斜杠");
-  else bad("client/carlos.js 未对 YAML 目标使用正斜杠 —— 与本门禁不同源");
 }
 
 console.log("");
