@@ -6,6 +6,8 @@
 > **适用**：① 从 ≤ 2.5.9 的双包架构升级到单包架构 ② 从旧版（如 v2.x/v3.x）升级到 v3.10.6（全宿主微内核统一、WorkBuddy专版合并与多宿主支持）
 > **预计耗时**：5 分钟（全新配置初始化）/ 0 分钟（已有状态完全平滑继承）
 
+> **Cindy 说明（2026-12-28）**：公版已退出 Cindy 官方支持。`carlos-flow init --target cindy` 与 `carlos-flow-cindy` 现在只输出 Cindy 插件市场「Carlos 工作流」专版迁移指引，不再写入配置或目录。下文涉及 Cindy 的安装步骤为历史记录，保留供旧版本参考；公版不会自动删除旧的 `~/.cindy/ghosts/carlos-flow.json`，如曾安装旧版直连配置，请先自行停用或删除后重启 Cindy，避免与市场专版同时加载。
+
 ---
 
 ## 📋 TL;DR
@@ -13,7 +15,7 @@
 | | 之前 | 现在 |
 |---|------|------|
 | **安装** | `npm i -g carlos-flow-cindy`<br/>`npm i -g carlos-flow-opencode` | `npm i -g carlos-flow` |
-| **命令** | `carlos-flow` / `carlos-flow-cindy` / `carlos-flow-opencode` | `carlos-flow` / `carlos-flow-cindy`（别名）/ `carlos-flow-opencode`（别名） |
+| **命令** | `carlos-flow` / `carlos-flow-cindy` / `carlos-flow-opencode` | `carlos-flow` / `carlos-flow-opencode`（别名）；`carlos-flow-cindy` 仅输出迁移提示 |
 | **配置** | 手动改 `ghost.json` / `opencode.json` | `carlos-flow init --target <平台>` 一键生成 |
 | **状态目录** | `~/.carlos-flow` | `~/.carlos-flow`（**不变**） |
 | **审计链** | 旧的 `gate-audit/*.jsonl` | 原地保留，**不迁移、不破坏** |
@@ -70,14 +72,11 @@ npm install -g carlos-flow@latest
 
 ### Step 2 — 重新初始化配置
 
-#### Cindy 用户
+#### Cindy 用户（迁移至插件市场专版）
 
-```bash
-carlos-flow init --target cindy
-```
+公版已退出 Cindy 官方支持，不再写入 `~/.cindy/ghosts/carlos-flow.json`，也不再执行 Cindy 配置初始化。请前往 Cindy 插件市场安装「Carlos 工作流」专版。
 
-生成 `~/.cindy/ghosts/carlos-flow.json`（含正确路径的 `__ROOT__` 已渲染）。
-**重启 Cindy** 后侧栏出现「Carlos 工作流」。
+如曾使用旧版直连配置，请先自行停用或删除 `~/.cindy/ghosts/carlos-flow.json` 并重启 Cindy，避免与市场专版同时加载；公版不会自动清理该文件。
 
 #### OpenCode 用户
 
@@ -127,7 +126,7 @@ npm uninstall -g carlos-flow-cindy carlos-flow-opencode
 | 旧命令 | 新命令 | 备注 |
 |--------|--------|------|
 | `carlos-flow`（cindy 包） | `carlos-flow` | 主命令，语义不变 |
-| `carlos-flow-cindy` | `carlos-flow-cindy` | 保留为别名，向后兼容 |
+| `carlos-flow-cindy` | `carlos-flow-cindy` | 仅输出迁移提示，不再写入 Cindy 配置 |
 | `carlos-flow-opencode` | `carlos-flow-opencode` | 保留为别名，向后兼容 |
 | `node client/carlos.js <tool>` | `carlos-flow <tool>` | **新增**：全局安装后可直接用主命令 |
 | — | `carlos-flow init --target <平台>` | **新增**：一键配置 |
@@ -147,7 +146,7 @@ carlos-flow flow_status '{"sessionId":"x"}'
 
 | 平台 | 旧（手动配置） | 新（init 生成） |
 |------|---------------|-----------------|
-| **Cindy** | 手动编辑 `~/.cindy/ghosts/carlos-flow.json` | `carlos-flow init --target cindy` 自动生成 |
+| **Cindy** | 手动编辑 `~/.cindy/ghosts/carlos-flow.json` | 公版已退出官方支持；迁移至 Cindy 插件市场专版，旧直连配置需自行停用或删除 |
 | **OpenCode** | 手动编辑 `~/.config/opencode/opencode.json` + 手动放插件 | `carlos-flow init --target opencode` 自动合并配置并安装插件 |
 | **Cursor** | 手动创建 `.cursor/mcp.json` | `carlos-flow init --target cursor` 自动生成 |
 | **Cline** | 手动创建 `.cline/mcp.json` | `carlos-flow init --target cline` 自动生成 |
@@ -189,10 +188,10 @@ carlos-flow flow_status '{"sessionId":"x"}'
 `init --target claude` 会读取现有的 `claude_desktop_config.json`，
 只替换 `mcpServers["carlos-flow"]` 这一项，**保留你其他 MCP server 的配置**。
 
-### 3. Cindy 用户的 Bridge 路径由 `__ROOT__` 决定
+### 3. Cindy 公版直连已退出，旧配置需自行清理
 
-旧版 `ghost.json` 里的路径是相对路径，装到全局目录后会失效。
-新版由 `init` 渲染成绝对路径。若你手动编辑过 `ghost.json`，请重新跑一次 `init --target cindy`。
+公版不再提供 Cindy 安装入口，`init --target cindy` 与 `carlos-flow-cindy` 只输出迁移指引。
+Cindy 用户请前往插件市场安装「Carlos 工作流」专版。公版不会自动删除旧的 `~/.cindy/ghosts/carlos-flow.json`；若曾使用旧直连配置，请自行停用或删除后重启 Cindy，避免与市场专版同时加载。
 
 ---
 
@@ -209,9 +208,8 @@ carlos-flow flow_status '{"sessionId":"x"}'
 <details>
 <summary><b>Q: 可以两个包同时装吗？</b></summary>
 
-可以。`carlos-flow` 的三个 bin 名（`carlos-flow` / `carlos-flow-cindy` / `carlos-flow-opencode`）
-与旧包**不冲突**（旧包用的是 `carlos-flow-cindy` / `carlos-flow-opencode`，
-新包保留了同名别名 —— 此时后装的会覆盖前一个的同名 bin，但**代码是同一份**，无实际差异）。
+可以。`carlos-flow` 的 `carlos-flow` / `carlos-flow-opencode` 正常工作，`carlos-flow-cindy` 自公版退出 Cindy 支持后只输出迁移提示。
+与旧包**不冲突**（旧包用的是 `carlos-flow-cindy` / `carlos-flow-opencode`，同名 bin 后装会覆盖前一个）。
 建议直接卸载旧包，避免混淆。
 </details>
 

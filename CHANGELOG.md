@@ -1,3 +1,11 @@
+## [3.24.7] - 2026-12-28 — 公版退出 Cindy 官方支持（批次一：迁移入口与文档同步）
+
+- **安装入口迁移**：`carlos-flow init --target cindy` 与 `carlos-flow-cindy` 不再写入任何配置或目录，只输出 Cindy 插件市场「Carlos 工作流」专版迁移指引。
+- **旧配置共存提醒**：迁移指引明确提醒公版不会自动删除旧的 `~/.cindy/ghosts/carlos-flow.json`，用户需自行停用或删除后重启 Cindy，避免与市场专版同时加载。
+- **文档同步**：实机状态、宿主矩阵、安装/迁移、贡献与安全说明及承诺证据文档移除 Cindy 公版受支持表述，保留历史审计、遥测与平台统计的只读兼容说明。
+- **破坏性变更**：公版不再提供 Cindy 直连安装；其他宿主接入、共享 MCP 服务、脱敏与可信确认不变。
+- **测试**：`test/platform-init.test.mjs` 断言 `--target cindy` 不落盘且与 `carlos-flow-cindy` 输出一致；定向测试覆盖通用导出回归。
+
 ## [3.24.6] - 2026-12-28 — VS Code 安装目标安全合并、清理旧安装模板代码与安装兼容测试
 
 - **VS Code 安装目标修复**：`init --target vscode` 改用安全合并写入项目根 `.vscode/mcp.json`，使用 `servers` 容器并为 `carlos-flow` 条目写入 `type: "stdio"`、当前 Node 可执行文件与 `mcp-start.mjs` 参数；保留已有用户条目，重复执行字节幂等，符号链接/非法 JSON/未知容器等安全边界沿用统一合并实现。

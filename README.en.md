@@ -122,11 +122,12 @@ By default only high-risk actions are blocked (destructive deletes, force pushes
 | **OpenCode** | In-process plugin decision (speed bump + pre-write block) | ✅ Native install, live regression passed |
 | **Claude Code (CLI)** | PreToolUse hook hard block | ✅ `init --target claude-code` implemented, tests pass |
 | **Kimi CLI** | PreToolUse exit-code 2 physical block | ✅ `init --target kimi` implemented, tests pass |
-| **Cindy** | Post-execution auditing + exit rewrite | ✅ Works; **auditing happens after execution, it cannot pre-block** |
 | **GitHub Copilot (VS Code)** | MCP facade tool calls (no native PreToolUse hook) | ✅ Real-usage verified (feedback fixes in v3.11.0); not a physical hard block |
 | **Kilo Code (VS Code extension)** | MCP facade tool calls (no native PreToolUse hook) | ✅ Real-usage verified (feedback fixes in v3.11.0); not a physical hard block |
 | **Cursor / Cline** | MCP protocol integration | ⚙️ Config wired, desktop acceptance not done per-host |
 | **Codex** | — | 🔬 No hard gate promised |
+
+> **Cindy migration note**: the public edition no longer officially supports Cindy and does not provide a Cindy install entry or standalone plugin artifacts. Install the dedicated "Carlos Workflow" edition from the Cindy plugin marketplace. The public edition will not remove your old `~/.cindy/ghosts/carlos-flow.json`; if you previously used the direct-install configuration, disable or delete it yourself and restart Cindy so it does not load alongside the marketplace edition.
 
 Feedback from the VS Code family clients (GitHub Copilot / Kilo Code) was fixed in v3.11.0: business rejections now carry `isError`, writes require a real `sessionId` (`unknown` rejected), ordinary project files moved to the metadata tier, `schema_detail` returns the real schema, non-Git workspaces get `git init` guidance, scope wildcard hints, missing `verify.cmd` hint, and CLI `--key=value` / `--help` / `--version` plus `doctor` multi-install inventory. See [RELEASE_NOTES.md](./RELEASE_NOTES.md) for the full list.
 
@@ -182,7 +183,13 @@ CI and publication run the same full test plan, checks, real package installatio
 
 ---
 
-## 🌟 Highlights & New Features in v3.24.6
+## 🌟 Highlights & New Features in v3.24.7
+
+### v3.24.7 Changelog: public edition exits official Cindy support (batch 1: migration entry and docs)
+- **Install entry migrated**: `carlos-flow init --target cindy` and `carlos-flow-cindy` no longer write any config or directory; they only print a migration notice pointing to the dedicated "Carlos Workflow" edition in the Cindy plugin marketplace.
+- **Coexistence warning**: the notice states that the public edition will not delete the old `~/.cindy/ghosts/carlos-flow.json`; users must disable or remove it and restart Cindy to avoid loading it alongside the marketplace edition.
+- **Docs updated**: current status tables, host matrix, install/migration guides and claims evidence drop public-edition Cindy support claims while keeping read-only compatibility for historical audit, telemetry and platform statistics.
+- **Breaking change**: the public edition no longer provides direct Cindy installation; other hosts and the shared MCP service are unchanged.
 
 ### v3.24.6 Changelog: safe VS Code target merge, legacy install code removal, and install compatibility tests
 - **VS Code install target fixed**: `init --target vscode` now merges safely into the project's `.vscode/mcp.json` using the `servers` container, writing `type: "stdio"`, the current Node executable, and the `mcp-start.mjs` argument; existing user entries are preserved and repeated runs are byte-idempotent.

@@ -42,7 +42,7 @@
 | OpenCode | 原生安装，实机回归通过 | `client/carlos.js` `init --target opencode` + 本机实跑 | 有证据 |
 | Claude Code (CLI) | `init --target claude-code` 已实现，测试通过 | 同上 + 相关测试套件；macOS 真实宿主已实测（退出码 2 阻断 + `permission_denials=[Write]`，2026-12-14） | 有证据（Windows + macOS 实测） |
 | Kimi CLI | `init --target kimi`，退出码 2 物理阻断 | 同上 | 有证据（同上） |
-| Cindy | 可用，但旁听发生在执行之后，不能事前拦截 | 宿主限制，文档如实标注 | 有证据（能力边界声明） |
+| Cindy | 公版已退出 Cindy 官方支持，迁移至 Cindy 插件市场「Carlos 工作流」专版；旧直连配置不自动删除 | `init --target cindy` 与 `carlos-flow-cindy` 只输出迁移提示、不写配置；旧 `~/.cindy/ghosts/carlos-flow.json` 由用户自行停用或删除后重启 Cindy | 有证据（迁移入口与定向测试） |
 | GitHub Copilot (VS Code) | 实机使用验证，MCP 门面工具调用（非物理硬拦截） | 2026-12-14 本机真实使用反馈 + v3.11.0 修复；回归测试 `test:ux-fixes` / `test:facade-surface` / `test:platform-init` + 三系统 CI | 有证据（实机使用反馈 + 回归测试；无自动化真实宿主 harness） |
 | Kilo Code (VS Code 扩展) | 实机使用验证，MCP 门面工具调用（非物理硬拦截） | 同上 | 有证据（同上） |
 | Cursor / Cline | 配置已对接，桌面端未逐一实机验收 | 仅 MCP 配置导出 | **未逐一验收** |

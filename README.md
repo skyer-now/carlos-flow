@@ -1,7 +1,7 @@
 # 🛡️ Carlos 工作流 (carlos-flow)
 
 [![Build Status](https://github.com/skyer-now/carlos-flow/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/skyer-now/carlos-flow/actions/workflows/ci.yml)
-[![Version](https://img.shields.io/badge/version-3.24.6-blue)](https://www.npmjs.com/package/carlos-flow)
+[![Version](https://img.shields.io/badge/version-3.24.7-blue)](https://www.npmjs.com/package/carlos-flow)
 [![npm downloads](https://img.shields.io/npm/dm/carlos-flow.svg)](https://www.npmjs.com/package/carlos-flow)
 [![Node.js](https://img.shields.io/badge/node-%3E%3D22.12.0-brightgreen.svg)](https://nodejs.org)
 [![MCP](https://img.shields.io/badge/MCP-1.29%2B-blue.svg)](https://modelcontextprotocol.io)
@@ -125,11 +125,12 @@ carlos-flow flow_status '{"sessionId":"test"}'
 | **OpenCode** | 插件进程内判定（所有非免检 agent：凭证/门禁状态/越界/危险命令拦截 + 回合末检查） | ✅ 原生安装，实机回归通过 |
 | **Claude Code (CLI)** | PreToolUse 钩子硬阻断 | ✅ `init --target claude-code` 已实现，测试通过 |
 | **Kimi CLI** | PreToolUse 退出码 2 物理阻断 | ✅ `init --target kimi` 已实现，测试通过 |
-| **Cindy** | 工具执行后旁听记账 + 出口改写 | ✅ 可用；**旁听发生在执行之后，不能事前拦截** |
 | **GitHub Copilot (VS Code)** | MCP 门面工具调用（无原生 PreToolUse 钩子） | ✅ 实机使用验证（v3.11.0 修复反馈问题），非物理硬拦截 |
 | **Kilo Code (VS Code 扩展)** | MCP 门面工具调用（无原生 PreToolUse 钩子） | ✅ 实机使用验证（v3.11.0 修复反馈问题），非物理硬拦截 |
 | **Cursor / Cline** | MCP 协议对接 | ⚙️ 配置已对接，桌面端未逐一实机验收 |
 | **Codex** | — | 🔬 不承诺硬门禁 |
+
+> **Cindy 迁移指引**：公版已退出 Cindy 官方支持，不再提供 Cindy 安装入口与独立插件产物；Cindy 用户请前往 Cindy 插件市场安装「Carlos 工作流」专版。公版不会自动删除旧的 `~/.cindy/ghosts/carlos-flow.json`；如曾安装旧版直连配置，请先自行停用或删除后重启 Cindy，避免与市场专版同时加载。
 
 VS Code 系客户端（GitHub Copilot / Kilo Code）实测反馈的问题已在 v3.11.0 修复：业务拒绝带 `isError`、写操作强制真实 `sessionId`（`unknown` 拒绝）、普通项目文件降为元数据级、`schema_detail` 返回真实 Schema、非 Git 目录给 `git init` 指引、scope 通配符提示、缺 `verify.cmd` 提示、CLI `--key=value`/`--help`/`--version` 与 `doctor` 多副本盘点；完整清单见 [RELEASE_NOTES.md](./RELEASE_NOTES.md)。
 
@@ -153,10 +154,8 @@ VS Code 系客户端（GitHub Copilot / Kilo Code）实测反馈的问题已在 
 
 ## 🧩 平台使用方式
 
-### 在 Cindy 桌面端中调用
-Cindy 插件采用高效的两段式目录：
-- `list_tools` —— 查看 5 大类目（门禁主链、真实验证、交叉复核与流水、状态·协议·还原、智能触发；默认对外收敛为 4 个门面，`legacy` 面可查看全部 27 个底层操作）；
-- `call_tool` —— 执行具体门禁门面或底层操作，参数填错或缺失时自动下发大白话自纠指引。
+### Cindy 用户迁移指引
+公版已退出 Cindy 官方支持，`init --target cindy` 与 `carlos-flow-cindy` 只输出迁移提示，不写入任何配置或目录。请前往 Cindy 插件市场安装「Carlos 工作流」专版。公版不会自动删除旧的 `~/.cindy/ghosts/carlos-flow.json`；如曾安装旧版直连配置，请先自行停用或删除后重启 Cindy，避免与市场专版同时加载。
 
 ### 在 OpenCode / VS Code / Cursor 等平台中调用
 OpenCode 先跑 `carlos-flow init --target opencode` 再重启：MCP、门禁插件、自动触发一起就位；VS Code 原生 MCP（GitHub Copilot）跑 `carlos-flow init --target vscode` 生成 `.vscode/mcp.json`，Kilo Code 等扩展在自身 MCP 配置中填同一条 stdio 命令；其它平台通过标准 MCP 协议接入，在对话里让 AI 助手调用门禁工具链。
@@ -246,7 +245,13 @@ CI 与发布在 `windows-latest`、`ubuntu-latest`、`macos-15-intel` 上执行�
 
 ---
 
-## 🌟 核心特性与亮点 (v3.24.6)
+## 🌟 核心特性与亮点 (v3.24.7)
+
+### v3.24.7 更新说明：公版退出 Cindy 官方支持（批次一：迁移入口与文档同步）
+- **安装入口迁移**：`carlos-flow init --target cindy` 与 `carlos-flow-cindy` 不再写入任何配置或目录，只输出 Cindy 插件市场「Carlos 工作流」专版迁移指引。
+- **旧配置共存提醒**：迁移指引明确提醒公版不会自动删除旧的 `~/.cindy/ghosts/carlos-flow.json`，需自行停用或删除后重启 Cindy，避免与市场专版同时加载。
+- **文档同步**：实机状态、宿主矩阵、安装/迁移与证据文档移除 Cindy 公版受支持表述，保留历史审计、遥测与平台统计的只读兼容说明。
+- **破坏性变更**：公版不再提供 Cindy 直连安装；其他宿主接入与共享 MCP 服务不变。
 
 ### v3.24.6 更新说明：VS Code 安装目标安全合并、清理旧安装代码与安装兼容测试
 - **VS Code 安装目标修复**：`init --target vscode` 改用安全合并写入项目根 `.vscode/mcp.json`，使用 `servers` 容器并写入 `type: "stdio"`、当前 Node 可执行文件与 `mcp-start.mjs` 参数；保留已有用户条目，重复执行字节幂等。

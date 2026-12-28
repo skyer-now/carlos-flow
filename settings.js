@@ -1,4 +1,10 @@
+#!/usr/bin/env node
 // settings.js — Carlos 工作流配置页逻辑
+// 作为 Cindy bin 别名的迁移提示入口：在 Node 中运行只输出迁移指引，不写任何文件。
+const CINDY_RETIRED_NOTICE = `Carlos Flow 公版已退出 Cindy 官方支持，不再提供 Cindy 安装入口或写入任何配置。
+请前往 Cindy 插件市场安装「Carlos 工作流」专版（原 Cindy 版）。
+公版不会自动删除旧的 Cindy 直连配置；如曾安装旧版，请先自行停用或删除 ~/.cindy/ghosts/carlos-flow.json 后重启 Cindy，避免与市场专版同时加载。`;
+
 const $ = (s) => document.querySelector(s);
 
 // 默认值：不得包含任何开发者的本机路径。
@@ -66,4 +72,9 @@ function setupSettings() {
   load();
 }
 
-setupSettings();
+
+if (typeof document === 'undefined' && typeof process !== 'undefined' && process.versions && process.versions.node) {
+  console.log(CINDY_RETIRED_NOTICE);
+} else {
+  setupSettings();
+}

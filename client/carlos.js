@@ -2494,6 +2494,12 @@ async function runInit() {
   const target = opts['--target'] || process.env.CARLOS_INIT_TARGET || (opts.all ? 'generic' : '');
   if (opts.all && (opts['--target'] || opts['--file'] || opts['--path'] || opts['--container'])) throw new Error('--all不可混合自定义参数');
   if (opts['--file'] && opts['--path'] && opts['--file'] !== opts['--path']) throw new Error('文件别名参数冲突');
+  if (target === 'cindy') {
+    console.log('Carlos Flow 公版已退出 Cindy 官方支持，不再提供 Cindy 安装入口或写入任何配置。');
+    console.log('请前往 Cindy 插件市场安装「Carlos 工作流」专版（原 Cindy 版）。');
+    console.log('公版不会自动删除旧的 Cindy 直连配置；如曾安装旧版，请先自行停用或删除 ~/.cindy/ghosts/carlos-flow.json 后重启 Cindy，避免与市场专版同时加载。');
+    return { ok: true, target: 'cindy', retired: true };
+  }
   if (opts.retireLegacy && target !== 'opencode') throw new Error('--retire-legacy 只能与 --target opencode 同用');
   let exported;
   if (['custom-file', 'custom-path'].includes(target)) {

@@ -56,7 +56,8 @@ carlos-flow init --target custom-path --path ./host.json --container servers
 - **Qoder 与通义灵码是不同产品**，不能因为同属某厂商就互认配置路径。
 - **Claude Desktop 与 Claude Code 是不同客户端**；`cline` 也不是 Claude Desktop 的别名。
 - **OpenCode 已是原生安装**：`carlos-flow init --target opencode` 会把 MCP 合并进真正的宿主配置 `~/.config/opencode/opencode.json`（先备份、只增不删），并把 judge / trigger 两个插件复制到 `~/.config/opencode/plugins/`，同时写一份安装标记。旧版写到 `plugin/opencode.json` 的做法不生效，已废弃。
-- `cindy`、`claude` 等其它目标目前仍是通用导出，不等同原生安装。
+- `cindy` 目标已退出公版官方支持：`init --target cindy` 与包内 Cindy bin 别名只输出迁移指引、不写任何配置或目录；Cindy 用户请前往插件市场安装「Carlos 工作流」专版（bin 别名与迁移说明见 [MIGRATION.md](./MIGRATION.md)）。公版不会自动删除旧的 `~/.cindy/ghosts/carlos-flow.json`，曾安装旧直连配置的用户请自行停用或删除后重启 Cindy，避免与市场专版同时加载。
+- `claude` 等其它目标目前仍是通用导出，不等同原生安装。
 - **VS Code 系 MCP 客户端**：`carlos-flow init --target vscode` 会生成项目级 `.vscode/mcp.json`（`servers` 容器），供 VS Code 原生 MCP（GitHub Copilot）使用；Kilo Code 等 VS Code 扩展没有专用 `init` 模板，在其自身 MCP 配置中填同一条 stdio 命令即可。两者没有项目级 PreToolUse 钩子，门禁深度为 MCP 门面工具调用（非物理硬拦截）；Windows 上已通过实机使用反馈验证（v3.11.0 修复反馈问题），Linux/macOS 待实测（见 `docs/HOST_SUPPORT_MATRIX.md`）。
 - Cursor / Cline 等其它宿主必须核对当前版本 schema；本文只说明 `servers` 容器可以显式合并，不据此承诺这些宿主已逐一验收。
 

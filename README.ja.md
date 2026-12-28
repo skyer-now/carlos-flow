@@ -1,7 +1,7 @@
 # 🛡️ Carlos Flow
 
 [![Build Status](https://github.com/skyer-now/carlos-flow/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/skyer-now/carlos-flow/actions/workflows/ci.yml)
-[![Version](https://img.shields.io/badge/version-3.24.6-blue)](https://www.npmjs.com/package/carlos-flow)
+[![Version](https://img.shields.io/badge/version-3.24.7-blue)](https://www.npmjs.com/package/carlos-flow)
 [![npm downloads](https://img.shields.io/npm/dm/carlos-flow.svg)](https://www.npmjs.com/package/carlos-flow)
 [![Node.js](https://img.shields.io/badge/node-%3E%3D22.12.0-brightgreen.svg)](https://nodejs.org)
 [![MCP](https://img.shields.io/badge/MCP-1.29%2B-blue.svg)](https://modelcontextprotocol.io)
@@ -123,11 +123,12 @@ carlos-flow flow_status '{"sessionId":"test"}'
 | **OpenCode** | プラグイン内プロセス判定（速度制限 + 書き込み前ブロック） | ✅ ネイティブ導入、実機回帰テスト通過 |
 | **Claude Code (CLI)** | PreToolUse フックによるハードブロック | ✅ `init --target claude-code` 実装済み、テスト通過 |
 | **Kimi CLI** | PreToolUse 終了コード 2 による物理ブロック | ✅ `init --target kimi` 実装済み、テスト通過 |
-| **Cindy** | 実行後監査 + 出口書き換え | ✅ 動作するが、**監査は実行後なので事前ブロックはできない** |
 | **GitHub Copilot (VS Code)** | MCP ファサードツール呼び出し（ネイティブ PreToolUse フックなし） | ✅ 実機利用で検証（v3.11.0 のフィードバック修正）；物理ハードブロックではない |
 | **Kilo Code (VS Code 拡張)** | MCP ファサードツール呼び出し（ネイティブ PreToolUse フックなし） | ✅ 実機利用で検証（v3.11.0 のフィードバック修正）；物理ハードブロックではない |
 | **Cursor / Cline** | MCP プロトコル統合 | ⚙️ 設定は接続済み、デスクトップ実機検証は未実施 |
 | **Codex** | — | 🔬 ハードゲートは保証しない |
+
+> **Cindy 移行案内**：公開版は Cindy の公式サポートを終了し、Cindy インストール入口や専用プラグイン成果物を提供しません。Cindy プラグインマーケットで「Carlos ワークフロー」専用版をインストールしてください。公開版は古い `~/.cindy/ghosts/carlos-flow.json` を自動削除しません。以前に直接インストール設定を使った場合は、自身で無効化または削除してから Cindy を再起動し、マーケット専用版との同時読み込みを避けてください。
 
 VS Code 系クライアント（GitHub Copilot / Kilo Code）からのフィードバック修正は v3.11.0 に含まれます：業務拒否に `isError` を付与、書き込みには実際の `sessionId` が必要（`unknown` は拒否）、通常のプロジェクトファイルはメタデータ層へ移動、`schema_detail` が実際のスキーマを返す、非 Git ワークスペースには `git init` 案内、スコープのワイルドカード案内、`verify.cmd` 不足の案内、CLI の `--key=value` / `--help` / `--version` と `doctor` による複数導入の棚卸し。詳細は [RELEASE_NOTES.md](./RELEASE_NOTES.md)。
 
@@ -177,7 +178,13 @@ CI とリリースは `windows-latest`、`ubuntu-latest`、`macos-15-intel` で�
 
 ---
 
-## 🌟 主な機能とハイライト (v3.24.6)
+## 🌟 主な機能とハイライト (v3.24.7)
+
+### v3.24.7 アップデート内容：公開版が Cindy 公式サポートを終了（バッチ 1：移行入口とドキュメント同期）
+- **インストール入口の移行**：`carlos-flow init --target cindy` と `carlos-flow-cindy` は設定やディレクトリを一切書き込まず、Cindy プラグインマーケットの「Carlos ワークフロー」専用版への移行案内のみを出力します。
+- **旧設定との共存警告**：移行案内は古い `~/.cindy/ghosts/carlos-flow.json` を自動削除しないことを明記し、マーケット専用版との同時読み込みを避けるため自身で無効化または削除して Cindy を再起動するよう求めます。
+- **ドキュメント同期**：実機状態、ホストマトリクス、インストール・移行ガイド、証拠文書から公開版の Cindy サポート表記を外し、履歴監査・テレメトリ・プラットフォーム統計の読み取り互換は維持します。
+- **破壊的変更**：公開版は Cindy 直接インストールを提供しなくなりました。他のホストと共有 MCP サービスは変更ありません。
 
 ### v3.24.6 アップデート内容：VS Code インストール先の安全なマージ、旧インストールコードの削除、インストール互換テスト
 - **VS Code インストール先を修正**：`init --target vscode` はプロジェクト直下の `.vscode/mcp.json` に `servers` コンテナで安全にマージし、`type: "stdio"`、現在の Node 実行ファイル、`mcp-start.mjs` 引数を書き込みます。既存のユーザー項目は保持され、再実行はバイト単位で冪等です。

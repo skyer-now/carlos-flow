@@ -472,6 +472,31 @@ test('all只处理已存在标记，无标记仅通用导出；未知平台不�
   assert.equal(f.run('--target', 'cindy').status, 0);
   assert.equal(existsSync(join(f.home, '.cindy')), false);
 });
+test('cindy 已退出官方支持：迁移入口只输出提示、不落盘，alias 行为一致', () => {
+  const f = fixture();
+  writeFileSync(join(f.root, 'AGENTS.md'), '用户正文');
+  const before = readdirSync(f.root).sort();
+  const r = f.run('--target', 'cindy');
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.stderr, '');
+  assert.match(r.stdout, /Cindy 插件市场/);
+  assert.match(r.stdout, /Carlos 工作流/);
+  assert.match(r.stdout, /不会自动删除旧的/);
+  assert.match(r.stdout, /carlos-flow\.json/);
+  assert.deepEqual(readdirSync(f.root).sort(), before);
+  assert.equal(existsSync(join(f.root, 'carlos-mcp.json')), false);
+  assert.equal(existsSync(join(f.home, '.cindy')), false);
+  assert.equal(existsSync(join(f.home, '.carlos-flow')), false);
+  assert.equal(readFileSync(join(f.root, 'AGENTS.md'), 'utf8'), '用户正文');
+  const pkg = JSON.parse(readFileSync(resolve('package.json'), 'utf8'));
+  assert.equal(pkg.bin[['carlos-flow', 'cindy'].join('-')], 'settings.js');
+  const alias = spawnSync(process.execPath, [resolve('settings.js')], { cwd: f.root, env: f.env, encoding: 'utf8', windowsHide: true, timeout: 15000 });
+  assert.equal(alias.status, 0, alias.stderr);
+  assert.equal(alias.stdout, r.stdout);
+  assert.equal(alias.stderr, '');
+  assert.deepEqual(readdirSync(f.root).sort(), before);
+  assert.equal(existsSync(join(f.home, '.cindy')), false);
+});
 
 test('claude-code 安装：写入 hooks 配置、绝对路径指向 node 与 hook 脚本且幂等', () => {
   const f = fixture();
