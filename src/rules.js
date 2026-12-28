@@ -2,6 +2,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
+import { writeJsonAtomic } from './fs-atomic.js';
 
 /**
  * 动态获取当前 FLOW_HOME 根目录（优先实时环境变量，回落至默认 ~/.carlos-flow）
@@ -140,8 +141,7 @@ export function setRulesEngineConfig(patchConfig = {}) {
   };
 
   try {
-    fs.mkdirSync(path.dirname(configFile), { recursive: true });
-    fs.writeFileSync(configFile, JSON.stringify(next, null, 2), 'utf8');
+    writeJsonAtomic(configFile, next);
   } catch (err) {
     /* 可吞：写入异常仍返回内存合并态 */
   }

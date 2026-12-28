@@ -1,7 +1,8 @@
 // Carlos 工作流智能触发引擎
 // 三层智能触发系统：动态上限、评分系统、决策引擎
 
-import { readFileSync, writeFileSync, existsSync, mkdirSync, rmSync, readdirSync } from 'node:fs';
+import { readFileSync, existsSync, mkdirSync, rmSync, readdirSync } from 'node:fs';
+import { writeJsonAtomic } from './fs-atomic.js';
 import { join, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import os from 'node:os';
@@ -427,7 +428,7 @@ export class LearnedRulesManager {
     const backup = join(backupDir, `learned-rules.v1-${stamp}.json`)
     try {
       mkdirSync(backupDir, { recursive: true })
-      writeFileSync(backup, JSON.stringify(data, null, 2), 'utf8')
+      writeJsonAtomic(backup, data)
     } catch {
       return { ok: false, reason: 'backup_failed' }
     }
@@ -462,7 +463,7 @@ export class LearnedRulesManager {
   static save(data) {
     try {
       ensureHome()
-      writeFileSync(LEARNED_RULES_FILE, JSON.stringify(data, null, 2), 'utf8')
+      writeJsonAtomic(LEARNED_RULES_FILE, data)
     } catch { /* 不可写：本次不持久化 */ }
   }
 
@@ -828,7 +829,7 @@ class TriggerState {
     } catch { /* 目录已存在或不可写 */ }
     this.triggerHistory = sanitizeTriggerHistory(this.triggerHistory);
     try {
-      writeFileSync(target, JSON.stringify(this, null, 2));
+      writeJsonAtomic(target, this);
     } catch (e) {
       // 状态落盘失败（如保留设备名、权限不足、磁盘满）不能让引擎整体崩掉：
       // 降级为「本次不持久化」，主流程继续。
@@ -1580,7 +1581,7 @@ class TriggerDecisionEngine {
 
   saveConfig() {
     ensureHome();
-    writeFileSync(CONFIG_PATH, JSON.stringify(config, null, 2));
+    writeJsonAtomic(CONFIG_PATH, config);
   }
 
   /**

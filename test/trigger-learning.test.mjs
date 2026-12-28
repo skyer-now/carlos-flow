@@ -81,4 +81,44 @@ describe('学习只收紧 + 语气预检（v3.6.0）', () => {
       assert.equal(TriggerEngine.getConfig().feedbackThresholdOffset, 0, '不得自动写回放宽偏移');
     });
   });
+
+  describe('3. 配置与学习状态原子写（3.24.5）', () => {
+    const withRenameFault = (fn) => {
+      const real = fs.renameSync;
+      fs.renameSync = () => { throw Object.assign(new Error('模拟写入中断'), { code: 'EIO' }); };
+      try { return fn(); } finally { fs.renameSync = real; }
+    };
+
+    it('学习规则保存失败时旧文件完整保留且不留临时文件', () => {
+      const file = path.join(TEST_HOME, 'learned-rules.json');
+      fs.mkdirSync(TEST_HOME, { recursive: true });
+      const old = '{"version":2,"sentinel":"old-learned"}';
+      fs.writeFileSync(file, old);
+      const next = LearnedRulesManager.emptyV2();
+      next.tighten_patterns = [{ pattern: '模拟新规则' }];
+      withRenameFault(() => LearnedRulesManager.save(next));
+      assert.equal(fs.readFileSync(file, 'utf8'), old, '保存失败不得覆盖旧学习规则');
+      assert.deepEqual(fs.readdirSync(TEST_HOME).filter((n) => n.endsWith('.tmp')), []);
+    });
+
+    it('触发状态保存失败时旧状态完整保留且不留临时文件', () => {
+      const engine = TriggerEngine.create();
+      const file = path.join(TEST_HOME, 'trigger-state.json');
+      const old = '{"sessionId":"default","sentinel":"old-state"}';
+      fs.writeFileSync(file, old);
+      withRenameFault(() => engine.triggerManager.state.save());
+      assert.equal(fs.readFileSync(file, 'utf8'), old, '保存失败不得覆盖旧触发状态');
+      assert.deepEqual(fs.readdirSync(TEST_HOME).filter((n) => n.endsWith('.tmp')), []);
+    });
+
+    it('配置保存失败时抛出错误且旧配置完整保留、不留临时文件', () => {
+      const engine = TriggerEngine.create();
+      const file = path.join(TEST_HOME, 'trigger-config.json');
+      const old = '{"sentinel":"old-config"}';
+      fs.writeFileSync(file, old);
+      assert.throws(() => withRenameFault(() => engine.saveConfig()), /模拟写入中断/);
+      assert.equal(fs.readFileSync(file, 'utf8'), old, '保存失败不得覆盖旧配置');
+      assert.deepEqual(fs.readdirSync(TEST_HOME).filter((n) => n.endsWith('.tmp')), []);
+    });
+  });
 });

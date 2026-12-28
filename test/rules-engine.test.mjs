@@ -1,12 +1,16 @@
 import './_isolate-home.mjs' // 必须是第一个 import：测试永不写真实 ~/.carlos-flow
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { TEST_HOME } from './_isolate-home.mjs';
 import {
   checkCardScopeRules,
   checkCodePatternRules,
   checkCommandRules,
   checkGitDiffRules,
   checkPhantomDependencies,
+  setRulesEngineConfig,
   RULES_METADATA,
 } from '../src/rules.js';
 
@@ -315,5 +319,26 @@ describe('R11 精准化（2026-12-25）：范围限定、成对改写、删除 s
     const delRes = checkGitDiffRules(deletedDiff, 100, { paths: ['test/removed.test.js'] });
     assert.equal(delRes.ok, false, '删除整个包含断言的测试文件必须被 R11 拦截');
     assert.equal(delRes.violations[0].rule, 'R11');
+  });
+});
+
+describe('规则配置原子写（3.24.5）', () => {
+  it('配置写入中断时旧文件完整保留且不留临时文件，内存合并结果照常返回', () => {
+    const file = path.join(TEST_HOME, 'rules-config.json');
+    fs.mkdirSync(TEST_HOME, { recursive: true });
+    const old = JSON.stringify({ mode: 'enforce', sentinel: 'old-rules-config' }, null, 2);
+    fs.writeFileSync(file, old, 'utf8');
+    const real = fs.renameSync;
+    fs.renameSync = () => { throw Object.assign(new Error('模拟写入中断'), { code: 'EIO' }); };
+    let next;
+    try {
+      next = setRulesEngineConfig({ alarmThresholds: { maxBlockRatePct: 51 } });
+    } finally {
+      fs.renameSync = real;
+    }
+    assert.equal(fs.readFileSync(file, 'utf8'), old, '保存失败不得覆盖旧规则配置');
+    assert.equal(next.mode, 'enforce');
+    assert.equal(next.alarmThresholds.maxBlockRatePct, 51);
+    assert.deepEqual(fs.readdirSync(TEST_HOME).filter((n) => n.endsWith('.tmp')), []);
   });
 });

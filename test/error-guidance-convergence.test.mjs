@@ -121,3 +121,22 @@ test('nextForMessage：B11 新场景补齐机器可读 next', () => {
   assert.equal(nextForMessage('PASS 只能由已领取 auditor 角色的会话落下')?.code, 'VERDICT_ROLE_REQUIRED')
   assert.equal(nextForMessage('负对照未通过')?.code, 'FALSIFY_FAILED')
 })
+
+test('P1 摩擦回归：派发快照缺失、负对照证据不一致与 record 路径误判', () => {
+  const missingSnapshot = '未找到当前任务卡（card_ts=1798343000828）的派发快照，无法做负对照（请先 flow_dispatch）'
+  assert.equal(guidanceSceneFor(missingSnapshot), 'falsify_missing')
+  assert.equal(nextForMessage(missingSnapshot)?.code, 'FALSIFY_REQUIRED')
+
+  const mismatch = '已有的验证结果与负对照的运行结果不一致，不能记录 PASS 裁定。请重新调用 flow_falsify（它会把改动后的运行写为验证证据）。'
+  assert.equal(guidanceSceneFor(mismatch), 'falsify_missing')
+  assert.equal(nextForMessage(mismatch)?.code, 'FALSIFY_REQUIRED')
+  assert.equal(guidanceSceneFor('验证证据与负对照不一致'), 'falsify_missing')
+  assert.equal(nextForMessage('验证证据与负对照不一致')?.code, 'FALSIFY_REQUIRED')
+
+  const recordPath = '绝对路径 scope 无法证明属于某个 Git 仓库根（请显式传 cwd 指定项目根）：D:\\RecordingHub'
+  assert.equal(guidanceSceneFor(recordPath), 'invalid_arguments')
+  assert.equal(nextForMessage(recordPath)?.code, 'INVALID_ARGUMENTS')
+  assert.notEqual(guidanceSceneFor(recordPath), 'no_card')
+  assert.equal(guidanceSceneFor('ERROR: record missing, dispatch forbidden'), 'no_card')
+  assert.equal(nextForMessage('ERROR: record missing, dispatch forbidden')?.code, 'NO_CARD')
+})
