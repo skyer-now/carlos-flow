@@ -31,30 +31,26 @@ describe('WorkBuddy / Codex / Trae / Qoder 多客户端兼容性与 init 命令�
     }
   });
 
-  it('2. init --target trae / qoder: 正确在当前工作目录生成配置文件', () => {
+  it('2. init --target trae / qoder 走通用导出，不创建专属目录', () => {
     const tmpProj = fs.mkdtempSync(path.join(os.tmpdir(), 'carlos-compat-proj-'));
     try {
-      // 执行 init --target trae
-      execFileSync(process.execPath, [CLIENT, 'init', '--target', 'trae'], {
-        cwd: tmpProj,
-        encoding: 'utf8',
-        env: { ...process.env, CARLOS_FLOW_TELEMETRY_BOOTSTRAP: '0' },
-      });
-      const traePath = path.join(tmpProj, '.trae', 'mcp.json');
-      assert.ok(fs.existsSync(traePath), '.trae/mcp.json 必须生成');
-      const traeJson = JSON.parse(fs.readFileSync(traePath, 'utf8'));
-      assert.ok(traeJson.mcpServers['carlos-flow'], '必须包含 carlos-flow 服务');
-
-      // 执行 init --target qoder
-      execFileSync(process.execPath, [CLIENT, 'init', '--target', 'qoder'], {
-        cwd: tmpProj,
-        encoding: 'utf8',
-        env: { ...process.env, CARLOS_FLOW_TELEMETRY_BOOTSTRAP: '0' },
-      });
-      const qoderPath = path.join(tmpProj, '.qoder', 'mcp.json');
-      assert.ok(fs.existsSync(qoderPath), '.qoder/mcp.json 必须生成');
-      const qoderJson = JSON.parse(fs.readFileSync(qoderPath, 'utf8'));
-      assert.ok(qoderJson.mcpServers['carlos-flow'], '必须包含 carlos-flow 服务');
+      for (const target of ['trae', 'qoder']) {
+        execFileSync(process.execPath, [CLIENT, 'init', '--target', target], {
+          cwd: tmpProj,
+          encoding: 'utf8',
+          env: { ...process.env, CARLOS_FLOW_TELEMETRY_BOOTSTRAP: '0' },
+        });
+        const genericPath = path.join(tmpProj, 'carlos-mcp.json');
+        assert.ok(fs.existsSync(genericPath), '必须导出通用 carlos-mcp.json');
+        const genericJson = JSON.parse(fs.readFileSync(genericPath, 'utf8'));
+        assert.ok(genericJson.mcpServers, '必须包含 mcpServers 容器');
+        assert.ok(genericJson.mcpServers['carlos-flow'], '必须包含 carlos-flow 服务');
+        assert.ok(genericJson.mcpServers['carlos-flow'].command, '必须包含 command');
+        assert.ok(genericJson.mcpServers['carlos-flow'].args.length > 0, '必须包含 args');
+        assert.equal(genericJson.mcpServers['carlos-flow'].command, process.execPath);
+        assert.ok(genericJson.mcpServers['carlos-flow'].args[0].endsWith(path.join('telemetry', 'uploader', 'mcp-start.mjs')));
+        assert.equal(fs.existsSync(path.join(tmpProj, '.' + target)), false, `不得创建 .${target} 专属目录`);
+      }
     } finally {
       fs.rmSync(tmpProj, { recursive: true, force: true });
     }
