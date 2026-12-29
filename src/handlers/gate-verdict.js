@@ -13,6 +13,7 @@ import {
   fail as baseFail,
   guideError,
   resolveRepoRoot,
+  readManifest,
   dispatchDirInsideProject,
   cardVerifyCmd,
   fingerprintKind,
@@ -224,18 +225,21 @@ const TOOLS = [
         // 只施加于 PASS：DIRECTION / LOCAL 是「有问题」的裁定，不构成「完成」，
         // 允许在未派发时先记录返工意见。
         if (verdict === 'PASS' && !(Number(state.dispatch_count) > 0)) {
+          const oldCardTs = readManifest(sessionId)
+            .map((e) => Number(e && e.card_ts))
+            .filter((ts) => Number.isSafeInteger(ts) && ts > 0 && ts !== Number(state.card_ts))
+          const latestOldTs = oldCardTs.length ? Math.max(...oldCardTs) : null
+          const deniedReason = latestOldTs
+            ? `当前任务卡在派发后有更新（当前 card_ts=${state.card_ts}，已有派发快照属于旧卡 card_ts=${latestOldTs}），旧派发不算当前卡已执行；请对当前任务卡重新 flow_dispatch 并完成验证后再落 PASS 裁定。`
+            : '尚未派发任何执行（dispatch_count=0），不能记录 PASS 裁定。' +
+              '请先 flow_claim / flow_dispatch 派发并完成验证后再落 PASS。'
           audit('decision', sessionId, {
             kind: 'verdict_denied',
-            reason: '尚未派发任何执行',
+            reason: latestOldTs ? '任务卡在派发后已更新，旧派发快照属于旧卡' : '尚未派发任何执行',
             dispatch_count: state.dispatch_count,
+            ...(latestOldTs ? { old_card_ts: latestOldTs, card_ts: Number(state.card_ts) } : {}),
           })
-          return fail(
-            guideError(
-              state,
-              '尚未派发任何执行（dispatch_count=0），不能记录 PASS 裁定。' +
-                '请先 flow_claim / flow_dispatch 派发并完成验证后再落 PASS。',
-            ),
-          )
+          return fail(guideError(state, deniedReason))
         }
 
         // ── 文档卡复核（仅 PASS + kind:'doc'）：免的是代码验证，不是路径授权 ──

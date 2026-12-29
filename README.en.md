@@ -183,7 +183,11 @@ CI and publication run the same full test plan, checks, real package installatio
 
 ---
 
-## 🌟 Highlights & New Features in v3.24.7
+## 🌟 Highlights & New Features in v3.24.8
+
+### v3.24.8 Changelog: clearer gate error guidance (new-file anchor and changed-card dispatch)
+- **New-file authorization anchor guidance**: when `newFilesReason` cannot be located verbatim in user messages or is missing, the gate returns a `NEW_FILE_AUTH_UNANCHORED` guide explaining how to quote the user's explicit authorization and resubmit the card.
+- **Changed-card snapshot detection**: when falsify or a PASS verdict finds only snapshots from an older card, the error now states the card changed after dispatch and returns `CARD_CHANGED_AFTER_DISPATCH` with a `flow_dispatch` next action for the current card.
 
 ### v3.24.7 Changelog: public edition exits official Cindy support (batch 1: migration entry and docs)
 - **Install entry migrated**: `carlos-flow init --target cindy` and `carlos-flow-cindy` no longer write any config or directory; they only print a migration notice pointing to the dedicated "Carlos Workflow" edition in the Cindy plugin marketplace.

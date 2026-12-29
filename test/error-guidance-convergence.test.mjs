@@ -5,11 +5,16 @@ import assert from 'node:assert/strict'
 import { friendlyGuidance, guidanceSceneFor, nextForMessage } from '../src/friendly-guidance.js'
 import { translateGateError } from '../ui/narrator.js'
 import { guideError } from '../src/handlers/shared.js'
-import { formatError } from '../src/dispatch.js'
+import { formatError, runNegativeControl } from '../src/dispatch.js'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { RUNS_DIR, sanitizeId, saveState, defaultState } from '../src/state.js'
 
 const NEW_SCENES = [
   'claim_required', 'role_required', 'verify_missing', 'verify_required',
-  'dispatch_required', 'verify_loop', 'falsify_missing', 'falsify_failed',
+  'dispatch_required', 'card_changed_after_dispatch', 'new_file_anchor_missing',
+  'verify_loop', 'falsify_missing', 'falsify_failed',
   'dispatch_limit', 'stale_card', 'dangerous_command', 'invalid_arguments',
   'quote_missing', 'path_missing', 'lock_timeout', 'general_error',
 ]
@@ -120,6 +125,57 @@ test('nextForMessage：B11 新场景补齐机器可读 next', () => {
   assert.equal(nextForMessage('未 claim，请先 flow_claim')?.code, 'CLAIM_REQUIRED')
   assert.equal(nextForMessage('PASS 只能由已领取 auditor 角色的会话落下')?.code, 'VERDICT_ROLE_REQUIRED')
   assert.equal(nextForMessage('负对照未通过')?.code, 'FALSIFY_FAILED')
+})
+
+test('3.24.8 回归：新文件授权锚定与改卡后旧派发快照有明确可执行提示', async () => {
+  const anchorMsg = '新文件授权说明无法在用户原话中定位（需引用用户明确同意新建该文件的原话），拒绝派发'
+  assert.equal(guidanceSceneFor(anchorMsg), 'new_file_anchor_missing')
+  assert.equal(nextForMessage(anchorMsg)?.code, 'NEW_FILE_AUTH_UNANCHORED')
+  const anchorPro = formatError(anchorMsg)
+  assert.match(anchorPro, /【发生了什么】/)
+  assert.match(anchorPro, /newFilesReason/)
+  assert.match(anchorPro, /逐字/)
+  assert.equal(formatError(anchorPro), anchorPro)
+  const anchorGuide = friendlyGuidance('new_file_anchor_missing', { mode: 'guide' })
+  assert.match(anchorGuide, /newFilesReason/)
+  assert.match(anchorGuide, /【可直接复制给 AI】/)
+
+  const changedMsg = '当前任务卡在派发后有更新（当前 card_ts=2002，已有派发快照属于旧卡 card_ts=1001），旧派发快照不能复用作负对照；请对当前任务卡重新 flow_dispatch 后再 flow_falsify'
+  assert.equal(guidanceSceneFor(changedMsg), 'card_changed_after_dispatch')
+  assert.equal(nextForMessage(changedMsg)?.code, 'CARD_CHANGED_AFTER_DISPATCH')
+  assert.equal(nextForMessage(changedMsg)?.tool, 'flow_dispatch')
+  const changedPro = formatError(changedMsg)
+  assert.match(changedPro, /【发生了什么】/)
+  assert.match(changedPro, /旧卡/)
+  assert.match(changedPro, /重新调用 flow_dispatch/)
+  assert.equal(formatError(changedPro), changedPro)
+
+  const sid = 'changed-card-' + Date.now()
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), 'carlos-changed-worker-'))
+  try {
+    const target = path.join(work, 'target.txt')
+    fs.writeFileSync(target, 'fixed\n', 'utf8')
+    const oldTs = 1001
+    saveState(sid, {
+      ...defaultState(),
+      card_ts: 2002,
+      card: { goal: 'changed-card-test', quote: 'q', scope: [target], verify: { cmd: '' }, env: { project: work } },
+    })
+    const backupDir = path.join(RUNS_DIR, sanitizeId(sid), 'backup')
+    fs.mkdirSync(backupDir, { recursive: true })
+    fs.writeFileSync(
+      path.join(backupDir, 'manifest.jsonl'),
+      JSON.stringify({ ts: Date.now(), orig: target, backup: path.join(backupDir, 'target.bak'), created: false, card_ts: oldTs }) + '\n',
+      'utf8',
+    )
+    const res = await runNegativeControl(sid, 'node -e "process.exit(0)"', work)
+    assert.equal(res.ok, false)
+    assert.match(String(res.error || ''), /当前任务卡在派发后有更新/)
+    assert.match(String(res.error || ''), /旧卡 card_ts=1001/)
+    assert.match(String(res.error || ''), /重新 flow_dispatch/)
+  } finally {
+    fs.rmSync(work, { recursive: true, force: true })
+  }
 })
 
 test('P1 摩擦回归：派发快照缺失、负对照证据不一致与 record 路径误判', () => {

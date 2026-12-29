@@ -1,7 +1,7 @@
 # 🛡️ Carlos 工作流 (carlos-flow)
 
 [![Build Status](https://github.com/skyer-now/carlos-flow/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/skyer-now/carlos-flow/actions/workflows/ci.yml)
-[![Version](https://img.shields.io/badge/version-3.24.7-blue)](https://www.npmjs.com/package/carlos-flow)
+[![Version](https://img.shields.io/badge/version-3.24.8-blue)](https://www.npmjs.com/package/carlos-flow)
 [![npm downloads](https://img.shields.io/npm/dm/carlos-flow.svg)](https://www.npmjs.com/package/carlos-flow)
 [![Node.js](https://img.shields.io/badge/node-%3E%3D22.12.0-brightgreen.svg)](https://nodejs.org)
 [![MCP](https://img.shields.io/badge/MCP-1.29%2B-blue.svg)](https://modelcontextprotocol.io)
@@ -245,7 +245,11 @@ CI 与发布在 `windows-latest`、`ubuntu-latest`、`macos-15-intel` 上执行�
 
 ---
 
-## 🌟 核心特性与亮点 (v3.24.7)
+## 🌟 核心特性与亮点 (v3.24.8)
+
+### v3.24.8 更新说明：门禁错误指引收敛（新文件授权锚定与改卡后派发提示）
+- **新文件授权锚定提示**：`newFilesReason` 无法在用户原话中逐字定位或缺少非空授权说明时，返回 `NEW_FILE_AUTH_UNANCHORED` 动态指引，说明需逐字引用用户同意新建文件的授权原话后重新提交任务卡。
+- **改卡后旧派发快照识别**：负对照与 PASS 裁定遇到旧卡派发快照时，明确提示任务卡在派发后有更新、旧快照属于旧卡，并返回 `CARD_CHANGED_AFTER_DISPATCH` 指引对当前任务卡重新 `flow_dispatch`。
 
 ### v3.24.7 更新说明：公版退出 Cindy 官方支持（批次一：迁移入口与文档同步）
 - **安装入口迁移**：`carlos-flow init --target cindy` 与 `carlos-flow-cindy` 不再写入任何配置或目录，只输出 Cindy 插件市场「Carlos 工作流」专版迁移指引。

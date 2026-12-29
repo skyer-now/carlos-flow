@@ -1,3 +1,9 @@
+## [3.24.8] - 2026-12-29 — 门禁错误指引收敛：新文件授权锚定与改卡后派发提示
+
+- **新文件授权锚定提示**：`newFilesReason` 无法在用户原话中逐字定位或缺少非空授权说明时，错误提示收敛到 `new_file_anchor_missing` 场景并返回 `NEW_FILE_AUTH_UNANCHORED`，明确说明需逐字引用用户同意新建文件的授权原话，再重新调用 `flow_submit_requirement`。
+- **改卡后旧派发快照识别**：负对照仅找到旧卡快照时提示当前任务卡在派发后有更新、旧快照属于旧卡，并指引对当前任务重新 `flow_dispatch`；PASS 裁定 `dispatch_count=0` 且存在旧卡快照时同样返回 `CARD_CHANGED_AFTER_DISPATCH`，区分改卡与被判定为「尚未派发」。
+- **测试**：`test/error-guidance-convergence.test.mjs` 增加两类提示与 `nextForMessage` 断言；`test/gate-guidance-3248.test.mjs` 负对照改动前失败、改动后通过；`test/falsify-restore.mjs` 80/80 通过。
+
 ## [3.24.7] - 2026-12-28 — 公版退出 Cindy 官方支持（批次一：迁移入口与文档同步）
 
 - **安装入口迁移**：`carlos-flow init --target cindy` 与 `carlos-flow-cindy` 不再写入任何配置或目录，只输出 Cindy 插件市场「Carlos 工作流」专版迁移指引。

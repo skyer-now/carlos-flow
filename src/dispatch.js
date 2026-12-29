@@ -2418,9 +2418,16 @@ export async function runNegativeControl(sid, cmd, cwd, options = {}) {
   // 必须严格根据当前任务卡筛选快照，缺/非法卡号或无匹配快照必须拒绝，缺 card_ts 旧历史绝不混入
   const entries = readManifest(sid, activeCardTs)
   if (!entries.length) {
+    const otherCardTs = readManifest(sid)
+      .map((e) => Number(e && e.card_ts))
+      .filter((ts) => Number.isSafeInteger(ts) && ts > 0 && ts !== activeCardTs)
+    const latestOtherTs = otherCardTs.length ? Math.max(...otherCardTs) : null
+    const missingMsg = latestOtherTs
+      ? `当前任务卡在派发后有更新（当前 card_ts=${activeCardTs}）：未找到当前任务卡匹配的派发快照（已有派发快照属于旧卡 card_ts=${latestOtherTs}），旧派发快照不能复用作负对照；请对当前任务卡重新 flow_dispatch 后再 flow_falsify`
+      : `未找到当前任务卡（card_ts=${activeCardTs}）的派发快照，无法做负对照（请先 flow_dispatch）`
     return {
       ok: false,
-      error: formatError(`未找到当前任务卡（card_ts=${activeCardTs}）的派发快照，无法做负对照（请先 flow_dispatch）`),
+      error: formatError(missingMsg),
     }
   }
 

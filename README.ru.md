@@ -1,7 +1,7 @@
 # 🛡️ Carlos Flow
 
 [![Build Status](https://github.com/skyer-now/carlos-flow/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/skyer-now/carlos-flow/actions/workflows/ci.yml)
-[![Version](https://img.shields.io/badge/version-3.24.7-blue)](https://www.npmjs.com/package/carlos-flow)
+[![Version](https://img.shields.io/badge/version-3.24.8-blue)](https://www.npmjs.com/package/carlos-flow)
 [![npm downloads](https://img.shields.io/npm/dm/carlos-flow.svg)](https://www.npmjs.com/package/carlos-flow)
 [![Node.js](https://img.shields.io/badge/node-%3E%3D22.12.0-brightgreen.svg)](https://nodejs.org)
 [![MCP](https://img.shields.io/badge/MCP-1.29%2B-blue.svg)](https://modelcontextprotocol.io)
@@ -178,7 +178,11 @@ CI и релиз выполняют одинаковый полный план �
 
 ---
 
-## 🌟 Ключевые возможности и преимущества (v3.24.7)
+## 🌟 Ключевые возможности и преимущества (v3.24.8)
+
+### v3.24.8 Обновление: уточнённые подсказки ошибок гейта (якорь разрешения новых файлов и повторный dispatch после изменения карточки)
+- **Подсказка якоря разрешения новых файлов**：если `newFilesReason` не найден дословно в сообщениях пользователя или пуст, возвращается руководство `NEW_FILE_AUTH_UNANCHORED` с объяснением, как процитировать явное разрешение пользователя и повторно отправить карточку.
+- **Обнаружение снимков старой карточки**：если негативный контроль или PASS-вердикт находит только снимки старой карточки, сообщение указывает, что карточка изменилась после dispatch, и возвращает `CARD_CHANGED_AFTER_DISPATCH` с действием `flow_dispatch` для текущей карточки.
 
 ### v3.24.7 Обновление: публичная версия прекращает официальную поддержку Cindy (пакет 1: вход миграции и синхронизация документации)
 - **Миграция установочного входа**：`carlos-flow init --target cindy` и `carlos-flow-cindy` больше не записывают конфигурацию или каталоги и только выводят подсказку о переходе на специальную версию «Carlos Workflow» в маркетплейсе плагинов Cindy.

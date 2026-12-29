@@ -1,7 +1,7 @@
 # 🛡️ Carlos Flow
 
 [![Build Status](https://github.com/skyer-now/carlos-flow/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/skyer-now/carlos-flow/actions/workflows/ci.yml)
-[![Version](https://img.shields.io/badge/version-3.24.7-blue)](https://www.npmjs.com/package/carlos-flow)
+[![Version](https://img.shields.io/badge/version-3.24.8-blue)](https://www.npmjs.com/package/carlos-flow)
 [![npm downloads](https://img.shields.io/npm/dm/carlos-flow.svg)](https://www.npmjs.com/package/carlos-flow)
 [![Node.js](https://img.shields.io/badge/node-%3E%3D22.12.0-brightgreen.svg)](https://nodejs.org)
 [![MCP](https://img.shields.io/badge/MCP-1.29%2B-blue.svg)](https://modelcontextprotocol.io)
@@ -178,7 +178,11 @@ CI とリリースは `windows-latest`、`ubuntu-latest`、`macos-15-intel` で�
 
 ---
 
-## 🌟 主な機能とハイライト (v3.24.7)
+## 🌟 主な機能とハイライト (v3.24.8)
+
+### v3.24.8 アップデート内容：ゲートのエラー案内を整理（新規ファイル許可のアンカーとカード変更後の再ディスパッチ）
+- **新規ファイル許可のアンカー案内**：`newFilesReason` がユーザー発言に逐語で見つからない、または空の場合に `NEW_FILE_AUTH_UNANCHORED` の案内を返し、ユーザーの明示的な許可原話を逐語で引用してタスクカードを再提出するよう説明します。
+- **カード変更後の旧スナップショット検出**：負の対照や PASS 判定で旧カードのスナップショットしかない場合、カードがディスパッチ後に更新されたことと旧スナップショットが旧カードに属することを示し、`CARD_CHANGED_AFTER_DISPATCH` で現在のカードを再 `flow_dispatch` するよう案内します。
 
 ### v3.24.7 アップデート内容：公開版が Cindy 公式サポートを終了（バッチ 1：移行入口とドキュメント同期）
 - **インストール入口の移行**：`carlos-flow init --target cindy` と `carlos-flow-cindy` は設定やディレクトリを一切書き込まず、Cindy プラグインマーケットの「Carlos ワークフロー」専用版への移行案内のみを出力します。

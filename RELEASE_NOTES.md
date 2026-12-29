@@ -1,3 +1,11 @@
+# Carlos Flow v3.24.8 发布说明
+
+- **新文件授权锚定提示**：`newFilesReason` 未能在用户原话中逐字定位、或缺少非空授权说明时，统一返回 `NEW_FILE_AUTH_UNANCHORED` 动态指引，给出发生了什么、为什么被拦、如何逐字引用授权原话后重新提交，不再退回通用报错。
+- **改卡后旧派发快照识别**：负对照发现当前卡无匹配快照但存在旧卡快照时，明确提示「任务卡在派发后有更新、旧快照属于旧卡」，并指引对当前卡重新 `flow_dispatch`；PASS 裁定遇 `dispatch_count=0` 且存在旧卡快照时同样区分改卡与从未派发，返回 `CARD_CHANGED_AFTER_DISPATCH` 与重派发动作。
+- **测试**：`test/error-guidance-convergence.test.mjs` 新增新文件授权锚定、改卡后负对照与机器可读 next 断言；`test/gate-guidance-3248.test.mjs` 负对照改动前失败、改动后通过（`test/falsify-restore.mjs` 80/80 通过）。
+
+---
+
 # Carlos Flow v3.24.7 发布说明
 
 - **安装入口迁移**：`carlos-flow init --target cindy` 与 `carlos-flow-cindy` 不再写入任何配置或目录，只输出 Cindy 插件市场「Carlos 工作流」专版迁移指引。

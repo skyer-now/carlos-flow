@@ -51,6 +51,7 @@ const SCENE_ALIASES = Object.freeze({
   verify_missing: 'verify_missing',
   verify_required: 'verify_required',
   dispatch_required: 'dispatch_required',
+  card_changed_after_dispatch: 'card_changed_after_dispatch',
   verify_loop: 'verify_loop',
   falsify_missing: 'falsify_missing',
   falsify_failed: 'falsify_failed',
@@ -132,6 +133,32 @@ const EXTRA_SCENE_TEXT = Object.freeze({
       '尚未派发任何执行（dispatch_count=0），不能继续受门禁保护的后续操作。',
       '派发窗口负责记录执行角色、快照和基线；跳过派发会丢失可核验证据。',
       '先调用 flow_claim 领取名额，再调用 flow_dispatch 派发执行。',
+    ],
+  },
+  card_changed_after_dispatch: {
+    ai: '当前任务卡在派发后已更新，旧派发快照属于旧卡不能复用；请对当前任务卡重新调用 flow_dispatch，再执行验证与负对照后再 flow_verdict。',
+    guide: [
+      '任务卡在派发之后又改过，之前的执行和快照属于旧卡，不能拿来给新卡作证。',
+      '门禁要求派发快照与当前 card_ts 严格一致；拿旧卡快照做负对照或裁定会丢失当前卡的可核验证据。',
+      '请对当前任务卡重新派发（flow_dispatch），完成验证和负对照后再记录裁定。',
+    ],
+    pro: [
+      '当前任务卡在派发后有更新（card_ts 已变化），已有派发快照属于旧卡，无法复用。',
+      '派发快照与负对照严格绑定当前 card_ts，旧卡快照不能证明当前卡已执行或已验证。',
+      '对当前任务卡重新调用 flow_dispatch 生成新快照，再完成验证与 flow_falsify 后重新裁定。',
+    ],
+  },
+  new_file_anchor_missing: {
+    ai: '请逐字引用用户明确同意新建该文件的授权原话作为 newFilesReason，再重新调用 flow_submit_requirement；不要改写或编造授权说明。',
+    guide: [
+      '新文件授权说明没法在你的原话里找到对应内容，Carlos 不能确认这是你同意新建的。',
+      '新建文件必须引用用户明确同意新建该文件的逐字原话；改写、概括或自述说明都不算授权凭据。',
+      '请明确说出同意新建哪些文件，或从已登记原话里逐字摘录授权片段作为 newFilesReason 后重新提交任务卡。',
+    ],
+    pro: [
+      '新文件授权说明无法在已登记的用户原话中逐字定位，new_files_reason 锚定校验失败。',
+      'new_files_reason 必须逐字引用用户明确同意新建该文件的授权原话，改写或自述说明不能替代用户授权。',
+      '请让用户明确说出新建文件授权，或从已登记原话中逐字摘录授权片段作为 newFilesReason 后重新调用 flow_submit_requirement。',
     ],
   },
   verify_loop: {
@@ -509,6 +536,7 @@ export function guidanceSceneFor(msg) {
   if (/executor.*无权.*PASS|无权记录\s*PASS|写代码的角色不能自己|自己.*批.*作业|PASS.*auditor|auditor.*PASS/i.test(s)) return 'role_required'
   if (/卡片未指定\s*verify|未指定验证|验证命令为空|没有可核验的验证/i.test(s)) return 'verify_missing'
   if (/尚未执行验证|还没有运行验证|验证结果尚未生成/.test(s)) return 'verify_required'
+  if (/当前任务卡.*(?:已更新|有更新|变更).*旧卡.*派发快照|旧派发快照.*属于旧卡|旧卡.*派发快照.*当前任务卡/i.test(s)) return 'card_changed_after_dispatch'
   if (/尚未派发任何执行|dispatch_count\s*=\s*0|dispatch_count=0/i.test(s)) return 'dispatch_required'
   if (/连续.*次.*验证失败|验证.*熔断|verify_loop/i.test(s)) return 'verify_loop'
   if (/负对照未通过|负对照.*不成立|无判别力/.test(s)) return 'falsify_failed'
@@ -516,6 +544,7 @@ export function guidanceSceneFor(msg) {
   if (/派发次数已达上限/.test(s)) return 'dispatch_limit'
   if (/包含高危模式|危险命令|高危模式/.test(s)) return 'dangerous_command'
   if (/缺少必填字段|类型错误|值非法|参数类型|无法证明属于某个 Git 仓库根|请显式传\s*cwd/.test(s)) return 'invalid_arguments'
+  if (/新文件授权说明.*(?:无法|未).*用户原话.*定位|new_files_reason.*无法.*定位|需引用用户明确同意新建该文件|新文件授权必须提供非空.*newFilesReason/i.test(s)) return 'new_file_anchor_missing'
   if (/quote\s*锚点|引用锚点/.test(s)) return 'quote_missing'
   if (/路径在磁盘上不存在/.test(s)) return 'path_missing'
   if (/获取状态锁超时|状态锁超时/.test(s)) return 'lock_timeout'
@@ -533,7 +562,8 @@ function nextSceneForMessage(msg) {
   if (/未指定验证命令|未指定\s*verify\.cmd|卡片未指定\s*verify|卡片未指定验证命令/i.test(s)) return 'verify_missing'
   if (/用户原话数据源为空|未登记.*(?:用户原话|用户消息)|没有任何用户原话/.test(s)) return 'quote_missing'
   if (/quote.*未出现在已登记|quote.*无法在用户原话中定位|quote.*均不包含|引用.*不是.*原话|quote.*定位不到/.test(s)) return 'quote_not_found'
-  if (/新文件授权说明.*(?:无法|未).*用户原话.*定位|new_files_reason.*无法.*定位|需引用用户明确同意新建该文件/.test(s)) return 'new_file_anchor_missing'
+  if (/当前任务卡.*(?:已更新|有更新|变更).*旧卡.*派发快照|旧派发快照.*属于旧卡|旧卡.*派发快照.*当前任务卡/i.test(s)) return 'card_changed_after_dispatch'
+  if (/新文件授权说明.*(?:无法|未).*用户原话.*定位|new_files_reason.*无法.*定位|需引用用户明确同意新建该文件|新文件授权必须提供非空.*newFilesReason/.test(s)) return 'new_file_anchor_missing'
   if (/尚未做负对照|负对照未执行|未找到[^。\n]*派发快照|派发快照[^。\n]*无法做负对照|验证(?:结果|证据)与负对照.*不一致/.test(s)) return 'falsify_missing'
   if (/负对照未通过|负对照.*不成立/.test(s)) return 'falsify_failed'
   if (/PASS 裁定必须由已领取 auditor|必须由已领取 auditor 角色/.test(s)) return 'role_required'
@@ -557,6 +587,7 @@ const SCENE_NEXT = Object.freeze({
   verify_failed: { code: 'VERIFY_FAILED', action: 'fix_and_verify', tool: 'flow_run_verify' },
   verify_required: { code: 'VERIFY_REQUIRED', action: 'run_verify', tool: 'flow_run_verify' },
   dispatch_required: { code: 'DISPATCH_REQUIRED', action: 'claim_and_dispatch', tools: ['flow_claim', 'flow_dispatch'], fields: ['role'] },
+  card_changed_after_dispatch: { code: 'CARD_CHANGED_AFTER_DISPATCH', action: 'redispatch_current_card', tool: 'flow_dispatch' },
   verify_loop: { code: 'VERIFY_LOOP', action: 'change_code_then_verify', tool: 'flow_run_verify', args: { force: true } },
   verify_missing: { code: 'VERIFY_CMD_MISSING', action: 'resubmit_card', tool: 'flow_submit_requirement', fields: ['verify.cmd'], requires_user: true },
   falsify_missing: { code: 'FALSIFY_REQUIRED', action: 'run_falsify', tool: 'flow_falsify' },
