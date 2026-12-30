@@ -1,7 +1,7 @@
 # 🛡️ Carlos 工作流 (carlos-flow)
 
 [![Build Status](https://github.com/skyer-now/carlos-flow/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/skyer-now/carlos-flow/actions/workflows/ci.yml)
-[![Version](https://img.shields.io/badge/version-3.24.8-blue)](https://www.npmjs.com/package/carlos-flow)
+[![Version](https://img.shields.io/badge/version-3.24.9-blue)](https://www.npmjs.com/package/carlos-flow)
 [![npm downloads](https://img.shields.io/npm/dm/carlos-flow.svg)](https://www.npmjs.com/package/carlos-flow)
 [![Node.js](https://img.shields.io/badge/node-%3E%3D22.12.0-brightgreen.svg)](https://nodejs.org)
 [![MCP](https://img.shields.io/badge/MCP-1.29%2B-blue.svg)](https://modelcontextprotocol.io)
@@ -245,7 +245,12 @@ CI 与发布在 `windows-latest`、`ubuntu-latest`、`macos-15-intel` 上执行�
 
 ---
 
-## 🌟 核心特性与亮点 (v3.24.8)
+## 🌟 核心特性与亮点 (v3.24.9)
+
+### v3.24.9 更新说明：负对照空快照不再循环，锚点失败带脱敏候选原话
+- **空派发快照单独识别**：当前任务卡已派发但 `scope`/`new_files` 为空，或目标全部因凭据/宿主配置保护被排除时，负对照明确报告「派发快照为空」，返回 `FALSIFY_SNAPSHOT_EMPTY`，指引修正 scope 后重新提交并派发，不再重复提示先 `flow_dispatch`。
+- **缺失快照提示补齐**：从未派发或未找到当前卡快照时返回 `FALSIFY_SNAPSHOT_MISSING`，指引先 `flow_claim` 再 `flow_dispatch`；改卡后旧卡快照仍单独提示重派当前卡。
+- **锚点失败返回候选片段**：`quote` 与新文件授权说明无法在用户原话中逐字定位时，错误文案与 `fix` 附带来自已验证用户原话的脱敏候选片段，可直接复制重试。
 
 ### v3.24.8 更新说明：门禁错误指引收敛（新文件授权锚定与改卡后派发提示）
 - **新文件授权锚定提示**：`newFilesReason` 无法在用户原话中逐字定位或缺少非空授权说明时，返回 `NEW_FILE_AUTH_UNANCHORED` 动态指引，说明需逐字引用用户同意新建文件的授权原话后重新提交任务卡。

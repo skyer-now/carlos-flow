@@ -6,6 +6,7 @@ import { friendlyGuidance, guidanceSceneFor, nextForMessage } from '../src/frien
 import { translateGateError } from '../ui/narrator.js'
 import { guideError } from '../src/handlers/shared.js'
 import { formatError, runNegativeControl } from '../src/dispatch.js'
+import { checkQuoteAnchor, validateNewFiles } from '../src/card.js'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -14,7 +15,7 @@ import { RUNS_DIR, sanitizeId, saveState, defaultState } from '../src/state.js'
 const NEW_SCENES = [
   'claim_required', 'role_required', 'verify_missing', 'verify_required',
   'dispatch_required', 'card_changed_after_dispatch', 'new_file_anchor_missing',
-  'verify_loop', 'falsify_missing', 'falsify_failed',
+  'verify_loop', 'falsify_missing', 'falsify_snapshot_missing', 'falsify_snapshot_empty', 'falsify_failed',
   'dispatch_limit', 'stale_card', 'dangerous_command', 'invalid_arguments',
   'quote_missing', 'path_missing', 'lock_timeout', 'general_error',
 ]
@@ -178,10 +179,20 @@ test('3.24.8 回归：新文件授权锚定与改卡后旧派发快照有明确�
   }
 })
 
-test('P1 摩擦回归：派发快照缺失、负对照证据不一致与 record 路径误判', () => {
-  const missingSnapshot = '未找到当前任务卡（card_ts=1798343000828）的派发快照，无法做负对照（请先 flow_dispatch）'
+test('P1 摩擦回归：派发快照缺失/为空、负对照证据不一致与 record 路径误判', () => {
+  const missingSnapshot = '负对照未执行'
   assert.equal(guidanceSceneFor(missingSnapshot), 'falsify_missing')
   assert.equal(nextForMessage(missingSnapshot)?.code, 'FALSIFY_REQUIRED')
+
+  const missingSnapshotMsg = '未找到当前任务卡（card_ts=1798343000828）的派发快照，无法做负对照（请先 flow_dispatch）'
+  assert.equal(guidanceSceneFor(missingSnapshotMsg), 'falsify_snapshot_missing')
+  assert.equal(nextForMessage(missingSnapshotMsg)?.code, 'FALSIFY_SNAPSHOT_MISSING')
+  assert.ok(nextForMessage(missingSnapshotMsg)?.tools?.includes('flow_dispatch'))
+
+  const emptySnapshot = '当前任务卡（card_ts=1798343000828）已派发但派发快照为空（scope 与 new_files 均为空，没有授权任何可还原文件），没有可还原的派发快照，无法做负对照；重复 flow_dispatch 不会产生可还原快照。'
+  assert.equal(guidanceSceneFor(emptySnapshot), 'falsify_snapshot_empty')
+  assert.equal(nextForMessage(emptySnapshot)?.code, 'FALSIFY_SNAPSHOT_EMPTY')
+  assert.equal(nextForMessage(emptySnapshot)?.tool, 'flow_submit_requirement')
 
   const mismatch = '已有的验证结果与负对照的运行结果不一致，不能记录 PASS 裁定。请重新调用 flow_falsify（它会把改动后的运行写为验证证据）。'
   assert.equal(guidanceSceneFor(mismatch), 'falsify_missing')
@@ -195,4 +206,53 @@ test('P1 摩擦回归：派发快照缺失、负对照证据不一致与 record 
   assert.notEqual(guidanceSceneFor(recordPath), 'no_card')
   assert.equal(guidanceSceneFor('ERROR: record missing, dispatch forbidden'), 'no_card')
   assert.equal(nextForMessage('ERROR: record missing, dispatch forbidden')?.code, 'NO_CARD')
+})
+
+
+test('3.24.9 回归：已派发但空快照不再循环提示先 flow_dispatch', async () => {
+  const sid = 'empty-snapshot-' + Date.now()
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), 'carlos-empty-snapshot-'))
+  try {
+    saveState(sid, {
+      ...defaultState(),
+      card_ts: 2002,
+      dispatch_count: 1,
+      card: { goal: 'empty-scope', quote: 'q', scope: [], new_files: [], verify: { cmd: 'node -e "process.exit(0)"' }, env: { project: work } },
+    })
+    const res = await runNegativeControl(sid, 'node -e "process.exit(0)"', work)
+    assert.equal(res.ok, false)
+    const msg = String(res.error || '')
+    assert.match(msg, /已派发但派发快照为空/)
+    assert.match(msg, /重复 flow_dispatch 不会产生可还原快照/)
+    assert.ok(!/请先 flow_dispatch/.test(msg))
+    assert.equal(nextForMessage(msg)?.code, 'FALSIFY_SNAPSHOT_EMPTY')
+  } finally {
+    fs.rmSync(work, { recursive: true, force: true })
+  }
+})
+
+test('3.24.9 回归：锚点失败把脱敏候选原话片段带进错误与 fix', () => {
+  const verified = ['好的，继续，不用问我，自行决策把验证和收尾做完。']
+  const quoteRes = checkQuoteAnchor('请帮我继续，不用问我，自行决策把验证和收尾做完。', ['请把活干完'], verified)
+  assert.ok(quoteRes)
+  assert.ok(quoteRes.diagnostic?.candidate_quote)
+  assert.match(quoteRes.reason, /候选片段/)
+  assert.ok(quoteRes.reason.includes(quoteRes.diagnostic.candidate_quote))
+
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), 'carlos-anchor-candidate-'))
+  try {
+    const newRes = validateNewFiles(['new-test-file.txt'], [], work, {
+      newFilesAllowed: true,
+      reason: '允许新建 new-test-file.txt 用于回归',
+      userMessages: ['其他无关对话'],
+      verifiedUserMessages: ['好的，允许新建 new-test-file.txt 用于回归。'],
+      existence: false,
+    })
+    assert.equal(newRes.ok, false)
+    assert.ok(newRes.fix?.candidate_quote)
+    assert.match(newRes.reason, /候选片段/)
+    assert.ok(newRes.reason.includes(newRes.fix.candidate_quote))
+  } finally {
+    fs.rmSync(work, { recursive: true, force: true })
+  }
 })

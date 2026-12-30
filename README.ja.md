@@ -1,7 +1,7 @@
 # 🛡️ Carlos Flow
 
 [![Build Status](https://github.com/skyer-now/carlos-flow/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/skyer-now/carlos-flow/actions/workflows/ci.yml)
-[![Version](https://img.shields.io/badge/version-3.24.8-blue)](https://www.npmjs.com/package/carlos-flow)
+[![Version](https://img.shields.io/badge/version-3.24.9-blue)](https://www.npmjs.com/package/carlos-flow)
 [![npm downloads](https://img.shields.io/npm/dm/carlos-flow.svg)](https://www.npmjs.com/package/carlos-flow)
 [![Node.js](https://img.shields.io/badge/node-%3E%3D22.12.0-brightgreen.svg)](https://nodejs.org)
 [![MCP](https://img.shields.io/badge/MCP-1.29%2B-blue.svg)](https://modelcontextprotocol.io)
@@ -178,7 +178,12 @@ CI とリリースは `windows-latest`、`ubuntu-latest`、`macos-15-intel` で�
 
 ---
 
-## 🌟 主な機能とハイライト (v3.24.8)
+## 🌟 主な機能とハイライト (v3.24.9)
+
+### v3.24.9 アップデート内容：空のディスパッチスナップショットのループ解消と、アンカー失敗時の候補引用
+- **空スナップショットを個別に識別**：現在のカードはディスパッチ済みだが復元可能なファイルがない場合（`scope`/`new_files` が空、または全対象が安全ポリシーで除外）、負の対照は「ディスパッチスナップショットが空」と明示し `FALSIFY_SNAPSHOT_EMPTY` を返し、`flow_dispatch` の繰り返しではなく `scope` を修正して再提出・再ディスパッチするよう案内します。
+- **スナップショット未作成の案内を補完**：未ディスパッチまたはスナップショットなしの場合 `FALSIFY_SNAPSHOT_MISSING` を返し、`flow_claim` → `flow_dispatch` を案内します。カード変更前の古いスナップショットは引き続き個別に検出します。
+- **アンカー失敗に候補引用を返す**：`quote` や新規ファイル許可理由がユーザー発言に逐語一致しない場合、エラーと `fix` に検証済みユーザー発言からの脱敏候補を添付し、そのままコピーして再試行できます。
 
 ### v3.24.8 アップデート内容：ゲートのエラー案内を整理（新規ファイル許可のアンカーとカード変更後の再ディスパッチ）
 - **新規ファイル許可のアンカー案内**：`newFilesReason` がユーザー発言に逐語で見つからない、または空の場合に `NEW_FILE_AUTH_UNANCHORED` の案内を返し、ユーザーの明示的な許可原話を逐語で引用してタスクカードを再提出するよう説明します。

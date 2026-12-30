@@ -398,8 +398,11 @@ export function checkQuoteAnchor(quote, userMessages, verifiedUserMessages = [])
   }
   const candidate = findQuoteCandidate(qNorm, verifiedUserMessages);
   if (candidate) diagnostic.candidate_quote = candidate;
+  const candidateHint = candidate
+    ? `；可从已验证用户原话逐字复制候选片段：${candidate}`
+    : '';
   return {
-    reason: `quote 锚点校验失败：quote 未出现在已登记的 ${nonEmptyMsgs.length} 条用户原话中；请逐字摘录用户原话片段后重新提交`,
+    reason: `quote 锚点校验失败：quote 未出现在已登记的 ${nonEmptyMsgs.length} 条用户原话中；请逐字摘录用户原话片段后重新提交${candidateHint}`,
     finding: `quote 无法在用户原话中定位（已登记 ${nonEmptyMsgs.length} 条用户原话，均不包含该片段）`,
     diagnostic,
   };
@@ -669,14 +672,22 @@ export function validateNewFiles(raw, scope, root, options) {
   // 自述 confirmed 或自报 userMessages 不能替代宿主登记的已验证原话。
   if (opts.anchor !== false && !anchoredInUserWords(ctx.reason, opts.userMessages)) {
     findings.push('新文件授权说明未在用户原话中定位');
+    const candidate = findQuoteCandidate(ctx.reason, opts.verifiedUserMessages);
+    if (candidate) {
+      findings.push('新文件授权说明可从已验证用户原话逐字复制候选片段：' + candidate);
+    }
+    const candidateHint = candidate
+      ? `；可从已验证用户原话逐字复制候选片段：${candidate}`
+      : '';
     return {
       ok: false,
-      reason: '新文件授权说明无法在用户原话中定位（需引用用户明确同意新建该文件的原话），拒绝派发',
+      reason: '新文件授权说明无法在用户原话中定位（需引用用户明确同意新建该文件的原话），拒绝派发' + candidateHint,
       findings: findings,
       files: [],
       fix: {
         action: 'anchor_new_files_reason',
         hint: '新文件授权说明必须引用用户明确同意新建该文件的原话片段',
+        ...(candidate ? { candidate_quote: candidate } : {}),
       },
     };
   }

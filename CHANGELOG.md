@@ -1,3 +1,10 @@
+## [3.24.9] - 2026-12-30 — 负对照空快照不再循环提示，锚点失败带脱敏候选原话片段
+
+- **空快照单独识别**：当前任务卡已派发但无可还原文件（`scope`/`new_files` 为空，或目标全部因宿主机密保护被排除）时，负对照报「已派发但派发快照为空」，返回 `FALSIFY_SNAPSHOT_EMPTY` 并指引修正 scope 后重新提交派发，不再重复提示先 `flow_dispatch`。
+- **未派发快照提示补齐**：从未派发或快照缺失时返回 `FALSIFY_SNAPSHOT_MISSING`，指引先 `flow_claim` 再 `flow_dispatch`；改卡后旧卡快照继续单独识别并提示重派当前卡。
+- **锚点候选片段**：`quote` 与新文件授权说明无法在用户原话中逐字定位时，错误文案与 `fix` 附带来自已验证用户原话的脱敏候选片段（≤120 字，脱敏后仍须为原话真实子串），可直接复制重试。
+- **测试**：`test/error-guidance-convergence.test.mjs` 新增空快照负对照路径、`nextForMessage` 与锚点候选片段断言；负对照改动前失败、改动后通过。
+
 ## [3.24.8] - 2026-12-29 — 门禁错误指引收敛：新文件授权锚定与改卡后派发提示
 
 - **新文件授权锚定提示**：`newFilesReason` 无法在用户原话中逐字定位或缺少非空授权说明时，错误提示收敛到 `new_file_anchor_missing` 场景并返回 `NEW_FILE_AUTH_UNANCHORED`，明确说明需逐字引用用户同意新建文件的授权原话，再重新调用 `flow_submit_requirement`。

@@ -2374,10 +2374,12 @@ export async function runNegativeControl(sid, cmd, cwd, options = {}) {
   // 3. 若显式 cardTs 与状态中 state.card_ts 冲突，立即拒绝（防止拿 A 快照去 B 状态还原）。
   let activeCardTs = null
   let stateCardTs = null
+  let stateDispatchCount = 0
   let hasValidCard = false
   let validCardObj = null
   try {
     const st = loadState(sid)
+    stateDispatchCount = Number(st && st.dispatch_count) || 0
     if (st && st.card && typeof st.card_ts === 'number' && Number.isSafeInteger(st.card_ts) && st.card_ts > 0) {
       stateCardTs = st.card_ts
       hasValidCard = true
@@ -2422,9 +2424,22 @@ export async function runNegativeControl(sid, cmd, cwd, options = {}) {
       .map((e) => Number(e && e.card_ts))
       .filter((ts) => Number.isSafeInteger(ts) && ts > 0 && ts !== activeCardTs)
     const latestOtherTs = otherCardTs.length ? Math.max(...otherCardTs) : null
-    const missingMsg = latestOtherTs
-      ? `当前任务卡在派发后有更新（当前 card_ts=${activeCardTs}）：未找到当前任务卡匹配的派发快照（已有派发快照属于旧卡 card_ts=${latestOtherTs}），旧派发快照不能复用作负对照；请对当前任务卡重新 flow_dispatch 后再 flow_falsify`
-      : `未找到当前任务卡（card_ts=${activeCardTs}）的派发快照，无法做负对照（请先 flow_dispatch）`
+    const cardTargets = hasValidCard && validCardObj
+      ? [...(validCardObj.scope || []), ...(validCardObj.new_files || [])]
+      : []
+    let missingMsg
+    if (latestOtherTs) {
+      missingMsg = `当前任务卡在派发后有更新（当前 card_ts=${activeCardTs}）：未找到当前任务卡匹配的派发快照（已有派发快照属于旧卡 card_ts=${latestOtherTs}），旧派发快照不能复用作负对照；请对当前任务卡重新 flow_dispatch 后再 flow_falsify`
+    } else if (hasValidCard && stateDispatchCount > 0) {
+      // 已派发但当前卡没有可还原的清单条目：空 scope/new_files，或目标全部被安全策略排除。
+      // 此时再提示“请先 flow_dispatch”会让 Agent 原地重派循环；直接指出真实缺口与修法。
+      const detail = cardTargets.length === 0
+        ? 'scope 与 new_files 均为空，没有授权任何可还原文件'
+        : '目标文件全部因宿主配置/凭据保护被排除，没有可还原的备份'
+      missingMsg = `当前任务卡（card_ts=${activeCardTs}）已派发但派发快照为空（${detail}），没有可还原的派发快照，无法做负对照；重复 flow_dispatch 不会产生可还原快照。请调整当前卡 scope（补充实际修改文件，或移除无法安全备份的文件）后重新提交卡片并派发，再做负对照。`
+    } else {
+      missingMsg = `未找到当前任务卡（card_ts=${activeCardTs}）的派发快照，无法做负对照（请先 flow_dispatch）`
+    }
     return {
       ok: false,
       error: formatError(missingMsg),

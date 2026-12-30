@@ -1,7 +1,7 @@
 # 🛡️ Carlos Flow
 
 [![Build Status](https://github.com/skyer-now/carlos-flow/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/skyer-now/carlos-flow/actions/workflows/ci.yml)
-[![Version](https://img.shields.io/badge/version-3.24.8-blue)](https://www.npmjs.com/package/carlos-flow)
+[![Version](https://img.shields.io/badge/version-3.24.9-blue)](https://www.npmjs.com/package/carlos-flow)
 [![npm downloads](https://img.shields.io/npm/dm/carlos-flow.svg)](https://www.npmjs.com/package/carlos-flow)
 [![Node.js](https://img.shields.io/badge/node-%3E%3D22.12.0-brightgreen.svg)](https://nodejs.org)
 [![MCP](https://img.shields.io/badge/MCP-1.29%2B-blue.svg)](https://modelcontextprotocol.io)
@@ -178,7 +178,12 @@ CI и релиз выполняют одинаковый полный план �
 
 ---
 
-## 🌟 Ключевые возможности и преимущества (v3.24.8)
+## 🌟 Ключевые возможности и преимущества (v3.24.9)
+
+### v3.24.9 Обновление: пустой снимок dispatch больше не зацикливает, ошибки якоря возвращают отредактированные цитаты-кандидаты
+- **Пустой снимок dispatch различается**: если карточка уже отправлена, но восстанавливаемых файлов нет (`scope`/`new_files` пусты или все цели исключены политиками безопасности), отрицательный контроль сообщает о пустом снимке, возвращает `FALSIFY_SNAPSHOT_EMPTY` и предлагает исправить `scope` и переотправить карточку вместо повторного `flow_dispatch`.
+- **Подсказка для отсутствующего снимка**: при отсутствии dispatch или снимка возвращается `FALSIFY_SNAPSHOT_MISSING` с шагами `flow_claim` → `flow_dispatch`; устаревший снимок старой карточки по-прежнему требует повторного dispatch текущей карточки.
+- **Фрагменты-кандидаты при ошибке якоря**: если `quote` или обоснование разрешения новых файлов не находится дословно в сообщениях пользователя, ошибка и `fix` содержат отредактированный фрагмент из проверенных сообщений пользователя, который можно скопировать и повторить.
 
 ### v3.24.8 Обновление: уточнённые подсказки ошибок гейта (якорь разрешения новых файлов и повторный dispatch после изменения карточки)
 - **Подсказка якоря разрешения новых файлов**：если `newFilesReason` не найден дословно в сообщениях пользователя или пуст, возвращается руководство `NEW_FILE_AUTH_UNANCHORED` с объяснением, как процитировать явное разрешение пользователя и повторно отправить карточку.

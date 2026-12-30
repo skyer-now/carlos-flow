@@ -338,7 +338,8 @@ const TOOLS = [
             const before = loadState(sessionId)
             // 授权说明的锚点只认可验证的真实用户消息（宿主钩子登记）；
             // 直连模式且用户启动时显式信任 Agent 自述时，沿用旧数据源（含 flow_add_user_msg）。
-            appendMessages = verifiedTurnTexts(sessionId)
+            const appendVerifiedMessages = verifiedTurnTexts(sessionId)
+            appendMessages = appendVerifiedMessages.slice()
             if (directModeTrustsAgent()) {
               try {
                 const fetched = await getUserMessages(sessionId, 50)
@@ -355,6 +356,7 @@ const TOOLS = [
                 newFilesAllowed: true,
                 reason: a.newFilesReason,
                 userMessages: appendMessages,
+                verifiedUserMessages: appendVerifiedMessages,
                 // 文档卡追加新文件同样逐条过文档白名单（卡片 kind 取原卡，追加不能改 kind）
                 docOnly: before.card.kind === 'doc',
               },
@@ -760,6 +762,7 @@ const TOOLS = [
               newFilesAllowed: true,
               reason: newFilesReasonText,
               userMessages: authMessages,
+              verifiedUserMessages: verifiedMessagesRaw,
               // 文档卡：允许 scope 为空，但每个新文件都要过文档白名单与路径保护
               docOnly: card.kind === 'doc',
             },

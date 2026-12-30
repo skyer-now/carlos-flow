@@ -183,7 +183,12 @@ CI and publication run the same full test plan, checks, real package installatio
 
 ---
 
-## 🌟 Highlights & New Features in v3.24.8
+## 🌟 Highlights & New Features in v3.24.9
+
+### v3.24.9 Changelog: empty snapshots stop looping; anchor failures include redacted candidate quotes
+- **Empty dispatch snapshots distinguished**: when the current card was dispatched but has no restorable files (empty `scope`/`new_files`, or all targets excluded by safety policies), negative control reports an empty dispatch snapshot, returns `FALSIFY_SNAPSHOT_EMPTY`, and points to fixing `scope` and resubmitting instead of repeating `flow_dispatch`.
+- **Missing snapshot guidance completed**: never-dispatched or missing snapshots return `FALSIFY_SNAPSHOT_MISSING` with `flow_claim` then `flow_dispatch`; stale snapshots from an older card still point to re-dispatching the current card.
+- **Candidate snippets on anchor failures**: when `quote` or a new-file authorization reason cannot be anchored verbatim in user messages, errors and `fix` include a redacted candidate snippet from verified user messages for direct retry.
 
 ### v3.24.8 Changelog: clearer gate error guidance (new-file anchor and changed-card dispatch)
 - **New-file authorization anchor guidance**: when `newFilesReason` cannot be located verbatim in user messages or is missing, the gate returns a `NEW_FILE_AUTH_UNANCHORED` guide explaining how to quote the user's explicit authorization and resubmit the card.

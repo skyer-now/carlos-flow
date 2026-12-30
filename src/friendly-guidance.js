@@ -54,6 +54,8 @@ const SCENE_ALIASES = Object.freeze({
   card_changed_after_dispatch: 'card_changed_after_dispatch',
   verify_loop: 'verify_loop',
   falsify_missing: 'falsify_missing',
+  falsify_snapshot_missing: 'falsify_snapshot_missing',
+  falsify_snapshot_empty: 'falsify_snapshot_empty',
   falsify_failed: 'falsify_failed',
   dispatch_limit: 'dispatch_limit',
   stale_card: 'stale_card',
@@ -185,6 +187,32 @@ const EXTRA_SCENE_TEXT = Object.freeze({
       '尚未做负对照：缺少证明测试判别力的证据。',
       'PASS 需要负对照证明改动前失败、改动后通过，避免空测试或恒真测试。',
       '先调用 flow_falsify 完成负对照并取得 meaningful 结论。',
+    ],
+  },
+  falsify_snapshot_missing: {
+    ai: '请先调用 flow_claim 领取名额，再调用 flow_dispatch 对当前任务卡派发并生成快照，然后重新调用 flow_falsify。',
+    guide: [
+      '当前任务卡还没有可用于负对照的派发快照。',
+      '负对照必须还原「派发时」的改动前状态；没有派发快照就无法证明测试在改动前会失败。',
+      '请先领取名额并派发当前任务卡（flow_dispatch），生成快照后再做负对照。',
+    ],
+    pro: [
+      '未找到当前任务卡（当前 card_ts）的派发快照，无法执行负对照。',
+      '负对照依赖派发窗口留下的改动前快照；未派发或快照不属于当前卡都不能还原。',
+      '先 flow_claim 领取名额并 flow_dispatch 当前任务卡生成快照，再调用 flow_falsify。',
+    ],
+  },
+  falsify_snapshot_empty: {
+    ai: '不要重复 flow_dispatch。请调用 flow_submit_requirement 调整当前任务卡 scope（补充实际修改文件或移除无法安全备份的文件），重新派发后再做负对照。',
+    guide: [
+      '当前任务卡已经派发过，但派发快照是空的：没有可还原的文件。',
+      'scope 与 new_files 为空，或文件全部因凭据/宿主配置保护被排除时，快照无法记录改动前状态；再派发一次结果也一样。',
+      '请重新提交任务卡，把实际要改的文件加入 scope（并移出无法安全备份的文件），重新派发后再做负对照。',
+    ],
+    pro: [
+      '当前任务卡已派发，但匹配当前 card_ts 的派发快照为空，无法执行负对照。',
+      'scope 与 new_files 为空，或目标全部被安全策略排除时，没有可还原的改动前基线；重复 flow_dispatch 不会产生可还原快照。',
+      '调用 flow_submit_requirement 修正 scope（加入实际修改文件、移除无法安全备份的文件）后重新派发，再调用 flow_falsify。',
     ],
   },
   falsify_failed: {
@@ -540,7 +568,9 @@ export function guidanceSceneFor(msg) {
   if (/尚未派发任何执行|dispatch_count\s*=\s*0|dispatch_count=0/i.test(s)) return 'dispatch_required'
   if (/连续.*次.*验证失败|验证.*熔断|verify_loop/i.test(s)) return 'verify_loop'
   if (/负对照未通过|负对照.*不成立|无判别力/.test(s)) return 'falsify_failed'
-  if (/负对照未执行|尚未做负对照|没有派发快照|未找到[^。\n]*派发快照|派发快照[^。\n]*无法做负对照|验证(?:结果|证据)与负对照.*不一致/.test(s)) return 'falsify_missing'
+  if (/已派发但.*派发快照为空|派发快照为空.*无法.*负对照|没有可还原.*派发快照/.test(s)) return 'falsify_snapshot_empty'
+  if (/未找到[^。\n]*派发快照|没有派发快照|派发快照[^。\n]*无法做负对照/.test(s)) return 'falsify_snapshot_missing'
+  if (/负对照未执行|尚未做负对照|验证(?:结果|证据)与负对照.*不一致/.test(s)) return 'falsify_missing'
   if (/派发次数已达上限/.test(s)) return 'dispatch_limit'
   if (/包含高危模式|危险命令|高危模式/.test(s)) return 'dangerous_command'
   if (/缺少必填字段|类型错误|值非法|参数类型|无法证明属于某个 Git 仓库根|请显式传\s*cwd/.test(s)) return 'invalid_arguments'
@@ -564,7 +594,9 @@ function nextSceneForMessage(msg) {
   if (/quote.*未出现在已登记|quote.*无法在用户原话中定位|quote.*均不包含|引用.*不是.*原话|quote.*定位不到/.test(s)) return 'quote_not_found'
   if (/当前任务卡.*(?:已更新|有更新|变更).*旧卡.*派发快照|旧派发快照.*属于旧卡|旧卡.*派发快照.*当前任务卡/i.test(s)) return 'card_changed_after_dispatch'
   if (/新文件授权说明.*(?:无法|未).*用户原话.*定位|new_files_reason.*无法.*定位|需引用用户明确同意新建该文件|新文件授权必须提供非空.*newFilesReason/.test(s)) return 'new_file_anchor_missing'
-  if (/尚未做负对照|负对照未执行|未找到[^。\n]*派发快照|派发快照[^。\n]*无法做负对照|验证(?:结果|证据)与负对照.*不一致/.test(s)) return 'falsify_missing'
+  if (/已派发但.*派发快照为空|派发快照为空.*无法.*负对照|没有可还原.*派发快照/.test(s)) return 'falsify_snapshot_empty'
+  if (/未找到[^。\n]*派发快照|没有派发快照|派发快照[^。\n]*无法做负对照/.test(s)) return 'falsify_snapshot_missing'
+  if (/尚未做负对照|负对照未执行|验证(?:结果|证据)与负对照.*不一致/.test(s)) return 'falsify_missing'
   if (/负对照未通过|负对照.*不成立/.test(s)) return 'falsify_failed'
   if (/PASS 裁定必须由已领取 auditor|必须由已领取 auditor 角色/.test(s)) return 'role_required'
   if (/未\s*claim|尚未领取.*(?:角色|名额)|请先\s*flow_claim/.test(s)) return 'claim_required'
@@ -591,6 +623,8 @@ const SCENE_NEXT = Object.freeze({
   verify_loop: { code: 'VERIFY_LOOP', action: 'change_code_then_verify', tool: 'flow_run_verify', args: { force: true } },
   verify_missing: { code: 'VERIFY_CMD_MISSING', action: 'resubmit_card', tool: 'flow_submit_requirement', fields: ['verify.cmd'], requires_user: true },
   falsify_missing: { code: 'FALSIFY_REQUIRED', action: 'run_falsify', tool: 'flow_falsify' },
+  falsify_snapshot_missing: { code: 'FALSIFY_SNAPSHOT_MISSING', action: 'claim_and_dispatch', tools: ['flow_claim', 'flow_dispatch'], fields: ['role'] },
+  falsify_snapshot_empty: { code: 'FALSIFY_SNAPSHOT_EMPTY', action: 'fix_scope_resubmit_and_dispatch', tool: 'flow_submit_requirement', fields: ['scope'], requires_user: false },
   falsify_failed: { code: 'FALSIFY_FAILED', action: 'fix_verify_command_or_code_then_falsify', tool: 'flow_falsify' },
   dispatch_limit: { code: 'DISPATCH_LIMIT', action: 'ask_user_new_card', requires_user: true },
   stale_card: { code: 'STALE_CARD', action: 'resubmit_card', tool: 'flow_submit_requirement', requires_user: true },
@@ -620,6 +654,8 @@ const EXPLICIT_NEXT_HINTS = Object.freeze({
   quote_missing: '用户原话数据源为空：请先调用 flow_add_user_msg 登记用户原话，再重新提交任务卡。',
   quote_not_found: '已登记的用户原话中没有这段 quote：请逐字摘录用户原话片段后重新提交任务卡，不要改写或编造引用。',
   new_file_anchor_missing: '新文件授权说明必须能在已登记的用户原话中逐字定位（需引用用户明确同意新建该文件的原话）；请让用户明确说出并登记授权原话后，再重新提交或追加授权。',
+  falsify_snapshot_missing: '当前任务卡还没有派发快照：请先 flow_claim 领取名额并 flow_dispatch 当前任务卡，再调用 flow_falsify。',
+  falsify_snapshot_empty: '当前任务卡已派发但快照为空：不要重复 flow_dispatch；请用 flow_submit_requirement 修正 scope（加入实际修改文件或移除无法安全备份的文件）后重新派发，再做负对照。',
 })
 
 function sceneHint(scene) {
