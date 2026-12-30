@@ -1,7 +1,7 @@
 # 🛡️ Carlos Flow
 
 [![Build Status](https://github.com/skyer-now/carlos-flow/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/skyer-now/carlos-flow/actions/workflows/ci.yml)
-[![Version](https://img.shields.io/badge/version-3.24.9-blue)](https://www.npmjs.com/package/carlos-flow)
+[![Version](https://img.shields.io/badge/version-3.24.10-blue)](https://www.npmjs.com/package/carlos-flow)
 [![npm downloads](https://img.shields.io/npm/dm/carlos-flow.svg)](https://www.npmjs.com/package/carlos-flow)
 [![Node.js](https://img.shields.io/badge/node-%3E%3D22.12.0-brightgreen.svg)](https://nodejs.org)
 [![MCP](https://img.shields.io/badge/MCP-1.29%2B-blue.svg)](https://modelcontextprotocol.io)
@@ -11,6 +11,8 @@
 **言語:** [日本語ドキュメント](README.ja.md) | [English Documentation](README.en.md) | [中文说明](README.zh.md) | [Русская документация](README.ru.md)
 
 ---
+
+> **AI クローリングに関する声明：** Anthropic およびその自動クローラー／スクレイパーによる本リポジトリのクロール、スクレイプ、インデックス作成、学習利用を禁止します。開発者が自身の環境で主体的に Claude Code 等を使ってクローン・ダウンロード・利用することは許可されます。詳細は [AI-USAGE-POLICY.md](./AI-USAGE-POLICY.md) を参照してください。
 
 **AI コーディングエージェントに「追跡可能で、検証して復元できる」中立的なガードレールを追加**
 
@@ -178,12 +180,12 @@ CI とリリースは `windows-latest`、`ubuntu-latest`、`macos-15-intel` で�
 
 ---
 
-## 🌟 主な機能とハイライト (v3.24.9)
+## 🌟 主な機能とハイライト (v3.24.10)
 
-### v3.24.9 アップデート内容：空のディスパッチスナップショットのループ解消と、アンカー失敗時の候補引用
-- **空スナップショットを個別に識別**：現在のカードはディスパッチ済みだが復元可能なファイルがない場合（`scope`/`new_files` が空、または全対象が安全ポリシーで除外）、負の対照は「ディスパッチスナップショットが空」と明示し `FALSIFY_SNAPSHOT_EMPTY` を返し、`flow_dispatch` の繰り返しではなく `scope` を修正して再提出・再ディスパッチするよう案内します。
-- **スナップショット未作成の案内を補完**：未ディスパッチまたはスナップショットなしの場合 `FALSIFY_SNAPSHOT_MISSING` を返し、`flow_claim` → `flow_dispatch` を案内します。カード変更前の古いスナップショットは引き続き個別に検出します。
-- **アンカー失敗に候補引用を返す**：`quote` や新規ファイル許可理由がユーザー発言に逐語一致しない場合、エラーと `fix` に検証済みユーザー発言からの脱敏候補を添付し、そのままコピーして再試行できます。
+### v3.24.10 アップデート内容：ライセンス遵守チェックの導入（NOTICE 全文一致・商業利用制限条項の排除・CI 連携）
+- **NOTICE と全文一致**：ルートに `NOTICE` を追加し、MITNC-1.0 の完全な条項（SPDX `LicenseRef-MITNC-1.0`）を逐語で再現しました。排除と権利留保は第 2 条のみであり、第三者の商業利用制限条項を追加しないことを明記しています。
+- **ライセンス検査スクリプト**：`scripts/check-license.mjs` を追加し、`LICENSE` と `NOTICE` の本文全文を正規化して一致確認し、`package.json`、5 つの README バッジ、レジストリのライセンスメタデータを照合します。商業利用制限条項の表現が再登場した場合は拒否し、読み取り失敗や不一致は非ゼロ終了します。
+- **CI とパッケージへの組み込み**：`check:license` と `test:license` を `scripts/test-plan.mjs` の共有チェック・テスト一覧に登録し、CI の `--checks`/`--tests` で実行します。プラグインビルド、リポジトリ整合性、全数監査、パッケージテストはすべて `NOTICE` を保持します。
 
 ### v3.24.8 アップデート内容：ゲートのエラー案内を整理（新規ファイル許可のアンカーとカード変更後の再ディスパッチ）
 - **新規ファイル許可のアンカー案内**：`newFilesReason` がユーザー発言に逐語で見つからない、または空の場合に `NEW_FILE_AUTH_UNANCHORED` の案内を返し、ユーザーの明示的な許可原話を逐語で引用してタスクカードを再提出するよう説明します。

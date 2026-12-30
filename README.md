@@ -1,7 +1,7 @@
 # 🛡️ Carlos 工作流 (carlos-flow)
 
 [![Build Status](https://github.com/skyer-now/carlos-flow/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/skyer-now/carlos-flow/actions/workflows/ci.yml)
-[![Version](https://img.shields.io/badge/version-3.24.9-blue)](https://www.npmjs.com/package/carlos-flow)
+[![Version](https://img.shields.io/badge/version-3.24.10-blue)](https://www.npmjs.com/package/carlos-flow)
 [![npm downloads](https://img.shields.io/npm/dm/carlos-flow.svg)](https://www.npmjs.com/package/carlos-flow)
 [![Node.js](https://img.shields.io/badge/node-%3E%3D22.12.0-brightgreen.svg)](https://nodejs.org)
 [![MCP](https://img.shields.io/badge/MCP-1.29%2B-blue.svg)](https://modelcontextprotocol.io)
@@ -11,6 +11,8 @@
 [中文说明](README.zh.md) | [English Documentation](README.en.md) | [日本語ドキュメント](README.ja.md) | [Русская документация](README.ru.md)
 
 ---
+
+> **AI 抓取声明：** 禁止 Anthropic 及其自动爬虫、抓取器抓取、爬取或训练本仓库内容。独立开发者在自己机器上主动使用 Claude Code 等客户端克隆、下载、阅读或使用本项目代码不受此限；详见 [AI-USAGE-POLICY.md](./AI-USAGE-POLICY.md)。
 
 **给 AI 编程 Agent 加一层「可追溯、可核对还原」的中立护栏**
 
@@ -245,12 +247,12 @@ CI 与发布在 `windows-latest`、`ubuntu-latest`、`macos-15-intel` 上执行�
 
 ---
 
-## 🌟 核心特性与亮点 (v3.24.9)
+## 🌟 核心特性与亮点 (v3.24.10)
 
-### v3.24.9 更新说明：负对照空快照不再循环，锚点失败带脱敏候选原话
-- **空派发快照单独识别**：当前任务卡已派发但 `scope`/`new_files` 为空，或目标全部因凭据/宿主配置保护被排除时，负对照明确报告「派发快照为空」，返回 `FALSIFY_SNAPSHOT_EMPTY`，指引修正 scope 后重新提交并派发，不再重复提示先 `flow_dispatch`。
-- **缺失快照提示补齐**：从未派发或未找到当前卡快照时返回 `FALSIFY_SNAPSHOT_MISSING`，指引先 `flow_claim` 再 `flow_dispatch`；改卡后旧卡快照仍单独提示重派当前卡。
-- **锚点失败返回候选片段**：`quote` 与新文件授权说明无法在用户原话中逐字定位时，错误文案与 `fix` 附带来自已验证用户原话的脱敏候选片段，可直接复制重试。
+### v3.24.10 更新说明：许可合规校验落地（NOTICE 全文一致、排除商业限制条款并接入 CI）
+- **NOTICE 全文一致**：根目录新增 `NOTICE`，逐字复现 MITNC-1.0 完整条款（SPDX `LicenseRef-MITNC-1.0`），声明仅第 2 节排除与保留权利，明确不附加第三方商业使用限制条款。
+- **许可校验脚本**：新增 `scripts/check-license.mjs`，归一化校验 `LICENSE` 与 `NOTICE` 正文全文一致，核对 `package.json`、5 份 README 徽章与注册表许可元数据，并拒绝商业限制条款措辞重现；读盘失败或出现偏差即退出非零。
+- **CI 覆盖与打包保留**：`check:license` 与 `test:license` 接入 `scripts/test-plan.mjs` 的共享检查/测试清单，随 CI `--checks`/`--tests` 强制执行；构建插件、仓库一致性、全量审计与包级测试均保留 `NOTICE`。
 
 ### v3.24.8 更新说明：门禁错误指引收敛（新文件授权锚定与改卡后派发提示）
 - **新文件授权锚定提示**：`newFilesReason` 无法在用户原话中逐字定位或缺少非空授权说明时，返回 `NEW_FILE_AUTH_UNANCHORED` 动态指引，说明需逐字引用用户同意新建文件的授权原话后重新提交任务卡。

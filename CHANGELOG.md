@@ -1,3 +1,10 @@
+## [3.24.10] - 2026-12-30 — 许可合规校验落地：NOTICE 全文一致、排除商业限制条款并接入 CI
+
+- **NOTICE 全文一致**：根目录新增 `NOTICE`，逐字复现 MITNC-1.0 完整条款（SPDX `LicenseRef-MITNC-1.0`），声明仅第 2 节排除与保留权利，明确不附加第三方商业使用限制条款。
+- **许可校验脚本**：新增 `scripts/check-license.mjs`，归一化校验 `LICENSE` 与 `NOTICE` 正文全文一致，核对 `package.json`、5 份 README 徽章与注册表许可元数据，并拒绝商业限制条款措辞重现；读盘失败或出现偏差即退出非零。
+- **CI 覆盖与打包保留**：`check:license` 与 `test:license` 接入 `scripts/test-plan.mjs` 的共享检查/测试清单，随 CI `--checks`/`--tests` 强制执行；构建插件、仓库一致性、全量审计与包级测试均保留 `NOTICE`。
+- **测试**：`test/license-policy.test.mjs` 7 项全部通过，覆盖全文一致性、许可元数据一致、商业限制条款拒绝及 `NOTICE` 缺失/篡改负例；负对照确认改动前失败、改动后通过。
+
 ## [3.24.9] - 2026-12-30 — 负对照空快照不再循环提示，锚点失败带脱敏候选原话片段
 
 - **空快照单独识别**：当前任务卡已派发但无可还原文件（`scope`/`new_files` 为空，或目标全部因宿主机密保护被排除）时，负对照报「已派发但派发快照为空」，返回 `FALSIFY_SNAPSHOT_EMPTY` 并指引修正 scope 后重新提交派发，不再重复提示先 `flow_dispatch`。

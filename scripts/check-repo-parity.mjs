@@ -246,6 +246,7 @@ const REQUIRED_FILES = [
   "MIGRATION.md",
   "CHANGELOG.md",
   "LICENSE",
+  "NOTICE",
 ];
 for (const f of REQUIRED_FILES) {
   if (existsSync(join(ROOT, f))) pass(f);

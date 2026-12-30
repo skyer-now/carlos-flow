@@ -1,3 +1,12 @@
+# Carlos Flow v3.24.10 发布说明
+
+- **NOTICE 与全文一致**：根目录新增 `NOTICE`，逐字复现 MITNC-1.0 完整条款（SPDX `LicenseRef-MITNC-1.0`），声明仅第 2 节为排除与权利保留，明确不附加第三方商业使用限制条款。
+- **许可校验脚本**：新增 `scripts/check-license.mjs`，归一化校验 `LICENSE` 与 `NOTICE` 正文全文一致，核对 package、5 份 README 徽章与注册表许可元数据，拒绝商业限制条款措辞重现。
+- **CI 与打包覆盖**：`check:license`、`test:license` 接入共享检查与测试清单，随 CI 强制执行；插件构建、仓库一致性、全量审计与包级测试均保留 `NOTICE`。
+- **测试**：`test/license-policy.test.mjs` 7/7 通过，覆盖全文一致性、元数据一致、商业限制条款拒绝与缺失/篡改负例；负对照确认改动前失败、改动后通过。
+
+---
+
 # Carlos Flow v3.24.9 发布说明
 
 - **空派发快照不再循环**：当前任务卡已派发但 `scope`/`new_files` 为空，或目标全部因凭据/宿主配置保护被排除时，负对照明确报告「派发快照为空」，返回 `FALSIFY_SNAPSHOT_EMPTY`，指引修正 scope 后重新提交卡片并派发，不再重复提示先 `flow_dispatch`。

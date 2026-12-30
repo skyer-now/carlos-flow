@@ -136,7 +136,7 @@ try {
     "templates/cursor/mcp.json", "templates/cline/mcp.json", "templates/vscode/mcp.json",
     "templates/claude/claude_desktop_config.json",
     "README.md", "README.zh.md", "README.en.md", "README.ja.md", "README.ru.md", "TRIGGER_GUIDE.md", "MIGRATION.md",
-    "CHANGELOG.md", "LICENSE", "ui/narrator.js", "settings.html", "settings.js", "vendor/acorn.mjs",
+    "CHANGELOG.md", "LICENSE", "NOTICE", "ui/narrator.js", "settings.html", "settings.js", "vendor/acorn.mjs",
   ];
   for (const f of MUST) {
     if (!existsSync(join(pkgRoot, f))) check(`包内含 ${f}`, false);

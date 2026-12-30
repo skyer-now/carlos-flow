@@ -10,6 +10,8 @@
 
 ---
 
+> **AI Crawling Notice:** Anthropic and its automated crawlers/scrapers are not permitted to crawl, scrape, index, or train on this repository. User-initiated local use (for example, cloning or downloading with Claude Code for your own development) is permitted; see [AI-USAGE-POLICY.md](./AI-USAGE-POLICY.md).
+
 **A neutral guardrail layer that makes every AI coding-agent change traceable and restorable**
 
 Whether you use OpenCode, Claude Code, Kimi CLI, VS Code (GitHub Copilot / Kilo Code), Cursor or Cline — every edit keeps a trail, every incident can be traced back, and every rollback has evidence. Long tasks also burn less context.
@@ -183,12 +185,12 @@ CI and publication run the same full test plan, checks, real package installatio
 
 ---
 
-## 🌟 Highlights & New Features in v3.24.9
+## 🌟 Highlights & New Features in v3.24.10
 
-### v3.24.9 Changelog: empty snapshots stop looping; anchor failures include redacted candidate quotes
-- **Empty dispatch snapshots distinguished**: when the current card was dispatched but has no restorable files (empty `scope`/`new_files`, or all targets excluded by safety policies), negative control reports an empty dispatch snapshot, returns `FALSIFY_SNAPSHOT_EMPTY`, and points to fixing `scope` and resubmitting instead of repeating `flow_dispatch`.
-- **Missing snapshot guidance completed**: never-dispatched or missing snapshots return `FALSIFY_SNAPSHOT_MISSING` with `flow_claim` then `flow_dispatch`; stale snapshots from an older card still point to re-dispatching the current card.
-- **Candidate snippets on anchor failures**: when `quote` or a new-file authorization reason cannot be anchored verbatim in user messages, errors and `fix` include a redacted candidate snippet from verified user messages for direct retry.
+### v3.24.10 Changelog: license compliance checks (verbatim NOTICE, excluded commercial-use restrictions, CI coverage)
+- **Verbatim NOTICE**: the root `NOTICE` file reproduces the full MITNC-1.0 terms verbatim (SPDX `LicenseRef-MITNC-1.0`), states that only Section 2 contains the exclusion and reservation of rights, and explicitly attaches no third-party commercial-use restriction.
+- **License check script**: new `scripts/check-license.mjs` normalizes and compares `LICENSE` with the full `NOTICE` text, checks `package.json`, all five README badges and registry license metadata, and rejects reappearance of excluded commercial-use restriction wording; read failures or mismatches exit non-zero.
+- **CI and packaging coverage**: `check:license` and `test:license` are registered in the shared check/test list in `scripts/test-plan.mjs` and run under CI `--checks`/`--tests`; plugin builds, repo parity, full audit and package tests all retain `NOTICE`.
 
 ### v3.24.8 Changelog: clearer gate error guidance (new-file anchor and changed-card dispatch)
 - **New-file authorization anchor guidance**: when `newFilesReason` cannot be located verbatim in user messages or is missing, the gate returns a `NEW_FILE_AUTH_UNANCHORED` guide explaining how to quote the user's explicit authorization and resubmit the card.

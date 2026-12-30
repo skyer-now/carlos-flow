@@ -33,7 +33,7 @@ const OUT = path.resolve(outArg || path.join(ROOT, '.plugin-build', 'carlos-flow
 const DIRS = ['src', 'ui', 'templates', 'vendor', 'assets', 'skills']
 const FILES = [
   'main.js', 'settings.html', 'settings.js', 'ghost.json', 'package.json',
-  'README.md', 'README.zh.md', 'README.en.md', 'README.ja.md', 'README.ru.md', 'LICENSE',
+  'README.md', 'README.zh.md', 'README.en.md', 'README.ja.md', 'README.ru.md', 'LICENSE', 'NOTICE',
   'opencode.json.template', 'trigger-config.usable.json', 'trigger-config.example.json',
 ]
 const FORBIDDEN_TOP = ['test', 'scripts', 'docs', 'bridge', 'client', 'adapters', 'telemetry']

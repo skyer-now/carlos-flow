@@ -23,7 +23,7 @@ export const TEST_SUITES = Object.freeze([
   'test:gate', 'test:stale', 'test:scope', 'test:audit', 'test:artifact', 'test:bridge',
   'test:clean', 'test:ui', 'test:sensitive', 'test:lock', 'test:falsify', 'test:mcp',
   'test:dispatch', 'test:hardening', 'test:cas', 'test:roll', 'test:judge-confirm',
-  'test:confirm-source', 'test:prune', 'test:stage2', 'test:extensions', 'test:handbook', 'test:report', 'test:error-guidance', 'test:failure-next', 'test:report-command', 'test:audit-followup', 'test:doctor-runtime', 'test:phased-hardening', 'test:pure-borrowed', 'test:privacy', 'test:unit', 'test:worktree',
+  'test:confirm-source', 'test:prune', 'test:stage2', 'test:extensions', 'test:handbook', 'test:report', 'test:error-guidance', 'test:failure-next', 'test:report-command', 'test:audit-followup', 'test:doctor-runtime', 'test:phased-hardening', 'test:pure-borrowed', 'test:privacy', 'test:license', 'test:unit', 'test:worktree',
   'test:ast', 'test:facade', 'test:judge', 'test:cindy-judge', 'test:atomic',
   'test:encoding', 'test:advisory', 'test:advisory-int', 'test:advisory-mut',
   'test:windows', 'test:comm-output', 'test:comm-progress', 'test:comm-pipeline',
@@ -35,7 +35,7 @@ export const TEST_SUITES = Object.freeze([
 export const CHECK_SUITES = Object.freeze([
   'lint', 'check:anchors', 'check:readme', 'check:version', 'check:full',
   'check:claims', 'check:params', 'check:no-dead-handler', 'check:portability',
-  'check:pack', 'check:privacy', 'check:templates', 'check:ast', 'check:lang', 'test:lang',
+  'check:pack', 'check:privacy', 'check:license', 'check:templates', 'check:ast', 'check:lang', 'test:lang',
   'check:ci-coverage', 'check:identity', 'check:parity', 'check:hooks', 'check:pkg-clean', 'audit:catch',
 ])
 export function commandsForGroup(group) {
