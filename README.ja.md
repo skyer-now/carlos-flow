@@ -1,7 +1,7 @@
 # 🛡️ Carlos Flow
 
 [![Build Status](https://github.com/skyer-now/carlos-flow/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/skyer-now/carlos-flow/actions/workflows/ci.yml)
-[![Version](https://img.shields.io/badge/version-3.24.11-blue)](https://www.npmjs.com/package/carlos-flow)
+[![Version](https://img.shields.io/badge/version-3.24.12-blue)](https://www.npmjs.com/package/carlos-flow)
 [![npm downloads](https://img.shields.io/npm/dm/carlos-flow.svg)](https://www.npmjs.com/package/carlos-flow)
 [![Node.js](https://img.shields.io/badge/node-%3E%3D22.12.0-brightgreen.svg)](https://nodejs.org)
 [![MCP](https://img.shields.io/badge/MCP-1.29%2B-blue.svg)](https://modelcontextprotocol.io)
@@ -180,7 +180,12 @@ CI とリリースは `windows-latest`、`ubuntu-latest`、`macos-15-intel` で�
 
 ---
 
-## 🌟 主な機能とハイライト (v3.24.11)
+## 🌟 主な機能とハイライト (v3.24.12)
+
+### v3.24.12 アップデート内容：Windows 私有アーティファクトディレクトリの ACL ツールパスを設定可能にし fail-closed 化
+- **ACL ツールパスを設定可能**：環境変数 `CARLOS_FLOW_ICACLS_PATH` でアーティファクトディレクトリの ACL を絞る実行ファイルを指定できます。未設定時は従来どおり PATH 上の `icacls.exe` を使用し、権限制限の動作は変わりません。
+- **fail-closed な設定検証**：空値・相対パス・存在しないパス・通常ファイル以外はサブプロセス起動前に明確なエラーコードで拒否し、既定コマンドへフォールバックしません。エラーメッセージには設定パスを含めません。
+- **テストと文書**：`test/verify-output-icacls.test.mjs` の 6 件が合格し共有テスト計画に登録。`docs/TOOL_CONTRACTS.md` に設定とエラー境界を追記しました。
 
 ### v3.24.11 アップデート内容：AI 利用ポリシーをパッケージングとライセンス検査に組み込み、同梱ファイルの検証を追加
 - **AI 利用ポリシーを同梱**：`AI-USAGE-POLICY.md` をプラグインビルド、リポジトリ整合性チェック、npm 公開ファイル集合の検証、パッケージレベルのインストール検収に含め、インストール済みパッケージから利用・クロール境界を確認できるようにしました。

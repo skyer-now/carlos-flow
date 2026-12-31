@@ -336,26 +336,55 @@ function guard(dir) {
   }
 }
 
-async function privateDirectory(dir) {
+const ICACLS_PATH_ENV = 'CARLOS_FLOW_ICACLS_PATH'
+
+function icaclsConfigError(code, detail) {
+  const error = new Error(`设置工件目录 ACL 失败：${detail}`)
+  error.code = code
+  return error
+}
+
+// Windows ACL 工具路径默认沿用 PATH 中的 icacls.exe；显式配置时只接受存在的绝对文件路径，
+// 配置为空、相对路径或不可用路径一律在 spawn 前拒绝（fail-closed），不回退默认命令。
+export function resolveIcaclsPath(env = process.env) {
+  const raw = env?.[ICACLS_PATH_ENV]
+  if (raw === undefined) return 'icacls.exe'
+  if (typeof raw !== 'string') throw icaclsConfigError('ICACLS_PATH_INVALID', 'ICACLS 路径配置无效')
+  const value = raw.trim()
+  if (!value) throw icaclsConfigError('ICACLS_PATH_INVALID', 'ICACLS 路径配置为空')
+  if (value.includes('\0')) throw icaclsConfigError('ICACLS_PATH_INVALID', 'ICACLS 路径配置无效')
+  if (!path.isAbsolute(value)) throw icaclsConfigError('ICACLS_PATH_INVALID', 'ICACLS 路径必须为绝对路径')
+  let stat
+  try {
+    stat = fs.statSync(value)
+  } catch {
+    throw icaclsConfigError('ICACLS_PATH_UNAVAILABLE', 'ICACLS 路径不可用')
+  }
+  if (!stat.isFile()) throw icaclsConfigError('ICACLS_PATH_UNAVAILABLE', 'ICACLS 路径不可用')
+  return value
+}
+
+export async function privateDirectory(dir) {
   if (process.platform !== 'win32') {
     fs.chmodSync(dir, 0o700)
     if ((fs.statSync(dir).mode & 0o077) !== 0) throw new Error('私有目录权限设置未生效')
     return
   }
+  const icaclsPath = resolveIcaclsPath()
   // 移除继承权限，仅授予当前用户完整控制权限。
   await new Promise((resolve, reject) => {
     const child = spawn(
-      'icacls.exe',
+      icaclsPath,
       [dir, '/inheritance:r', '/grant:r', `${os.userInfo().username}:(OI)(CI)F`],
       { windowsHide: true, stdio: 'ignore' },
     )
     const timer = setTimeout(() => {
-      try { child.kill() } catch (e) { reject(e) }
+      try { child.kill() } catch (e) { /* 可吞：超时后强杀失败不影响既有超时拒绝 */ }
       reject(new Error('设置工件目录 ACL 超时'))
     }, 10000)
     child.on('error', (e) => {
       clearTimeout(timer)
-      reject(e)
+      reject(icaclsConfigError('ICACLS_EXEC_FAILED', `ICACLS 执行失败${e?.code ? ` (${e.code})` : ''}`))
     })
     child.on('close', (code) => {
       clearTimeout(timer)

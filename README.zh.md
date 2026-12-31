@@ -1,7 +1,7 @@
 # 🛡️ Carlos 工作流 (carlos-flow)
 
 [![Build Status](https://github.com/skyer-now/carlos-flow/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/skyer-now/carlos-flow/actions/workflows/ci.yml)
-[![Version](https://img.shields.io/badge/version-3.24.11-blue)](https://www.npmjs.com/package/carlos-flow)
+[![Version](https://img.shields.io/badge/version-3.24.12-blue)](https://www.npmjs.com/package/carlos-flow)
 [![npm downloads](https://img.shields.io/npm/dm/carlos-flow.svg)](https://www.npmjs.com/package/carlos-flow)
 [![Node.js](https://img.shields.io/badge/node-%3E%3D22.12.0-brightgreen.svg)](https://nodejs.org)
 [![MCP](https://img.shields.io/badge/MCP-1.29%2B-blue.svg)](https://modelcontextprotocol.io)
@@ -247,7 +247,12 @@ CI 与发布在 `windows-latest`、`ubuntu-latest`、`macos-15-intel` 上执行�
 
 ---
 
-## 🌟 核心特性与亮点 (v3.24.11)
+## 🌟 核心特性与亮点 (v3.24.12)
+
+### v3.24.12 更新说明：Windows 私有工件目录 ACL 工具路径可配置并 fail-closed
+- **ACL 工具路径可配置**：新增环境变量 `CARLOS_FLOW_ICACLS_PATH`，用于指定收紧工件目录 ACL 的可执行文件路径；未设置时仍使用 PATH 中的 `icacls.exe`，原有权限收紧行为不变。
+- **配置校验 fail-closed**：变量为空、相对路径、不存在或指向非普通文件时，在启动子进程前直接拒绝并给出明确错误码，不回退默认命令；错误文案不包含配置路径。
+- **测试与文档**：新增 `test/verify-output-icacls.test.mjs` 6/6 通过并接入共享测试清单；`docs/TOOL_CONTRACTS.md` 补充配置与错误边界契约。
 
 ### v3.24.11 更新说明：AI 使用政策纳入打包与许可门禁，补齐随包交付校验
 - **AI 使用政策随包交付**：`AI-USAGE-POLICY.md` 纳入插件构建、仓库一致性检查、npm 发布集合校验与包级安装验收，安装包内可直接查看使用与抓取边界。

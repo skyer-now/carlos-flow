@@ -1,3 +1,11 @@
+## [3.24.12] - 2026-12-31 — Windows 私有工件目录 ACL 工具路径可配置并 fail-closed
+
+- **根因与影响范围**：Windows 私有工件目录收紧 ACL 时固定调用 `icacls.exe`；当本机 PATH 中的 `icacls.exe` 被策略或环境异常阻断时，验证输出落盘直接报 `设置工件目录 ACL 失败`，且没有受支持的方式指定可用的 ACL 工具。
+- **工具路径可配置**：新增环境变量 `CARLOS_FLOW_ICACLS_PATH`，未设置时保持默认 `icacls.exe` 行为不变；设置后必须为已存在的绝对普通文件路径，成功时使用该路径执行原有 ACL 收紧语义。
+- **配置错误 fail-closed**：配置为空、含空白或 NUL、相对路径、不存在或指向目录时，在执行前拒绝并返回明确错误码（`ICACLS_PATH_INVALID` / `ICACLS_PATH_UNAVAILABLE`），不回退默认命令；配置路径不会出现在错误文案中。执行失败只报告退出码或系统错误码，同样不泄露配置路径。
+- **测试**：新增 `test/verify-output-icacls.test.mjs`（6 项），覆盖默认行为、空值/空白、相对路径、不可用路径、合法绝对路径、Windows 下配置生效与非法配置不进入 spawn、执行错误与退出码失败；`test:icacls` 纳入共享测试清单。
+- **文档**：`docs/TOOL_CONTRACTS.md` 补充环境变量契约与错误边界。
+
 ## [3.24.11] - 2026-12-31 — AI 使用政策纳入打包与许可门禁，补齐随包交付校验
 
 - **AI 使用政策随包交付**：`AI-USAGE-POLICY.md` 纳入 `scripts/build-plugin.mjs` 构建白名单、`scripts/check-repo-parity.mjs` 必需文件、`scripts/full-audit.mjs` 发布集合校验与 `test/package-e2e.mjs` 包级验收，插件安装包保留该政策文件。

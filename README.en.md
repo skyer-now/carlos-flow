@@ -185,7 +185,12 @@ CI and publication run the same full test plan, checks, real package installatio
 
 ---
 
-## 🌟 Highlights & New Features in v3.24.11
+## 🌟 Highlights & New Features in v3.24.12
+
+### v3.24.12 Changelog: configurable fail-closed ACL tool path for Windows private artifact directories
+- **Configurable ACL tool path**: new `CARLOS_FLOW_ICACLS_PATH` environment variable selects the executable used to restrict artifact-directory ACLs; when unset, `icacls.exe` from PATH is still used and existing permission tightening stays unchanged.
+- **Fail-closed validation**: empty, relative, missing or non-regular-file values are rejected before spawning with explicit error codes and no fallback to the default command; error messages never contain the configured path.
+- **Tests and docs**: new `test/verify-output-icacls.test.mjs` passes 6/6 and is registered in the shared test plan; `docs/TOOL_CONTRACTS.md` documents the configuration and error boundaries.
 
 ### v3.24.11 Changelog: AI usage policy included in packaging and license gate, with shipped-file verification
 - **AI usage policy shipped with the package**: `AI-USAGE-POLICY.md` is included in the plugin build, repository parity checks, npm publish-set validation and package-level installation acceptance, so the usage and crawling boundaries are available in the installed package.

@@ -1,7 +1,7 @@
 # 🛡️ Carlos Flow
 
 [![Build Status](https://github.com/skyer-now/carlos-flow/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/skyer-now/carlos-flow/actions/workflows/ci.yml)
-[![Version](https://img.shields.io/badge/version-3.24.11-blue)](https://www.npmjs.com/package/carlos-flow)
+[![Version](https://img.shields.io/badge/version-3.24.12-blue)](https://www.npmjs.com/package/carlos-flow)
 [![npm downloads](https://img.shields.io/npm/dm/carlos-flow.svg)](https://www.npmjs.com/package/carlos-flow)
 [![Node.js](https://img.shields.io/badge/node-%3E%3D22.12.0-brightgreen.svg)](https://nodejs.org)
 [![MCP](https://img.shields.io/badge/MCP-1.29%2B-blue.svg)](https://modelcontextprotocol.io)
@@ -180,7 +180,12 @@ CI и релиз выполняют одинаковый полный план �
 
 ---
 
-## 🌟 Ключевые возможности и преимущества (v3.24.11)
+## 🌟 Ключевые возможности и преимущества (v3.24.12)
+
+### v3.24.12 Обновление: настраиваемый fail-closed путь к инструменту ACL для приватных каталогов артефактов в Windows
+- **Настраиваемый путь к ACL-инструменту**：переменная окружения `CARLOS_FLOW_ICACLS_PATH` задаёт исполняемый файл для ограничения ACL каталога артефактов; если она не задана, используется `icacls.exe` из PATH и прежнее поведение ограничения прав не меняется.
+- **Fail-closed проверка конфигурации**：пустые значения, относительные пути, отсутствующие пути и пути к не-обычным файлам отклоняются до запуска процесса с явными кодами ошибок и без отката к команде по умолчанию; текст ошибки не содержит настроенный путь.
+- **Тесты и документация**：новый `test/verify-output-icacls.test.mjs` проходит 6/6 и включён в общий план тестов; в `docs/TOOL_CONTRACTS.md` описаны конфигурация и границы ошибок.
 
 ### v3.24.11 Обновление: политика использования ИИ включена в упаковку и лицензионную проверку, добавлена проверка поставляемого файла
 - **Политика использования ИИ поставляется с пакетом**: `AI-USAGE-POLICY.md` включён в сборку плагина, проверку согласованности репозитория, валидацию набора файлов для публикации в npm и приёмочные пакетные тесты установки, поэтому границы использования и сканирования доступны в установленном пакете.

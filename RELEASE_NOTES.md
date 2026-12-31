@@ -1,3 +1,11 @@
+# Carlos Flow v3.24.12 发布说明
+
+- **Windows 私有工件目录 ACL 工具路径可配置**：新增环境变量 `CARLOS_FLOW_ICACLS_PATH`，用于指定收紧工件目录 ACL 的可执行文件路径；未设置时仍使用 PATH 中的 `icacls.exe`，原有权限收紧行为不变。
+- **配置校验 fail-closed**：变量为空、相对路径、不存在或指向非普通文件时，在启动子进程前直接拒绝并给出明确错误码，不回退默认命令；错误文案不包含配置路径，避免私有路径进入回执或工件元数据。
+- **测试与文档**：新增 `test/verify-output-icacls.test.mjs` 6 项用例并接入共享测试清单；`docs/TOOL_CONTRACTS.md` 补充配置与错误边界契约。
+
+---
+
 # Carlos Flow v3.24.11 发布说明
 
 - **AI 使用政策随包交付**：`AI-USAGE-POLICY.md` 纳入插件构建、仓库一致性检查、npm 发布集合校验与包级安装验收，安装包内可直接查看使用与抓取边界。
