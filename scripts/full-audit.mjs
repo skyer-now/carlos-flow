@@ -198,7 +198,7 @@ const MUST_IN_PKG = [
   "templates/cursor/mcp.json", "templates/cline/mcp.json", "templates/vscode/mcp.json",
   "templates/claude/claude_desktop_config.json", "templates/opencode/mcp.json",
   "README.md", "README.zh.md", "README.en.md", "README.ja.md", "README.ru.md", "TRIGGER_GUIDE.md", "MIGRATION.md",
-  "CHANGELOG.md", "LICENSE", "NOTICE",
+  "CHANGELOG.md", "LICENSE", "NOTICE", "AI-USAGE-POLICY.md",
 ];
 for (const f of MUST_IN_PKG) if (!published.includes(f)) P("包内容", `发布集合缺 ${f}`);
 const FORBIDDEN = [/(^|\/)\.npmrc$/, /secret\.json$/, /\.b64$/, /\.bak$/, /\.pid$/, /^fix_/, /^debug_/];

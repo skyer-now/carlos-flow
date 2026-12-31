@@ -185,7 +185,12 @@ CI and publication run the same full test plan, checks, real package installatio
 
 ---
 
-## 🌟 Highlights & New Features in v3.24.10
+## 🌟 Highlights & New Features in v3.24.11
+
+### v3.24.11 Changelog: AI usage policy included in packaging and license gate, with shipped-file verification
+- **AI usage policy shipped with the package**: `AI-USAGE-POLICY.md` is included in the plugin build, repository parity checks, npm publish-set validation and package-level installation acceptance, so the usage and crawling boundaries are available in the installed package.
+- **License gate covers the policy file**: `scripts/check-license.mjs` now verifies that the file exists, is non-empty and readable, and is listed in `package.json files`; missing, blank or unlisted files exit non-zero with a specific reason.
+- **Tests**: `test/license-policy.test.mjs` passes 9/9, covering missing, blank and unlisted policy-file cases plus CLI and build checks; `check:license`, plugin build and package-level tests verify the same coverage.
 
 ### v3.24.10 Changelog: license compliance checks (verbatim NOTICE, excluded commercial-use restrictions, CI coverage)
 - **Verbatim NOTICE**: the root `NOTICE` file reproduces the full MITNC-1.0 terms verbatim (SPDX `LicenseRef-MITNC-1.0`), states that only Section 2 contains the exclusion and reservation of rights, and explicitly attaches no third-party commercial-use restriction.

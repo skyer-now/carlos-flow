@@ -1,7 +1,7 @@
 # 🛡️ Carlos Flow
 
 [![Build Status](https://github.com/skyer-now/carlos-flow/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/skyer-now/carlos-flow/actions/workflows/ci.yml)
-[![Version](https://img.shields.io/badge/version-3.24.10-blue)](https://www.npmjs.com/package/carlos-flow)
+[![Version](https://img.shields.io/badge/version-3.24.11-blue)](https://www.npmjs.com/package/carlos-flow)
 [![npm downloads](https://img.shields.io/npm/dm/carlos-flow.svg)](https://www.npmjs.com/package/carlos-flow)
 [![Node.js](https://img.shields.io/badge/node-%3E%3D22.12.0-brightgreen.svg)](https://nodejs.org)
 [![MCP](https://img.shields.io/badge/MCP-1.29%2B-blue.svg)](https://modelcontextprotocol.io)
@@ -180,7 +180,12 @@ CI とリリースは `windows-latest`、`ubuntu-latest`、`macos-15-intel` で�
 
 ---
 
-## 🌟 主な機能とハイライト (v3.24.10)
+## 🌟 主な機能とハイライト (v3.24.11)
+
+### v3.24.11 アップデート内容：AI 利用ポリシーをパッケージングとライセンス検査に組み込み、同梱ファイルの検証を追加
+- **AI 利用ポリシーを同梱**：`AI-USAGE-POLICY.md` をプラグインビルド、リポジトリ整合性チェック、npm 公開ファイル集合の検証、パッケージレベルのインストール検収に含め、インストール済みパッケージから利用・クロール境界を確認できるようにしました。
+- **ライセンス検査でポリシーファイルを確認**：`scripts/check-license.mjs` が存在・非空・読み取り可能・`package.json files` への登録を検証し、欠落・空白・未登録の場合は具体的な理由を出して非ゼロ終了します。
+- **テスト**：`test/license-policy.test.mjs` は 9/9 で合格し、ポリシーファイルの欠落・空白・未登録の失敗ケースに加え、CLI とビルド検証も網羅しました。`check:license`、プラグインビルド、パッケージテストでも同じ内容を検証します。
 
 ### v3.24.10 アップデート内容：ライセンス遵守チェックの導入（NOTICE 全文一致・商業利用制限条項の排除・CI 連携）
 - **NOTICE と全文一致**：ルートに `NOTICE` を追加し、MITNC-1.0 の完全な条項（SPDX `LicenseRef-MITNC-1.0`）を逐語で再現しました。排除と権利留保は第 2 条のみであり、第三者の商業利用制限条項を追加しないことを明記しています。

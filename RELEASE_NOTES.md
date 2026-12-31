@@ -1,3 +1,11 @@
+# Carlos Flow v3.24.11 发布说明
+
+- **AI 使用政策随包交付**：`AI-USAGE-POLICY.md` 纳入插件构建、仓库一致性检查、npm 发布集合校验与包级安装验收，安装包内可直接查看使用与抓取边界。
+- **许可门禁补齐政策文件校验**：`scripts/check-license.mjs` 新增存在、非空、可读及 `package.json files` 登记校验，缺失、空白或未登记均返回非零并指出具体原因。
+- **测试**：`test/license-policy.test.mjs` 9/9 通过，覆盖政策文件缺失、空白、未登记三类失败场景及 CLI 与构建校验；`check:license`、插件构建与包级测试同步验证。
+
+---
+
 # Carlos Flow v3.24.10 发布说明
 
 - **NOTICE 与全文一致**：根目录新增 `NOTICE`，逐字复现 MITNC-1.0 完整条款（SPDX `LicenseRef-MITNC-1.0`），声明仅第 2 节为排除与权利保留，明确不附加第三方商业使用限制条款。

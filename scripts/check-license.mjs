@@ -6,7 +6,8 @@
 //   2. NOTICE 必须逐字内嵌 LICENSE 全文，并声明非 OSI、无额外商业使用限制；
 //   3. LICENSE / NOTICE 的许可正文不得包含任何商业使用限制条款；
 //   4. package / README / 注册表元数据必须统一指向 MITNC-1.0 或 LICENSE 文件；
-//   5. 除 NOTICE 的明文排除声明外，仓库文本中不得再次出现该条款名称。
+//   5. 除 NOTICE 的明文排除声明外，仓库文本中不得再次出现该条款名称；
+//   6. AI-USAGE-POLICY.md 必须存在、非空且登记在 package.json files。
 import fs from 'node:fs'
 import path from 'node:path'
 import { createHash } from 'node:crypto'
@@ -19,6 +20,7 @@ export const LICENSE_TITLE = 'MIT + NO CLAUDE License (MITNC-1.0)'
 export const LICENSE_SPDX = 'SPDX-License-Identifier: LicenseRef-MITNC-1.0'
 export const NOTICE_MARKER = '\n--- NOTICE ---\n\n'
 export const NOTICE_LICENSE_LABEL = 'LicenseRef-MITNC-1.0'
+export const AI_USAGE_POLICY_FILE = 'AI-USAGE-POLICY.md'
 
 const README_FILES = ['README.md', 'README.zh.md', 'README.en.md', 'README.ja.md', 'README.ru.md']
 const COMMERCIAL_RIDER_RE = new RegExp('Commons' + '\\s+' + 'Clause', 'i')
@@ -127,6 +129,10 @@ export function checkLicensePolicy(root = DEFAULT_ROOT) {
 
   const license = readText(base, 'LICENSE', errors)
   const notice = readText(base, 'NOTICE', errors)
+  const aiUsagePolicy = readText(base, AI_USAGE_POLICY_FILE, errors)
+  if (aiUsagePolicy !== null && aiUsagePolicy.trim().length === 0) {
+    errors.push(`${AI_USAGE_POLICY_FILE} 不得为空`)
+  }
   if (license !== null) {
     const lines = license.split('\n')
     if (lines[0] !== LICENSE_TITLE) {
@@ -187,7 +193,7 @@ export function checkLicensePolicy(root = DEFAULT_ROOT) {
       errors.push('package.json license 必须是 "SEE LICENSE IN LICENSE"')
     }
     const files = Array.isArray(pkg.files) ? pkg.files : []
-    for (const name of ['LICENSE', 'NOTICE']) {
+    for (const name of ['LICENSE', 'NOTICE', AI_USAGE_POLICY_FILE]) {
       if (!files.includes(name)) errors.push(`package.json files 缺少 ${name}`)
     }
   }

@@ -247,6 +247,7 @@ const REQUIRED_FILES = [
   "CHANGELOG.md",
   "LICENSE",
   "NOTICE",
+  "AI-USAGE-POLICY.md",
 ];
 for (const f of REQUIRED_FILES) {
   if (existsSync(join(ROOT, f))) pass(f);

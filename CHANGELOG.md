@@ -1,3 +1,9 @@
+## [3.24.11] - 2026-12-31 — AI 使用政策纳入打包与许可门禁，补齐随包交付校验
+
+- **AI 使用政策随包交付**：`AI-USAGE-POLICY.md` 纳入 `scripts/build-plugin.mjs` 构建白名单、`scripts/check-repo-parity.mjs` 必需文件、`scripts/full-audit.mjs` 发布集合校验与 `test/package-e2e.mjs` 包级验收，插件安装包保留该政策文件。
+- **许可门禁补齐政策文件校验**：`scripts/check-license.mjs` 校验 `AI-USAGE-POLICY.md` 存在、非空、可读，并要求登记在 `package.json files`；缺失、空白或未登记均返回非零并给出具体错误。
+- **测试**：`test/license-policy.test.mjs` 新增政策文件缺失、空白、未登记及 CLI/构建级用例，9/9 通过；`check:license`、插件构建、仓库一致性与包级安装验收覆盖政策文件。
+
 ## [3.24.10] - 2026-12-30 — 许可合规校验落地：NOTICE 全文一致、排除商业限制条款并接入 CI
 
 - **NOTICE 全文一致**：根目录新增 `NOTICE`，逐字复现 MITNC-1.0 完整条款（SPDX `LicenseRef-MITNC-1.0`），声明仅第 2 节排除与保留权利，明确不附加第三方商业使用限制条款。

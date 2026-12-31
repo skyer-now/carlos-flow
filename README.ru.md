@@ -1,7 +1,7 @@
 # 🛡️ Carlos Flow
 
 [![Build Status](https://github.com/skyer-now/carlos-flow/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/skyer-now/carlos-flow/actions/workflows/ci.yml)
-[![Version](https://img.shields.io/badge/version-3.24.10-blue)](https://www.npmjs.com/package/carlos-flow)
+[![Version](https://img.shields.io/badge/version-3.24.11-blue)](https://www.npmjs.com/package/carlos-flow)
 [![npm downloads](https://img.shields.io/npm/dm/carlos-flow.svg)](https://www.npmjs.com/package/carlos-flow)
 [![Node.js](https://img.shields.io/badge/node-%3E%3D22.12.0-brightgreen.svg)](https://nodejs.org)
 [![MCP](https://img.shields.io/badge/MCP-1.29%2B-blue.svg)](https://modelcontextprotocol.io)
@@ -180,7 +180,12 @@ CI и релиз выполняют одинаковый полный план �
 
 ---
 
-## 🌟 Ключевые возможности и преимущества (v3.24.10)
+## 🌟 Ключевые возможности и преимущества (v3.24.11)
+
+### v3.24.11 Обновление: политика использования ИИ включена в упаковку и лицензионную проверку, добавлена проверка поставляемого файла
+- **Политика использования ИИ поставляется с пакетом**: `AI-USAGE-POLICY.md` включён в сборку плагина, проверку согласованности репозитория, валидацию набора файлов для публикации в npm и приёмочные пакетные тесты установки, поэтому границы использования и сканирования доступны в установленном пакете.
+- **Лицензионная проверка охватывает файл политики**: `scripts/check-license.mjs` проверяет наличие, непустоту и читаемость файла, а также его наличие в `package.json files`; при отсутствии, пустом файле или отсутствии регистрации возвращается ненулевой код с конкретной причиной.
+- **Тесты**: `test/license-policy.test.mjs` проходит 9/9 и покрывает случаи отсутствующего, пустого и незарегистрированного файла политики, а также проверки CLI и сборки; `check:license`, сборка плагина и пакетные тесты проверяют то же самое.
 
 ### v3.24.10 Обновление: проверка лицензионного соответствия (дословный NOTICE, исключение коммерческих ограничений, CI)
 - **Дословный NOTICE**: в корне добавлен файл `NOTICE`, дословно воспроизводящий полный текст MITNC-1.0 (SPDX `LicenseRef-MITNC-1.0`); в нём указано, что исключение и оговорка о правах содержатся только в разделе 2, и явно не добавляются сторонние ограничения коммерческого использования.

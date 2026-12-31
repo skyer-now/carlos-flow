@@ -10,7 +10,7 @@ import { checkLicensePolicy, NOTICE_LICENSE_LABEL } from '../scripts/check-licen
 const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)))
 const RIDER = ['Commons', 'Clause'].join(' ')
 const FIXTURE_FILES = [
-  'LICENSE', 'NOTICE', 'package.json', 'package-lock.json', 'glama.json', 'smithery.yaml',
+  'LICENSE', 'NOTICE', 'AI-USAGE-POLICY.md', 'package.json', 'package-lock.json', 'glama.json', 'smithery.yaml',
   'docs/MCP_REGISTRIES_GUIDE.md', '.cursor-plugin/plugin.json',
   'adapters/workbuddy/plugin/.codebuddy-plugin/plugin.json',
   'README.md', 'README.zh.md', 'README.en.md', 'README.ja.md', 'README.ru.md',
@@ -108,6 +108,71 @@ test('NOTICE 之外不得再次出现被排除的条款名称', () => {
     assert.equal(result.ok, false)
     assert.ok(result.errors.some((item) => item.includes('README.md 出现被排除的商业限制条款名称')))
   })
+})
+
+test('AI-USAGE-POLICY.md 必须存在、非空并登记在 package.json files', () => {
+  withFixture((dir) => {
+    fs.rmSync(path.join(dir, 'AI-USAGE-POLICY.md'))
+  }, (dir) => {
+    const result = checkLicensePolicy(dir)
+    assert.equal(result.ok, false)
+    assert.ok(result.errors.some((item) => item.includes('AI-USAGE-POLICY.md 不可读')))
+  })
+  withFixture((dir) => {
+    fs.writeFileSync(path.join(dir, 'AI-USAGE-POLICY.md'), '\n  \n')
+  }, (dir) => {
+    const result = checkLicensePolicy(dir)
+    assert.equal(result.ok, false)
+    assert.ok(result.errors.some((item) => item.includes('AI-USAGE-POLICY.md 不得为空')))
+  })
+  withFixture((dir) => {
+    const pkgFile = path.join(dir, 'package.json')
+    const pkg = JSON.parse(fs.readFileSync(pkgFile, 'utf8'))
+    pkg.files = pkg.files.filter((item) => item !== 'AI-USAGE-POLICY.md')
+    fs.writeFileSync(pkgFile, JSON.stringify(pkg, null, 2) + '\n')
+  }, (dir) => {
+    const result = checkLicensePolicy(dir)
+    assert.equal(result.ok, false)
+    assert.ok(result.errors.some((item) => item.includes('package.json files 缺少 AI-USAGE-POLICY.md')))
+  })
+  withFixture((dir) => {
+    fs.rmSync(path.join(dir, 'AI-USAGE-POLICY.md'))
+  }, (dir) => {
+    const badRun = spawnSync(process.execPath, [path.join(ROOT, 'scripts', 'check-license.mjs'), '--root', dir], {
+      cwd: ROOT, encoding: 'utf8', windowsHide: true,
+    })
+    assert.notEqual(badRun.status, 0)
+    assert.match(badRun.stdout + badRun.stderr, /AI-USAGE-POLICY\.md 不可读/)
+  })
+  withFixture((dir) => {
+    const pkgFile = path.join(dir, 'package.json')
+    const pkg = JSON.parse(fs.readFileSync(pkgFile, 'utf8'))
+    pkg.files = pkg.files.filter((item) => item !== 'AI-USAGE-POLICY.md')
+    fs.writeFileSync(pkgFile, JSON.stringify(pkg, null, 2) + '\n')
+  }, (dir) => {
+    const badRun = spawnSync(process.execPath, [path.join(ROOT, 'scripts', 'check-license.mjs'), '--root', dir], {
+      cwd: ROOT, encoding: 'utf8', windowsHide: true,
+    })
+    assert.notEqual(badRun.status, 0)
+    assert.match(badRun.stdout + badRun.stderr, /package\.json files 缺少 AI-USAGE-POLICY\.md/)
+  })
+})
+
+test('build:plugin 临时产物包含 AI-USAGE-POLICY.md 且握手版本与 package.json 一致', () => {
+  const outDir = fs.mkdtempSync(path.join(os.tmpdir(), 'carlos-build-policy-'))
+  try {
+    const run = spawnSync(process.execPath, ['scripts/build-plugin.mjs', '--out', outDir], {
+      cwd: ROOT, encoding: 'utf8', windowsHide: true, timeout: 120000,
+    })
+    assert.equal(run.status, 0, run.stderr || run.stdout)
+    assert.equal(fs.existsSync(path.join(outDir, 'AI-USAGE-POLICY.md')), true)
+    const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'))
+    const builtGhost = JSON.parse(fs.readFileSync(path.join(outDir, 'ghost.json'), 'utf8'))
+    assert.equal(builtGhost.version, pkg.version)
+    assert.match(run.stdout, new RegExp(`握手版本 ${pkg.version.replace(/\./g, '\\.')}`))
+  } finally {
+    fs.rmSync(outDir, { recursive: true, force: true })
+  }
 })
 
 test('CLI 在真实仓库通过，在损坏仓库返回非零', () => {
