@@ -181,20 +181,40 @@ async function ensureHandleBase(flowHome) {
   return base
 }
 
+function logHandlePruneFailure(action, error, file) {
+  const code = error && typeof error.code === 'string' ? error.code : 'UNKNOWN'
+  const rawDetail = error && error.message ? String(error.message) : ''
+  const detail = rawDetail ? redact(rawDetail).replace(/[\r\n]+/g, ' ') : ''
+  const target = file ? `（${path.basename(file)}）` : ''
+  process.stderr.write(`[carlos-flow] 清理旧工件句柄失败：${action}${target} ${code}${detail ? ` ${detail}` : ''}\n`)
+}
+
 function pruneHandleFiles(base) {
   try {
     const entries = fs.readdirSync(base, { withFileTypes: true })
       .filter((e) => e.isFile() && /^[a-f0-9]{64}\.json$/.test(e.name))
       .map((e) => {
         const full = path.join(base, e.name)
-        try { return { full, mtimeMs: fs.lstatSync(full).mtimeMs } } catch { return null }
+        try { return { full, mtimeMs: fs.lstatSync(full).mtimeMs } } catch (e) {
+          logHandlePruneFailure('读取条目元数据', e, full)
+          return null
+        }
       })
       .filter(Boolean)
       .sort((a, b) => b.mtimeMs - a.mtimeMs)
     for (const item of entries.slice(ARTIFACT_HANDLE_MAX_FILES)) {
-      try { fs.unlinkSync(item.full) } catch {}
+      try { fs.unlinkSync(item.full) } catch (e) {
+        logHandlePruneFailure('删除过期登记', e, item.full)
+      }
     }
-  } catch {}
+  } catch (e) {
+    logHandlePruneFailure('扫描登记目录', e)
+  }
+}
+
+/** 仅供测试：直接触发句柄登记清理，验证失败日志与脱敏边界。 */
+export function pruneHandleFilesForTest(base) {
+  pruneHandleFiles(base)
 }
 
 async function issueArtifactHandle({ flowHome, dirName, sessionId, artifactSha256 }) {

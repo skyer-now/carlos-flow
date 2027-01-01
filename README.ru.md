@@ -1,7 +1,7 @@
 # 🛡️ Carlos Flow
 
 [![Build Status](https://github.com/skyer-now/carlos-flow/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/skyer-now/carlos-flow/actions/workflows/ci.yml)
-[![Version](https://img.shields.io/badge/version-3.24.12-blue)](https://www.npmjs.com/package/carlos-flow)
+[![Version](https://img.shields.io/badge/version-3.24.13-blue)](https://www.npmjs.com/package/carlos-flow)
 [![npm downloads](https://img.shields.io/npm/dm/carlos-flow.svg)](https://www.npmjs.com/package/carlos-flow)
 [![Node.js](https://img.shields.io/badge/node-%3E%3D22.12.0-brightgreen.svg)](https://nodejs.org)
 [![MCP](https://img.shields.io/badge/MCP-1.29%2B-blue.svg)](https://modelcontextprotocol.io)
@@ -180,7 +180,12 @@ CI и релиз выполняют одинаковый полный план �
 
 ---
 
-## 🌟 Ключевые возможности и преимущества (v3.24.12)
+## 🌟 Ключевые возможности и преимущества (v3.24.13)
+
+### v3.24.13 Обновление: ошибки очистки реестра артефактов выводят диагностику с маскированием
+- **Ошибки очистки больше не проглатываются**: при сбое чтения метаданных, удаления устаревшей записи или сканирования каталога реестра в stderr выводится однострочная диагностика с действием, именем файла, кодом ошибки и подробностью; для сбоя сканирования каталога имя файла опускается, отсутствующий код пишется как `UNKNOWN`.
+- **Маскирование без изменения поведения**: подробности проходят общее маскирование и сворачиваются в одну строку, поэтому абсолютные пути и учётные данные не утекают; ошибки по-прежнему не выбрасываются, публикация артефактов продолжается, правила чтения и хранения не меняются.
+- **Тесты и документация**：в `test/verify-output-icacls.test.mjs` добавлено 3 случая для трёх путей отказа, маскирования и однострочного вывода (всего 9/9); в `docs/TOOL_CONTRACTS.md` описан контракт диагностического журнала.
 
 ### v3.24.12 Обновление: настраиваемый fail-closed путь к инструменту ACL для приватных каталогов артефактов в Windows
 - **Настраиваемый путь к ACL-инструменту**：переменная окружения `CARLOS_FLOW_ICACLS_PATH` задаёт исполняемый файл для ограничения ACL каталога артефактов; если она не задана, используется `icacls.exe` из PATH и прежнее поведение ограничения прав не меняется.

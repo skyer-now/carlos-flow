@@ -1,7 +1,7 @@
 # 🛡️ Carlos Flow
 
 [![Build Status](https://github.com/skyer-now/carlos-flow/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/skyer-now/carlos-flow/actions/workflows/ci.yml)
-[![Version](https://img.shields.io/badge/version-3.24.12-blue)](https://www.npmjs.com/package/carlos-flow)
+[![Version](https://img.shields.io/badge/version-3.24.13-blue)](https://www.npmjs.com/package/carlos-flow)
 [![npm downloads](https://img.shields.io/npm/dm/carlos-flow.svg)](https://www.npmjs.com/package/carlos-flow)
 [![Node.js](https://img.shields.io/badge/node-%3E%3D22.12.0-brightgreen.svg)](https://nodejs.org)
 [![MCP](https://img.shields.io/badge/MCP-1.29%2B-blue.svg)](https://modelcontextprotocol.io)
@@ -180,7 +180,12 @@ CI とリリースは `windows-latest`、`ubuntu-latest`、`macos-15-intel` で�
 
 ---
 
-## 🌟 主な機能とハイライト (v3.24.12)
+## 🌟 主な機能とハイライト (v3.24.13)
+
+### v3.24.13 アップデート内容：アーティファクトハンドル整理失敗時に脱敏診断ログを出力
+- **整理失敗を黙って飲み込まない**：ハンドル登録メタデータの読み取り、期限切れ登録の削除、登録ディレクトリの走査に失敗した場合、動作・ベース名・エラーコード・詳細を含む 1 行の診断ログを stderr に出します。ディレクトリ走査失敗ではファイル名を省略し、エラーコード欠如時は `UNKNOWN` と記録します。
+- **脱敏と挙動不変**：詳細は統合脱敏で処理し改行を平坦化するため、絶対パスや認証情報は漏れません。失敗は例外として送出せず、アーティファクト公開も継続し、読み取りゲートと保持方針は変わりません。
+- **テストと文書**：`test/verify-output-icacls.test.mjs` に 3 ケースを追加し合計 9/9 通過、`docs/TOOL_CONTRACTS.md` に診断ログ契約を追記しました。
 
 ### v3.24.12 アップデート内容：Windows 私有アーティファクトディレクトリの ACL ツールパスを設定可能にし fail-closed 化
 - **ACL ツールパスを設定可能**：環境変数 `CARLOS_FLOW_ICACLS_PATH` でアーティファクトディレクトリの ACL を絞る実行ファイルを指定できます。未設定時は従来どおり PATH 上の `icacls.exe` を使用し、権限制限の動作は変わりません。

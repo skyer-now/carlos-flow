@@ -185,7 +185,12 @@ CI and publication run the same full test plan, checks, real package installatio
 
 ---
 
-## 🌟 Highlights & New Features in v3.24.12
+## 🌟 Highlights & New Features in v3.24.13
+
+### v3.24.13 Changelog: artifact-handle cleanup failures emit redacted diagnostics
+- **No more silent cleanup failures**: when reading handle metadata, deleting an expired registration, or scanning the handle directory fails, a single-line diagnostic is written to stderr with the action, basename, error code, and detail; directory-level scan failures omit the filename and missing error codes are logged as `UNKNOWN`.
+- **Redacted without behavior changes**: details are redacted and newlines flattened so absolute paths and credentials never leak; failures are still not thrown, artifact publication continues, and read gates and retention rules stay unchanged.
+- **Tests and docs**: `test/verify-output-icacls.test.mjs` adds 3 cases for the three failure paths, redaction, and single-line output (9/9 total); `docs/TOOL_CONTRACTS.md` documents the diagnostic contract.
 
 ### v3.24.12 Changelog: configurable fail-closed ACL tool path for Windows private artifact directories
 - **Configurable ACL tool path**: new `CARLOS_FLOW_ICACLS_PATH` environment variable selects the executable used to restrict artifact-directory ACLs; when unset, `icacls.exe` from PATH is still used and existing permission tightening stays unchanged.

@@ -1,7 +1,7 @@
 # 🛡️ Carlos 工作流 (carlos-flow)
 
 [![Build Status](https://github.com/skyer-now/carlos-flow/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/skyer-now/carlos-flow/actions/workflows/ci.yml)
-[![Version](https://img.shields.io/badge/version-3.24.12-blue)](https://www.npmjs.com/package/carlos-flow)
+[![Version](https://img.shields.io/badge/version-3.24.13-blue)](https://www.npmjs.com/package/carlos-flow)
 [![npm downloads](https://img.shields.io/npm/dm/carlos-flow.svg)](https://www.npmjs.com/package/carlos-flow)
 [![Node.js](https://img.shields.io/badge/node-%3E%3D22.12.0-brightgreen.svg)](https://nodejs.org)
 [![MCP](https://img.shields.io/badge/MCP-1.29%2B-blue.svg)](https://modelcontextprotocol.io)
@@ -247,7 +247,12 @@ CI 与发布在 `windows-latest`、`ubuntu-latest`、`macos-15-intel` 上执行�
 
 ---
 
-## 🌟 核心特性与亮点 (v3.24.12)
+## 🌟 核心特性与亮点 (v3.24.13)
+
+### v3.24.13 更新说明：工件句柄清理失败输出脱敏诊断日志
+- **清理失败不再静默**：读取句柄登记元数据、删除过期登记或扫描登记目录失败时，向 stderr 输出单行诊断日志，包含动作、basename、错误码与详情；目录级扫描失败不输出文件名，缺少错误码记为 `UNKNOWN`。
+- **脱敏且不改行为**：错误详情经统一脱敏并压平换行，不泄露绝对路径或凭据；失败仍不抛异常、不中断工件发布，读取门禁与保留策略不变。
+- **测试与文档**：`test/verify-output-icacls.test.mjs` 新增 3 项用例覆盖三类失败、脱敏与单行输出，合计 9/9 通过；`docs/TOOL_CONTRACTS.md` 补充失败诊断日志契约。
 
 ### v3.24.12 更新说明：Windows 私有工件目录 ACL 工具路径可配置并 fail-closed
 - **ACL 工具路径可配置**：新增环境变量 `CARLOS_FLOW_ICACLS_PATH`，用于指定收紧工件目录 ACL 的可执行文件路径；未设置时仍使用 PATH 中的 `icacls.exe`，原有权限收紧行为不变。

@@ -6,7 +6,7 @@ import path from 'node:path'
 import childProcess from 'node:child_process'
 import { EventEmitter } from 'node:events'
 import { syncBuiltinESMExports } from 'node:module'
-import { privateDirectory, resolveIcaclsPath } from '../src/verify-output.js'
+import { privateDirectory, pruneHandleFilesForTest, resolveIcaclsPath } from '../src/verify-output.js'
 
 const ENV = 'CARLOS_FLOW_ICACLS_PATH'
 const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'carlos-icacls-'))
@@ -117,4 +117,87 @@ test('Windows 分支使用配置路径，非法配置与执行失败均在错误
     if (hadEnv) process.env[ENV] = previousEnv
     else delete process.env[ENV]
   }
+})
+
+function captureStderr(run) {
+  const logs = []
+  const savedWrite = process.stderr.write
+  process.stderr.write = (chunk) => {
+    logs.push(String(chunk))
+    return true
+  }
+  try {
+    run()
+  } finally {
+    process.stderr.write = savedWrite
+  }
+  return logs.join('')
+}
+
+test('读取句柄登记元数据失败时输出脱敏 stderr 日志，不中断清理', () => {
+  const dir = fs.mkdtempSync(path.join(tempRoot, 'lstat-fail-'))
+  const name = `${'a'.repeat(64)}.json`
+  fs.writeFileSync(path.join(dir, name), '{}', 'utf8')
+  const savedLstat = fs.lstatSync
+  const logs = []
+  try {
+    fs.lstatSync = () => {
+      throw Object.assign(new Error('denied /Users/alice/private/secret-path\nnext'), { code: 'EACCES' })
+    }
+    const out = captureStderr(() => pruneHandleFilesForTest(dir))
+    logs.push(out)
+  } finally {
+    fs.lstatSync = savedLstat
+  }
+  const out = logs.join('')
+  assert.equal(out.split('\n').filter(Boolean).length, 1)
+  assert.ok(out.includes(`清理旧工件句柄失败：读取条目元数据（${name}） EACCES`), out)
+  assert.ok(out.includes('<用户目录>/secret-path next'), out)
+  assert.ok(!out.includes('/Users/alice'), out)
+})
+
+test('删除过期句柄登记失败时输出脱敏 stderr 日志并保留文件', () => {
+  const dir = fs.mkdtempSync(path.join(tempRoot, 'unlink-fail-'))
+  for (let i = 0; i < 61; i += 1) {
+    fs.writeFileSync(path.join(dir, `${i.toString(16).padStart(64, '0')}.json`), '{}', 'utf8')
+  }
+  const savedUnlink = fs.unlinkSync
+  let out = ''
+  try {
+    fs.unlinkSync = () => {
+      throw Object.assign(new Error(['cannot remove Bearer', 'abcdefghij /home/alice/vault/key.json'].join(' ')), { code: 'EPERM' })
+    }
+    out = captureStderr(() => pruneHandleFilesForTest(dir))
+  } finally {
+    fs.unlinkSync = savedUnlink
+  }
+  assert.ok(out.includes('清理旧工件句柄失败：删除过期登记（'), out)
+  assert.ok(out.includes('） EPERM'), out)
+  assert.ok(out.includes(['Bearer', '<凭据>'].join(' ')), out)
+  assert.ok(out.includes('<用户目录>/key.json'), out)
+  assert.ok(!out.includes('abcdefghij'), out)
+  assert.ok(!out.includes('/home/alice'), out)
+  assert.equal(fs.readdirSync(dir).filter((f) => f.endsWith('.json')).length, 61)
+})
+
+test('扫描句柄登记目录失败与缺少错误码时输出单行 stderr 日志', () => {
+  const dir = path.join(tempRoot, 'scan-fail')
+  const savedReaddir = fs.readdirSync
+  let first = ''
+  let second = ''
+  try {
+    fs.readdirSync = () => {
+      throw Object.assign(new Error('no such directory'), { code: 'ENOENT' })
+    }
+    first = captureStderr(() => pruneHandleFilesForTest(dir))
+    fs.readdirSync = () => {
+      throw new Error('first line\nsecond line')
+    }
+    second = captureStderr(() => pruneHandleFilesForTest(dir))
+  } finally {
+    fs.readdirSync = savedReaddir
+  }
+  assert.equal(first, '[carlos-flow] 清理旧工件句柄失败：扫描登记目录 ENOENT no such directory\n')
+  assert.equal(second, '[carlos-flow] 清理旧工件句柄失败：扫描登记目录 UNKNOWN first line second line\n')
+  assert.ok(!first.includes(dir))
 })
