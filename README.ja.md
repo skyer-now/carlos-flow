@@ -1,7 +1,7 @@
 # 🛡️ Carlos Flow
 
 [![Build Status](https://github.com/skyer-now/carlos-flow/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/skyer-now/carlos-flow/actions/workflows/ci.yml)
-[![Version](https://img.shields.io/badge/version-3.24.13-blue)](https://www.npmjs.com/package/carlos-flow)
+[![Version](https://img.shields.io/badge/version-3.24.14-blue)](https://www.npmjs.com/package/carlos-flow)
 [![npm downloads](https://img.shields.io/npm/dm/carlos-flow.svg)](https://www.npmjs.com/package/carlos-flow)
 [![Node.js](https://img.shields.io/badge/node-%3E%3D22.12.0-brightgreen.svg)](https://nodejs.org)
 [![MCP](https://img.shields.io/badge/MCP-1.29%2B-blue.svg)](https://modelcontextprotocol.io)
@@ -180,7 +180,12 @@ CI とリリースは `windows-latest`、`ubuntu-latest`、`macos-15-intel` で�
 
 ---
 
-## 🌟 主な機能とハイライト (v3.24.13)
+## 🌟 主な機能とハイライト (v3.24.14)
+
+### v3.24.14 アップデート内容：パッケージ実測で stdout に非プロトコル出力がないことを検証
+- **空 catch の明示化**：`test/package-e2e.mjs` は実際の MCP stdout を解析する際、不正な JSON 行を黙って捨てず `protocolNoise` に記録して 0 件を検証します。失敗時は件数・先頭行の切り詰め断片・解析エラー要約を出力します。
+- **共有 JSONL パーサー**：`test/_mcp-client.mjs` が `parseStdioLines` をエクスポートし、チャンク跨ぎの分割、空行スキップ、メッセージ配信、不正行コールバックを統一。`startMcpClient` は再利用しつつ `noise` 収集の挙動を維持します。
+- **テスト**：`test/mcp-stdio.mjs` にチャンク跨ぎのメッセージと不正行が `onNoise` に届く断言を追加。負対照で修正を外すと失敗し、復元後に通過します。
 
 ### v3.24.13 アップデート内容：アーティファクトハンドル整理失敗時に脱敏診断ログを出力
 - **整理失敗を黙って飲み込まない**：ハンドル登録メタデータの読み取り、期限切れ登録の削除、登録ディレクトリの走査に失敗した場合、動作・ベース名・エラーコード・詳細を含む 1 行の診断ログを stderr に出します。ディレクトリ走査失敗ではファイル名を省略し、エラーコード欠如時は `UNKNOWN` と記録します。

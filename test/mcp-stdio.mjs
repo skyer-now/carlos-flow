@@ -16,7 +16,7 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawn } from 'node:child_process'
 import assert from 'node:assert/strict'
-import { startMcpClient } from "./_mcp-client.mjs";
+import { parseStdioLines, startMcpClient } from "./_mcp-client.mjs";
 
 // 真实关闭管道读端，触发异步 EPIPE；在途工具仍须完成且错误后停止写入。
 const broken = spawn(process.execPath, ['--input-type=module', '-e', `
@@ -71,6 +71,25 @@ const check = (name, ok, detail = "") => {
 };
 
 check('工具解析格式回归', verifyParserFormats() === 8)
+
+// 共享 JSONL 解析器：跨 chunk 分帧、坏行入 noise 而非被静默吞掉。
+{
+  const state = { buffer: '' };
+  const messages = [];
+  const noise = [];
+  const handlers = {
+    onMessage: message => messages.push(message),
+    onNoise: (line, error) => noise.push({ line, error }),
+  };
+  parseStdioLines(state, '{"id":1}\n\n{"broken', handlers);
+  parseStdioLines(state, ':oops}\n{"id":2}\n{"tail":', handlers);
+  parseStdioLines(state, '3}\n', handlers);
+  check('JSONL 跨 chunk 分帧解析出全部合法消息',
+    messages.length === 3 && messages[0].id === 1 && messages[1].id === 2 && messages[2]?.tail === 3 && state.buffer === '');
+  check('JSONL 坏行交给 onNoise 且带解析错误',
+    noise.length === 1 && noise[0].line === '{"broken:oops}' && noise[0].error instanceof SyntaxError,
+    noise.length ? `line=${noise[0].line} error=${noise[0].error?.name}` : 'noise=0');
+}
 
 const pkgVersion = JSON.parse(fs.readFileSync(path.join(ROOT, "package.json"), "utf8")).version;
 const client = startMcpClient({

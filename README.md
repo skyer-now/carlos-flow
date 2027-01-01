@@ -1,7 +1,7 @@
 # 🛡️ Carlos 工作流 (carlos-flow)
 
 [![Build Status](https://github.com/skyer-now/carlos-flow/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/skyer-now/carlos-flow/actions/workflows/ci.yml)
-[![Version](https://img.shields.io/badge/version-3.24.13-blue)](https://www.npmjs.com/package/carlos-flow)
+[![Version](https://img.shields.io/badge/version-3.24.14-blue)](https://www.npmjs.com/package/carlos-flow)
 [![npm downloads](https://img.shields.io/npm/dm/carlos-flow.svg)](https://www.npmjs.com/package/carlos-flow)
 [![Node.js](https://img.shields.io/badge/node-%3E%3D22.12.0-brightgreen.svg)](https://nodejs.org)
 [![MCP](https://img.shields.io/badge/MCP-1.29%2B-blue.svg)](https://modelcontextprotocol.io)
@@ -247,7 +247,12 @@ CI 与发布在 `windows-latest`、`ubuntu-latest`、`macos-15-intel` 上执行�
 
 ---
 
-## 🌟 核心特性与亮点 (v3.24.13)
+## 🌟 核心特性与亮点 (v3.24.14)
+
+### v3.24.14 更新说明：包级实测断言 stdout 无非协议输出
+- **空 catch 显式化**：`test/package-e2e.mjs` 解析真实 MCP stdout 时不再静默丢弃非法 JSON 行，非协议输出记录到 `protocolNoise` 并断言为 0；失败输出计数、首行截断片段与解析错误摘要。
+- **共享 JSONL 解析器**：`test/_mcp-client.mjs` 导出 `parseStdioLines`，统一跨 chunk 分帧、空行跳过、合法消息分发与坏行回调；`startMcpClient` 复用它并保持 `noise` 收集行为不变。
+- **测试**：`test/mcp-stdio.mjs` 新增跨 chunk 消息与坏行入 `onNoise` 断言；负对照撤下修复失败、恢复后通过。
 
 ### v3.24.13 更新说明：工件句柄清理失败输出脱敏诊断日志
 - **清理失败不再静默**：读取句柄登记元数据、删除过期登记或扫描登记目录失败时，向 stderr 输出单行诊断日志，包含动作、basename、错误码与详情；目录级扫描失败不输出文件名，缺少错误码记为 `UNKNOWN`。

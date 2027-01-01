@@ -1,7 +1,7 @@
 # 🛡️ Carlos Flow
 
 [![Build Status](https://github.com/skyer-now/carlos-flow/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/skyer-now/carlos-flow/actions/workflows/ci.yml)
-[![Version](https://img.shields.io/badge/version-3.24.13-blue)](https://www.npmjs.com/package/carlos-flow)
+[![Version](https://img.shields.io/badge/version-3.24.14-blue)](https://www.npmjs.com/package/carlos-flow)
 [![npm downloads](https://img.shields.io/npm/dm/carlos-flow.svg)](https://www.npmjs.com/package/carlos-flow)
 [![Node.js](https://img.shields.io/badge/node-%3E%3D22.12.0-brightgreen.svg)](https://nodejs.org)
 [![MCP](https://img.shields.io/badge/MCP-1.29%2B-blue.svg)](https://modelcontextprotocol.io)
@@ -180,7 +180,12 @@ CI и релиз выполняют одинаковый полный план �
 
 ---
 
-## 🌟 Ключевые возможности и преимущества (v3.24.13)
+## 🌟 Ключевые возможности и преимущества (v3.24.14)
+
+### v3.24.14 Обновление: пакетный тест проверяет отсутствие не-протокольного вывода в stdout
+- **Явная обработка вместо пустого catch**：`test/package-e2e.mjs` больше не отбрасывает невалидные JSON-строки при разборе реального stdout MCP: шум записывается в `protocolNoise` и проверяется на равенство нулю; при сбое выводятся количество, усечённый фрагмент первой строки и краткая ошибка разбора.
+- **Общий JSONL-парсер**：`test/_mcp-client.mjs` экспортирует `parseStdioLines` для сборки строк между чанками, пропуска пустых строк, доставки сообщений и колбэка плохих строк; `startMcpClient` использует его с прежним сбором `noise`.
+- **Тесты**：`test/mcp-stdio.mjs` добавляет проверки сообщений через границу чанков и попадания плохих строк в `onNoise`; негативный контроль падает без исправления и проходит после восстановления.
 
 ### v3.24.13 Обновление: ошибки очистки реестра артефактов выводят диагностику с маскированием
 - **Ошибки очистки больше не проглатываются**: при сбое чтения метаданных, удаления устаревшей записи или сканирования каталога реестра в stderr выводится однострочная диагностика с действием, именем файла, кодом ошибки и подробностью; для сбоя сканирования каталога имя файла опускается, отсутствующий код пишется как `UNKNOWN`.

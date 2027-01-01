@@ -17,6 +17,7 @@
 // 依赖：网络（从 registry 装依赖）。离线环境可用 --local 跳过安装步骤。
 import { createHash } from 'node:crypto'
 import { parseTools } from '../scripts/check-no-dead-handler.mjs'
+import { parseStdioLines } from './_mcp-client.mjs'
 import { installedPackageEnv, smokeInstalledPackage } from '../scripts/verify-release-install.mjs'
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync, readdirSync, statSync, mkdirSync, copyFileSync, realpathSync } from "node:fs";
@@ -258,14 +259,21 @@ try {
     env: isolatedEnv,
     stdio: ['pipe', 'pipe', 'pipe'],
   })
-  let buf = ""; const pending = new Map(); let id = 1;
+  const protocolStream = { buffer: "" };
+  const protocolNoise = [];
+  const pending = new Map(); let id = 1;
   child.stdout.on("data", (d) => {
-    buf += d.toString(); let i;
-    while ((i = buf.indexOf("\n")) >= 0) {
-      const line = buf.slice(0, i); buf = buf.slice(i + 1);
-      if (!line.trim()) continue;
-      try { const m = JSON.parse(line); if (m.id && pending.has(m.id)) { pending.get(m.id)(m); pending.delete(m.id); } } catch {}
-    }
+    parseStdioLines(protocolStream, d.toString(), {
+      onMessage(m) {
+        if (m.id !== undefined && m.id !== null && pending.has(m.id)) {
+          pending.get(m.id)(m);
+          pending.delete(m.id);
+        }
+      },
+      onNoise(line, error) {
+        protocolNoise.push({ line, error: error && error.message ? error.message : String(error) });
+      },
+    });
   });
   // 服务端 stderr 必须转发出来：子进程崩了却只看到「卡住」，是这类测试最容易骗人的地方。
   child.stderr.on("data", (d) => process.stderr.write("[server] " + d.toString()));
@@ -358,6 +366,11 @@ try {
   check("中文流程消息自动激活", r.decision === "trigger" && r.activated === true, `decision=${r.decision} score=${r.score}`);
   r = await tool("flow_trigger_check", { sessionId: SID + "-ns", message: "给登录接口加一个参数校验" });
   check("普通中文需求不误触发", r.decision === "ignore", `decision=${r.decision}`);
+
+  check("stdout 只含协议 JSON 行，非协议输出计数为 0", protocolNoise.length === 0,
+    protocolNoise.length
+      ? `noise=${protocolNoise.length} 首行=${JSON.stringify(protocolNoise[0].line.slice(0, 120))} 错误=${protocolNoise[0].error}`
+      : "");
 
   child.kill();
 } finally {

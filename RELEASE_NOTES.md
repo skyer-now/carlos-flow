@@ -1,3 +1,11 @@
+# Carlos Flow v3.24.14 发布说明
+
+- **包级实测不再静默吞掉 stdout 噪声**：`test/package-e2e.mjs` 解析真实 MCP server stdout 时发现非 JSON 行会记录到 `protocolNoise` 并在调用结束后断言必须为 0，失败时输出计数、首行截断片段与解析错误摘要；原空 `catch` 移除。
+- **共享 JSONL 解析器**：`test/_mcp-client.mjs` 导出 `parseStdioLines`，统一跨 chunk 分帧、空行跳过、合法消息分发与坏行回调；`startMcpClient` 改为复用它且保持 `noise` 收集行为不变。
+- **回归测试**：`test/mcp-stdio.mjs` 新增跨 chunk 分帧与坏行进入 `onNoise` 断言；负对照确认撤下修复时测试失败、恢复后通过。
+
+---
+
 # Carlos Flow v3.24.13 发布说明
 
 - **工件句柄清理失败不再静默**：清理过期句柄登记时，读取条目元数据、删除过期登记或扫描登记目录失败会输出单行 `[carlos-flow] 清理旧工件句柄失败：...` 诊断日志到 stderr，包含动作、basename、错误码与详情，目录级扫描失败不输出文件名。

@@ -185,7 +185,12 @@ CI and publication run the same full test plan, checks, real package installatio
 
 ---
 
-## 🌟 Highlights & New Features in v3.24.13
+## 🌟 Highlights & New Features in v3.24.14
+
+### v3.24.14 Changelog: package-level test asserts zero non-protocol stdout output
+- **No silent catch**: `test/package-e2e.mjs` no longer discards invalid JSON lines while parsing real MCP stdout; non-protocol output is collected in `protocolNoise` and asserted to be zero, with count, truncated first line, and parse error in the failure detail.
+- **Shared JSONL parser**: `test/_mcp-client.mjs` exports `parseStdioLines` for cross-chunk framing, blank-line skipping, message dispatch, and bad-line callbacks; `startMcpClient` reuses it with unchanged `noise` collection.
+- **Tests**: `test/mcp-stdio.mjs` adds assertions for cross-chunk messages and bad lines reaching `onNoise`; negative control fails with the fix removed and passes after restore.
 
 ### v3.24.13 Changelog: artifact-handle cleanup failures emit redacted diagnostics
 - **No more silent cleanup failures**: when reading handle metadata, deleting an expired registration, or scanning the handle directory fails, a single-line diagnostic is written to stderr with the action, basename, error code, and detail; directory-level scan failures omit the filename and missing error codes are logged as `UNKNOWN`.

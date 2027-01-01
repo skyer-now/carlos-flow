@@ -1,3 +1,10 @@
+## [3.24.14] - 2027-01-01 — 包级端到端测试不再静默吞掉 stdout 非协议输出，共享 JSONL 解析器并补回归
+
+- **根因与影响范围**：`test/package-e2e.mjs` 内联解析 MCP stdout 时用空 `catch` 丢弃非法 JSON 行，服务端混入日志或调试输出时包级实测仍静默通过，无法暴露协议污染；同类解析逻辑还与 `test/_mcp-client.mjs` 重复。
+- **共享解析器**：`test/_mcp-client.mjs` 新增并导出 `parseStdioLines`，统一处理跨 chunk 分帧、空行跳过、合法消息分发与坏行回调，`startMcpClient` 复用且 `noise` 收集行为不变。
+- **包级断言**：`test/package-e2e.mjs` 改用共享解析器，非协议行记录到 `protocolNoise`，在真实 MCP 调用后断言为 0；失败时输出噪声计数、首行截断片段与解析错误摘要，不再有空 catch。
+- **测试**：`test/mcp-stdio.mjs` 新增跨 chunk 消息与坏行入 `onNoise` 回归断言；定向与负对照确认撤下解析器/包级修复时失败、恢复后通过。
+
 ## [3.24.13] - 2027-01-01 — 工件句柄清理失败不再静默吞错，输出脱敏诊断日志
 
 - **根因与影响范围**：`src/verify-output.js` 的 `pruneHandleFiles` 在读取句柄登记元数据、删除过期登记、扫描登记目录失败时使用空 `catch` 静默吞掉异常，清理失败没有任何可定位输出，运行日志与排查只能靠猜。

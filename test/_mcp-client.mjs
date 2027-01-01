@@ -6,6 +6,26 @@
 // 用同一个 SDK 来测等于自证。
 import { spawn } from "node:child_process";
 
+// 解析 stdout 缓冲中的 JSONL：合法行交 onMessage，坏行交 onNoise，绝不静默吞掉。
+// state 需带 buffer 字段；按 \n 切分，保留最后一个不完整片段。
+export function parseStdioLines(state, chunk, { onMessage, onNoise }) {
+  state.buffer += chunk;
+  let idx;
+  while ((idx = state.buffer.indexOf("\n")) >= 0) {
+    const line = state.buffer.slice(0, idx).trim();
+    state.buffer = state.buffer.slice(idx + 1);
+    if (!line) continue;
+    let message;
+    try {
+      message = JSON.parse(line);
+    } catch (error) {
+      onNoise(line, error);
+      continue;
+    }
+    onMessage(message);
+  }
+}
+
 // surface: 'legacy'（默认，覆盖 26 个底层操作）或 'default'（不注入，验证 v3 默认四门面）。
 export function startMcpClient({ entry, cwd, env = {}, surface = 'legacy', nodeArgs = [], serverArgs = [], strictConfirm = false }) {
   const baseEnv = { ...process.env };
@@ -24,7 +44,7 @@ export function startMcpClient({ entry, cwd, env = {}, surface = 'legacy', nodeA
     windowsHide: true,
   });
 
-  let buf = "";
+  const stream = { buffer: "" };
   const waiting = new Map(); // id -> { resolve, reject, timer }
   const stderr = [];
   let nextId = 1;
@@ -43,29 +63,22 @@ export function startMcpClient({ entry, cwd, env = {}, surface = 'legacy', nodeA
   child.stdout.setEncoding('utf8');
   child.stderr.setEncoding('utf8');
   child.stdout.on("data", (d) => {
-    buf += d;
-    let idx;
-    while ((idx = buf.indexOf("\n")) >= 0) {
-      const line = buf.slice(0, idx).trim();
-      buf = buf.slice(idx + 1);
-      if (!line) continue;
-      let msg;
-      try {
-        msg = JSON.parse(line);
-      } catch {
+    parseStdioLines(stream, d, {
+      onMessage(msg) {
+        if (msg.id === undefined || msg.id === null) {
+          if (typeof client.onMessage === "function") client.onMessage(msg);
+          return; // 通知
+        }
+        const w = waiting.get(msg.id);
+        if (!w) return;
+        waiting.delete(msg.id);
+        clearTimeout(w.timer);
+        w.resolve(msg);
+      },
+      onNoise(line) {
         noise.push(line); // stdout 里出现非协议内容 = 违规
-        continue;
-      }
-      if (msg.id === undefined || msg.id === null) {
-        if (typeof client.onMessage === "function") client.onMessage(msg);
-        continue; // 通知
-      }
-      const w = waiting.get(msg.id);
-      if (!w) continue;
-      waiting.delete(msg.id);
-      clearTimeout(w.timer);
-      w.resolve(msg);
-    }
+      },
+    });
   });
   child.stderr.on("data", (d) => stderr.push(d));
 
