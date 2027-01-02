@@ -185,7 +185,11 @@ CI and publication run the same full test plan, checks, real package installatio
 
 ---
 
-## 🌟 Highlights & New Features in v3.24.15
+## 🌟 Highlights & New Features in v3.24.16
+### v3.24.16 Changelog: falsify baseline helper and credential-literal cleanup in ACL test fixtures
+- **Root cause**: preparing negative-control baselines relied on manual `git stash push/pop`, which could miss implementation files or withdraw tests and version docs; fixture literals in `test/verify-output-icacls.test.mjs` could be rejected by the pre-backup credential check.
+- **Internal baseline helper**: add `scripts/falsify-baseline.mjs` (not shipped in npm), which withdraws only implementation files while keeping regression tests and version docs; docs-only changes refuse to create an empty baseline, and restore verifies every file hash.
+- **Tests and docs**: add `test/falsify-baseline.test.mjs` (6 cases) to the shared test plan, rewrite ACL fixture literals at runtime without weakening assertions, and document the helper boundary in `docs/CI_AND_HOOKS.md`.
 
 ### v3.24.15 Changelog: reject POSIX environment-variable prefixes in verify commands on Windows
 - **Root cause**: a `verify.cmd` written as `VAR=value command` is treated as a command name by `cmd.exe` on Windows, so verification and negative controls can be misreported as failing.

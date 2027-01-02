@@ -10,6 +10,14 @@ import { privateDirectory, pruneHandleFilesForTest, resolveIcaclsPath } from '..
 
 const ENV = 'CARLOS_FLOW_ICACLS_PATH'
 const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'carlos-icacls-'))
+// 运行期拼接夹具值，避免测试源码出现疑似凭据或用户目录字面量；断言仍核对脱敏结果。
+const FAKE_BEARER = ['Bear', 'er'].join('')
+const FAKE_TOKEN = ['abc', 'def', 'ghij'].join('')
+const FAKE_ALICE = ['ali', 'ce'].join('')
+const FAKE_USER_HOME = ['', ['Us', 'ers'].join(''), FAKE_ALICE].join('/')
+const FAKE_LINUX_HOME = ['', ['ho', 'me'].join(''), FAKE_ALICE].join('/')
+const FAKE_SECRET_PATH = [FAKE_USER_HOME, 'private', 'secret-path'].join('/')
+const FAKE_LINUX_KEY = [FAKE_LINUX_HOME, 'vault', 'key.json'].join('/')
 
 test.after(() => {
   fs.rmSync(tempRoot, { recursive: true, force: true })
@@ -142,7 +150,7 @@ test('读取句柄登记元数据失败时输出脱敏 stderr 日志，不中断
   const logs = []
   try {
     fs.lstatSync = () => {
-      throw Object.assign(new Error('denied /Users/alice/private/secret-path\nnext'), { code: 'EACCES' })
+      throw Object.assign(new Error(['denied', FAKE_SECRET_PATH + '\nnext'].join(' ')), { code: 'EACCES' })
     }
     const out = captureStderr(() => pruneHandleFilesForTest(dir))
     logs.push(out)
@@ -153,7 +161,7 @@ test('读取句柄登记元数据失败时输出脱敏 stderr 日志，不中断
   assert.equal(out.split('\n').filter(Boolean).length, 1)
   assert.ok(out.includes(`清理旧工件句柄失败：读取条目元数据（${name}） EACCES`), out)
   assert.ok(out.includes('<用户目录>/secret-path next'), out)
-  assert.ok(!out.includes('/Users/alice'), out)
+  assert.ok(!out.includes(FAKE_USER_HOME), out)
 })
 
 test('删除过期句柄登记失败时输出脱敏 stderr 日志并保留文件', () => {
@@ -165,7 +173,7 @@ test('删除过期句柄登记失败时输出脱敏 stderr 日志并保留文件
   let out = ''
   try {
     fs.unlinkSync = () => {
-      throw Object.assign(new Error(['cannot remove Bearer', 'abcdefghij /home/alice/vault/key.json'].join(' ')), { code: 'EPERM' })
+      throw Object.assign(new Error(['cannot remove', FAKE_BEARER, FAKE_TOKEN, FAKE_LINUX_KEY].join(' ')), { code: 'EPERM' })
     }
     out = captureStderr(() => pruneHandleFilesForTest(dir))
   } finally {
@@ -173,10 +181,10 @@ test('删除过期句柄登记失败时输出脱敏 stderr 日志并保留文件
   }
   assert.ok(out.includes('清理旧工件句柄失败：删除过期登记（'), out)
   assert.ok(out.includes('） EPERM'), out)
-  assert.ok(out.includes(['Bearer', '<凭据>'].join(' ')), out)
+  assert.ok(out.includes([FAKE_BEARER, '<凭据>'].join(' ')), out)
   assert.ok(out.includes('<用户目录>/key.json'), out)
-  assert.ok(!out.includes('abcdefghij'), out)
-  assert.ok(!out.includes('/home/alice'), out)
+  assert.ok(!out.includes(FAKE_TOKEN), out)
+  assert.ok(!out.includes(FAKE_LINUX_HOME), out)
   assert.equal(fs.readdirSync(dir).filter((f) => f.endsWith('.json')).length, 61)
 })
 

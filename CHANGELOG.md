@@ -1,3 +1,10 @@
+## [3.24.16] - 2027-01-02 — 负对照基线固化为仓库内部辅助，清理 ACL 测试夹具疑似凭据字面量
+
+- **根因与影响范围**：负对照派发前的基线依赖人工 `git stash push/pop`，容易漏撤实现、误撤回归测试或版本文档；`test/verify-output-icacls.test.mjs` 夹具含疑似凭据与用户目录字面量，会触发负对照备份前置校验拒绝（`secret_content`）。
+- **内部基线辅助**：新增不随 npm 发布的 `scripts/falsify-baseline.mjs`（`plan|push|pop|status`），按改动类型只撤下实现文件、保留回归测试与 `README`/`CHANGELOG`/`RELEASE_NOTES`/`docs`/`package.json` 等版本文档，仅文档改动拒绝生成基线；push 记录文件哈希，pop 恢复后逐项核对一致；辅助脚本自身被撤下时生成临时恢复入口。
+- **夹具脱敏清理**：`test/verify-output-icacls.test.mjs` 将疑似凭据与用户目录字面量改为运行期拼接，脱敏断言与 9 项用例保持等价。
+- **测试与文档**：新增 `test/falsify-baseline.test.mjs`（6 项）并接入共享测试清单，`docs/CI_AND_HOOKS.md` 补充内部辅助边界说明。
+
 ## [3.24.15] - 2027-01-02 — 阻断跨平台验证命令的 POSIX 环境变量前缀，Windows 提交与执行双层拦截
 
 - **根因与影响范围**：`verify.cmd` 若使用 `VAR=value command` 写法，Windows 门禁经 `cmd.exe /c` 执行时会把变量赋值当作命令名并失败，导致验证与负对照被误判为不通过，且报错难以定位到写法问题。

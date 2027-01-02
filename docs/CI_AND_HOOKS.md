@@ -23,3 +23,14 @@ CI 只做确定性命令兜底，不替代任务卡、负对照和交叉复核�
 - `npm_tag`：`latest`（默认）或 `next`。`next` 执行 `npm publish --tag next`，保留 `latest` 指向原稳定版，GitHub Release 标记为 prerelease；发布后仍从 registry 核对本轮版本及目标 dist-tag 的一致性。
 - `publish_auth`：`token`（默认，仍使用仓库 `NPM_TOKEN`）或 `oidc`。OIDC 免长期令牌路径要求先在 npmjs.com 为本包配置 Trusted Publisher；未配置时保持默认 token 模式。无论哪种模式，发布 job 都先执行 `node scripts/check-private-data.mjs` 隐私过滤。
 - 版本号唯一真源是 `package.json`：`node scripts/sync-version.mjs --check` 校验 lock/ghost/TRIGGER_GUIDE/README；发布身份 job 还要求 tag 与远端 main 同一提交且与 `package.json` 版本一致。
+
+## 维护者内部辅助：负对照基线（不随 npm 发布）
+
+`scripts/falsify-baseline.mjs` 只服务于本仓库维护者的负对照流程，不在 `package.json files` 中，也不作为公共 CLI 暴露。它把“派发前撤下被修实现文件、保留新增回归测试、恢复后核对”固化为可复用步骤：
+
+- `plan`：只读取改动清单，输出拟撤下的实现文件、保留的回归测试与版本文档；仅文档改动返回非零，不制造空负对照。
+- `push --label <标签>`：默认只撤下 `src/`、`bridge/`、`plugins/`、`client/`、`ui/`、`telemetry/`、`templates/`、`scripts/` 等实现文件，回归测试始终保留；`README`、`CHANGELOG`、`RELEASE_NOTES`、`docs/`、`package.json` 等版本文档永不撤下。辅助脚本自身被撤下时会在 gitdir 生成临时恢复入口并在 `runnerPath` 返回，恢复后清理。
+- `pop`：恢复 stash 并逐文件校验恢复前后哈希；发现不一致即返回非零，不自动覆盖。
+- `status`：查看当前活动基线记录。
+
+辅助脚本只替代人工 `git stash push/pop`，不替使用者判断验证命令是否真实；门禁与负对照仍须在任务卡作用域内执行。

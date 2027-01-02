@@ -49,6 +49,8 @@ export const REVIEWED_MIGRATIONS = Object.freeze({
   'test/trigger-semantic.test.mjs': { before: 'fc7f0ce764d0f07d7de6bbc1b307c23339d54439844848493e9d86a17dc1f7f7', after: 'fad5e0c34d1c4a80b857ff27f696cf38dc6ad7b6204d2dfb463a73721241b800' },
   // 工作流报告三态口径、待审核拆分、旧卡就近匹配、300 条明细与兼容说明回归。
   'test/report.test.mjs': { before: 'c509eb475def367a74769dc2bddd88aaf8581666f81800d8bf53c954adfb33da', after: '0bb1502e70b6be0ea374173bb10d9a66d6df13026d3d686b3ae3e45c6ecd8260' },
+  // 2027-01-02（v3.24.16）：负对照夹具疑似凭据与用户目录字面量改为运行期拼接；断言语义与覆盖项不变，双摘要经逐项复核。
+  'test/verify-output-icacls.test.mjs': { before: 'd01649936d76f6c1ab69835d5afc76c98cdb5d39b1f5ccff7b7f0089e61414bf', after: '57d023ab4080ab7ba137cfc9cfbb99685f60af42990d2aff52e820fa08201df1' },
 })
 export function matchesReviewedMigration(rule, before, after, result) {
   const sha = (text) => createHash('sha256').update(String(text).replace(/\r\n/g, '\n')).digest('hex')

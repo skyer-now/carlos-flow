@@ -1,3 +1,11 @@
+# Carlos Flow v3.24.16 发布说明
+
+- **负对照基线固化为仓库内部辅助**：新增不随 npm 发布的 `scripts/falsify-baseline.mjs`，按改动类型只撤下实现文件，回归测试与版本文档始终保留；仅文档改动拒绝生成基线，恢复后逐文件核对哈希；辅助脚本自身被撤下时生成临时恢复入口。
+- **测试夹具清理疑似凭据字面量**：`test/verify-output-icacls.test.mjs` 改为运行期拼接夹具字符串，脱敏语义与 9 项断言不变，负对照备份前置校验不再拒绝。
+- **测试与文档**：新增 `test/falsify-baseline.test.mjs` 6 项并接入共享测试清单，`docs/CI_AND_HOOKS.md` 补充内部辅助边界。
+
+---
+
 # Carlos Flow v3.24.15 发布说明
 
 - **根因**：`verify.cmd` 带 POSIX 环境变量前缀（`VAR=value command`）在 Windows 门禁 `cmd.exe` 下会被当成命令名而报错，导致验证与负对照被误判为不通过。

@@ -1,6 +1,6 @@
 {
   "name": "carlos-flow",
-  "version": "3.24.15",
+  "version": "3.24.16",
   "description": "Carlos 工作流 — 给 AI 编程 Agent 加一层「可追溯、可核对还原」的中立护栏；约束写在代码里，不写在提示词里。留痕/派发/验证/裁定/审计/还原，标准 stdio 配置导出，宿主原生适配以实测为准。",
   "type": "module",
   "main": "src/index.js",
@@ -137,6 +137,7 @@
     "test:telemetry-cli": "node test/telemetry-cli-entry.test.mjs && node test/telemetry-bootstrap.test.mjs",
     "test:path-alias": "node test/gate-path-alias.test.mjs",
     "test:verify-portability": "node --test test/verify-cmd-portability.test.mjs",
+    "test:falsify-baseline": "node --test test/falsify-baseline.test.mjs",
     "test:ux-fixes": "node --test test/ux-fixes.test.mjs",
     "test:insights": "node --test test/insights.test.mjs test/insights-integration.test.mjs test/insights-v2.test.mjs test/insights-host-matrix.test.mjs test/insights-host-receipt.test.mjs",
     "test:quick-fill": "node --test test/quick-fill.test.mjs",

@@ -1,7 +1,7 @@
 # 🛡️ Carlos 工作流 (carlos-flow)
 
 [![Build Status](https://github.com/skyer-now/carlos-flow/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/skyer-now/carlos-flow/actions/workflows/ci.yml)
-[![Version](https://img.shields.io/badge/version-3.24.15-blue)](https://www.npmjs.com/package/carlos-flow)
+[![Version](https://img.shields.io/badge/version-3.24.16-blue)](https://www.npmjs.com/package/carlos-flow)
 [![npm downloads](https://img.shields.io/npm/dm/carlos-flow.svg)](https://www.npmjs.com/package/carlos-flow)
 [![Node.js](https://img.shields.io/badge/node-%3E%3D22.12.0-brightgreen.svg)](https://nodejs.org)
 [![MCP](https://img.shields.io/badge/MCP-1.29%2B-blue.svg)](https://modelcontextprotocol.io)
@@ -247,7 +247,11 @@ CI 与发布在 `windows-latest`、`ubuntu-latest`、`macos-15-intel` 上执行�
 
 ---
 
-## 🌟 核心特性与亮点 (v3.24.15)
+## 🌟 核心特性与亮点 (v3.24.16)
+### v3.24.16 更新说明：负对照基线固化为仓库内部辅助，清理 ACL 测试夹具疑似凭据字面量
+- **根因**：负对照派发前的基线依赖人工 `git stash push/pop`，容易漏撤实现、误撤回归测试或版本文档；`test/verify-output-icacls.test.mjs` 夹具含疑似凭据与用户目录字面量，会触发负对照备份前置校验拒绝。
+- **内部基线辅助**：新增不随 npm 发布的 `scripts/falsify-baseline.mjs`，按改动类型只撤下实现文件，回归测试与版本文档始终保留；仅文档改动拒绝生成基线，恢复后逐文件核对哈希。
+- **测试与文档**：新增 `test/falsify-baseline.test.mjs`（6 项）并接入共享测试清单；`test/verify-output-icacls.test.mjs` 夹具改为运行期拼接、断言强度不变；`docs/CI_AND_HOOKS.md` 补充内部辅助边界。
 
 ### v3.24.15 更新说明：Windows 下拦截验证命令的 POSIX 环境变量前缀
 - **根因**：`verify.cmd` 写成 `VAR=value command` 时，Windows 门禁经 `cmd.exe` 执行会把赋值当命令名而失败，验证与负对照会被误判为不通过。

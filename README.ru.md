@@ -1,7 +1,7 @@
 # 🛡️ Carlos Flow
 
 [![Build Status](https://github.com/skyer-now/carlos-flow/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/skyer-now/carlos-flow/actions/workflows/ci.yml)
-[![Version](https://img.shields.io/badge/version-3.24.15-blue)](https://www.npmjs.com/package/carlos-flow)
+[![Version](https://img.shields.io/badge/version-3.24.16-blue)](https://www.npmjs.com/package/carlos-flow)
 [![npm downloads](https://img.shields.io/npm/dm/carlos-flow.svg)](https://www.npmjs.com/package/carlos-flow)
 [![Node.js](https://img.shields.io/badge/node-%3E%3D22.12.0-brightgreen.svg)](https://nodejs.org)
 [![MCP](https://img.shields.io/badge/MCP-1.29%2B-blue.svg)](https://modelcontextprotocol.io)
@@ -180,7 +180,11 @@ CI и релиз выполняют одинаковый полный план �
 
 ---
 
-## 🌟 Ключевые возможности и преимущества (v3.24.15)
+## 🌟 Ключевые возможности и преимущества (v3.24.16)
+### v3.24.16 Обновление: внутренний помощник базовой линии негативного контроля и очистка похожих на учётные данные литералов в ACL-тестах
+- **Причина**：подготовка базовой линии негативного контроля зависела от ручного `git stash push/pop`, что могло пропустить реализацию или затронуть тесты и документацию версии; литералы в `test/verify-output-icacls.test.mjs` могли отклоняться предварительной проверкой учётных данных.
+- **Внутренний помощник**：добавлен не поставляемый в npm `scripts/falsify-baseline.mjs`, который по типу изменений снимает только файлы реализации, сохраняя регрессионные тесты и документацию версии; при изменениях только документации пустая базовая линия не создаётся, а после восстановления проверяются хэши всех файлов.
+- **Тесты и документация**：`test/falsify-baseline.test.mjs` (6 случаев) добавлен в общий план тестов, литералы ACL-фикстур собираются во время выполнения без ослабления проверок, а в `docs/CI_AND_HOOKS.md` описаны границы помощника.
 
 ### v3.24.15 Обновление: Windows отклоняет POSIX-префиксы переменных окружения в команде проверки
 - **Причина**：`verify.cmd` вида `VAR=value command` в Windows-гейте через `cmd.exe` воспринимается как имя команды и завершается ошибкой, из-за чего проверка и негативный контроль могут быть ложно признаны непройденными.

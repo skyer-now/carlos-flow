@@ -1,7 +1,7 @@
 # 🛡️ Carlos Flow
 
 [![Build Status](https://github.com/skyer-now/carlos-flow/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/skyer-now/carlos-flow/actions/workflows/ci.yml)
-[![Version](https://img.shields.io/badge/version-3.24.15-blue)](https://www.npmjs.com/package/carlos-flow)
+[![Version](https://img.shields.io/badge/version-3.24.16-blue)](https://www.npmjs.com/package/carlos-flow)
 [![npm downloads](https://img.shields.io/npm/dm/carlos-flow.svg)](https://www.npmjs.com/package/carlos-flow)
 [![Node.js](https://img.shields.io/badge/node-%3E%3D22.12.0-brightgreen.svg)](https://nodejs.org)
 [![MCP](https://img.shields.io/badge/MCP-1.29%2B-blue.svg)](https://modelcontextprotocol.io)
@@ -180,7 +180,11 @@ CI とリリースは `windows-latest`、`ubuntu-latest`、`macos-15-intel` で�
 
 ---
 
-## 🌟 主な機能とハイライト (v3.24.15)
+## 🌟 主な機能とハイライト (v3.24.16)
+### v3.24.16 アップデート内容：負対照ベースラインを内部補助に固定化し、ACL テストフィクスチャの資格情報風リテラルを整理
+- **原因**：負対照の事前ベースラインが手動 `git stash push/pop` に依存し、実装の取り下げ漏れやテスト・版ドキュメントの誤取り下げが起こり得ました。また `test/verify-output-icacls.test.mjs` のフィクスチャには資格情報風・ユーザーディレクトリ風のリテラルがあり、バックアップ前検査で拒否される可能性がありました。
+- **内部ベースライン補助**：npm 非同梱の `scripts/falsify-baseline.mjs` を追加し、変更種別に応じて実装ファイルのみを取り下げ、回帰テストと版ドキュメントは常に保持します。ドキュメントのみの変更では空のベースライン生成を拒否し、復元後は全ファイルのハッシュを照合します。
+- **テストと文書**：`test/falsify-baseline.test.mjs`（6 件）を共有テスト計画に追加し、ACL フィクスチャのリテラルを実行時結合に変更して断言強度を維持、`docs/CI_AND_HOOKS.md` に内部補助の境界を追記しました。
 
 ### v3.24.15 アップデート内容：Windows で検証コマンドの POSIX 環境変数プレフィックスを拒否
 - **原因**：`verify.cmd` を `VAR=value command` と書くと、Windows の門番が `cmd.exe` で実行する際に代入をコマンド名と解釈して失敗し、検証と負対照が誤って不通過と判定されます。
