@@ -194,3 +194,39 @@ test('真实仓库：未跟踪的新实现与回归测试，基线只撤实现�
   assert.equal(readBaselineManifest(selfDir), null)
   assert.equal(git(selfDir, ['stash', 'list']).trim(), '')
 })
+
+test('真实仓库：脚本经符号链接别名运行时仍生成自撤恢复入口', () => {
+  const selfDir = makeRepo()
+  write(selfDir, 'README.md', '# fixture\n')
+  git(selfDir, ['add', '-A'])
+  git(selfDir, ['commit', '-qm', 'init'])
+  const scriptSource = fs.readFileSync(new URL('../scripts/falsify-baseline.mjs', import.meta.url))
+  const scriptPath = path.join(selfDir, 'scripts', 'falsify-baseline.mjs')
+  fs.mkdirSync(path.dirname(scriptPath), { recursive: true })
+  fs.writeFileSync(scriptPath, scriptSource)
+
+  const aliasBase = fs.mkdtempSync(path.join(os.tmpdir(), 'carlos-falsify-alias-'))
+  tempRoots.push(aliasBase)
+  const aliasDir = path.join(aliasBase, 'alias')
+  fs.symlinkSync(selfDir, aliasDir, process.platform === 'win32' ? 'junction' : 'dir')
+  const aliasScript = path.join(aliasDir, 'scripts', 'falsify-baseline.mjs')
+
+  const push = spawnSync(process.execPath, ['--preserve-symlinks-main', aliasScript, 'push', '--label', 'alias-self'], {
+    cwd: selfDir, encoding: 'utf8', windowsHide: true, timeout: 60000,
+  })
+  assert.equal(push.status, 0, `别名运行基线 push 失败：${push.stderr || push.stdout}`)
+  const selfApplied = JSON.parse(push.stdout)
+  assert.ok(selfApplied.runnerPath, '符号链接别名下未生成恢复入口')
+  assert.equal(fs.existsSync(selfApplied.runnerPath), true)
+
+  const pop = spawnSync(process.execPath, [selfApplied.runnerPath, 'pop'], {
+    cwd: selfDir, encoding: 'utf8', windowsHide: true, timeout: 60000,
+  })
+  assert.equal(pop.status, 0, `别名运行基线 pop 失败：${pop.stderr || pop.stdout}`)
+  assert.equal(JSON.parse(pop.stdout).verified, true)
+  assert.equal(fs.readFileSync(scriptPath).equals(scriptSource), true)
+  assert.equal(fs.existsSync(selfApplied.runnerPath), false)
+  assert.equal(readBaselineManifest(selfDir), null)
+  assert.equal(git(selfDir, ['stash', 'list']).trim(), '')
+  fs.unlinkSync(aliasDir)
+})

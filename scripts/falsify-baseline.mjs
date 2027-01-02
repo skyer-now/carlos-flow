@@ -249,9 +249,14 @@ export function applyBaseline({ cwd = process.cwd(), label = '', entries = null,
   const top = git(cwd, ['rev-parse', '--show-toplevel'])
   if (top.ok && top.stdout.trim()) {
     const selfAbs = fileURLToPath(import.meta.url)
-    const selfRel = normalizeRepoPath(path.relative(top.stdout.trim(), selfAbs))
-    if (plan.stashFiles.includes(selfRel)) {
-      runnerPath = path.join(resolveGitDir(cwd), RUNNER_NAME)
+    // macOS 的 /var 与 /private/var、Windows 的短路径/大小写差异会让 git 输出的顶层目录
+    // 与当前脚本路径前缀不一致；两侧都取 realpath 再算相对路径，避免自撤时漏生成恢复入口。
+    const canonical = (p) => {
+      try { return fs.realpathSync.native(p) } catch { return p }
+    }
+    const selfRel = normalizeRepoPath(path.relative(canonical(top.stdout.trim()), canonical(selfAbs)))
+    if (selfRel && !selfRel.startsWith('..') && plan.stashFiles.includes(selfRel)) {
+      runnerPath = path.join(canonical(resolveGitDir(cwd)), RUNNER_NAME)
       fs.copyFileSync(selfAbs, runnerPath)
     }
   }
