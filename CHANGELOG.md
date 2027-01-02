@@ -1,3 +1,10 @@
+## [3.24.17] - 2027-01-02 — 治理测试临时目录累积：隔离家目录退出自清理，prune 新增 --test-temp 按 TTL 回收
+
+- **根因与影响范围**：测试家目录隔离每次运行都在系统临时目录新建 `carlos-test-home-*` 且从不回收，其他测试脚本也各自留下 `carlos-lock-home-*`、`carlos-judge-home-*`、`comm-pipeline-*` 等目录，长期累积后占用磁盘与目录项。
+- **隔离家目录退出自清理**：`test/_isolate-home.mjs` 仅在本次自建 `CARLOS_FLOW_HOME` 时注册进程退出清理；外部显式传入的家目录不删除，清理失败静默但不影响测试结果。
+- **prune 新增 --test-temp 模式**：默认只预览，`--apply` 才删除；保留期默认 7 天（`--older-than` 必须为正数），`--root` 仅接受已存在的绝对目录；只清理根目录直属、明确测试前缀、超过保留期、POSIX 下同属主且非符号链接/junction 的真实目录，新鲜/无关/文件/链接一律保留；删除失败返回非零并在汇总中报告。
+- **测试与文档**：`test/clean-command.mjs` 新增预览不删、应用清理、隔离保留与参数拒绝用例（合计 35 项通过），并验证 `_isolate-home` 自建回收与外部家目录不删；`client/carlos.js` 与 `scripts/prune.mjs` 帮助列出新模式，`docs/CI_AND_HOOKS.md` 补充内部辅助边界。
+
 ## [3.24.16] - 2027-01-02 — 负对照基线固化为仓库内部辅助，清理 ACL 测试夹具疑似凭据字面量
 
 - **根因与影响范围**：负对照派发前的基线依赖人工 `git stash push/pop`，容易漏撤实现、误撤回归测试或版本文档；`test/verify-output-icacls.test.mjs` 夹具含疑似凭据与用户目录字面量，会触发负对照备份前置校验拒绝（`secret_content`）。

@@ -1,7 +1,7 @@
 # 🛡️ Carlos 工作流 (carlos-flow)
 
 [![Build Status](https://github.com/skyer-now/carlos-flow/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/skyer-now/carlos-flow/actions/workflows/ci.yml)
-[![Version](https://img.shields.io/badge/version-3.24.16-blue)](https://www.npmjs.com/package/carlos-flow)
+[![Version](https://img.shields.io/badge/version-3.24.17-blue)](https://www.npmjs.com/package/carlos-flow)
 [![npm downloads](https://img.shields.io/npm/dm/carlos-flow.svg)](https://www.npmjs.com/package/carlos-flow)
 [![Node.js](https://img.shields.io/badge/node-%3E%3D22.12.0-brightgreen.svg)](https://nodejs.org)
 [![MCP](https://img.shields.io/badge/MCP-1.29%2B-blue.svg)](https://modelcontextprotocol.io)
@@ -247,7 +247,12 @@ CI 与发布在 `windows-latest`、`ubuntu-latest`、`macos-15-intel` 上执行�
 
 ---
 
-## 🌟 核心特性与亮点 (v3.24.16)
+## 🌟 核心特性与亮点 (v3.24.17)
+### v3.24.17 更新说明：治理测试临时目录累积，隔离家目录退出自清理与 prune --test-temp
+- **根因**：测试家目录隔离每轮都在系统临时目录新建 `carlos-test-home-*` 且从不回收，其他测试脚本也各自留下 `carlos-lock-home-*`、`carlos-judge-home-*`、`comm-pipeline-*` 等目录，长期累积占用磁盘与目录项。
+- **隔离家目录退出自清理**：`test/_isolate-home.mjs` 只在本次自建 `CARLOS_FLOW_HOME` 时注册进程退出清理，外部显式传入的家目录不删除；清理失败不影响测试结果。
+- **prune 新增 `--test-temp`**：默认预览、`--apply` 才删除，保留期默认 7 天（`--older-than` 必须为正数），`--root` 仅接受已存在的绝对目录；只回收根目录直属、明确测试前缀、超龄、POSIX 下同属主且非符号链接/junction 的真实目录，新鲜/无关/文件/链接及目标一律保留，删除失败返回非零并报告；`test/clean-command.mjs` 新增用例（合计 35 项通过），`docs/CI_AND_HOOKS.md` 补充内部辅助边界。
+
 ### v3.24.16 更新说明：负对照基线固化为仓库内部辅助，清理 ACL 测试夹具疑似凭据字面量
 - **根因**：负对照派发前的基线依赖人工 `git stash push/pop`，容易漏撤实现、误撤回归测试或版本文档；`test/verify-output-icacls.test.mjs` 夹具含疑似凭据与用户目录字面量，会触发负对照备份前置校验拒绝。
 - **内部基线辅助**：新增不随 npm 发布的 `scripts/falsify-baseline.mjs`，按改动类型只撤下实现文件，回归测试与版本文档始终保留；仅文档改动拒绝生成基线，恢复后逐文件核对哈希。

@@ -1,3 +1,11 @@
+# Carlos Flow v3.24.17 发布说明
+
+- **隔离家目录退出自清理**：`test/_isolate-home.mjs` 仅在自建 `CARLOS_FLOW_HOME` 时注册进程退出清理，外部显式传入的家目录不删除；被强杀的测试仍可能留下残余。
+- **prune 新增 --test-temp**：默认预览、`--apply` 才删除，保留期默认 7 天且 `--older-than` 必须为正数；`--root` 仅接受已存在的绝对目录；只回收根目录直属、明确测试前缀、超龄、POSIX 下同属主且非符号链接/junction 的真实目录，新鲜/无关/文件/链接及目标全部保留，删除失败返回非零并报告。
+- **测试与文档**：`test/clean-command.mjs` 新增预览/清理/隔离/参数拒绝与 `_isolate-home` 外部家目录保护用例（合计 35 项通过）；`client/carlos.js` 与 `scripts/prune.mjs` 帮助、`docs/CI_AND_HOOKS.md` 补充说明。
+
+---
+
 # Carlos Flow v3.24.16 发布说明
 
 - **负对照基线固化为仓库内部辅助**：新增不随 npm 发布的 `scripts/falsify-baseline.mjs`，按改动类型只撤下实现文件，回归测试与版本文档始终保留；仅文档改动拒绝生成基线，恢复后逐文件核对哈希；辅助脚本自身被撤下时生成临时恢复入口。

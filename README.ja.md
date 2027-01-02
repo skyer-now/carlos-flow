@@ -1,7 +1,7 @@
 # 🛡️ Carlos Flow
 
 [![Build Status](https://github.com/skyer-now/carlos-flow/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/skyer-now/carlos-flow/actions/workflows/ci.yml)
-[![Version](https://img.shields.io/badge/version-3.24.16-blue)](https://www.npmjs.com/package/carlos-flow)
+[![Version](https://img.shields.io/badge/version-3.24.17-blue)](https://www.npmjs.com/package/carlos-flow)
 [![npm downloads](https://img.shields.io/npm/dm/carlos-flow.svg)](https://www.npmjs.com/package/carlos-flow)
 [![Node.js](https://img.shields.io/badge/node-%3E%3D22.12.0-brightgreen.svg)](https://nodejs.org)
 [![MCP](https://img.shields.io/badge/MCP-1.29%2B-blue.svg)](https://modelcontextprotocol.io)
@@ -180,7 +180,12 @@ CI とリリースは `windows-latest`、`ubuntu-latest`、`macos-15-intel` で�
 
 ---
 
-## 🌟 主な機能とハイライト (v3.24.16)
+## 🌟 主な機能とハイライト (v3.24.17)
+### v3.24.17 アップデート内容：テスト一時ディレクトリの蓄積対策、隔離ホームの終了時清掃と prune --test-temp
+- **原因**：テストのホーム隔離は実行ごとにシステム一時ディレクトリへ `carlos-test-home-*` を作成し回収していませんでした。他のテストスクリプトも `carlos-lock-home-*`、`carlos-judge-home-*`、`comm-pipeline-*` などを残し、ディスク使用量とディレクトリ項目が長期に蓄積していました。
+- **隔離ホームの終了時清掃**：`test/_isolate-home.mjs` は自ら `CARLOS_FLOW_HOME` を作成した場合のみ終了時清掃を登録します。外部から明示的に渡されたホームは削除せず、清掃失敗はテスト結果に影響しません。
+- **prune に `--test-temp` を追加**：既定はプレビューで、`--apply` のみ実際に削除します。保持期間は既定 7 日（`--older-than` は正数必須）、`--root` は存在する絶対ディレクトリのみ受け付けます。ルート直下の実ディレクトリで、明示的なテスト接頭辞を持ち、保持期間を超過し、POSIX では同一所有者で、シンボリックリンク/junction でないものだけを回収します。新しい項目・無関係・ファイル・リンクおよびリンク先は保持し、削除失敗は非ゼロで報告します。`test/clean-command.mjs` に用例を追加（合計 35 件通過）、`docs/CI_AND_HOOKS.md` に内部補助の境界を追記しました。
+
 ### v3.24.16 アップデート内容：負対照ベースラインを内部補助に固定化し、ACL テストフィクスチャの資格情報風リテラルを整理
 - **原因**：負対照の事前ベースラインが手動 `git stash push/pop` に依存し、実装の取り下げ漏れやテスト・版ドキュメントの誤取り下げが起こり得ました。また `test/verify-output-icacls.test.mjs` のフィクスチャには資格情報風・ユーザーディレクトリ風のリテラルがあり、バックアップ前検査で拒否される可能性がありました。
 - **内部ベースライン補助**：npm 非同梱の `scripts/falsify-baseline.mjs` を追加し、変更種別に応じて実装ファイルのみを取り下げ、回帰テストと版ドキュメントは常に保持します。ドキュメントのみの変更では空のベースライン生成を拒否し、復元後は全ファイルのハッシュを照合します。

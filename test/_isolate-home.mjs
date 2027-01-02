@@ -14,8 +14,21 @@ import path from 'node:path'
 process.env.CARLOS_FLOW_TEST_MODE = '1'
 const real = path.resolve(os.homedir(), '.carlos-flow').toLowerCase()
 const cur = process.env.CARLOS_FLOW_HOME ? path.resolve(process.env.CARLOS_FLOW_HOME).toLowerCase() : ''
+let createdHome = ''
 if (!cur || cur === real || cur.startsWith('~')) {
-  process.env.CARLOS_FLOW_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'carlos-test-home-'))
+  createdHome = fs.mkdtempSync(path.join(os.tmpdir(), 'carlos-test-home-'))
+  process.env.CARLOS_FLOW_HOME = createdHome
+}
+// 只在本次测试自建家目录时注册退出清理；外部显式传入的 CARLOS_FLOW_HOME
+// 归调用方所有，测试进程不得删除。
+if (createdHome) {
+  process.on('exit', () => {
+    try {
+      fs.rmSync(createdHome, { recursive: true, force: true, maxRetries: 2, retryDelay: 50 })
+    } catch {
+      /* 可吞：进程退出时临时目录可能仍被子进程占用，清理失败不影响测试结果，残留可交给 prune --test-temp 按 TTL 回收 */
+    }
+  })
 }
 delete process.env.CARLOS_FLOW_ROOT
 export const TEST_HOME = process.env.CARLOS_FLOW_HOME

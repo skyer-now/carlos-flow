@@ -10,10 +10,10 @@
 //   5. clean 旧名等价于 prune --test-residuals；危险/冲突/未知参数被拒绝
 //   6. --older-than 写错（0/非数字/负数）报错；--prefix 不能越出内置测试前缀
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, mkdirSync, writeFileSync, existsSync, readdirSync, rmSync, utimesSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, existsSync, readdirSync, rmSync, utimesSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(HERE, "..");
@@ -118,7 +118,89 @@ r = run(["prune", "--help"]);
 check("19. prune --help 返回成功并打印用法", r.status === 0 && /--test-residuals/.test(r.stdout || "") && /--help/.test(r.stdout || ""), (r.stderr || "").trim());
 r = run(["clean", "--help"]);
 check("20. clean --help 兼容别名同样打印用法且不删文件", r.status === 0 && /--test-residuals/.test(r.stdout || "") && existsSync(join(RUNS, "root-real1")), (r.stderr || "").trim());
+r = run(["prune", "--help"]);
+check("21. prune --help 列出 test-temp 模式", r.status === 0 && /--test-temp/.test(r.stdout || ""), (r.stderr || "").trim());
 
-try { rmSync(HOME, { recursive: true, force: true }); } catch {}
+// 9. --test-temp：只清理明确测试前缀、超龄、真实目录；其余全部保留
+const TEMP_ROOT = mkdtempSync(join(tmpdir(), "carlos-temp-prune-root-"));
+const OUTSIDE = mkdtempSync(join(tmpdir(), "carlos-temp-prune-outside-"));
+const oldTime = new Date(Date.now() - 10 * 86400_000);
+const seedTempDir = (name, ageDays = 10) => {
+  const p = join(TEMP_ROOT, name);
+  mkdirSync(p, { recursive: true });
+  writeFileSync(join(p, "state.json"), "{}");
+  const t = new Date(Date.now() - ageDays * 86400_000);
+  utimesSync(p, t, t);
+  return p;
+};
+const oldHome = seedTempDir("carlos-test-home-old");
+const oldJudge = seedTempDir("carlos-judge-home-old");
+const oldComm = seedTempDir("comm-pipeline-old");
+const freshHome = seedTempDir("carlos-lock-home-fresh", 0);
+const unrelatedOld = seedTempDir("keep-old");
+const notDir = join(TEMP_ROOT, "carlos-test-home-file");
+writeFileSync(notDir, "not a directory");
+utimesSync(notDir, oldTime, oldTime);
+const outsideTarget = join(OUTSIDE, "target-dir");
+mkdirSync(outsideTarget, { recursive: true });
+writeFileSync(join(outsideTarget, "keep.txt"), "keep");
+const link = join(TEMP_ROOT, "carlos-test-home-link");
+let linkCreated = false;
+try {
+  symlinkSync(outsideTarget, link, process.platform === "win32" ? "junction" : "dir");
+  linkCreated = true;
+} catch { /* 可吞：部分环境不允许创建链接时下面的链接隔离断言会报出，不在这里中断 */ }
+check("22. 测试临时目录夹具链接可创建", linkCreated, link);
+
+r = run(["prune", "--test-temp", "--root", TEMP_ROOT]);
+check("23. --test-temp 默认预览：列出待清理且一个不删",
+  r.status === 0 && /预览模式/.test(r.stdout || "") && /待清理\s*:\s*3 个/.test(r.stdout || "") &&
+  existsSync(oldHome) && existsSync(oldJudge) && existsSync(oldComm) && existsSync(freshHome) &&
+  existsSync(unrelatedOld) && existsSync(notDir) && existsSync(link) && existsSync(outsideTarget),
+  (r.stderr || r.stdout || "").trim().slice(0, 200));
+
+r = run(["prune", "--test-temp", "--root", TEMP_ROOT, "--apply"]);
+check("24. --test-temp --apply 只删超龄且明确测试前缀的真实目录",
+  r.status === 0 && !existsSync(oldHome) && !existsSync(oldJudge) && !existsSync(oldComm), (r.stderr || "").trim());
+check("25. --test-temp 保留新鲜 / 无关 / 文件 / 链接及其目标",
+  existsSync(freshHome) && existsSync(unrelatedOld) && existsSync(notDir) && existsSync(link) &&
+  existsSync(outsideTarget) && existsSync(join(outsideTarget, "keep.txt")), "");
+
+for (const [label, args] of [
+  ["--older-than 0", ["prune", "--test-temp", "--older-than", "0", "--root", TEMP_ROOT]],
+  ["--older-than 非数字", ["prune", "--test-temp", "--older-than", "abc", "--root", TEMP_ROOT]],
+  ["--root 不存在", ["prune", "--test-temp", "--root", join(TEMP_ROOT, "missing")]],
+  ["--root 相对路径", ["prune", "--test-temp", "--root", "relative-dir"]],
+  ["模式冲突", ["prune", "--test-temp", "--test-residuals", "--root", TEMP_ROOT]],
+  ["危险参数", ["prune", "--test-temp", "--backups-only", "--root", TEMP_ROOT]],
+]) {
+  r = run(args);
+  check(`26. --test-temp 拒绝非法参数（${label}）`, r.status !== 0 && existsSync(freshHome) && existsSync(unrelatedOld), (r.stderr || "").trim().slice(0, 120));
+}
+
+// 10. _isolate-home：自建临时家目录在进程退出时回收；外部显式传入的不删
+const modUrl = pathToFileURL(join(ROOT, "test", "_isolate-home.mjs")).href;
+const cleanEnv = { ...process.env };
+delete cleanEnv.CARLOS_FLOW_HOME;
+delete cleanEnv.CARLOS_FLOW_ROOT;
+const probe = spawnSync(process.execPath, ["--input-type=module", "-e",
+  `await import(${JSON.stringify(modUrl)}); console.log(process.env.CARLOS_FLOW_HOME)`], {
+  env: cleanEnv, encoding: "utf8", windowsHide: true,
+});
+const autoHome = String(probe.stdout || "").trim().split(/\r?\n/).pop();
+check("27. _isolate-home 自建临时家目录在进程退出后回收",
+  probe.status === 0 && !!autoHome && !existsSync(autoHome), (probe.stderr || autoHome || "").trim().slice(0, 160));
+const externalHome = join(TEMP_ROOT, "external-home");
+mkdirSync(externalHome, { recursive: true });
+const probeExt = spawnSync(process.execPath, ["--input-type=module", "-e",
+  `await import(${JSON.stringify(modUrl)}); console.log(process.env.CARLOS_FLOW_HOME)`], {
+  env: { ...cleanEnv, CARLOS_FLOW_HOME: externalHome }, encoding: "utf8", windowsHide: true,
+});
+check("28. _isolate-home 不删除外部显式传入的 CARLOS_FLOW_HOME",
+  probeExt.status === 0 && existsSync(externalHome), (probeExt.stderr || "").trim().slice(0, 160));
+
+try { rmSync(TEMP_ROOT, { recursive: true, force: true }); } catch { /* 可吞：测试收尾清理失败留给系统临时目录回收，不影响断言结果 */ }
+try { rmSync(OUTSIDE, { recursive: true, force: true }); } catch { /* 可吞：测试收尾清理失败留给系统临时目录回收，不影响断言结果 */ }
+try { rmSync(HOME, { recursive: true, force: true }); } catch { /* 可吞：测试收尾清理失败留给系统临时目录回收，不影响断言结果 */ }
 console.log(`\n════ 结果: ${pass} 通过 / ${fail} 失败 ════`);
 process.exit(fail > 0 ? 1 : 0);

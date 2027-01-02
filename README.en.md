@@ -185,7 +185,12 @@ CI and publication run the same full test plan, checks, real package installatio
 
 ---
 
-## 🌟 Highlights & New Features in v3.24.16
+## 🌟 Highlights & New Features in v3.24.17
+### v3.24.17 Changelog: test temp-directory cleanup, isolated-home exit cleanup, and prune --test-temp
+- **Root cause**: the test home isolation created a fresh `carlos-test-home-*` directory in the system temp directory on every run and never removed it; other test scripts also left `carlos-lock-home-*`, `carlos-judge-home-*`, `comm-pipeline-*` and similar directories behind, accumulating disk usage and directory entries.
+- **Isolated home exit cleanup**: `test/_isolate-home.mjs` registers exit cleanup only when it created `CARLOS_FLOW_HOME` itself; an externally supplied home is never deleted, and cleanup failures do not affect test results.
+- **prune --test-temp**: preview by default, delete only with `--apply`; default retention is 7 days (`--older-than` must be positive), and `--root` only accepts an existing absolute directory; only direct real child directories with explicit test prefixes, past the retention window, owned by the current user on POSIX, and not symlinks/junctions are removed; fresh, unrelated, file, link and link-target entries are kept, and deletion failures return non-zero and are reported. `test/clean-command.mjs` adds cases (35 passing in total), and `docs/CI_AND_HOOKS.md` documents the internal helper boundary.
+
 ### v3.24.16 Changelog: falsify baseline helper and credential-literal cleanup in ACL test fixtures
 - **Root cause**: preparing negative-control baselines relied on manual `git stash push/pop`, which could miss implementation files or withdraw tests and version docs; fixture literals in `test/verify-output-icacls.test.mjs` could be rejected by the pre-backup credential check.
 - **Internal baseline helper**: add `scripts/falsify-baseline.mjs` (not shipped in npm), which withdraws only implementation files while keeping regression tests and version docs; docs-only changes refuse to create an empty baseline, and restore verifies every file hash.

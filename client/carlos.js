@@ -1460,6 +1460,7 @@ const USAGE = `用法: carlos-flow <工具名> [json参数] | --key=value 扁平
   carlos-flow uninstall --commands [--target claude-code|opencode|all]  卸载 Carlos 托管的 /carlos-report 命令文件
   carlos-flow prune [--apply] [--older-than N] [--backups-only|--sessions-only]  归档陈旧终态会话、备份去重
   carlos-flow prune --test-residuals [--apply] [--older-than N] [--prefix p]  清理测试残留会话（原 clean，默认只列不删）
+  carlos-flow prune --test-temp [--apply] [--older-than N] [--root 目录]  清理测试临时目录（默认保留 7 天内与未知条目）
   carlos-flow clean [--apply] ...      兼容旧名，等同 prune --test-residuals
   carlos-flow receipt <sessionId>      打印证据收据（Merkle 根 + 三段叶子）
   carlos-flow --version                打印版本号

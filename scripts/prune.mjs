@@ -18,7 +18,9 @@
 //   node scripts/prune.mjs --apply --sessions-only # 只归档会话，不动备份
 //   node scripts/prune.mjs --apply --archive-root D:/somewhere
 //   node scripts/prune.mjs --test-residuals [--apply] [--older-than N] [--prefix p]  # 测试残留清理（原 clean）
+//   node scripts/prune.mjs --test-temp [--apply] [--older-than N] [--root 目录]     # 测试临时目录清理（默认 7 天）
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { planPrune, applyPrune, restoreArchivedSession } from "../src/storage.js";
 import { FLOW_HOME, AUDIT_DIR } from "../src/state.js";
@@ -35,6 +37,8 @@ if (has("--help") || has("-h")) {
     "        把已归档的会话目录搬回 RUNS_DIR（默认只预览；目标已存在时拒绝覆盖）",
     "  prune --test-residuals [--apply] [--older-than N] [--prefix p]",
     "        只清理内置测试前缀的残留会话（原 clean，默认只列不删，--older-than 默认 0 不限）",
+    "  prune --test-temp [--apply] [--older-than N] [--root 目录]",
+    "        只清理系统临时目录下明确测试前缀且超过保留期的真实目录（默认 7 天，--root 可指定已存在目录）",
     "  prune --help | -h    打印本帮助",
     "说明：只处理会话状态/备份；绝不删除 gate-audit 哈希链审计流水。",
   ].join("\n"));
@@ -55,6 +59,7 @@ const positiveDays = (f, d) => {
 };
 
 const testResiduals = has("--test-residuals");
+const testTemp = has("--test-temp");
 const apply = has("--apply");
 const backupsOnly = has("--backups-only");
 const sessionsOnly = has("--sessions-only");
@@ -64,10 +69,21 @@ const archiveRoot = (() => {
 })();
 
 // 参数校验：未知参数与危险组合 fail-closed，不静默忽略。
-const allowed = new Set(testResiduals
-  ? ["--test-residuals", "--apply", "--older-than", "--prefix", "--all"]
-  : ["--apply", "--older-than", "--backups-only", "--sessions-only", "--archive-root", "--restore", "--all"]);
-const valueFlags = new Set(testResiduals ? ["--older-than", "--prefix"] : ["--older-than", "--archive-root", "--restore"]);
+const modeConflict = (a, b) => {
+  console.error(a + " 不能与 " + b + " 同用");
+  process.exit(1);
+};
+if (testResiduals && testTemp) modeConflict("--test-temp", "--test-residuals");
+const allowed = new Set(testTemp
+  ? ["--test-temp", "--apply", "--older-than", "--root", "--all"]
+  : testResiduals
+    ? ["--test-residuals", "--apply", "--older-than", "--prefix", "--all"]
+    : ["--apply", "--older-than", "--backups-only", "--sessions-only", "--archive-root", "--restore", "--all"]);
+const valueFlags = new Set(testTemp
+  ? ["--older-than", "--root"]
+  : testResiduals
+    ? ["--older-than", "--prefix"]
+    : ["--older-than", "--archive-root", "--restore"]);
 for (let i = 0; i < argv.length; i++) {
   const a = argv[i];
   if (valueFlags.has(a)) {
@@ -84,14 +100,14 @@ for (let i = 0; i < argv.length; i++) {
     process.exit(1);
   }
 }
-if (testResiduals) {
+if (testResiduals || testTemp) {
   const conflicts = [];
   if (backupsOnly) conflicts.push("--backups-only");
   if (sessionsOnly) conflicts.push("--sessions-only");
   if (archiveRoot !== undefined) conflicts.push("--archive-root");
   if (has("--all")) conflicts.push("--all");
   if (conflicts.length) {
-    console.error("--test-residuals 不能与这些参数同用：" + conflicts.join(" "));
+    console.error((testTemp ? "--test-temp" : "--test-residuals") + " 不能与这些参数同用：" + conflicts.join(" "));
     process.exit(1);
   }
 } else if (has("--all")) {
@@ -99,7 +115,26 @@ if (testResiduals) {
   process.exit(1);
 }
 
-const olderThan = positiveDays("--older-than", testResiduals ? 0 : 30);
+const olderThan = positiveDays("--older-than", testTemp ? 7 : testResiduals ? 0 : 30);
+let tempRootReal = "";
+if (testTemp) {
+  const rawRoot = (() => {
+    const i = argv.indexOf("--root");
+    return i >= 0 ? String(argv[i + 1] || "") : os.tmpdir();
+  })();
+  if (!rawRoot.trim() || !path.isAbsolute(rawRoot)) {
+    console.error("--root 必须是非空的绝对目录路径，收到：" + (rawRoot || "（空）"));
+    process.exit(1);
+  }
+  try {
+    const resolved = fs.realpathSync.native(rawRoot);
+    if (!fs.statSync(resolved).isDirectory()) throw new Error("not a directory");
+    tempRootReal = resolved;
+  } catch (e) {
+    console.error("--root 必须是已存在的目录，收到：" + rawRoot + "（" + (e && e.message ? e.message : e) + "）");
+    process.exit(1);
+  }
+}
 const restoreDir = (() => {
   const i = argv.indexOf("--restore");
   return i >= 0 ? argv[i + 1] : undefined;
@@ -155,6 +190,102 @@ const auditSnapshot = () => {
   } catch { /* 没有审计目录 */ }
   return { bytes, files };
 };
+
+const TEST_TEMP_PREFIXES = [
+  "carlos-test-home-",
+  "carlos-lock-home-",
+  "carlos-pkg-e2e-",
+  "carlos-plan-home-",
+  "carlos-judge-home-",
+  "carlos-sentinel-home-",
+  "comm-pipeline-",
+  "comm-output-",
+  "comm-progress-",
+];
+const samePath = (a, b) => (process.platform === "win32" ? a.toLowerCase() === b.toLowerCase() : a === b);
+
+function runTestTemp({ apply, olderThanDays, rootReal }) {
+  const cutoff = Date.now() - olderThanDays * 86400_000;
+  let entries = [];
+  try {
+    entries = fs.readdirSync(rootReal, { withFileTypes: true });
+  } catch (e) {
+    console.error("读取临时根目录失败：" + (e && e.message ? e.message : e));
+    return 1;
+  }
+  const targets = [];
+  let directoryCount = 0;
+  let kept = 0;
+  for (const entry of entries) {
+    const name = entry.name;
+    if (!entry.isDirectory() || entry.isSymbolicLink()) {
+      kept++;
+      continue;
+    }
+    if (!TEST_TEMP_PREFIXES.some((p) => name !== p && name.startsWith(p))) {
+      kept++;
+      continue;
+    }
+    directoryCount++;
+    const full = path.join(rootReal, name);
+    try {
+      const st = fs.lstatSync(full);
+      if (!st.isDirectory() || st.isSymbolicLink()) {
+        kept++;
+        continue;
+      }
+      if (typeof process.getuid === "function" && st.uid !== process.getuid()) {
+        kept++;
+        continue;
+      }
+      const real = fs.realpathSync.native(full);
+      if (!samePath(path.dirname(real), rootReal) || !samePath(real, full)) {
+        kept++;
+        continue;
+      }
+      if (st.mtimeMs >= cutoff) {
+        kept++;
+        continue;
+      }
+      targets.push({ name, full });
+    } catch {
+      /* 可吞：条目在扫描期间被并发移走或权限不足时跳过，保留不删；宁可少删，不可误删 */
+      kept++;
+    }
+  }
+
+  console.log("════ 测试临时目录清理" + (apply ? "（执行模式）" : "（预览模式，不会删任何东西）") + " ════");
+  console.log("  临时根目录: " + rootReal);
+  console.log("  保留期    : 超过 " + olderThanDays + " 天未修改");
+  console.log("  扫描条目  : " + entries.length + "（其中匹配前缀的目录 " + directoryCount + " 个）");
+  console.log("  待清理    : " + targets.length + " 个测试临时目录");
+  console.log("  保留      : " + kept + " 个（新鲜 / 非测试前缀 / 文件 / 链接 / 非直属）");
+  console.log("  前缀      : " + TEST_TEMP_PREFIXES.join(" "));
+  if (targets.length > 0) {
+    console.log("  样例      : " + targets.slice(0, 5).map((t) => t.name).join(", ") + (targets.length > 5 ? " …" : ""));
+  }
+
+  if (!apply) {
+    console.log("\n确认无误后加 --apply 真正执行：");
+    console.log("  node scripts/prune.mjs --test-temp --apply");
+    console.log("指定根目录：  node scripts/prune.mjs --test-temp --apply --root <已存在目录>");
+    return 0;
+  }
+
+  let removed = 0, failed = 0;
+  for (const t of targets) {
+    try {
+      fs.rmSync(t.full, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
+      removed++;
+    } catch (e) {
+      failed++;
+      console.error("  删除失败：" + t.name + "（" + (e && (e.code || e.message) ? (e.code || e.message) : "未知错误") + "）");
+    }
+  }
+  console.log("\n✅ 已删除 " + removed + " 个测试临时目录" + (failed ? "；失败 " + failed + " 个（可能被占用）" : ""));
+  if (failed) console.log("   补充：关闭占用这些目录的进程后重跑即可。");
+  return failed === 0 ? 0 : 1;
+}
 
 function runTestResiduals({ apply, olderThanDays, prefixes }) {
   const runsDir = path.join(FLOW_HOME, "gate-state", "runs");
@@ -226,7 +357,9 @@ function runTestResiduals({ apply, olderThanDays, prefixes }) {
 const auditBefore = auditSnapshot();
 let modeExit = 0;
 
-if (testResiduals) {
+if (testTemp) {
+  modeExit = runTestTemp({ apply, olderThanDays: olderThan, rootReal: tempRootReal });
+} else if (testResiduals) {
   modeExit = runTestResiduals({ apply, olderThanDays: olderThan, prefixes });
 } else {
   const plan = planPrune({ inactiveDays: olderThan });
