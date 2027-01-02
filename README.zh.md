@@ -1,7 +1,7 @@
 # 🛡️ Carlos 工作流 (carlos-flow)
 
 [![Build Status](https://github.com/skyer-now/carlos-flow/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/skyer-now/carlos-flow/actions/workflows/ci.yml)
-[![Version](https://img.shields.io/badge/version-3.24.14-blue)](https://www.npmjs.com/package/carlos-flow)
+[![Version](https://img.shields.io/badge/version-3.24.15-blue)](https://www.npmjs.com/package/carlos-flow)
 [![npm downloads](https://img.shields.io/npm/dm/carlos-flow.svg)](https://www.npmjs.com/package/carlos-flow)
 [![Node.js](https://img.shields.io/badge/node-%3E%3D22.12.0-brightgreen.svg)](https://nodejs.org)
 [![MCP](https://img.shields.io/badge/MCP-1.29%2B-blue.svg)](https://modelcontextprotocol.io)
@@ -247,7 +247,12 @@ CI 与发布在 `windows-latest`、`ubuntu-latest`、`macos-15-intel` 上执行�
 
 ---
 
-## 🌟 核心特性与亮点 (v3.24.14)
+## 🌟 核心特性与亮点 (v3.24.15)
+
+### v3.24.15 更新说明：Windows 下拦截验证命令的 POSIX 环境变量前缀
+- **根因**：`verify.cmd` 写成 `VAR=value command` 时，Windows 门禁经 `cmd.exe` 执行会把赋值当命令名而失败，验证与负对照会被误判为不通过。
+- **双层拦截**：Windows 提交层拒绝该写法并给出可执行修正建议（放进测试脚本内设置环境变量，或直接写 `npm test` / `node test/xxx.mjs`），执行层 spawn 前再兜底；POSIX 平台合法写法不受影响，不自动改写命令、不放宽验证要求。
+- **测试与文档**：新增 `test/verify-cmd-portability.test.mjs`（4 项）并接入共享测试清单，`docs/PORTABILITY.md` 补充跨平台写法与覆盖项。
 
 ### v3.24.14 更新说明：包级实测断言 stdout 无非协议输出
 - **空 catch 显式化**：`test/package-e2e.mjs` 解析真实 MCP stdout 时不再静默丢弃非法 JSON 行，非协议输出记录到 `protocolNoise` 并断言为 0；失败输出计数、首行截断片段与解析错误摘要。

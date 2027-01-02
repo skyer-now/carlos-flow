@@ -1,7 +1,7 @@
 # 🛡️ Carlos Flow
 
 [![Build Status](https://github.com/skyer-now/carlos-flow/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/skyer-now/carlos-flow/actions/workflows/ci.yml)
-[![Version](https://img.shields.io/badge/version-3.24.14-blue)](https://www.npmjs.com/package/carlos-flow)
+[![Version](https://img.shields.io/badge/version-3.24.15-blue)](https://www.npmjs.com/package/carlos-flow)
 [![npm downloads](https://img.shields.io/npm/dm/carlos-flow.svg)](https://www.npmjs.com/package/carlos-flow)
 [![Node.js](https://img.shields.io/badge/node-%3E%3D22.12.0-brightgreen.svg)](https://nodejs.org)
 [![MCP](https://img.shields.io/badge/MCP-1.29%2B-blue.svg)](https://modelcontextprotocol.io)
@@ -180,7 +180,12 @@ CI とリリースは `windows-latest`、`ubuntu-latest`、`macos-15-intel` で�
 
 ---
 
-## 🌟 主な機能とハイライト (v3.24.14)
+## 🌟 主な機能とハイライト (v3.24.15)
+
+### v3.24.15 アップデート内容：Windows で検証コマンドの POSIX 環境変数プレフィックスを拒否
+- **原因**：`verify.cmd` を `VAR=value command` と書くと、Windows の門番が `cmd.exe` で実行する際に代入をコマンド名と解釈して失敗し、検証と負対照が誤って不通過と判定されます。
+- **二層ガード**：Windows のカード提出時に検出して実行可能な修正案（テストスクリプト内で環境変数を設定するか、`npm test` / `node test/xxx.mjs` を直接書く）とともに拒否し、実行層でもプロセス起動前に再確認。POSIX の正当な書き方は影響を受けず、コマンドの自動書き換えや検証要件の緩和は行いません。
+- **テストと文書**：`test/verify-cmd-portability.test.mjs`（4 件）を追加して共有テスト計画に登録し、`docs/PORTABILITY.md` にクロスプラットフォーム書き方と対応項目を追記しました。
 
 ### v3.24.14 アップデート内容：パッケージ実測で stdout に非プロトコル出力がないことを検証
 - **空 catch の明示化**：`test/package-e2e.mjs` は実際の MCP stdout を解析する際、不正な JSON 行を黙って捨てず `protocolNoise` に記録して 0 件を検証します。失敗時は件数・先頭行の切り詰め断片・解析エラー要約を出力します。

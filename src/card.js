@@ -1200,6 +1200,64 @@ export function sanitizeCard(card) {
   return out;
 }
 
+// 提取命令里位于命令首位的 POSIX 环境变量前缀（如 `FOO=bar node test.js`）。
+// 只看引号外、每个命令段开头的连续赋值；Windows cmd.exe 会把 `FOO=bar` 当作命令名而报错。
+// 这里只做检测，不自动改写命令，也不在 POSIX 上限制合法写法。
+function splitCommandSegments(cmd) {
+  const segs = [];
+  let cur = '';
+  let quote = null;
+  for (let i = 0; i < cmd.length; i++) {
+    const ch = cmd[i];
+    const next = cmd[i + 1];
+    if (quote) {
+      cur += ch;
+      if (ch === quote && (i === 0 || cmd[i - 1] !== '\\')) quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      cur += ch;
+      continue;
+    }
+    if (ch === '^' && next !== undefined) {
+      cur += ch + next;
+      i++;
+      continue;
+    }
+    if ((ch === '&' && next === '&') || (ch === '|' && next === '|')) {
+      segs.push(cur);
+      cur = '';
+      i++;
+      continue;
+    }
+    if (ch === ';' || ch === '\n' || ch === '\r' || ch === '|' || ch === '&') {
+      segs.push(cur);
+      cur = '';
+      continue;
+    }
+    cur += ch;
+  }
+  segs.push(cur);
+  return segs;
+}
+
+export function findPosixEnvPrefixes(cmd) {
+  if (typeof cmd !== 'string' || !cmd.trim()) return [];
+  const names = [];
+  const assignment = /^([A-Za-z_][A-Za-z0-9_]*)=(?:"[^"]*"|'[^']*'|[^\s]*)(?=\s|$)/;
+  for (const seg of splitCommandSegments(cmd)) {
+    let rest = seg.trimStart();
+    let match;
+    while ((match = assignment.exec(rest))) {
+      names.push(match[1]);
+      rest = rest.slice(match[0].length).trimStart();
+      if (!rest) break;
+    }
+  }
+  return names;
+}
+
 export function validateCard(card, options) {
   const opts = options || {};
   const findings = [];
@@ -1332,6 +1390,22 @@ export function validateCard(card, options) {
         findings: findings,
         tier: tier,
       };
+    }
+  }
+
+  // 代码卡在 Windows 门禁下由 cmd.exe 执行 verify.cmd；POSIX 环境变量前缀会被
+  // 当成命令名而失败，并在 falsify 时伪装成“改动后验证不通过”。提交层先明确拒绝，
+  // 给出可执行修正建议；POSIX 平台保持原有合法写法不受影响。
+  const cardPlatform = typeof opts.platform === 'string' && opts.platform ? opts.platform : process.platform;
+  if (!isDoc && cardPlatform === 'win32' && card && card.verify && typeof card.verify.cmd === 'string' && card.verify.cmd.trim() !== '') {
+    const prefixes = findPosixEnvPrefixes(card.verify.cmd);
+    if (prefixes.length > 0) {
+      const shown = prefixes.slice(0, 3).join('、');
+      const msg =
+        'verify.cmd 使用了 POSIX 环境变量前缀（' + shown + '），Windows 门禁经 cmd.exe 执行时会把变量赋值当成命令名而失败；' +
+        '请改为跨平台无前缀写法：把环境变量放在测试脚本内设置，或直接使用 npm test / node test/xxx.mjs 等命令（不要用 VAR=value command 前缀）';
+      findings.push(msg);
+      return { ok: false, reason: msg, findings, tier };
     }
   }
 

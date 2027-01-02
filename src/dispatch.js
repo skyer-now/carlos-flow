@@ -15,7 +15,7 @@ import {
 // 路径键与真实路径解析与卡片层共用同一份（src/card.js）：
 //   · pathKey —— win32 折叠大小写、其它平台敏感，授权写法与落盘写法必须同口径；
 //   · realTargetPath —— 唯一一份「这条路径真实落在哪里」的解析。
-import { pathKey, realTargetPath, isSecretBearingPath } from './card.js'
+import { pathKey, realTargetPath, isSecretBearingPath, findPosixEnvPrefixes } from './card.js'
 import { isHostConfigPath } from './secret-paths.js'
 import { isProtectedInstructionFile, scopeHasExactFile } from './judge/paths.js'
 export { isSecretBearingPath }
@@ -1497,6 +1497,19 @@ async function executeVerifyCommand(cmd, cwd, options, env) {
     }
   }
   const isWindows = process.platform === 'win32'
+  if (isWindows) {
+    const prefixes = findPosixEnvPrefixes(cmd)
+    if (prefixes.length > 0) {
+      return {
+        ok: false,
+        exitCode: -1,
+        stdout: '',
+        stderr: formatError(
+          `verify.cmd 使用了 POSIX 环境变量前缀（${prefixes.slice(0, 3).join('、')}），Windows cmd.exe 无法执行；请改为跨平台无前缀写法（在测试脚本内设置环境变量，或直接用 npm test / node test/xxx.mjs）`,
+        ),
+      }
+    }
+  }
   const shell = isWindows ? process.env.COMSPEC || 'cmd.exe' : '/bin/sh'
   const shellArgs = isWindows ? ['/c', cmd] : ['-c', cmd]
   // 安全修复：禁止 cwd = '.' 或空（这会在 Windows 上触发 %SystemDrive% 目录扩展，污染仓库）

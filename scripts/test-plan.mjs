@@ -27,7 +27,7 @@ export const TEST_SUITES = Object.freeze([
   'test:ast', 'test:facade', 'test:judge', 'test:cindy-judge', 'test:atomic',
   'test:encoding', 'test:advisory', 'test:advisory-int', 'test:advisory-mut',
   'test:windows', 'test:comm-output', 'test:comm-progress', 'test:comm-pipeline',
-  'check:test-isolation', 'test:path-alias', 'test:ux-fixes', 'test:unverifiable',
+  'check:test-isolation', 'test:path-alias', 'test:verify-portability', 'test:ux-fixes', 'test:unverifiable',
   'test:unverifiable-bypass', 'test:telemetry-cli', 'test:telemetry-worker',
   'test:telemetry-schedule', 'test:telemetry-preferences', 'test:repair',
   'test:release-contract', 'test:release-options', 'test:insights-runtime', 'test:meta', 'test:flow-cards', 'test:opencode-notice', 'test:handlers', 'check:ci-coverage',

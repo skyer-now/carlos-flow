@@ -1,3 +1,12 @@
+# Carlos Flow v3.24.15 发布说明
+
+- **根因**：`verify.cmd` 带 POSIX 环境变量前缀（`VAR=value command`）在 Windows 门禁 `cmd.exe` 下会被当成命令名而报错，导致验证与负对照被误判为不通过。
+- **Windows 提交层拒绝**：代码卡在 Windows 下提交时检测每个命令段开头的 POSIX 环境变量赋值前缀，直接拒绝并给出可执行修正建议；POSIX 平台不收紧，文档卡规则不变。
+- **执行层兜底**：Windows 验证执行器在启动子进程前再次检查，命中时返回明确错误且不执行命令；不自动改写命令，不放宽验证要求，无前缀命令行为不变。
+- **测试与文档**：新增 `test/verify-cmd-portability.test.mjs`（4 项）并接入共享测试清单，`docs/PORTABILITY.md` 补充跨平台写法要求与覆盖项。
+
+---
+
 # Carlos Flow v3.24.14 发布说明
 
 - **包级实测不再静默吞掉 stdout 噪声**：`test/package-e2e.mjs` 解析真实 MCP server stdout 时发现非 JSON 行会记录到 `protocolNoise` 并在调用结束后断言必须为 0，失败时输出计数、首行截断片段与解析错误摘要；原空 `catch` 移除。

@@ -20,6 +20,7 @@
 以下通用路径与进程安全代码仍保留，避免因收窄验证范围而删除安全分支；代码存在或静态门禁通过不等于其它操作系统已经验证：
 
 - 验证命令按平台选 shell：Windows 用 `cmd.exe /c`，POSIX 用 `/bin/sh -c`（`src/dispatch.js`）。
+- 验证命令的跨平台写法：`verify.cmd` 不要使用 POSIX 环境变量前缀（`VAR=value command`）。Windows 提交层直接拒绝并提示修正，执行层再做兜底拦截；环境变量应放进测试脚本内设置，或直接写 `npm test` / `node test/xxx.mjs`。POSIX 合法前缀写法不受影响。
 - 超时回收整棵进程树：Windows 用 `taskkill /T /F`，POSIX 用 `detached` 进程组 + `kill(-pid)`（`src/dispatch.js`）。
 - 路径比较用平台感知的 `pathKey`：Windows 折叠大小写，其它平台保留大小写（`src/card.js`、`src/judge/paths.js`）。
 - 项目身份、锁、快照、审计链都基于 Node 标准 API，没有盘符或注册表依赖；`src/` 内没有硬编码 `C:\`。
@@ -86,6 +87,7 @@
 | C8 | 命令输出编码 | ✅ | Windows 代码页处理只在 Windows 生效，不影响 POSIX | 无 |
 | C9 | 目录链接 | ✅ | Windows 用 `junction`，POSIX 用普通符号链接 | 无 |
 | C10 | 临时文件独占创建、按行切分 | ✅ | `'wx'` 三系统可用；按行切分兼容 `\r\n` | 无 |
+| C11 | `verify.cmd` 跨平台写法（POSIX 环境变量前缀） | ✅（v3.24.15 已修） | Windows 门禁用 `cmd.exe /c` 执行验证命令，`VAR=value command` 会被当成命令名而失败，并可能让负对照误判 `not_passing`；提交层在 Windows 拒绝并给出可执行修正建议（POSIX 平台不收紧），执行层再做兜底拦截，不自动改写命令 | 已由 `test/verify-cmd-portability.test.mjs` 覆盖（Windows 拒绝/无前缀通过，POSIX 前缀合法） |
 
 ### D. 编程工具接入
 

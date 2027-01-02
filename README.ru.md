@@ -1,7 +1,7 @@
 # 🛡️ Carlos Flow
 
 [![Build Status](https://github.com/skyer-now/carlos-flow/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/skyer-now/carlos-flow/actions/workflows/ci.yml)
-[![Version](https://img.shields.io/badge/version-3.24.14-blue)](https://www.npmjs.com/package/carlos-flow)
+[![Version](https://img.shields.io/badge/version-3.24.15-blue)](https://www.npmjs.com/package/carlos-flow)
 [![npm downloads](https://img.shields.io/npm/dm/carlos-flow.svg)](https://www.npmjs.com/package/carlos-flow)
 [![Node.js](https://img.shields.io/badge/node-%3E%3D22.12.0-brightgreen.svg)](https://nodejs.org)
 [![MCP](https://img.shields.io/badge/MCP-1.29%2B-blue.svg)](https://modelcontextprotocol.io)
@@ -180,7 +180,12 @@ CI и релиз выполняют одинаковый полный план �
 
 ---
 
-## 🌟 Ключевые возможности и преимущества (v3.24.14)
+## 🌟 Ключевые возможности и преимущества (v3.24.15)
+
+### v3.24.15 Обновление: Windows отклоняет POSIX-префиксы переменных окружения в команде проверки
+- **Причина**：`verify.cmd` вида `VAR=value command` в Windows-гейте через `cmd.exe` воспринимается как имя команды и завершается ошибкой, из-за чего проверка и негативный контроль могут быть ложно признаны непройденными.
+- **Двухуровневая защита**：при отправке карточки в Windows префикс отклоняется с конкретной подсказкой (задать переменную внутри тестового скрипта или писать `npm test` / `node test/xxx.mjs` напрямую), а исполнитель проверки повторно проверяет команду до запуска процесса. На POSIX допустимый синтаксис не ограничивается; команды не переписываются, требования проверки не ослабляются.
+- **Тесты и документация**：новый `test/verify-cmd-portability.test.mjs` (4 случая) подключён к общему плану тестов, в `docs/PORTABILITY.md` описаны кроссплатформенное правило и пункт покрытия.
 
 ### v3.24.14 Обновление: пакетный тест проверяет отсутствие не-протокольного вывода в stdout
 - **Явная обработка вместо пустого catch**：`test/package-e2e.mjs` больше не отбрасывает невалидные JSON-строки при разборе реального stdout MCP: шум записывается в `protocolNoise` и проверяется на равенство нулю; при сбое выводятся количество, усечённый фрагмент первой строки и краткая ошибка разбора.

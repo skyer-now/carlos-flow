@@ -185,7 +185,12 @@ CI and publication run the same full test plan, checks, real package installatio
 
 ---
 
-## 🌟 Highlights & New Features in v3.24.14
+## 🌟 Highlights & New Features in v3.24.15
+
+### v3.24.15 Changelog: reject POSIX environment-variable prefixes in verify commands on Windows
+- **Root cause**: a `verify.cmd` written as `VAR=value command` is treated as a command name by `cmd.exe` on Windows, so verification and negative controls can be misreported as failing.
+- **Two-layer guard**: Windows card submission rejects the prefix with an actionable fix (set the variable inside the test script, or call `npm test` / `node test/xxx.mjs` directly), and the verify executor checks again before spawning. POSIX platforms keep accepting valid prefix syntax; commands are never rewritten and verification requirements are not relaxed.
+- **Tests and docs**: new `test/verify-cmd-portability.test.mjs` (4 cases) is wired into the shared test plan, and `docs/PORTABILITY.md` documents the cross-platform rule and coverage item.
 
 ### v3.24.14 Changelog: package-level test asserts zero non-protocol stdout output
 - **No silent catch**: `test/package-e2e.mjs` no longer discards invalid JSON lines while parsing real MCP stdout; non-protocol output is collected in `protocolNoise` and asserted to be zero, with count, truncated first line, and parse error in the failure detail.
