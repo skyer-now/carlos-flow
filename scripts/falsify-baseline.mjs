@@ -16,7 +16,7 @@ import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import { spawnSync } from 'node:child_process'
-import { fileURLToPath, pathToFileURL } from 'node:url'
+import { fileURLToPath } from 'node:url'
 
 const VERSION_DOC_EXACT = new Set([
   'README.md', 'README.zh.md', 'README.en.md', 'README.ja.md', 'README.ru.md',
@@ -31,6 +31,10 @@ const RUNNER_NAME = 'carlos-falsify-baseline-runner.mjs'
 
 export function normalizeRepoPath(file) {
   return String(file || '').replace(/\\/g, '/').replace(/^\.\//, '').trim()
+}
+
+function canonicalPath(p) {
+  try { return fs.realpathSync.native(p) } catch { return p }
 }
 
 export function isVersionDoc(file) {
@@ -251,12 +255,9 @@ export function applyBaseline({ cwd = process.cwd(), label = '', entries = null,
     const selfAbs = fileURLToPath(import.meta.url)
     // macOS 的 /var 与 /private/var、Windows 的短路径/大小写差异会让 git 输出的顶层目录
     // 与当前脚本路径前缀不一致；两侧都取 realpath 再算相对路径，避免自撤时漏生成恢复入口。
-    const canonical = (p) => {
-      try { return fs.realpathSync.native(p) } catch { return p }
-    }
-    const selfRel = normalizeRepoPath(path.relative(canonical(top.stdout.trim()), canonical(selfAbs)))
+    const selfRel = normalizeRepoPath(path.relative(canonicalPath(top.stdout.trim()), canonicalPath(selfAbs)))
     if (selfRel && !selfRel.startsWith('..') && plan.stashFiles.includes(selfRel)) {
-      runnerPath = path.join(canonical(resolveGitDir(cwd)), RUNNER_NAME)
+      runnerPath = path.join(canonicalPath(resolveGitDir(cwd)), RUNNER_NAME)
       fs.copyFileSync(selfAbs, runnerPath)
     }
   }
@@ -407,6 +408,9 @@ export function main(argv = process.argv.slice(2), cwd = process.cwd()) {
   }
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+// macOS 临时目录等路径常带符号链接（/var → /private/var），Node 可能把 import.meta.url
+// 解析为真实路径而 process.argv[1] 保持调用路径；入口判断同样先做 realpath 归一化。
+const entryPath = process.argv[1] ? path.resolve(process.argv[1]) : ''
+if (entryPath && canonicalPath(entryPath) === canonicalPath(fileURLToPath(import.meta.url))) {
   process.exitCode = main()
 }

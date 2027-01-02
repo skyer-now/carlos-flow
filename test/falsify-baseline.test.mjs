@@ -211,7 +211,7 @@ test('真实仓库：脚本经符号链接别名运行时仍生成自撤恢复�
   fs.symlinkSync(selfDir, aliasDir, process.platform === 'win32' ? 'junction' : 'dir')
   const aliasScript = path.join(aliasDir, 'scripts', 'falsify-baseline.mjs')
 
-  const push = spawnSync(process.execPath, ['--preserve-symlinks-main', aliasScript, 'push', '--label', 'alias-self'], {
+  const push = spawnSync(process.execPath, [aliasScript, 'push', '--label', 'alias-self'], {
     cwd: selfDir, encoding: 'utf8', windowsHide: true, timeout: 60000,
   })
   assert.equal(push.status, 0, `别名运行基线 push 失败：${push.stderr || push.stdout}`)
